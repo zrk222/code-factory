@@ -238,3 +238,130 @@ def test_reject_duplicate_ids_and_unmatched_truth(tmp_path):
     with pytest.raises(SystemExit):
         run.main(["--cohort", str(src), "--json-out", str(src)])
     assert len(json.loads(src.read_text())) == 2
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "missing_witness",
+        "no_witness",
+        "no_paired_block",
+        "neither_localized",
+        "one_side_localized_only",
+        "verify_fp",
+        "verify_unclear",
+        "falsifier_fp",
+    ],
+)
+def test_funnel_export_roundtrip(tmp_path, reason):
+    source = tmp_path / "cases.json"
+    truth = tmp_path / "truth.json"
+    output = tmp_path / "funnel.jsonl"
+    dropped = dict(_location(), reason=reason, private="omit")
+    source.write_text(
+        json.dumps(
+            [
+                _case(leads=None, dropped_leads=[dropped], private="omit"),
+                _case(
+                    case_id="b",
+                    scanned_files=None,
+                    confirmed_findings=None,
+                    timed_out=True,
+                    leads=[dict(_location(), reason="omit secret", rule="omit secret")],
+                ),
+                _case(case_id="control", is_control=True),
+            ]
+        )
+    )
+    truth.write_text(
+        json.dumps(
+            [
+                dict(
+                    case_id="a", deleted_lines={"one/base.py": [4], "two/base.py": [22]}
+                ),
+                dict(case_id="b", deleted_lines={"two/base.py": [9]}),
+            ]
+        )
+    )
+    args = [
+        "--cohort",
+        f"demo={source}",
+        "--ground-truth",
+        str(truth),
+        "--funnel-jsonl",
+        str(output),
+    ]
+    assert run.main(args) == 0
+    original = output.read_bytes()
+    first, second = map(json.loads, original.splitlines())
+    assert first["ground_truth"] == [
+        {"file": "one/base.py", "lines": [4]},
+        {"file": "two/base.py", "lines": [22]},
+    ]
+    assert first["leads"] is None
+    assert first["dropped_leads"][0]["reason"] == reason
+    assert second["ground_truth"] == [{"file": "two/base.py", "lines": [9]}]
+    assert second["leads"][0]["reason"] is None
+    assert second["skip_reason"] == "timed_out"
+    assert run.classify_case("demo", second, 1).sub_reason == "timed_out"
+    assert run.classify_case("demo", first, 0).bucket == "verifier_killed"
+    assert second["scanned_files"] is None
+    assert second["confirmed_findings"] is None
+    assert b"omit" not in original
+    assert run.main(["--cohort", f"demo={output}"]) == 0
+    with pytest.raises(SystemExit):
+        run.main(args)
+    assert output.read_bytes() == original
+
+
+def test_funnel_export_rejects_aggregate_and_aliases(tmp_path):
+    source = tmp_path / "cases.json"
+    output = tmp_path / "funnel.jsonl"
+    source.write_text(json.dumps({"primary": {"M1_v4": {}}}))
+    args = ["--cohort", f"demo={source}", "--funnel-jsonl", str(output)]
+    with pytest.raises(SystemExit):
+        run.main(args)
+    assert not output.exists()
+    source.write_text(json.dumps([_case(), {"primary": {"M1_v4": {}}}]))
+    with pytest.raises(SystemExit):
+        run.main(args)
+    assert not output.exists()
+    source.write_text(json.dumps([_case()]))
+    with pytest.raises(SystemExit):
+        run.main([*args, "--json-out", str(output)])
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("metadata", [{"timed_out": True}, {"file_status": None}])
+def test_funnel_hit_ignores_skip_metadata(tmp_path, metadata):
+    source = tmp_path / "cases.json"
+    output = tmp_path / "funnel.jsonl"
+    source.write_text(json.dumps([_case(confirmed_findings=[_location()], **metadata)]))
+    assert run.main(["--cohort", str(source), "--funnel-jsonl", str(output)]) == 0
+    record = json.loads(output.read_text())
+    assert record["skip_reason"] is None
+    assert "timed_out" not in record
+    assert run.classify_case("demo", record, 0).bucket == "hit"
+
+
+@pytest.mark.parametrize(
+    "key,status,expected",
+    [
+        ("abstains", None, "abstained"),
+        ("dropped_leads", "abstain", "abstain"),
+        ("dropped_leads", "abstained", "abstained"),
+        ("rejected_leads", None, "rejected"),
+    ],
+)
+def test_funnel_preserves_verifier_decision(tmp_path, key, status, expected):
+    source = tmp_path / "cases.json"
+    output = tmp_path / "funnel.jsonl"
+    replay = tmp_path / "replay.jsonl"
+    row = _case(**{key: [dict(_location(), status=status, reason="verify_unclear")]})
+    source.write_text(json.dumps([row]))
+    assert run.main(["--cohort", str(source), "--funnel-jsonl", str(output)]) == 0
+    record = json.loads(output.read_text())
+    assert record["dropped_leads"][0]["status"] == expected
+    assert run.classify_case("demo", record, 0).bucket == "verifier_killed"
+    assert run.main(["--cohort", str(output), "--funnel-jsonl", str(replay)]) == 0
+    assert replay.read_bytes() == output.read_bytes()

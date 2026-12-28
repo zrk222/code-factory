@@ -407,39 +407,119 @@ def _matching_findings(
     return [f for f in findings if any(_paths_match(t.file, f.file) for t in targets)]
 
 
+_CONFIRMED_KEYS = (
+    "confirmed_findings",
+    "confirmed",
+    "findings",
+    "alerts",
+    "final_findings",
+    "blocks",
+)
+_DROPPED_KEYS = (
+    "dropped_leads",
+    "rejected_leads",
+    "dismissed_leads",
+    "verifier_rejected",
+    "abstains",
+)
+
+
 def _extract_leads_and_confirmed(
     row: Mapping[str, Any],
 ) -> tuple[list[FindingRef], list[FindingRef]]:
-    confirmed = _extract_findings(
-        _first_present(
-            row,
-            (
-                "confirmed_findings",
-                "confirmed",
-                "findings",
-                "alerts",
-                "final_findings",
-                "blocks",
-            ),
-            [],
-        )
-    )
+    confirmed = _extract_findings(_first_present(row, _CONFIRMED_KEYS, []))
     leads = _extract_findings(_first_present(row, _LEAD_KEYS, []))
-    dropped = _extract_findings(
-        _first_present(
-            row,
-            (
-                "dropped_leads",
-                "rejected_leads",
-                "dismissed_leads",
-                "verifier_rejected",
-                "abstains",
-            ),
-            [],
-        ),
-        dropped=True,
-    )
+    dropped = _extract_findings(_first_present(row, _DROPPED_KEYS, []), dropped=True)
     return confirmed, leads + dropped
+
+
+def _funnel_locations(row, keys, *, dropped=False):
+    raw = _first_present(row, keys)
+    if raw is None:
+        return None
+
+    def export_status(finding):
+        status = finding.status.strip().lower()
+        if status in {"abstain", "abstained"}:
+            return status
+        if dropped:
+            return "abstained" if raw is row.get("abstains") else "rejected"
+        return status if status in {"rejected", "confirmed"} else None
+
+    return [
+        dict(
+            file=f.file,
+            lines=f.lines,
+            status=export_status(f),
+            reason=f.reason
+            if f.reason
+            in {
+                "missing_witness",
+                "unwitnessed_prose_dismissal",
+                "no_witness",
+                "no_paired_block",
+                "neither_localized",
+                "one_side_localized_only",
+                "verify_fp",
+                "verify_unclear",
+                "falsifier_fp",
+            }
+            else None,
+        )
+        for f in _extract_findings(raw)
+    ]
+
+
+def _funnel_record(case, row, gt):
+    files = _first_present(row, ("scanned_files", "audited_files", "analyzed_files"))
+    if files is not None and (
+        not isinstance(files, list) or not all(isinstance(p, str) for p in files)
+    ):
+        raise ValueError("Invalid file inventory")
+    targets = _extract_gt_targets(row, gt)
+    skip = case.sub_reason if case.bucket == "file_skipped" else None
+    record = dict(
+        case_id=case.case_id,
+        ground_truth=[asdict(t) for t in targets],
+        skip_reason=skip or None,
+        scanned_files=files,
+        leads=_funnel_locations(row, _LEAD_KEYS),
+        dropped_leads=_funnel_locations(row, _DROPPED_KEYS, dropped=True),
+        confirmed_findings=_funnel_locations(row, _CONFIRMED_KEYS),
+    )
+    # Preserve the evidence that generated each skip, without copying error text.
+    if skip in _SKIPS:
+        record[skip] = True
+    elif skip == "listed_in_skipped_files":
+        skipped = _first_present(
+            row, ("skipped_files", "remaining_files", "unscanned_files")
+        )
+        record["skipped_files"] = sorted(
+            {t.file for t in targets}.intersection(map(_norm_path, skipped))
+        )
+    elif skip == "target_file_incomplete":
+        states = {_norm_path(k): str(v).lower() for k, v in row["file_status"].items()}
+        record["file_status"] = {
+            t.file: states[t.file] for t in targets if states.get(t.file) in _SKIPS
+        }
+    if skip in {
+        "absent_from_scanned_files",
+        "listed_in_skipped_files",
+        "target_file_incomplete",
+    }:
+        record.pop("skip_reason")
+    return record
+
+
+def _write_funnel(path, cases, rows, gt):
+    outcomes = _index(rows)
+    lines = [
+        json.dumps(_funnel_record(c, outcomes[c.case_id], gt.get(c.case_id))) + "\n"
+        for c in cases
+    ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8", newline="\n") as stream:
+        stream.writelines(lines)
 
 
 def _coordinates(items):
@@ -747,6 +827,8 @@ def _report(args, cohorts):
     for name, path in cohorts:
         rows, inputs[name] = _snapshot(path)
         if len(rows) == 1 and _is_aggregate(rows[0]):
+            if args.funnel_jsonl:
+                raise ValueError("Funnel export requires exposed per-case results")
             if gt:
                 raise ValueError("Aggregate results cannot use per-case ground truth")
             a = _aggregate(name, rows[0], args.target_recall)
@@ -757,6 +839,8 @@ def _report(args, cohorts):
         all_cases.extend(items)
         summaries.append(summarize_cohort(name, items, args.target_recall))
     print(render_report(summaries, all_cases, args.top))
+    if args.funnel_jsonl:
+        _write_funnel(args.funnel_jsonl, all_cases, rows, gt)
     return dict(
         summaries=summaries,
         aggregates=aggregates,
@@ -879,7 +963,17 @@ def _validate(parser, args, cohorts):
         if len(cohorts) != 1:
             parser.error("--ground-truth requires exactly one cohort")
         sources.append(args.ground_truth)
-    _check_outputs(parser, sources, (args.json_out, args.csv_out))
+    if args.funnel_jsonl:
+        if len(cohorts) != 1 or args.inspect_keys:
+            parser.error("--funnel-jsonl requires exactly one scored cohort")
+        if any(
+            path.is_dir() and path.resolve() in args.funnel_jsonl.resolve().parents
+            for path in sources
+        ):
+            parser.error("Funnel output must be outside input directories")
+        if args.funnel_jsonl.exists():
+            parser.error("Funnel output already exists")
+    _check_outputs(parser, sources, (args.json_out, args.csv_out, args.funnel_jsonl))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -927,6 +1021,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--csv-out", type=Path, default=None, help="Write per-case CSV triage sheet."
     )
     parser.add_argument(
+        "--funnel-jsonl",
+        type=Path,
+        help="Export scored positives from one exposed cohort to a new JSONL file.",
+    )
+    parser.add_argument(
         "--inspect-keys",
         action="store_true",
         help="Print observed JSON keys per cohort and exit.",
@@ -938,6 +1037,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.self_test and args.funnel_jsonl:
+        parser.error("Cannot export self-test records")
     if args.self_test:
         return _run_self_test()
     if not args.cohort:

@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from factoryline.cli import main
+from factoryline import runtime_audit_stateful as ras
 from factoryline.context_efficiency import (
     MAX_SOURCE_BYTES,
     REQUEST_SCHEMA,
@@ -12808,3 +12809,137 @@ def test_spawn_scan_oversized_pool_preserves_active_warmup(monkeypatch, tmp_path
         assert budget.spawn_pool_failure() is None
     finally:
         budget._SCAN_STATS.reset(token)
+
+
+@pytest.mark.parametrize("line", [1, 2, 3])
+def test_pin_causal_span_header_descent(line):
+    src = (
+        "@route('/users')\n"
+        "def get_user(cursor, user_id):\n"
+        '    """Load a user record."""\n'
+        "    prefix = 'u_'\n"
+        "    sql = f'SELECT * FROM t WHERE id={user_id}'\n"
+        "    return cursor.execute(sql)\n"
+    )
+    pin = ras.pin_causal_span(
+        source=src, reported_line=line, symbols=("execute", "sql")
+    )
+    assert pin == ras.PinnedLocation(6, 6, 6, "def_header_descent", line)
+
+
+def test_pin_causal_span_def_use():
+    src = (
+        "def run_query(cursor, raw_id):\n"
+        "    query = (\n"
+        "        'SELECT * FROM orders '\n"
+        "        f'WHERE id = {raw_id}'\n"
+        "    )\n"
+        "    return cursor.execute(query)\n"
+    )
+    pin = ras.pin_causal_span(source=src, reported_line=6, symbols=("query",))
+    assert pin == ras.PinnedLocation(2, 6, 2, "stmt_span+def_use", 6)
+    assert ras.pin_causal_span(source=src, reported_line=4).end_line == 5
+
+
+@pytest.mark.parametrize(
+    "target,expected",
+    [
+        ("app/billing.py", 6),
+        ("billing.py", 5),
+        ("other/billing.py", 5),
+        ("app/Billing.py", 5),
+    ],
+)
+def test_pin_causal_span_traceback(target, expected):
+    src = (
+        "def _assert_positive(n):\n"
+        "    if n <= 0:\n"
+        "        raise ValueError(n)\n\n"
+        "def charge(amount, qty):\n"
+        "    total = amount * qty\n"
+        "    _assert_positive(total)\n"
+    )
+    trace = (
+        "Traceback (most recent call last):\n"
+        '  File "C:\\repo\\app\\billing.py", line 7, in charge\n'
+        "    _assert_positive(total)\n"
+        '  File "C:\\repo\\app\\billing.py", line 3, in _assert_positive\n'
+        "    raise ValueError(n)\n"
+        "ValueError: -5\n"
+    )
+    pin = ras.pin_causal_span(
+        source=src, reported_line=5, target_file=target, traceback_text=trace
+    )
+    assert (pin.anchor_line, pin.start_line, pin.end_line) == (
+        expected,
+        expected,
+        7 if expected == 6 else 5,
+    )
+
+
+def test_reanchor_confirmed_findings_guard_and_status():
+    src = "def check(x):\n    if x > 0:\n" + "".join(
+        f"        y = {i}\n" for i in range(30)
+    )
+    findings = [
+        {"status": "confirmed", "line": 2, "rule": "guard.missing"},
+        {"status": "dropped", "line": 1, "rule": "noise.rule"},
+        {"line": 2},
+        {"status": "confirmed", "verdict": "WARN", "line": 2},
+        {"verdict": "BLOCK", "line": 2, "ambiguous": True},
+        {"status": "confirmed", "file": "other/check.py", "line": 2},
+        {"verdict": "BLOCK", "line": 2, "original_line": 1},
+    ]
+    out = ras.reanchor_confirmed_findings(
+        findings, source=src, target_file="app/check.py"
+    )
+    assert out[0] == dict(
+        findings[0],
+        start_line=2,
+        end_line=2,
+        original_line=2,
+        line_pin_strategy="stmt_span",
+    )
+    assert "original_line" not in findings[0]
+    assert out[1:] == findings[1:]
+    assert (
+        ras.reanchor_confirmed_findings(out, source=src, target_file="app/check.py")
+        == out
+    )
+
+
+@pytest.mark.parametrize("limit", [1, 12, 100])
+def test_pin_causal_span_long_guard(limit):
+    src = (
+        "def check(x):\n    if (\n"
+        + "        x and\n" * 30
+        + "        x):\n        pass\n"
+    )
+    pin = ras.pin_causal_span(source=src, reported_line=2, max_span_lines=limit)
+    assert (pin.start_line, pin.end_line) == (2, 1 + min(limit, 12))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    if flag:\n        key = 1\n",
+        "    key = 1\n    key = 2\n",
+        "    key = 1\n    def inner(key):\n        return key\n",
+        "    key = 1\n    if flag:\n        return key\n",
+    ],
+)
+def test_pin_causal_span_unproven_definition(body):
+    src = "def check(flag):\n" + body + "    return key\n"
+    line = len(src.splitlines())
+    assert ras.pin_causal_span(source=src, reported_line=line).anchor_line == line
+
+
+def test_reanchor_confirmed_findings_invalid_source_and_ambiguous_header():
+    rows = [{"verdict": "BLOCK", "line": 1, "symbols": ["send"]}]
+    for source in ("def broken(", "def f():\n    send(1)\n    send(2)\n"):
+        assert (
+            ras.reanchor_confirmed_findings(
+                rows, source=source, target_file="app/check.py"
+            )
+            == rows
+        )

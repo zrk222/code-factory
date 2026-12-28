@@ -30,6 +30,7 @@ import shlex
 from typing import Any
 
 from .prd_grill import IntentQualityError, require_clear
+from .runtime_audit_stateful import reanchor_confirmed_findings
 from . import compat_sha as _sha
 from . import CodedError
 
@@ -320,7 +321,11 @@ def _bound_trace(trace, primary, src):
     return primary in locations
 
 
-def _v4_vote(review, src, *, single=False):
+class _InvalidWitness(ValueError):
+    """Only a fresh pair can replace an unusable concise witness."""
+
+
+def _v4_vote(review, src, *, single=False, retry=False):
     if not isinstance(review, dict) or set(review) != {"verdict", "findings"}:
         raise ValueError("Expected a ReviewJudgmentV4 object")
     verdict, findings = review["verdict"], review["findings"]
@@ -330,7 +335,13 @@ def _v4_vote(review, src, *, single=False):
         raise ValueError("Invalid verdict or findings")
     if (verdict == "PASS" and findings) or len(findings) > 3:
         raise ValueError("Invalid number of findings")
-    locations = _v4_locations(findings, verdict, single=single)
+    try:
+        locations = _v4_locations(findings, verdict, single=single)
+    except _InvalidWitness:
+        if not retry or verdict != "BLOCK":
+            raise
+        # Duplicate and unbound locations still invalidate the entire packet.
+        return _single_vote("UNCLEAR", {_location(f) for f in findings}, src)
     if single:
         return _single_vote(verdict, locations, src)
     if verdict != "BLOCK":
@@ -356,7 +367,7 @@ def _v4_locations(findings, verdict, *, single=False):
         ce = f.get("counterexample")
         if single:
             if ce is not None and not _single_witness(ce):
-                raise ValueError("Invalid concise counterexample")
+                raise _InvalidWitness("Invalid concise counterexample")
         elif (verdict == "BLOCK" or ce is not None) and not _valid_shape(ce):
             raise ValueError("Malformed counterexample")
     return locations
@@ -416,7 +427,7 @@ def _review_fields(pairs):
     return values
 
 
-def _read_vote(root, name, packet, files, trace_files, *, single=False):
+def _read_vote(root, name, packet, files, trace_files, *, single=False, retry=False):
     raw = _review_file(root, name, 128 * 1024)
     vote = json.loads(raw.decode("utf-8"), object_pairs_hook=_review_fields)
     if not isinstance(vote, dict) or set(vote) != {
@@ -429,17 +440,13 @@ def _read_vote(root, name, packet, files, trace_files, *, single=False):
         raise ValueError("Stale packet")
     if not _IDENTIFIER.fullmatch(vote.get("reviewer", "")):
         raise ValueError("Invalid reviewer")
-    verdict, locations = _v4_vote(vote.get("judgment"), trace_files, single=single)
+    verdict, locations = _v4_vote(
+        vote.get("judgment"), trace_files, single=single, retry=retry
+    )
     if any(f["file"] not in files for f in vote["judgment"]["findings"]):
         raise ValueError("Only primary files can receive findings")
     candidates = advisory_source_locations(vote["judgment"], files)
-    return (
-        vote["reviewer"].casefold(),
-        verdict,
-        locations,
-        sha256_hex(raw),
-        candidates,
-    )
+    return vote["reviewer"].casefold(), verdict, locations, sha256_hex(raw), candidates
 
 
 def _needs_second(verdict, exact):
@@ -496,8 +503,13 @@ def _review_pair(root, args, packet, files, context):
     names = args.reviews + (args.second_look or [])
     single = getattr(args, "single_witness", False)
     trace_files = files | context
+    if len(args.reviews) != 2 or len(names) not in (2, 4):
+        raise ValueError("Expected one pair or one fresh retry")
     votes = [
-        _read_vote(root, n, packet, files, trace_files, single=single) for n in names
+        _read_vote(
+            root, n, packet, files, trace_files, single=single, retry=i < len(names) - 2
+        )
+        for i, n in enumerate(names)
     ]
     if len({v[0] for v in votes}) != len(votes):
         raise ValueError("Repeated reviewer")
@@ -551,6 +563,20 @@ def _review_anchors(values, files):
     return result
 
 
+def _confirmed_spans(matches, files, issue):
+    """Keep diagnostic locations separate from original exact-line votes."""
+    for match in matches:
+        if match["line"] != match["peer_line"]:
+            continue
+        path = match["file"]
+        finding = dict(match, status="confirmed", traceback=issue)
+        (pinned,) = reanchor_confirmed_findings(
+            [finding], source="\n".join(files[path]), target_file=path
+        )
+        pinned.pop("traceback", None)
+        yield pinned
+
+
 def review_counterexample(root, args):
     """Rank explicit local source or validate two predictions against the same bytes."""
     try:
@@ -562,11 +588,16 @@ def review_counterexample(root, args):
         imports = {} if getattr(args, "import_context", False) else None
         causal = _causal_sites(files, issue_text, imports=imports)
         context, pins = load_review_context(root, files, imports)
-        module = Path(__file__)
+        modules = (
+            "counterexample",
+            "evidence_frontier",
+            "runtime_audit_stateful",
+            "runtime_audit_recovery",
+        )
         engine = _sha(
             [
-                sha256_hex(module.read_bytes()),
-                sha256_hex(module.with_name("evidence_frontier.py").read_bytes()),
+                sha256_hex(Path(__file__).with_name(f"{m}.py").read_bytes())
+                for m in modules
             ]
         )
         rubric = (
@@ -604,6 +635,9 @@ def review_counterexample(root, args):
             item["context_sha256"] = pins
         if args.reviews:
             item.update(_review_pair(root, args, packet, files, context))
+            item["confirmed_spans"] = list(
+                _confirmed_spans(item["matches"], files, issue_text)
+            )
         elif args.second_look:
             raise ValueError("Missing first pair")
         else:
@@ -774,82 +808,46 @@ def compile_counterexample_plan(root: Path, source_path: Path) -> dict[str, Any]
     return {**core, "plan_sha256": _sha(core)}
 
 
-def _counterexample_plan_core(
-    plan: dict[str, Any], relative: str
-) -> tuple[dict[str, Any], str] | dict[str, Any]:
-    supplied_hash = plan.get("plan_sha256")
-    core = {key: value for key, value in plan.items() if key != "plan_sha256"}
-    if not isinstance(supplied_hash, str) or supplied_hash != _sha(core):
-        return {
-            "schema": COUNTEREXAMPLE_PLAN_SCHEMA,
-            "marker": "COUNTEREXAMPLE_PLAN_TAMPERED",
-            "ok": False,
-            "plan_path": relative,
-        }
-    return core, supplied_hash
-
-
-def _counterexample_source(plan: dict[str, Any]) -> dict[str, Any]:
+def verify_counterexample_plan(root: Path, plan_path: Path) -> dict[str, Any]:
+    """Verify a sealed plan against its current source and expected obligations."""
+    workspace = Path(root).resolve()
+    plan, relative, _ = _load(workspace, plan_path)
+    if plan.get("schema") != COUNTEREXAMPLE_PLAN_SCHEMA:
+        raise CounterexampleError(
+            "COUNTEREXAMPLE_PLAN_INVALID", f"plan must use {COUNTEREXAMPLE_PLAN_SCHEMA}"
+        )
+    result = dict(schema=COUNTEREXAMPLE_PLAN_SCHEMA, plan_path=relative, ok=False)
+    supplied = plan.get("plan_sha256")
+    core = {k: v for k, v in plan.items() if k != "plan_sha256"}
+    if not isinstance(supplied, str) or supplied != _sha(core):
+        return dict(result, marker="COUNTEREXAMPLE_PLAN_TAMPERED")
     source = plan.get("source")
     if not isinstance(source, dict) or set(source) != {"path", "sha256", "id"}:
         raise CounterexampleError(
             "COUNTEREXAMPLE_PLAN_INVALID",
             "plan source must contain path, sha256, and id",
         )
-    return source
-
-
-def _counterexample_comparison(
-    plan: dict[str, Any],
-    source: dict[str, Any],
-    current_sha: str,
-    normalized: dict[str, Any],
-    relative: str,
-) -> dict[str, Any]:
-    expected = _cases(normalized)
-    if source.get("sha256") != current_sha or source.get("id") != normalized["id"]:
-        return {
-            "schema": COUNTEREXAMPLE_PLAN_SCHEMA,
-            "marker": "COUNTEREXAMPLE_SOURCE_STALE",
-            "ok": False,
-            "plan_path": relative,
-        }
-    actual = plan.get("cases")
-    if actual != expected:
-        return {
-            "schema": COUNTEREXAMPLE_PLAN_SCHEMA,
-            "marker": "HOLLOW_COUNTEREXAMPLE",
-            "ok": False,
-            "plan_path": relative,
-            "expected_case_count": len(expected),
-            "actual_case_count": len(actual) if isinstance(actual, list) else None,
-        }
-    return {
-        "schema": COUNTEREXAMPLE_PLAN_SCHEMA,
-        "marker": "COUNTEREXAMPLE_PLAN_VERIFIED",
-        "ok": True,
-        "plan_path": relative,
-        "case_count": len(expected),
-        "plan_sha256": plan["plan_sha256"],
-    }
-
-
-def verify_counterexample_plan(root: Path, plan_path: Path) -> dict[str, Any]:
-    """Verify a sealed plan against its current source and expected obligations."""
-    workspace = Path(root).resolve()
-    plan, plan_relative, _ = _load(workspace, plan_path)
-    if not isinstance(plan, dict) or plan.get("schema") != COUNTEREXAMPLE_PLAN_SCHEMA:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_PLAN_INVALID", f"plan must use {COUNTEREXAMPLE_PLAN_SCHEMA}"
-        )
-    integrity = _counterexample_plan_core(plan, plan_relative)
-    if isinstance(integrity, dict):
-        return integrity
-    source = _counterexample_source(plan)
     current, _, current_sha = _load(workspace, workspace / str(source["path"]))
     normalized = validate_counterexample_source(current)
-    return _counterexample_comparison(
-        plan, source, current_sha, normalized, plan_relative
+    if source["sha256"] != current_sha or source["id"] != normalized["id"]:
+        return dict(result, marker="COUNTEREXAMPLE_SOURCE_STALE")
+    return _compare_cases(result, _cases(normalized), plan.get("cases"), supplied)
+
+
+def _compare_cases(result, expected, actual, supplied):
+    if actual != expected:
+        return dict(
+            result,
+            marker="HOLLOW_COUNTEREXAMPLE",
+            expected_case_count=len(expected),
+            actual_case_count=len(actual) if isinstance(actual, list) else None,
+        )
+    return dict(
+        result,
+        marker="COUNTEREXAMPLE_PLAN_VERIFIED",
+        ok=True,
+        case_count=len(expected),
+        plan_sha256=supplied,
     )
 
 
