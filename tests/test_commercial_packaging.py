@@ -990,7 +990,7 @@ def _commercial_entitlement_sign(_commercial_entitlement_keys, payload):
 
 def _commercial_entitlement_trust_root(_commercial_entitlement_keys):
     return json.loads(
-        open(_commercial_entitlement_keys["trust_root"], encoding="utf-8").read()
+        Path(_commercial_entitlement_keys["trust_root"]).read_text(encoding="utf-8")
     )
 
 
@@ -5060,6 +5060,10 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
         (
             "0.56.1",
             "these speed up fixes and all claude unpublished work, needs to be all included in 0.56.1 and approved exception for this",
+        ),
+        (
+            "0.56.3",
+            "Approve v0.56.3 core and 2.1.1 editor cadence exceptions as zrk222",
         ),
     ],
 )

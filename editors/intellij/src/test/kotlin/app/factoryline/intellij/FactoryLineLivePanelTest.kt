@@ -8,8 +8,61 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 class FactoryLineLivePanelTest {
+    @Test
+    fun cancellationPreventsBothStartupPathsFromSchedulingAgain() {
+        val executor = ScheduledThreadPoolExecutor(1)
+        try {
+            for (started in listOf(false, true)) {
+                val watcher = LivePanelWatcher()
+                val future = if (started) {
+                    executor.schedule({}, 1, TimeUnit.DAYS).also { watcher.start { it } }
+                } else null
+                watcher.cancel()
+                if (future != null) assertTrue(future.isCancelled)
+                fun start() = watcher.start { error("Scheduling after disposal") }
+                startLivePanelIfAvailable({}, ::start)
+                start()
+            }
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun startupSkipsMissingOrUnlinkableJcef() {
+        var starts = 0
+        startLivePanelIfAvailable({ throw ClassNotFoundException() }) { starts++ }
+        startLivePanelIfAvailable({ throw NoClassDefFoundError() }) { starts++ }
+        assertEquals(0, starts)
+    }
+
+    @Test
+    fun bundledAndOptionalStartupScheduleExactlyOncePerProject() {
+        val executor = ScheduledThreadPoolExecutor(1)
+        try {
+            for (version in listOf("2025.2", "2025.3.0", "2025.3.1", "2026.2")) {
+                val watcher = LivePanelWatcher()
+                var starts = 0
+                fun start() = watcher.start {
+                    starts++
+                    executor.schedule({}, 1, TimeUnit.DAYS)
+                }
+                startLivePanelIfAvailable({
+                    if (version == "2026.2") throw ClassNotFoundException()
+                }, ::start)
+                if (version == "2025.3.1" || version == "2026.2") start()
+                assertEquals(1, starts, version)
+                watcher.cancel()
+            }
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
     private val workspace = "a".repeat(64)
     private val now = 40_000L
     private fun marker(host: String = "jetbrains", port: String = "43117", started: Long = now) =

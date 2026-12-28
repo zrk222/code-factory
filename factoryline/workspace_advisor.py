@@ -662,49 +662,130 @@ def _comment_append(data, old, new):
         return False
 
 
+def _unretained_source(root, relative):
+    """Use the scanner's bounded reader when the workspace exceeds retention."""
+    from .review_audits import _security_source_bytes
+
+    try:
+        return _security_source_bytes(root, relative)
+    except (OSError, ValueError):
+        return None
+
+
 def _only_comment_appends(previous, prescan):
     if not prescan:
         return False
     root, _, (contents, current, _, safe), _ = prescan
-    if not safe or not contents or len(previous) != len(current):
+    if not safe or len(previous) != len(current):
         return False
     changed = False
     for old, new in zip(previous, current, strict=True):
         if old["path"] != new["path"]:
             return False
         if old != new:
-            if not _comment_append(contents.get(root / new["path"]), old, new):
+            path = new["path"]
+            data = (
+                contents.get(root / path)
+                if contents
+                else _unretained_source(root, path)
+            )
+            if not _comment_append(data, old, new):
                 return False
             changed = True
     return changed
 
 
+def _comment_projection(before, after, data, prior):
+    """AST identity preserves SQL facts only while raw driver signals also match."""
+    from .intent_quality import _DB_SIGNALS
+
+    suffix = data[before["bytes"] :]
+    if any(signal in suffix for signal in _DB_SIGNALS):
+        return None
+    graph = dict(prior)
+    if graph.pop("graph_digest") != _sha(graph):
+        return None
+    manifest = [dict(row) for row in graph["source_manifest"]]
+    for row in manifest:
+        if row["path"] == before["path"]:
+            if row["sha256"] != before["sha256"] or row["size"] != before["bytes"]:
+                return None
+            row.update(sha256=after["sha256"], size=after["bytes"])
+    graph["source_manifest"] = manifest
+    graph["graph_digest"] = _sha(graph)
+    return graph
+
+
+def _comment_observations(saved, inputs):
+    """Reuse observations only for one proven inert append in the signed input set."""
+    if not inputs or not inputs[2][0] or "selected_defect_policy" in saved:
+        return None
+    if saved.get("finding_conservation", {}).get("state") != "PASS":
+        return None
+    root, _, snapshot, _ = inputs
+    contents, sources, _, _ = snapshot
+    if not _only_comment_appends(saved["sources"], inputs):
+        return None
+    edits = [(a, b) for a, b in zip(saved["sources"], sources, strict=True) if a != b]
+    if len(edits) != 1:
+        return None
+    old, new = edits[0]
+    relative = new["path"]
+    if any(f["path"] == relative for f in saved["findings"]):
+        return None
+    from . import review_audits as audit
+    from .audit_action_refs import _finish_security_scan_seal, _security_scan_hash
+
+    # The source-set key already binds collection, tests and hooks. Recheck
+    # source-text sensors independently of the location-preserving AST proof.
+    path = root / relative
+    data = contents[path]
+    if audit._security_scan_tree(
+        root, path, ast.parse(data), source_text=data.decode("utf-8")
+    ):
+        return None
+    db = _comment_projection(old, new, data, saved["database_context"])
+    if db is None:
+        return None
+    report = dict(saved, sources=sources, database_context=db)
+    # Never carry an old source hash through a witness or derived fact.
+    if old["sha256"] in json.dumps(report):
+        return None
+    report["source_manifest_sha256"] = _security_scan_hash(
+        {k: report[k] for k in ("sources", "oracle_context", "database_context")},
+        ensure_ascii=False,
+    )
+    result = _finish_security_scan_seal(audit, report, {}, [], [])
+    return result if result["finding_conservation"]["state"] == "PASS" else None
+
+
 def _local_python_reuse(saved, reused, matches_test, prescan=None):
-    """Reuse only clean, self-contained rows inside a fresh project analysis."""
+    """Reuse clean rows when project syntax is unchanged or the row stands alone."""
     flagged = {row["path"] for row in saved["findings"]}
     clean = {row["path"]: row for row in saved["sources"] if row["path"] not in flagged}
-    blocked = (ast.Import, ast.ImportFrom, ast.ClassDef, ast.Attribute)
-    if not _only_comment_appends(saved["sources"], prescan):
-        blocked += (ast.Call,)
+    equivalent = _only_comment_appends(saved["sources"], prescan)
+    blocked = (ast.Import, ast.ImportFrom, ast.ClassDef, ast.Attribute, ast.Call)
 
     def lookup(relative, data, tree, patterns):
         binding = clean.get(relative)
         if (
             not binding
-            or data is None
-            or sha256(data).hexdigest() != binding["sha256"]
             or getattr(tree, "_oracle_source_sha256", None) != binding["sha256"]
             or Path(relative).name == "conftest.py"
             or matches_test(relative, patterns["python_files"])
         ):
             return None
-        # Even import-free classes can inherit a contract from another module's
-        # override. Calls can depend on workspace-wide provider mutations.
+        # Dependency-bearing rows require proof that every prior source is
+        # intact and every change preserves the full AST including locations.
         for node in ast.walk(tree):
-            if isinstance(node, blocked):
+            if not equivalent and isinstance(node, blocked):
                 return None
             if getattr(node, "decorator_list", None):
                 return None
+        if data is None and prescan and not prescan[2][0]:
+            data = _unretained_source(prescan[0], relative)
+        if data is None or sha256(data).hexdigest() != binding["sha256"]:
+            return None
         reused.append(relative)
         return binding, [], "audited"
 

@@ -2,9 +2,23 @@
 
 ## Unreleased
 
+## 0.56.3 (2026-12-28)
+
+- **Claude Code.** A push no longer leaves Governor files that block the next `factory check --since`. You can keep your own ignore rules. Tracked edits and unrelated files still count.
+- **JavaScript.** A staged JavaScript check must account for every reported input. A zero count or a failed JavaScript result cannot earn a verified stop. A successful First Proof still counts.
+- **Python scans.** After one plain trailing comment, Code Factory checks the changed file and can reuse unchanged observations. It verifies the original bytes, syntax, source locations and project inputs before rebuilding the report. Changes to executable code still require analysis.
+- **JetBrains.** The Live panel uses the optional Web Browser plugin where available. IntelliJ 2025.2 keeps its built-in browser startup path.
+- **Other integrations.** VS Code, Open VSX, Muse, OpenCode, Devin, the session recorder and the LangGraph plugins target 2.1.1. Antigravity and the MCP descriptor follow core 0.56.3.
+
+### Upgrade and verification
+
+Check the [PyPI files](https://pypi.org/project/factoryline-code-factory/0.56.3/#files) before installing `factoryline-code-factory==0.56.3`. Restart editor sessions after upgrading and run `factory doctor --strict --json`. Store listings update separately.
+
+For 0.56.2, see the [local Claude Code workaround](docs/OVERVIEW.md#release-and-source-status). The patch does not require ignoring the entire `.factory/` directory.
+
 ## 0.56.2 (2026-12-27)
 
-This release candidate is pending publication. Install 0.56.1 until PyPI publishes 0.56.2. Live paid redemption and production tenant isolation remain unverified.
+Published on [PyPI](https://pypi.org/project/factoryline-code-factory/0.56.2/) and [GitHub](https://github.com/zrk222/code-factory/releases/tag/v0.56.2). Live paid redemption and production tenant isolation remain unverified.
 
 - **Setup.** Run setup again to check generated files. Code Factory preserves your own configuration.
 - **Scans.** Review the Git changes first or request a full scan. After an interruption, Code Factory can reuse completed Python analysis when the inputs still match.

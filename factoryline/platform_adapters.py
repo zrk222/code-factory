@@ -639,7 +639,7 @@ def render_sarif_210(
     findings: Sequence[Mapping[str, Any]],
     *,
     tool_name: str = "Code Factory",
-    tool_version: str = "0.56.2",
+    tool_version: str = "0.56.3",
 ) -> dict[str, Any]:
     """Export findings as a valid SARIF 2.1.0 document for GitHub/Wiz/Snyk/Jira."""
     rules: dict[str, dict[str, Any]] = {}
@@ -3756,12 +3756,8 @@ def render_evidence_card(
 
 def _check_governor_paths(root):
     folder = root / ".factory"
-    for path in (
-        folder,
-        folder / "governor_state",
-        folder / "ontology.sqlite3",
-        folder / "shadow_ledger.sqlite3",
-    ):
+    for name in ("", "governor_state", "ontology.sqlite3", "shadow_ledger.sqlite3"):
+        path = folder / name
         if path.is_symlink() or path.resolve() != path:
             raise PlatformAdapterError(
                 "E_GOVERNOR_STATE", "Refusing redirected Governor storage"
@@ -3902,15 +3898,17 @@ def run_governor_shadow_hook(
     failure_sig: str = "",
     record_certificate: bool = False,
 ) -> dict[str, Any]:
-    """Stage 0 Shadow Mode bridge for cli_agent.py hooks (persists LoopGuardState across subprocesses)."""
+    """Persist the Governor loop guard across hook subprocesses."""
+    from .ops_telemetry import install_governor_ignore
+
     enforce = os.environ.get("CF_GOVERNOR_MODE", "shadow").lower() == "enforce"
     if not enforce and os.environ.get("CF_GOVERNOR_DISABLE") == "1":
         return {"stage": "DISABLED", "enforced": False}
     root = Path(repo_root).resolve()
     _check_governor_paths(root)
     receipt = ensure_ontology_compiled(root)
-    session_id = str(event.get("session_id") or "default")
-    state_path = _session_state_path(root, session_id)
+    install_governor_ignore(root)
+    state_path = _session_state_path(root, str(event.get("session_id") or "default"))
     if state_path.is_symlink():
         raise PlatformAdapterError("E_GOVERNOR_STATE", "Refusing redirected state")
     targets = _extract_hook_target_paths(event, root)

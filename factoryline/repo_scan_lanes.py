@@ -376,7 +376,6 @@ def _cached_python_lane(scan, root, **options):
         )
         return result
     finally:
-        # A complete hit skips scan(), leaving the private source snapshot in stats.
         _drop_scan_hooks(stats)
         stats["python_ms"] = round((time.perf_counter() - started) * 1000)
         stats["phase"] = "checking coverage"
@@ -384,10 +383,21 @@ def _cached_python_lane(scan, root, **options):
 
 def _match_python_scan(memo, stats, reused, matches_test, unchanged):
     saved = _read_python_scan(*memo)
-    # The HMAC binds shared inputs and the previous report's source digests.
-    if saved and saved["sources"] == memo[2][1]:
-        return saved
     inputs = stats.get("_prescan")
+    if saved:
+        exact = saved["sources"] == memo[2][1]
+        result = saved if exact else advisor._comment_observations(saved, inputs)
+        if result and not unchanged():
+            stats.pop("_prescan", None)
+            raise ValueError("Python inputs changed during cache verification")
+        if result:
+            if not exact:
+                _store_python_scan(memo, result, stats)
+            stats.update(
+                cache="reused",
+                python_files_reused=len(result["sources"]) - int(not exact),
+            )
+            return result
     clean = saved and advisor._local_python_reuse(saved, reused, matches_test, inputs)
     stats["reuse_rows"] = _KeptScanRows(memo, stats, reused, clean, unchanged).start
     return None
@@ -409,7 +419,6 @@ def _reuse_python_observations(scan, root, options, stats):
     from . import review_audits as audit
     from .context_efficiency import _scan_memo, _scan_input_key
 
-    # Static and full scans use the same unpartitioned Python analysis.
     if options.get("source_partition") is None:
         options.pop("source_partition", None)
     memo = None
@@ -418,28 +427,16 @@ def _reuse_python_observations(scan, root, options, stats):
     def unchanged():
         return memo[2] == _scan_input_key(root, options)
 
-    errors = (
-        OSError,
-        ValueError,
-        KeyError,
-        TypeError,
-        RuntimeError,
-        audit.ReviewAuditError,
-    )
+    errors = (OSError, ValueError, KeyError, TypeError, RuntimeError)
+    errors += (audit.ReviewAuditError,)
     try:
         if stats["reuse"] and not any(k.startswith("oracle_") for k in options):
             memo = _scan_memo(root, options)
-        if (
-            memo
-            and (
-                saved := _match_python_scan(
-                    memo, stats, reused, audit._pytest_file_matches, unchanged
-                )
+        if memo and (
+            saved := _match_python_scan(
+                memo, stats, reused, audit._pytest_file_matches, unchanged
             )
-            and unchanged()
         ):
-            stats["python_files_reused"] = saved["audit_coverage"]["files_audited"]
-            stats["cache"] = "reused"
             return saved
     except errors:
         memo = None

@@ -104,16 +104,55 @@ internal data class LivePanelSignal(val port: Int, val workspace: String, val st
     }
 }
 
+// Older IDEs bundle JCEF without the optional module alias, including 2025.3.0.
+internal fun startLivePanelIfAvailable(probe: () -> Unit, start: () -> Unit) {
+    try {
+        probe()
+    } catch (_: ClassNotFoundException) {
+        return
+    } catch (_: LinkageError) {
+        return
+    }
+    start()
+}
+
+class FactoryLineLegacyLiveStartup : ProjectActivity {
+    override suspend fun execute(project: Project) {
+        startLivePanelIfAvailable(
+            { Class.forName("com.intellij.ui.jcef.JBCefApp", false, javaClass.classLoader) },
+            { project.service<FactoryLineLivePanel>().start() },
+        )
+    }
+}
+
 class FactoryLineLiveStartup : ProjectActivity {
     override suspend fun execute(project: Project) {
         project.service<FactoryLineLivePanel>().start()
     }
 }
 
+// On IDEs with the alias both startup activities can reach the same project service.
+internal class LivePanelWatcher {
+    private var scheduled: ScheduledFuture<*>? = null
+    private var cancelled = false
+
+    @Synchronized
+    fun start(schedule: () -> ScheduledFuture<*>) {
+        if (!cancelled && scheduled == null) scheduled = schedule()
+    }
+
+    @Synchronized
+    fun cancel() {
+        cancelled = true
+        scheduled?.cancel(false)
+        scheduled = null
+    }
+}
+
 @Service(Service.Level.PROJECT)
 class FactoryLineLivePanel(private val project: Project) : Disposable {
     private val liveDirectoryName = Regex("live(?:-[0-9a-f]{24})?")
-    private var watcher: ScheduledFuture<*>? = null
+    private val watcher = LivePanelWatcher()
     @Volatile private var userDismissed = false
     @Volatile private var pending = false
     private var browser: JBCefBrowser? = null
@@ -121,34 +160,44 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
     @Volatile private var lastLoadedUrl: String? = null
     @Volatile private var allowedPort = 0
 
-    @Synchronized
     fun start() {
-        if (watcher != null || project.isDisposed) return
-        watcher = AppExecutorUtil.getAppScheduledExecutorService().scheduleWithFixedDelay({
-            if (!userDismissed && !pending && canOpenAutomatically()) {
-                val prior = lastLoadedUrl
-                val signal = runCatching { currentSignal(continuing = prior) }.getOrNull()
-                if (signal != null && signal.activity != loadedUrl) {
-                    pending = true
-                    ApplicationManager.getApplication().invokeLater {
-                        try {
-                            if (!userDismissed && canOpenAutomatically() &&
-                                (signal.isFresh(System.currentTimeMillis()) || signal.activity == prior)
-                            ) {
-                                show(signal.activity, manual = false)
-                            }
-                        } finally {
-                            pending = false
+        if (project.isDisposed) return
+        watcher.start {
+            AppExecutorUtil.getAppScheduledExecutorService().scheduleWithFixedDelay(::poll, 1, 2, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun poll() {
+        if (!userDismissed && !pending && canOpenAutomatically()) {
+            val prior = lastLoadedUrl
+            val signal = runCatching { currentSignal(continuing = prior) }.getOrNull()
+            if (signal != null && signal.activity != loadedUrl) {
+                pending = true
+                ApplicationManager.getApplication().invokeLater {
+                    try {
+                        if (!userDismissed && canOpenAutomatically() &&
+                            (signal.isFresh(System.currentTimeMillis()) || signal.activity == prior)
+                        ) {
+                            show(signal.activity, manual = false)
                         }
+                    } finally {
+                        pending = false
                     }
                 }
             }
-        }, 1, 2, TimeUnit.SECONDS)
+        }
     }
+
+    /**
+     * JCEF is an optional platform feature. From 2026.2 its classes live in the bundled
+     * Web Browser (JCEF) plugin instead of the core classloader, so a missing class means
+     * "no embedded Live panel" rather than a failure that reaches the IDE log.
+     */
+    private fun jcefAvailable(): Boolean = runCatching { JBCefApp.isSupported() }.getOrDefault(false)
 
     private fun canOpenAutomatically(): Boolean =
         !project.isDisposed && TrustedProjects.isProjectTrusted(project) &&
-            FactoryLineSettings.instance().autoOpenLive() && JBCefApp.isSupported()
+            FactoryLineSettings.instance().autoOpenLive() && jcefAvailable()
 
     private fun currentSignal(reopen: String? = null, continuing: String? = null): LivePanelSignal? {
         val root = project.basePath?.let(Path::of)?.toRealPath() ?: return null
@@ -196,7 +245,7 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
     /** Select the interactive Live content without activating the window or editor focus. */
     fun show(url: String, manual: Boolean = true): Boolean {
         val validUrl = StudioUrl.activity(url.substringBefore('?')) ?: return false
-        if (project.isDisposed || !TrustedProjects.isProjectTrusted(project) || !JBCefApp.isSupported()) return false
+        if (project.isDisposed || !TrustedProjects.isProjectTrusted(project) || !jcefAvailable()) return false
         if (manual) userDismissed = false
         val toolWindow = ToolWindowManager.getInstance(project).getToolWindow(FactoryLineIds.TOOL_WINDOW) ?: return false
         allowedPort = URI(validUrl).port
@@ -258,7 +307,7 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
     }
 
     override fun dispose() {
-        watcher?.cancel(false)
+        watcher.cancel()
     }
 
     companion object {

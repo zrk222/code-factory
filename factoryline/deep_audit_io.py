@@ -127,8 +127,11 @@ _LIVE_OPERATION = r"operation-[0-9]{20}-(?:[0-9a-f]{16}-)?[0-9a-f]{32}"
 
 
 def _generated_factory_path(name: str) -> bool:
+    from . import is_governor_output
+
     return (
-        name
+        is_governor_output(name)
+        or name
         in {
             ".factory/candidate.diff",
             ".factory/native-worker-config.json",
@@ -364,7 +367,7 @@ def _inventory_candidate_file(
 def _local_state_policy(root: Path, name: str) -> bool:
     if not name.endswith("/.gitignore"):
         return False
-    from .ops_telemetry import _LOCAL_POLICIES
+    from .ops_telemetry import _LOCAL_POLICIES, _PRE_GOVERNOR_STATE
 
     expected = _LOCAL_POLICIES.get(name)
     if re.fullmatch(_LIVE_DIR + r"\.gitignore", name):
@@ -377,7 +380,10 @@ def _local_state_policy(root: Path, name: str) -> bool:
     if expected is None:
         return False
     with local_file(root, name).open("rb") as stream:
-        return stream.read(len(expected) + 1) == expected
+        actual = stream.read(len(expected) + 1)
+        return actual == expected or (
+            name == ".factory/.gitignore" and actual == _PRE_GOVERNOR_STATE
+        )
 
 
 def _ignored_names(root: Path) -> list[str]:

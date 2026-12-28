@@ -9,7 +9,7 @@
 Stage an edit in a trusted Git project. Check it locally, then see whether
 a passing test would catch a deliberate change to your code.
 
-**Python 3.11 or newer is required for core 0.56.1.** Python 3.10 cannot
+**Python 3.11 or newer is required for core 0.56.2.** Python 3.10 cannot
 install this release. An unpinned install on 3.10 can select the older 0.54.0
 instead. Use the explicit Python version below and check `factory --version`.
 
@@ -190,9 +190,9 @@ bricks. Five Python distributions provide six local bricks: the core includes
 FactoryLine and AppForge, and `[factory]` installs four companion packages.
 The [public ProofLab fixture](docs/OVERVIEW.md#run-the-five-brick-workflow)
 exercises five of the seven bricks in 0.56.1.
-**Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.56.1 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.56.1"` and check `factory --version`. The full `[factory]` install requires Python 3.11+.
+**Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.56.2 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.56.2"` and check `factory --version`. The full `[factory]` install requires Python 3.11+.
 The [offline application bundle](docs/RELEASE_CHANNELS.md#install-the-six-local-bricks-offline)
-installs the core, AppForge and four separately distributed packages. Core 0.56.1
+installs the core, AppForge and four separately distributed packages. Core 0.56.2
 pins SpecLine 0.6.1, ForgeLine 0.10.10, HSF 0.6.1 and Prestige 0.9.1 in
 [`pyproject.toml`](pyproject.toml). Their source lives in the linked repositories.
 [Compare released and source-only changes](docs/OVERVIEW.md#release-and-source-status).
@@ -580,19 +580,17 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.56.2**
+**Code Factory 0.56.3**
 
-- **Setup.** Run setup again to check generated files. Code Factory preserves your own configuration.
-- **Scans.** Review the Git changes first or request a full scan. After an interruption, Code Factory can reuse completed Python analysis when the inputs still match.
-- **Findings.** Compare stable finding IDs across checks. Reports separate test fixtures from product findings and show which languages still need native worker evidence.
-- **IDE recovery.** IDE hooks surface failed checks and validate repair commands against the current worktree (#975 and #976). Approved plans can pass to local Assembly after a workspace and spec check.
-- **Live.** Watch CPU, memory and output tokens per second when the editor supplies recent readings. Antigravity tracks report briefs separately from Claude Code and Codex.
-- **Precision.** Use `factory precision` to review evidence behind a finding.
-- **Commercial seats.** Signed seat activation enables metered scans with usage and reset information. Hosted checkout still needs provider verification.
+- **Claude Code.** A push no longer leaves Governor files that block the next `factory check --since`. You can keep your own ignore rules. Tracked edits and unrelated files still count.
+- **JavaScript.** A staged JavaScript check must account for every reported input. A zero count or a failed JavaScript result cannot earn a verified stop. A successful First Proof still counts.
+- **Python scans.** After one plain trailing comment, Code Factory checks the changed file and can reuse unchanged observations. It verifies the original bytes, syntax, source locations and project inputs before rebuilding the report. Changes to executable code still require analysis.
+- **JetBrains.** The Live panel uses the optional Web Browser plugin where available. IntelliJ 2025.2 keeps its built-in browser startup path.
+- **Other integrations.** VS Code, Open VSX, Muse, OpenCode, Devin, the session recorder and the LangGraph plugins target 2.1.1. Antigravity and the MCP descriptor follow core 0.56.3.
 
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.56.2)
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.56.3)
 
-This checkout is the 0.56.2 release candidate. Install 0.56.1 until PyPI publishes 0.56.2. The release notes link above is for the planned GitHub release.
+This is the source candidate. Install [0.56.2 from PyPI](https://pypi.org/project/factoryline-code-factory/0.56.2/). If Claude Code leaves your checkout dirty after a push, see the [workaround](docs/OVERVIEW.md#release-and-source-status).
 
 Live paid redemption and production tenant isolation remain unverified. Token comparisons measure report length. Provider usage and billing depend on what reaches the model.
 
