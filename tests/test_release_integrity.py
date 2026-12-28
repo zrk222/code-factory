@@ -1092,7 +1092,7 @@ def test_build_provenance_creates_missing_editable_build_directory(
         assert runpy.run_path(str(target))["SOURCE_COMMIT"] == commit
 
 
-def test_source_manifest_rebuild_preserves_optional_exclusions(tmp_path, monkeypatch):
+def test_egg_info_find_sources_preserves_optional_exclusions(tmp_path, monkeypatch):
     import runpy
 
     import setuptools
@@ -1117,7 +1117,8 @@ def test_source_manifest_rebuild_preserves_optional_exclusions(tmp_path, monkeyp
         dist.script_name = "setup.py"
         command = hooks["egg_info"](dist)
         command.ensure_finalized()
-        command.run()
+        Path(command.egg_info).mkdir(exist_ok=True)
+        command.find_sources()
         sources = Path(command.egg_info, "SOURCES.txt").read_text().splitlines()
         assert set(keep).issubset(sources)
         assert set(drop).isdisjoint(sources)

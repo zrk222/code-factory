@@ -4464,6 +4464,37 @@ def _git_repo(repo: Path):
     return git
 
 
+def test_is_governor_output_requires_exact_private_names():
+    from factoryline import is_governor_output
+
+    assert is_governor_output(".factory/ontology.sqlite3-wal")
+    assert is_governor_output(".factory/governor_state/0123456789abcdef.json")
+    for name in (
+        "ontology.sqlite3",
+        ".factory/ontology.sqlite3.old",
+        ".factory/governor_state/0123456789abcdeg.json",
+        ".factory/governor_state/0123456789abcde.json",
+        ".factory/governor_state/0123456789abcdef0.json",
+    ):
+        assert not is_governor_output(name)
+
+
+def test_install_governor_ignore_preserves_user_policy_and_non_repos(tmp_path):
+    from factoryline.ops_telemetry import install_governor_ignore
+
+    state = tmp_path / ".factory"
+    state.mkdir()
+    marker = state / ".gitignore"
+    install_governor_ignore(tmp_path)
+    assert not marker.exists()
+    (tmp_path / ".git").mkdir()
+    install_governor_ignore(tmp_path)
+    assert b"/ontology.sqlite3-wal" in marker.read_bytes().splitlines()
+    marker.write_bytes(b"/user-cache/\n")
+    install_governor_ignore(tmp_path)
+    assert marker.read_bytes() == b"/user-cache/\n"
+
+
 @pytest.mark.parametrize("existing_policy", [False, True])
 def test_claude_push_governor_does_not_dirty_since_check(
     tmp_path, capsys, monkeypatch, existing_policy

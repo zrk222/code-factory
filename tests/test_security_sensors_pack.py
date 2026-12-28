@@ -2032,6 +2032,18 @@ def _policy_rows_from_files(root: Path, files: dict[str, str]) -> list[dict]:
     return rows
 
 
+def test_structured_text_shape_respects_exact_size_and_compilation():
+    from factoryline.runtime_audit_policy import structured_text_shape
+
+    note = "Title\n\n".ljust(65535, "x") + "."
+    assert structured_text_shape(note) == ("titled_prose", 2)
+    assert structured_text_shape(note + "!") is None
+    module = "import os\nasync def load(): return os.name\n"
+    assert structured_text_shape(module) == ("python_source_text", 2)
+    with pytest.raises(ValueError, match="invalid Python source"):
+        structured_text_shape(module + "return 1\n")
+
+
 def test_structured_text_policy_preserves_unknown_formats_and_budget(tmp_path):
     from factoryline.security_sensors.fast_checks import check_file_policy
 
