@@ -1155,12 +1155,16 @@ def test_egg_info_find_sources_preserves_optional_exclusions(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("skip_build", [False, True])
+@pytest.mark.parametrize("temp_name", ["plain", "sandbox.{request-id}", "$BUILD_ROOT"])
 def test_wheel_excludes_stale_modules_and_data_without_deleting_caches(
-    tmp_path, monkeypatch, skip_build
+    tmp_path, monkeypatch, skip_build, temp_name
 ):
     import setuptools
     from setuptools import build_meta
 
+    scratch = tmp_path / temp_name
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
     setup = setuptools.setup
     builds = []
 
@@ -1207,6 +1211,7 @@ def test_wheel_excludes_stale_modules_and_data_without_deleting_caches(
     assert all(path.read_bytes() == b"STALE_SENTINEL" for path in stale)
     assert (source / "__init__.py").read_bytes() == b"VALUE = 42\n"
     assert len(builds) == 1 and not builds[0].exists()
+    assert not list(tmp_path.rglob("factoryline-wheel-*"))
 
 
 def test_wheel_owned_scratch_is_cleaned_after_build_failure(tmp_path, monkeypatch):
