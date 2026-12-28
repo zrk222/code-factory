@@ -55,7 +55,7 @@ No new core modules. Use the existing worker budget and package registry.
 ## Decision logic (factory candidates)
 | # | if | then |
 |---|----|------|
-| 1 | `unsafe_state` | BLOCKED |
-| 2 | `temporary_fault` | TRANSIENT |
-| 3 | `strict_warning` | DEGRADED |
-| 4 | otherwise | PROCEED |
+| 1 | unsafe_state == true | BLOCKED: Unsafe workspace |
+| 2 | temporary_fault == true | TRANSIENT: Temporary failure |
+| 3 | strict_warning == true | DEGRADED: Strict warning |
+| 4 | unsafe_state == false and temporary_fault == false and strict_warning == false | PROCEED: No blocker |

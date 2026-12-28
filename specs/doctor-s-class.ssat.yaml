@@ -1,0 +1,272 @@
+name: doctor-s-class
+language: python
+modules:
+- name: cli
+  path: factoryline/cli.py
+  functions:
+  - name: _doctor
+    args:
+    - strict
+    - as_json
+    returns: int
+- name: cli_agent
+  path: factoryline/cli_agent.py
+  functions:
+  - name: _doctor_marker
+    args:
+    - root
+    returns: Path
+  - name: _ensure_doctor
+    args:
+    - root
+    returns: tuple[bool, dict[str, Any]]
+- name: cli_first_lap
+  path: factoryline/cli_first_lap.py
+  functions:
+  - name: _root_from_argv
+    args:
+    - argv
+    - fallback
+    returns: Path
+- name: cli_foundations
+  path: factoryline/cli_foundations.py
+  functions:
+  - name: _doctor_parser
+    args:
+    - sub
+    returns: Any
+  - name: _doctor_failures
+    args:
+    - checks
+    returns: list
+- name: cli_bootstrap
+  path: factoryline/cli_bootstrap.py
+  functions:
+  - name: _gated
+    args:
+    - values
+    - run
+    returns: Any
+- name: cli_ops
+  path: factoryline/cli_ops.py
+  functions:
+  - name: janitor_workspace_summary
+    args:
+    - root
+    returns: dict
+- name: cli_setup
+  path: factoryline/cli_setup.py
+  functions:
+  - name: run_doctor
+    args:
+    - cli
+    - strict
+    - as_json
+    - no_cache
+    - options
+    returns: Any
+  - name: _observer
+    args:
+    - root
+    returns: Any
+  - name: _coordination
+    args:
+    - root
+    returns: Any
+  - name: _sink_probe
+    args:
+    - root
+    - scan
+    returns: Any
+  - name: _polyglot_probe
+    args:
+    - root
+    - cli
+    - smoke
+    returns: Any
+  - name: _database_probe
+    args:
+    - root
+    - cli
+    returns: Any
+  - name: _codeql_probe
+    args:
+    - root
+    - cli
+    - inventory
+    returns: Any
+- name: cli_setup_plan
+  path: factoryline/cli_setup_plan.py
+  functions:
+  - name: install_doctor_git_hooks
+    args:
+    - root
+    returns: Any
+  - name: uninstall_doctor_git_hooks
+    args:
+    - root
+    returns: Any
+  - name: verify_doctor_git_hooks
+    args:
+    - root
+    returns: Any
+- name: cli_wrap
+  path: factoryline/cli_wrap.py
+  functions:
+  - name: _ide_coordination
+    args:
+    - root
+    returns: Any
+- name: mcp
+  path: factoryline/mcp.py
+  functions:
+  - name: _context_brief
+    args:
+    - root
+    - arguments
+    returns: dict[str, object]
+- name: mcp_setup
+  path: factoryline/mcp_setup.py
+  functions:
+  - name: workspace_hygiene_status
+    args:
+    - root
+    returns: Any
+- name: runtime_audit_policy
+  path: factoryline/runtime_audit_policy.py
+  functions:
+  - name: preflight_doctor_trigger
+    args:
+    - repo_root
+    returns: Any
+  - name: automatic_doctor
+    args:
+    - root
+    - command
+    - dispatch
+    - evidence
+    returns: Any
+  - name: _decision
+    args:
+    - checks
+    - strict
+    returns: Any
+  - name: _janitor_repairs
+    args:
+    - root
+    - events
+    - checks
+    returns: Any
+  - name: _check_ide_health
+    args:
+    - root
+    - marker
+    - verify
+    - coordination
+    returns: Any
+- name: update_check
+  path: factoryline/update_check.py
+  functions:
+  - name: probe_factory_hygiene
+    args:
+    - root
+    returns: Any
+  - name: probe_scan_survivability
+    args:
+    - root
+    returns: Any
+  - name: probe_test_runner_and_lanes
+    args:
+    - root
+    returns: Any
+  - name: probe_bounded_scan_smoke
+    args:
+    - root
+    - scan_sample_fn
+    returns: Any
+  - name: probe_online_registry_drift
+    args:
+    - core_version
+    returns: Any
+dependencies:
+- from: cli
+  to: cli_agent
+- from: cli
+  to: cli_first_lap
+- from: cli
+  to: cli_foundations
+- from: cli
+  to: cli_ops
+- from: cli
+  to: cli_wrap
+- from: cli
+  to: update_check
+- from: cli_agent
+  to: cli_first_lap
+- from: cli_agent
+  to: cli_wrap
+- from: cli_agent
+  to: mcp_setup
+- from: cli_bootstrap
+  to: cli
+- from: cli_bootstrap
+  to: cli_agent
+- from: cli_bootstrap
+  to: cli_first_lap
+- from: cli_bootstrap
+  to: cli_ops
+- from: cli_first_lap
+  to: cli_foundations
+- from: cli_first_lap
+  to: cli_ops
+- from: cli_first_lap
+  to: cli_setup_plan
+- from: cli_first_lap
+  to: cli_wrap
+- from: cli_setup
+  to: cli_foundations
+- from: cli_setup
+  to: cli_setup_plan
+- from: cli_setup
+  to: mcp_setup
+- from: cli_setup
+  to: runtime_audit_policy
+- from: cli_setup
+  to: update_check
+- from: cli_wrap
+  to: cli_setup
+- from: cli_wrap
+  to: runtime_audit_policy
+- from: cli_wrap
+  to: update_check
+- from: mcp
+  to: mcp_setup
+- from: mcp_setup
+  to: mcp
+- from: mcp_setup
+  to: update_check
+- from: runtime_audit_policy
+  to: update_check
+invariants:
+- name: decide_without_execution
+  forbid_pattern: \b(?:subprocess|requests|urllib|httpx|socket|os\.system|eval|exec)\b
+  scopes:
+  - module: runtime_audit_policy
+    symbol: _decision
+    max_lines: 24
+  - module: cli_setup
+    symbol: _codeql_probe
+    max_lines: 48
+  - module: cli_setup
+    symbol: _database_probe
+    max_lines: 55
+- name: hygiene_before_cached_success
+  forbid_pattern: \b(?:eval|exec|os\.system)\s*\(
+  require_pattern: probe_factory_hygiene
+  scopes:
+  - module: runtime_audit_policy
+    symbol: preflight_doctor_trigger
+    max_lines: 70
+  - module: cli_bootstrap
+    symbol: _gated
+    max_lines: 95
