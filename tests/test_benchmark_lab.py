@@ -7810,6 +7810,21 @@ def test_review_route_reserves_space_for_shared_traces_and_keeps_legacy_ranges()
     assert {row["line"] for row in routes} == {1, 2, 3, 4, 5, 9}
 
 
+def test_review_route_keeps_corroborated_primary_when_trace_slots_are_full():
+    from factoryline.evidence_frontier import candidate_review_routes
+
+    path = "billing.py"
+    primary = [{(path, n) for n in lines} for lines in ((1, 2, 3), (4, 5, 6))]
+    trace = [dict(file=path, line=n) for n in (6, 9, 10)]
+    valid = [{(path, n): dict(counterexample=dict(trace=trace))} for n in (1, 4)]
+    routes, _ = candidate_review_routes("packet", ["a", "b"], primary, set(), valid)
+    assert [row["line"] for row in routes] == [6, 1, 2, 3, 9, 10]
+    routes, _ = candidate_review_routes(
+        "packet", ["a", "b"], primary, {(path, 6)}, valid
+    )
+    assert [row["line"] for row in routes] == [1, 2, 3, 4, 9, 10]
+
+
 def test_functional_v4_never_promotes_a_split_or_legacy_pair():
     from evals.run_detector_outcomes import confirm_paired_verdict
 
@@ -8140,6 +8155,17 @@ def test_load_review_context_prioritizes_base_and_keeps_five_files(tmp_path):
     assert set(pins) == set(files)
 
 
+def test_rank_source_spans_finds_short_async_callable_named_in_issue():
+    from factoryline.evidence_frontier import rank_source_spans
+
+    files = {
+        "other.py": ["def get():", "    return 1"],
+        "queue.py": ["async def pop():", "    return None"],
+    }
+    assert rank_source_spans(files, "pop() returns None", []) == [("queue.py", 1)]
+    assert rank_source_spans(files, "pop the last item", []) == []
+
+
 def test_rank_source_spans_preserves_adjacent_anchors_and_eight_line_boundary():
     from factoryline.evidence_frontier import rank_source_spans
 
@@ -8151,6 +8177,20 @@ def test_rank_source_spans_preserves_adjacent_anchors_and_eight_line_boundary():
         ("a.py", 10),
         ("b.py", 1),
     ]
+
+
+def test_rank_source_spans_keeps_equal_evidence_across_files_at_capacity():
+    from factoryline.evidence_frontier import rank_source_spans
+
+    files = {
+        "a.py": ["find_status()"] * 48,
+        "b.py": ["find_status()"],
+        "c.py": ["pass"],
+    }
+    spans = rank_source_spans(files, "find_status", [])
+    assert spans == [("a.py", n) for n in (1, 9, 17, 25, 33)] + [("b.py", 1)]
+    anchors = [("a.py", n) for n in range(1, 7)]
+    assert rank_source_spans(files, "find_status", anchors) == anchors
 
 
 def test_advisory_source_locations_ignores_non_block_and_blank_source():
@@ -8240,6 +8280,14 @@ def test_reported_traceback_must_resolve_to_one_executable_source():
     assert not _causal_sites(files, "status.py:2")
     assert not _causal_sites(files, 'File "/old/pkg/a/status.py", line 3')
     assert not _causal_sites(files, "pkg/a/status.py:" + "9" * 5000)
+
+
+def test_reported_traceback_exact_relative_path_beats_shorter_suffix():
+    from factoryline.counterexample import _causal_sites
+
+    files = {p: ["def run():", "    return 1"] for p in ("status.py", "pkg/status.py")}
+    assert _causal_sites(files, "pkg/status.py:2") == [("pkg/status.py", 2)]
+    assert not _causal_sites(files, 'File "/old/pkg/status.py", line 2')
 
 
 def test_counterexample_review_uses_exact_current_source_without_disclosing_code(

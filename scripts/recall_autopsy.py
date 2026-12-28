@@ -136,30 +136,65 @@ def _parse_line_string(text: str) -> list[int]:
     return sorted(set(out))
 
 
+_END_KEYS = ("end_line", "line_end", "end")
+_LEAD_KEYS = (
+    "leads",
+    "raw_leads",
+    "candidate_leads",
+    "candidates",
+    "unfiltered_findings",
+)
+
+
 def _parse_line_mapping(obj: Mapping[str, Any]) -> list[int]:
-    start = _first_present(obj, ("start_line", "line_start", "start", "line", "lineno"))
-    end = _first_present(obj, ("end_line", "line_end", "end"))
+    start = _first_present(
+        obj,
+        (
+            "start_line",
+            "line_start",
+            "start",
+            "line",
+            "lineno",
+            "line_number",
+            "gt_line",
+        ),
+    )
+    end = _first_present(obj, _END_KEYS)
     if type(start) is int and start > 0:
         if end is not None:
             if type(end) is not int or not start <= end <= start + 500:
                 raise ValueError("Invalid or oversized line range")
             return list(range(start, end + 1))
         return [start]
+    if end is not None:
+        raise ValueError("Missing valid range start")
     return _to_int_lines(_first_present(obj, ("lines", "patched_lines", "bug_lines")))
 
 
-def _load_json_or_jsonl(path: Path) -> list[dict]:
-    text = path.read_text(encoding="utf-8-sig")
+def _location_lines(item):
+    if _first_present(item, _END_KEYS) is not None:
+        return _parse_line_mapping(item)
+    return _to_int_lines(_first_present(item, ("lines", "patched_lines"), item))
+
+
+def _is_aggregate(row):
+    return "M1_v4" in row.get("primary", {})
+
+
+def _load_json_or_jsonl(path: Path, raw: bytes) -> list[dict]:
+    text = raw.decode("utf-8-sig")
     if path.suffix.lower() == ".jsonl":
         data = [json.loads(line) for line in text.splitlines() if line.strip()]
     else:
         data = json.loads(text)
         if isinstance(data, dict):
-            data = _first_present(
+            records = _first_present(
                 data,
                 ("cases", "results", "records", "items", "evaluations", "samples"),
-                [data],
             )
+            if records is not None and _is_aggregate(data):
+                raise ValueError("Cannot mix aggregate results with case records")
+            data = [data] if records is None else records
     if (
         not isinstance(data, list)
         or not data
@@ -169,9 +204,9 @@ def _load_json_or_jsonl(path: Path) -> list[dict]:
     return data
 
 
-def load_artifact_rows(path: Path) -> list[dict]:
+def _artifact_files(path: Path) -> list[Path]:
     if path.is_file():
-        return _load_json_or_jsonl(path)
+        return [path]
     if not path.is_dir():
         raise ValueError(f"Missing cohort {path}")
     # Never recurse into adjacent packets or sealed subdirectories.
@@ -182,7 +217,17 @@ def load_artifact_rows(path: Path) -> list[dict]:
     )
     if not files:
         raise ValueError(f"No case files in {path}")
-    return [row for p in files for row in _load_json_or_jsonl(p)]
+    return files
+
+
+def _snapshot(path: Path):
+    rows, hashes = [], {}
+    files = _artifact_files(path)
+    for member in files:
+        raw = member.read_bytes()
+        hashes[member.name] = hashlib.sha256(raw).hexdigest()
+        rows.extend(_load_json_or_jsonl(member, raw))
+    return rows, hashes[path.name] if files == [path] else hashes
 
 
 def _extract_case_id(row: Mapping[str, Any], index: int) -> str:
@@ -196,7 +241,7 @@ def _extract_case_id(row: Mapping[str, Any], index: int) -> str:
     return str(value).strip()
 
 
-def _extract_findings(raw: Any) -> list[FindingRef]:
+def _extract_findings(raw: Any, *, dropped=False) -> list[FindingRef]:
     if not isinstance(raw, list):
         raise ValueError("Expected an array of locations")
     out: list[FindingRef] = []
@@ -210,13 +255,7 @@ def _extract_findings(raw: Any) -> list[FindingRef]:
                 )
             )
         )
-        lines = _to_int_lines(
-            _first_present(
-                item, ("lines", "line", "lineno", "start_line", "line_number")
-            )
-        )
-        if "end_line" in item or not lines:
-            lines = _parse_line_mapping(item)
+        lines = _location_lines(item)
         if not fpath or not lines:
             raise ValueError("A finding must name its file and positive line")
         rule = str(
@@ -238,8 +277,21 @@ def _extract_findings(raw: Any) -> list[FindingRef]:
                 "",
             )
         )
-        out.append(FindingRef(fpath, tuple(lines), rule, status, reason))
+        out.append(
+            FindingRef(
+                fpath, tuple(lines), rule, "rejected" if dropped else status, reason
+            )
+        )
     return out
+
+
+def _target(entry):
+    if not isinstance(entry, Mapping):
+        raise ValueError("Malformed target record")
+    path = _first_present(entry, ("file", "path", "rel_path"))
+    if not isinstance(path, str) or not _norm_path(path):
+        raise ValueError("Missing target file")
+    return GroundTruthTarget(_norm_path(path), tuple(_location_lines(entry)))
 
 
 def _extract_gt_targets(
@@ -256,29 +308,9 @@ def _extract_gt_targets(
         src,
         ("ground_truth", "expected", "targets", "patched_locations", "gt_locations"),
     )
-    if isinstance(raw_targets, list):
-        targets: list[GroundTruthTarget] = []
-        for entry in raw_targets:
-            if isinstance(entry, Mapping):
-                fp = _norm_path(
-                    str(_first_present(entry, ("file", "path", "rel_path"), ""))
-                )
-                lns = _to_int_lines(
-                    _first_present(entry, ("lines", "patched_lines", "line"), entry)
-                )
-                if fp:
-                    targets.append(GroundTruthTarget(fp, tuple(lns)))
-        if targets:
-            return targets
-    if isinstance(raw_targets, Mapping):
-        fp = _norm_path(
-            str(_first_present(raw_targets, ("file", "path", "rel_path"), ""))
-        )
-        lns = _to_int_lines(
-            _first_present(raw_targets, ("lines", "patched_lines", "line"), raw_targets)
-        )
-        if fp:
-            return [GroundTruthTarget(fp, tuple(lns))]
+    if raw_targets is not None:
+        entries = raw_targets if isinstance(raw_targets, list) else [raw_targets]
+        return [_target(entry) for entry in entries]
 
     fp = _norm_path(
         str(
@@ -309,6 +341,8 @@ def _extract_gt_targets(
             ),
         )
     )
+    if _first_present(src, _END_KEYS) is not None or not lns:
+        lns = _parse_line_mapping(src)
     return [GroundTruthTarget(fp, tuple(lns))] if fp else []
 
 
@@ -390,19 +424,7 @@ def _extract_leads_and_confirmed(
             [],
         )
     )
-    leads = _extract_findings(
-        _first_present(
-            row,
-            (
-                "leads",
-                "raw_leads",
-                "candidate_leads",
-                "candidates",
-                "unfiltered_findings",
-            ),
-            [],
-        )
-    )
+    leads = _extract_findings(_first_present(row, _LEAD_KEYS, []))
     dropped = _extract_findings(
         _first_present(
             row,
@@ -414,7 +436,8 @@ def _extract_leads_and_confirmed(
                 "abstains",
             ),
             [],
-        )
+        ),
+        dropped=True,
     )
     return confirmed, leads + dropped
 
@@ -477,22 +500,22 @@ def _decision(row, targets, hit, delta, leads, tolerance):
     if delta is not None:
         return "line_offset", "same_file", delta
     if leads:
+        rejected = [
+            lead
+            for lead in leads
+            if lead.status.strip().lower() in {"rejected", "abstained", "abstain"}
+        ]
+        if set(_coordinates(leads)) - set(_coordinates(rejected)):
+            raise ValueError(
+                "Insufficient evidence of verifier rejection or abstention"
+            )
         nearest = _nearest_delta(targets, leads)
         return (
             "verifier_killed",
             ("exact_line" if abs(nearest) <= tolerance else "same_file"),
             nearest,
         )
-    if skip is None or not any(
-        key in row
-        for key in (
-            "leads",
-            "raw_leads",
-            "candidate_leads",
-            "candidates",
-            "unfiltered_findings",
-        )
-    ):
+    if skip is None or _first_present(row, _LEAD_KEYS) is None:
         raise ValueError(
             "Cannot infer no_lead without a file inventory and an explicit lead list"
         )
@@ -577,24 +600,27 @@ def render_report(
             lines.append(f"  Top file skip reasons:     {s['top_skip_reasons']}")
         lines.append("")
 
-    if top_n > 0:
-        lines.append(f"=== SAMPLE MISSES (up to {top_n} per bucket) ===")
-        for b in BUCKETS:
-            sample = [c for c in all_cases if c.bucket == b][:top_n]
-            if not sample:
-                continue
-            lines.append(
-                f"\n[{b}] ({sum(1 for c in all_cases if c.bucket == b)} total)"
-            )
-            for c in sample:
-                lines.append(
-                    f"  - {c.cohort}:{c.case_id} ({c.repo or '-'}) "
-                    f"file={c.gt_files[:1]} gt={list(c.gt_lines[:6])} "
-                    f"conf={list(c.confirmed_lines_in_file[:6])} "
-                    f"leads={list(c.lead_lines_in_file[:6])} "
-                    f"sub={c.sub_reason} reasons={list(c.drop_reasons[:2])}"
-                )
+        if top_n > 0:
+            lines.extend(_sample_misses(s["cohort"], all_cases, top_n))
     return "\n".join(lines)
+
+
+def _sample_misses(cohort, cases, top_n):
+    yield f"=== {cohort} SAMPLE MISSES (up to {top_n} per bucket) ==="
+    for bucket in BUCKETS:
+        misses = [c for c in cases if c.cohort == cohort and c.bucket == bucket]
+        if not misses:
+            continue
+        yield f"\n[{bucket}] ({len(misses)} total)"
+        for c in misses[:top_n]:
+            yield (
+                f"  - {c.cohort}:{c.case_id} ({c.repo or '-'}) "
+                f"gt={list(c.target_locations[:6])} "
+                f"conf={list(c.confirmed_locations[:6])} "
+                f"leads={list(c.lead_locations[:6])} "
+                f"sub={c.sub_reason} reasons={list(c.drop_reasons[:2])}"
+            )
+    yield ""
 
 
 def _write_csv(out_path: Path, cases: Sequence[CaseAutopsy]) -> None:
@@ -639,7 +665,7 @@ def _write_csv(out_path: Path, cases: Sequence[CaseAutopsy]) -> None:
 
 def _inspect_keys(cohorts: Sequence[tuple[str, Path]]) -> None:
     for name, path in cohorts:
-        rows = load_artifact_rows(path)
+        rows, _ = _snapshot(path)
         key_counts = Counter(k for r in rows for k in r.keys())
         print(f"[{name}] {len(rows)} rows from {path}")
         for k, cnt in key_counts.most_common(25):
@@ -657,6 +683,8 @@ def _index(rows):
 
 
 def _analyse(name, rows, gt, tolerance):
+    if any(map(_is_aggregate, rows)):
+        raise ValueError("Cannot mix aggregate results with case records")
     positive = [
         r
         for r in rows
@@ -711,11 +739,16 @@ def _aggregate(name, row, target):
 
 
 def _report(args, cohorts):
-    gt = _index(load_artifact_rows(args.ground_truth)) if args.ground_truth else {}
+    gt, gt_digest, inputs = {}, None, {}
+    if args.ground_truth:
+        truth, gt_digest = _snapshot(args.ground_truth)
+        gt = _index(truth)
     summaries, all_cases, aggregates = [], [], []
     for name, path in cohorts:
-        rows = load_artifact_rows(path)
-        if len(rows) == 1 and "M1_v4" in rows[0].get("primary", {}):
+        rows, inputs[name] = _snapshot(path)
+        if len(rows) == 1 and _is_aggregate(rows[0]):
+            if gt:
+                raise ValueError("Aggregate results cannot use per-case ground truth")
             a = _aggregate(name, rows[0], args.target_recall)
             aggregates.append(a)
             print(f"{name} aggregate only. {a['hits']}/{a['total']} hunk hits.")
@@ -731,11 +764,8 @@ def _report(args, cohorts):
         line_tolerance=args.line_tolerance,
         threshold="strictly above target",
         scope="Upper bounds only. Cohorts and scoring rules stay separate.",
-        input_sha256={
-            k: hashlib.sha256(p.read_bytes()).hexdigest()
-            for k, p in cohorts
-            if p.is_file()
-        },
+        input_sha256=inputs,
+        ground_truth_sha256=gt_digest,
     ), all_cases
 
 
@@ -777,7 +807,7 @@ def _run_self_test() -> int:
             "gt_lines": [88],
             "scanned_files": ["d/lock.py"],
             "confirmed_findings": [],
-            "leads": [
+            "dropped_leads": [
                 {
                     "file": "d/lock.py",
                     "line": 88,
@@ -819,6 +849,24 @@ def _parse_cohort_arg(raw: str) -> tuple[str, Path]:
     return p.stem, p
 
 
+def _check_outputs(parser, sources, outputs):
+    inputs = {member.resolve() for path in sources for member in _artifact_files(path)}
+    for output in outputs:
+        if not output:
+            continue
+        alias = output.exists() and any(
+            p.exists() and output.samefile(p) for p in inputs
+        )
+        if (
+            alias
+            or output.resolve() in inputs
+            or output.is_symlink()
+            or output.is_dir()
+        ):
+            parser.error("Results require distinct paths separate from inputs")
+        inputs.add(output.resolve())
+
+
 def _validate(parser, args, cohorts):
     if args.line_tolerance < 0 or not 0 <= args.target_recall < 1 or args.top < 0:
         parser.error(
@@ -826,17 +874,12 @@ def _validate(parser, args, cohorts):
         )
     if len(dict(cohorts)) != len(cohorts) or any(not name for name, _ in cohorts):
         parser.error("Use a unique nonempty name for each cohort")
-    inputs = {p.resolve() for _, p in cohorts}
-    for _, path in cohorts:
-        if path.is_dir():
-            inputs.update(item.resolve() for item in path.iterdir())
+    sources = [p for _, p in cohorts]
     if args.ground_truth:
-        inputs.add(args.ground_truth.resolve())
-    for output in (args.json_out, args.csv_out):
-        if output and (output.resolve() in inputs or output.is_symlink()):
-            parser.error("Results require distinct paths separate from inputs")
-        if output:
-            inputs.add(output.resolve())
+        if len(cohorts) != 1:
+            parser.error("--ground-truth requires exactly one cohort")
+        sources.append(args.ground_truth)
+    _check_outputs(parser, sources, (args.json_out, args.csv_out))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -872,7 +915,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--top",
         type=int,
         default=5,
-        help="Sample misses printed per bucket (default: 5).",
+        help="Sample misses printed per cohort and bucket (default: 5).",
     )
     parser.add_argument(
         "--json-out",
@@ -901,20 +944,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("Provide at least one --cohort NAME=PATH (or run --self-test).")
 
     cohorts = [_parse_cohort_arg(c) for c in args.cohort]
-    if args.inspect_keys:
-        _inspect_keys(cohorts)
-        return 0
-
-    _validate(parser, args, cohorts)
     try:
+        _validate(parser, args, cohorts)
+        if args.inspect_keys:
+            _inspect_keys(cohorts)
+            return 0
         payload, all_cases = _report(args, cohorts)
+        if args.json_out:
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(
+                json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+            )
+        if args.csv_out:
+            _write_csv(args.csv_out, all_cases)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         parser.error(str(exc))
-    if args.json_out:
-        args.json_out.parent.mkdir(parents=True, exist_ok=True)
-        args.json_out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    if args.csv_out:
-        _write_csv(args.csv_out, all_cases)
     return 0
 
 

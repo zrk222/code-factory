@@ -110,7 +110,7 @@ def _concrete_input(text):
     if (
         "\n" not in text
         and re.match(r"[\w.-]+ +[^ =]", text)
-        and re.search(r" --?[a-zA-Z]", text)
+        and re.search(r""" ['"]?--?[a-zA-Z]""", text)
     ):
         return _command_input(text)
     if "\n" not in text and _DRIVE_PATH.search(text):
