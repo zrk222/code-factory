@@ -8,6 +8,7 @@ import subprocess
 from contextlib import nullcontext
 from pathlib import Path
 
+from . import PRIVATE_MCP_RULES
 from .repo_coordination import (
     git_environment_without_overrides,
     workspace_path_without_links,
@@ -16,6 +17,8 @@ from .repo_coordination import (
 _STATE = ".factory/setup-state.json"
 _SEAL = ".git/code-factory-setup.sha256"
 _IGNORE = ".factory/.gitignore"
+_OLD_IGNORE = b"/setup-state.json\n/.gitignore\n"
+_PROTECTED_IGNORE = _OLD_IGNORE + PRIVATE_MCP_RULES
 _SCHEMA = "factory.setup.v1"
 
 
@@ -88,6 +91,14 @@ def _owned(root):
         raise ValueError("Unknown setup record")
     for name, expected in state["files"].items():
         content = _read(root, name)
+        if (
+            name == _IGNORE
+            and expected == _digest(_OLD_IGNORE)
+            and content == _PROTECTED_IGNORE
+        ):
+            # A legacy setup can acquire exactly the two private rules during wire.
+            state["files"][name] = _digest(content)
+            continue
         if content is not None and _digest(content) != expected:
             raise ValueError(f"Edited since setup. Preserve or move {name} first.")
     return state["files"], state["directories"], {_STATE: data, _SEAL: stamp}
@@ -159,9 +170,11 @@ def _prune(root, directories):
 
 def _install(root, files, owned, directories):
     if not owned and not _path(root, _IGNORE).exists():
-        files[_IGNORE] = b"/setup-state.json\n/.gitignore\n"
+        files[_IGNORE] = _PROTECTED_IGNORE
     elif _IGNORE in owned:
-        files[_IGNORE] = b"/setup-state.json\n/.gitignore\n"
+        files[_IGNORE] = (
+            _OLD_IGNORE if owned[_IGNORE] == _digest(_OLD_IGNORE) else _PROTECTED_IGNORE
+        )
     hashes = {name: _digest(content) for name, content in files.items()}
     if owned and owned != hashes:
         raise ValueError(
@@ -191,6 +204,8 @@ def _removals(root, owned, records):
         return {}
     result = {}
     for name in owned:
+        if name == _IGNORE and _path(root, ".factory/mcp.json").exists():
+            continue
         data = _read(root, name)
         if data is not None:
             if _digest(data) != owned[name]:

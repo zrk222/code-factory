@@ -38,6 +38,66 @@ def snapshot(root):
     }
 
 
+@pytest.mark.parametrize("legacy", [True, False])
+def test_setup_redteam_key_never_staged_or_reported(repo, capsys, legacy):
+    from factoryline.redteam_bridge import wire
+
+    setup(repo, capsys)
+    if legacy:
+        policy = repo / ".factory/.gitignore"
+        policy.write_bytes(b"/setup-state.json\n/.gitignore\n")
+        state = json.loads((repo / STATE).read_bytes())
+        state["files"][".factory/.gitignore"] = hashlib.sha256(
+            policy.read_bytes()
+        ).hexdigest()
+        record = json.dumps(state).encode()
+        (repo / STATE).write_bytes(record)
+        (repo / ".git/code-factory-setup.sha256").write_bytes(
+            hashlib.sha256(record).hexdigest().encode()
+        )
+    path = ".factory/mcp.json"
+    wire(repo, key="fixture-bearer-only")
+    assert setup(repo, capsys)["written"] == 0
+    git = ["git", "-C", str(repo)]
+    subprocess.run([*git, "add", "-A"], check=True)
+    assert not subprocess.check_output([*git, "ls-files", "--", path])
+    subprocess.run([*git, "read-tree", "--empty"], check=True)
+    subprocess.run([*git, "add", "-f", "--", path], check=True)
+    (repo / path).write_bytes(b"{}")
+    assert main(["check", "--staged", "--root", str(repo), "--json"]) != 0
+    output = capsys.readouterr().out
+    assert "fixture-bearer-only" not in output
+    assert json.loads(output)["verdict"] == "BLOCK"
+    assert "PRIVATE_MCP_CONFIG" in output
+    subprocess.run([*git, "read-tree", "--empty"], check=True)
+    setup(repo, capsys, "--remove")
+    subprocess.run([*git, "check-ignore", "-q", path], check=True)
+
+
+def test_wire_worker_snapshot_keeps_private_state_out_and_blocks_tracked(repo):
+    from factoryline.deep_audit_io import inventory_candidate
+    from factoryline.ops_telemetry import install_governor_ignore
+    from factoryline.redteam_bridge import wire
+
+    (repo / ".factory").mkdir()
+    install_governor_ignore(repo)
+    (repo / "main.js").write_text("const value = 1;")
+    wire(repo, key="local-fixture-only")
+    path = ".factory/mcp.json"
+    snapshot = repo.parent / "worker"
+    snapshot.mkdir()
+    result = inventory_candidate(repo, snapshot=snapshot)
+    assert not (snapshot / path).exists()
+    assert (snapshot / "main.js").is_file()
+    assert path not in result["ignored_paths"]
+    assert ".factory/.gitignore" not in result["ignored_paths"]
+    subprocess.run(["git", "add", "-f", "--", path], cwd=repo, check=True)
+    blocked = inventory_candidate(repo)
+    assert any(
+        g["path"] == path and g["code"] == "E_RESERVED_SOURCE" for g in blocked["gaps"]
+    )
+
+
 def test_setup_round_trip(repo, capsys):
     before = snapshot(repo)
     result = setup(repo, capsys)

@@ -561,6 +561,7 @@ def test_assembly_fails_closed_when_release_contract_declares_missing_ui_scope(
 @pytest.mark.parametrize("outcome", ["undeclared", "pass", "fail", "invalid"])
 def test_declared_prestige_states_retains_the_verdict(tmp_path, monkeypatch, outcome):
     _installed(monkeypatch)
+    monkeypatch.setattr("factoryline.assembly.cli_command", lambda name: name)
     _prestige_intake(tmp_path, "feature")
     (tmp_path / "specs").mkdir()
     (tmp_path / "specs" / "feature.md").write_text("# feature\n", encoding="utf-8")
