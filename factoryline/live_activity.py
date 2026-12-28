@@ -92,7 +92,7 @@ def app_scope(name):
 _DIRECT = ContextVar("live_direct", default=None)
 
 
-def client_app(host: str) -> str:
+def client_app(host: str, session: str = "") -> str:
     """Use only host-supplied identifiers, projecting an opaque short label."""
     if live_app() or os.environ.get("T3CODE_THREAD_ID"):
         return live_app()
@@ -102,7 +102,7 @@ def client_app(host: str) -> str:
     }
     if host == "terminal":
         host = _recording_host(ids)
-    if value := ids.get(host):
+    if host in ids and (value := session or ids[host]):
         return host + "-" + sha256(value.encode()).hexdigest()[:12]
     return host if host in HOSTS and host != "terminal" else ""
 
@@ -3421,8 +3421,7 @@ def _superseded_attempt(row, newer):
         return False
     ended = _parse_time(row["heartbeat_at"])
     if newer and ended and newer >= ended:
-        row["history_only"] = True
-        row["resolved"] = False
+        row.update(history_only=True, superseded=True, resolved=False)
         return True
     return False
 
@@ -3535,7 +3534,7 @@ def _lost_contact(row):
     return (
         row["status"] in ("stale", "interrupted")
         and row.get("exit_code") in (None, 0)
-        and row.get("verdict") not in ("INCOMPLETE", "BLOCK")
+        and row.get("verdict") not in ("INCOMPLETE", "BLOCK", "FAIL", "INVALID")
     )
 
 
@@ -3543,7 +3542,7 @@ def _needs_review(row: dict) -> bool:
     return not _not_run(row) and (
         row["status"] != "finished"
         or row["exit_code"] != 0
-        or row.get("verdict") in ("INCOMPLETE", "BLOCK")
+        or row.get("verdict") in ("INCOMPLETE", "BLOCK", "FAIL", "INVALID")
     )
 
 

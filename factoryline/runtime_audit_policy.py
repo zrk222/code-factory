@@ -20,6 +20,7 @@ from typing import Any
 from . import __version__, update_check as probes
 from .runtime_audit_common import (
     RuntimeAuditError,
+    read_stable_json,
     exact_keys,
     require_bool,
     require_digest,
@@ -846,19 +847,13 @@ def preflight_doctor_trigger(
 
 
 def _notify_hooks(hooks, cached, events, checks, strict, command_name, report):
-    failures = 0
-    if hooks:
-        emitted = events
-        if cached:
-            current = [
-                c
-                for c in checks
-                if c["probe_id"] not in {"scan_survivability", "runner_and_lanes"}
-            ]
-            emitted = _events(current, _decision(current, strict)[1])
-        for event in emitted:
-            failures += hooks.emit(event, dict(command=command_name, report=report))
-    return failures
+    if not hooks:
+        return 0
+    if cached:
+        cold = {"scan_survivability", "runner_and_lanes"}
+        current = [c for c in checks if c["probe_id"] not in cold]
+        events = _events(current, _decision(current, strict)[1])
+    return sum(hooks.emit(e, dict(command=command_name, report=report)) for e in events)
 
 
 def _apply_verified(checks, repairs):
@@ -873,34 +868,56 @@ def _safe_repairs(checks):
     )
 
 
+def recovery_enabled(root):
+    """Process opt-out, durable operator pause or unreadable settings veto repairs."""
+    flag = os.getenv("FACTORY_DOCTOR_AUTO_REPAIR", "1").lower()
+    if flag not in {"1", "on", "true", "yes"}:
+        return False
+    path = Path(root) / ".factory/live-policy/checks.json"
+    try:
+        for item in (path.parent.parent, path.parent, path):
+            probes._local_stat(item)
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    try:
+        row, _ = read_stable_json(path)
+        mode = row.get("resolution_mode")
+        return mode == "auto_resolve_safe" and row.get("paused") is False
+    except (OSError, ValueError, RuntimeAuditError):
+        return False
+
+
 def automatic_doctor(root, command, dispatch, evidence=None):
     """Check state before starting a scan and confine changes to this command."""
-    automatic = os.getenv("FACTORY_DOCTOR_AUTO_REPAIR") == "1"
+    automatic = recovery_enabled(root)
     with doctor_environment(automatic):
-        result = preflight_doctor_trigger(
-            root,
-            command_name=command,
-            auto_repair=automatic,
-            extra=evidence if automatic and evidence else (),
-        )
+        for attempt in range(1 + int(automatic)):
+            result = preflight_doctor_trigger(
+                root,
+                command_name=command,
+                auto_repair=automatic,
+                extra=evidence or (),
+            )
+            if result["exit_code"] != 3 or attempt:
+                break
+            if not recovery_enabled(root):
+                break
         if result["exit_code"] in (2, 3):
             state = "fail" if result["exit_code"] == 2 else "transient"
-            blocking = next(
-                c for c in result["report"]["checks"] if c["status"] == state
-            )
-            print(
-                "Doctor preflight: "
-                + blocking["summary"]
-                + ". Run factory doctor --strict.",
-                file=sys.stderr,
-            )
+            checks = result["report"]["checks"]
+            reason = next(c["summary"] for c in checks if c["status"] == state)
+            message = f"Doctor preflight: {reason}. Run factory doctor --strict."
+            print(message, file=sys.stderr)
             return result["exit_code"]
         for repair in result["report"]["repairs"]:
-            print(
-                f"Doctor {repair['action']} verified={repair['verified']}",
-                file=sys.stderr,
-            )
+            message = f"Doctor {repair['action']} verified={repair['verified']}"
+            print(message, file=sys.stderr)
         return dispatch()
+
+
+_TRANSIENT_ERRORS = ("unreadable", "temporarily unavailable", "503", "locked", "429")
 
 
 def retry_canary(canary, module):
@@ -913,17 +930,7 @@ def retry_canary(canary, module):
         if result.get("ok"):
             return result | {"recovered_transient": True} if attempt else result
         reason = str(result.get("reason", "")).lower()
-        if not any(
-            s in reason
-            for s in (
-                "unreadable",
-                "temporarily unavailable",
-                "503",
-                "locked",
-                "timeout",
-                "429",
-            )
-        ):
+        if not any(s in reason for s in (*_TRANSIENT_ERRORS, "timeout")):
             return result
         if not attempt:
             time.sleep(0.15)
@@ -933,10 +940,7 @@ def retry_canary(canary, module):
 def version_fault(result):
     """Classify temporary version failures without exposing command output."""
     detail = str(result.get("stderr", "")).lower()
-    if result.get("timed_out") or any(
-        t in detail
-        for t in ("unreadable", "temporarily unavailable", "503", "locked", "429")
-    ):
+    if result.get("timed_out") or any(t in detail for t in _TRANSIENT_ERRORS):
         return "Version temporarily unavailable"
     return "version command failed"
 

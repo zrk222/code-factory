@@ -947,3 +947,115 @@ def test_doctor_probe_git_from_project_never_executed(tmp_path, monkeypatch):
     )
     with pytest.raises(OSError):
         probes._tracked_sources(tmp_path)
+
+
+def test_doctor_recovery_default_and_opt_out(tmp_path, monkeypatch):
+    from factoryline.cli_studio import _local_check_policy
+    from factoryline.runtime_audit_policy import recovery_enabled
+
+    monkeypatch.delenv("FACTORY_DOCTOR_AUTO_REPAIR", raising=False)
+    assert recovery_enabled(tmp_path)
+    assert cli_setup._automatic(SimpleNamespace(), tmp_path)
+    assert not cli_setup._automatic(SimpleNamespace(auto_repair=False), tmp_path)
+    _local_check_policy(tmp_path, ("human_approval", False))
+    assert not recovery_enabled(tmp_path)
+    assert not cli_setup._automatic(SimpleNamespace(auto_repair=True), tmp_path)
+    _local_check_policy(tmp_path, ("auto_resolve_safe", True))
+    assert not recovery_enabled(tmp_path)
+    _local_check_policy(tmp_path, ("auto_resolve_safe", False))
+    assert recovery_enabled(tmp_path)
+    monkeypatch.setenv("FACTORY_DOCTOR_AUTO_REPAIR", "0")
+    assert not recovery_enabled(tmp_path)
+    monkeypatch.delenv("FACTORY_DOCTOR_AUTO_REPAIR")
+    (tmp_path / ".factory/live-policy/checks.json").write_text("broken")
+    assert not recovery_enabled(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "initial,disabled,expected", [(3, False, 0), (3, True, 3), (2, False, 2)]
+)
+def test_doctor_default_retry_bound(tmp_path, monkeypatch, initial, disabled, expected):
+    calls = []
+    dispatched = []
+
+    def check(*args, **kw):
+        calls.append(kw["auto_repair"])
+        state = "transient" if initial == 3 else "fail"
+        return dict(
+            exit_code=initial if len(calls) == 1 else 0,
+            report=dict(checks=[dict(status=state, summary="test")], repairs=[]),
+        )
+
+    monkeypatch.setattr(policy, "preflight_doctor_trigger", check)
+    monkeypatch.delenv("FACTORY_DOCTOR_AUTO_REPAIR", raising=False)
+    if disabled:
+        monkeypatch.setenv("FACTORY_DOCTOR_AUTO_REPAIR", "0")
+    result = policy.automatic_doctor(
+        tmp_path, "check", lambda: dispatched.append(True) or 0
+    )
+    assert result == expected
+    assert calls == [not disabled] * (1 if expected else 2)
+    assert dispatched == ([] if expected else [True])
+
+
+def test_doctor_restart_verifies_changed_contract(tmp_path, monkeypatch):
+    from factoryline import assembly
+
+    monkeypatch.delenv("FACTORY_DOCTOR_AUTO_REPAIR", raising=False)
+    path = tmp_path / ".factory/release-contracts/demo.json"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"{}")
+    digest = assembly.hashlib.sha256(path.read_bytes()).hexdigest()
+    old = dict(
+        policy_sha256=digest,
+        required_stages=["forge:review"],
+        _failed_stage="forge:review",
+    )
+    monkeypatch.setattr(assembly, "_load_release_checkpoint", lambda *_: old)
+    assembly._save_failed_policy(tmp_path, "demo", path, digest)
+    assert assembly._mission_restart(tmp_path, "demo", None) == {}
+    path.write_bytes(b'{"candidate":{}}')
+    result = assembly._mission_restart(tmp_path, "demo", None)
+    assert result["restart_failed"].read_bytes() == b"{}"
+    assert result["release_contract_path"] == path
+    monkeypatch.setenv("FACTORY_DOCTOR_AUTO_REPAIR", "0")
+    assert not assembly._mission_restart(tmp_path, "demo", None)
+    monkeypatch.delenv("FACTORY_DOCTOR_AUTO_REPAIR")
+    old["_failed_stage"] = None
+    assert not assembly._mission_restart(tmp_path, "demo", None)
+
+
+def test_doctor_inventory_does_not_grant_workflow_proof(tmp_path, monkeypatch):
+    from factoryline import mcp_setup
+
+    mods, checks = cli_setup.doctor_inventory()
+    assert len(mods) == len(checks) > 0
+    assert all(info["inventory"] and not info["ok"] for _, info in checks)
+    assert mcp_setup.workspace_hygiene_status(tmp_path) == "ok"
+    monkeypatch.setattr(update_check.shutil, "which", lambda _: None)
+    assert update_check.codeql_location(tmp_path) == "absent"
+    assert "temporarily" in policy.version_fault({"timed_out": True})
+    assert policy.version_fault({"stderr": "bad version"}) == "version command failed"
+
+
+def test_doctor_local_git_observations(tmp_path, monkeypatch):
+    from factoryline import cli_wrap
+
+    edit = ("edit", "Edit", "src/sample.js")
+    assert not cli_wrap.repo_untouched(lambda *_: b"", edit, tmp_path)
+    monkeypatch.setattr(cli_wrap, "_check_git", lambda *_: b"")
+    assert cli_wrap.js_edits(tmp_path, [edit], lambda *_: True) == {"src/sample.js": 0}
+
+
+def test_run_doctor_reports_broken_process_without_disclosure(
+    tmp_path, monkeypatch, capsys
+):
+    def broken(*_):
+        raise subprocess.SubprocessError("private-output")
+
+    monkeypatch.setattr(cli_setup, "_doctor_action", broken)
+    assert (
+        cli_setup.run_doctor(cli, True, True, True, SimpleNamespace(root=tmp_path)) == 2
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["error"] == "SubprocessError" and "private-output" not in str(report)

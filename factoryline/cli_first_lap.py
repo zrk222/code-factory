@@ -789,6 +789,8 @@ def _reprove_once(root, deadline, args, activation):
 
 
 def _validate_mission(args):
+    if getattr(args, "restart_failed", None) is not None and not args.autopilot:
+        raise ValueError("A failed Assembly restart requires --autopilot FEATURE.")
     if args.autopilot is not None:
         from .continuation import FEATURE_PATTERN
 
@@ -1153,6 +1155,18 @@ def _daily_mobile_path(path: str) -> bool:
     )
 
 
+def _mission_flags(args, missions):
+    if (archive := getattr(args, "restart_failed", None)) is not None:
+        if not archive or missions != [args.autopilot]:
+            raise ValueError(
+                "Restart exactly one matching mission with an archived contract."
+            )
+        return [True, args.agent, archive]
+    elif args.agent:
+        return [args.run_bricks, True]
+    return [True] if getattr(args, "run_bricks", False) else []
+
+
 def _daily_bricks(args, root, deadline, report, missions):
     paths = report["snapshot"]["paths"]
     mobile = args.physical_matrix
@@ -1189,10 +1203,7 @@ def _daily_bricks(args, root, deadline, report, missions):
         args.billing_policy_sha256,
         report["snapshot"]["base"] if (args.task or args.agent) else None,
     ]
-    if args.agent:
-        request.extend([args.run_bricks, True])
-    elif getattr(args, "run_bricks", False):
-        request.append(True)
+    request.extend(_mission_flags(args, missions))
     packet = _bounded_bricks(request, deadline)
     report["lanes"].extend(packet["lanes"])
     report["actions"].extend(packet["actions"])
@@ -1339,16 +1350,16 @@ def _mission_status(execution, stages):
     return "completed" if stages else "halted"
 
 
-def _prepare_mission(root, feature):
+def _prepare_mission(root, feature, archive=None):
     """Build only from current intent, then require this exact recorded sequence."""
-    from .assembly import assemble, _current_spec_gate
+    from .assembly import assemble, _current_spec_gate, _mission_restart
     from .continuation import FEATURE_PATTERN
 
     if not FEATURE_PATTERN.fullmatch(feature):
         return {"state": "BLOCK", "status": "halted", "reason": "feature"}
     if not _current_spec_gate(root, feature):
         return {"state": "BLOCK", "status": "halted", "reason": "spec"}
-    execution = assemble(root, feature)
+    execution = assemble(root, feature, **_mission_restart(root, feature, archive))
     stages = execution.get("stages", [])
     status = _mission_status(execution, stages)
     return {
@@ -1359,40 +1370,16 @@ def _prepare_mission(root, feature):
         "halted_at": execution.get("halted_at"),
         "execution_sha256": compat_sha(execution),
         "stages": [
-            {
-                "module": row.get("module"),
-                "stage": row.get("stage"),
-                "status": row.get("status"),
-            }
+            {key: row.get(key) for key in ("module", "stage", "status")}
             for row in stages
         ],
     }
 
 
-def _mission_guidance(name, build):
-    """Use fixed local labels. Never relay executable instructions from a stage."""
-    if build.get("reason") == "feature":
-        return f"Choose a checkpoint-compatible name for {name} using up to 80 letters, digits, hyphens or underscores."
-    if build.get("reason") == "spec":
-        return f"Review and validate the current SpecLine intent for {name} before retrying."
-    if build["status"] == "halted":
-        return f"Assembly halted for {name}. Inspect the failed gate and sequence receipts before retrying."
-    from .continuation import _next_action
+def _mission_lane(root, name, packet, ui, run, archive=None):
+    from .assembly import _mission_guidance
 
-    label = (
-        "Ask the architecture owner to review and decide whether to approve"
-        if build["paused_at"] == "architecture_approval"
-        else _next_action(build["paused_at"], name)["label"]
-    )
-    return (
-        f"Human review required for {name}. {label}. "
-        "After the checkpoint is resolved, rerun the same reviewed factory check "
-        "on a clean revision to recheck all gates."
-    )
-
-
-def _mission_lane(root, name, packet, ui, run):
-    build = _prepare_mission(root, name) if run else None
+    build = _prepare_mission(root, name, archive) if run else None
     if build and build["state"] != "PASS":
         packet["lanes"].append(
             dict(lane="assembly", feature=name, state="BLOCK", build=build)
@@ -1405,7 +1392,16 @@ def _mission_lane(root, name, packet, ui, run):
 
 
 def _brick_packet(
-    root, missions, ui, head, mobile, pin, guard_base=None, run=False, agent=False
+    root,
+    missions,
+    ui,
+    head,
+    mobile,
+    pin,
+    guard_base=None,
+    run=False,
+    agent=False,
+    archive=None,
 ):
     root = Path(root)
     packet = {"lanes": [], "actions": []}
@@ -1427,7 +1423,7 @@ def _brick_packet(
         if run and (guard["actions"] or packet["actions"]):
             packet["lanes"].append(dict(lane="assembly", feature=name, state="BLOCK"))
             continue
-        _mission_lane(root, name, packet, ui, run)
+        _mission_lane(root, name, packet, ui, run, archive)
     packet["lanes"].extend(guard["lanes"])
     packet["actions"].extend(guard["actions"])
     if mobile:

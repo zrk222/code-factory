@@ -649,6 +649,10 @@ def _write_release_checkpoint(
     if "replaces_failed_run" in report:
         checkpoint["replaces_failed_run"] = report["replaces_failed_run"]
     _validate_release_checkpoint_history([*records, checkpoint])
+    if report.get("halted_at") in checkpoint["required_stages"] and not report.get(
+        "paused_at"
+    ):
+        _save_failed_policy(root, feature, policy_path, policy_sha256)
     Receipt(
         module="factoryline",
         stage=_RELEASE_CHECKPOINT_STAGE,
@@ -2515,6 +2519,98 @@ def _mobile_ship_hint(workspace: Path) -> dict[str, str]:
     return {"before_ship": "factory appforge next --root ."}
 
 
+def _mission_guidance(name, build):
+    """Use fixed local labels. Never relay executable instructions from a stage."""
+    if build.get("reason") == "feature":
+        return f"Choose a checkpoint-compatible name for {name} using up to 80 letters, digits, hyphens or underscores."
+    if build.get("reason") == "spec":
+        return f"Review and validate the current SpecLine intent for {name} before retrying."
+    if build["status"] == "halted":
+        return f"Assembly halted for {name}. Inspect the failed gate and sequence receipts before retrying."
+    from .continuation import _next_action
+
+    label = (
+        "Ask the architecture owner to review and decide whether to approve"
+        if build["paused_at"] == "architecture_approval"
+        else _next_action(build["paused_at"], name)["label"]
+    )
+    return (
+        f"Human review required for {name}. {label}. "
+        "After the checkpoint is resolved, rerun the same reviewed factory check "
+        "on a clean revision to recheck all gates."
+    )
+
+
+def _save_failed_policy(root, feature, path, digest):
+    """Preserve only the failed local policy. Never copy external policy files."""
+    local = root.resolve() / ".factory" / "release-contracts" / f"{feature}.json"
+    if (
+        path != local
+        or path.resolve() != local
+        or not re.fullmatch("[a-f0-9]{64}", digest)
+    ):
+        return
+    _, raw = _bounded_json(path)
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("release contract changed during checkpoint")
+    target = local.with_name(f"failed-{digest}.json")
+    try:
+        fd = os.open(
+            target,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0),
+            0o600,
+        )
+    except FileExistsError:
+        if target.resolve() != target or _bounded_json(target)[1] != raw:
+            raise ValueError("failed policy archive changed") from None
+    else:
+        with os.fdopen(fd, "wb") as archive:
+            archive.write(raw)
+
+
+def _automatic_restart(root, feature):
+    """Only an authorized mission with a changed local contract may restart."""
+    from .runtime_audit_policy import recovery_enabled
+
+    old = _load_release_checkpoint(root, feature)
+    if not old or not old.get("_failed_stage") or not recovery_enabled(root):
+        return None
+    if old["_failed_stage"] not in old["required_stages"]:
+        return None
+    digest = old["policy_sha256"]
+    directory = Path(".factory/release-contracts")
+    path = root / directory / f"{feature}.json"
+    if not re.fullmatch("[a-f0-9]{64}", digest) or path.resolve() != path:
+        return None
+    archive = directory / f"failed-{digest}.json"
+    if not (root / archive).is_file() or not path.is_file():
+        return None
+    if hashlib.sha256(_bounded_json(path)[1]).hexdigest() == digest:
+        return None
+    return archive
+
+
+def _mission_restart(root, feature, archive):
+    """Automatic and explicit retries share the same strict restart verifier."""
+    if archive is None:
+        archive = _automatic_restart(root, feature)
+    if archive is None:
+        return {}
+    path = Path(archive)
+    if path.parts[:1] != (".factory",) or ".." in path.parts or path.suffix != ".json":
+        raise ValueError("Use a local archived release contract in .factory.")
+    resolved = (root / path).resolve(strict=True)
+    if resolved != root.resolve() / path or not resolved.is_file():
+        raise ValueError("Archive must be a regular file without linked components.")
+    return dict(
+        restart_failed=resolved,
+        release_contract_path=root
+        / ".factory"
+        / "release-contracts"
+        / f"{feature}.json",
+    )
+
+
 def _restart_policy(workspace, feature, requested, archive, records):
     from .release_candidate import source_snapshot
 
@@ -2539,7 +2635,9 @@ def _restart_policy(workspace, feature, requested, archive, records):
     ):
         raise ValueError("restart requires the current source commit")
     mutable = {"candidate", "oracle_contract_sha256", "policy_digest"}
-    if any(policy.get(k) != v for k, v in prior.items() if k not in mutable):
+    if prior.keys() - mutable != policy.keys() - mutable or any(
+        policy.get(k) != v for k, v in prior.items() if k not in mutable
+    ):
         raise ValueError("restart cannot change release requirements")
     replacement = {
         **policy,

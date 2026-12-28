@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from .contract import write_atomic_json
+from .runtime_audit_policy import recovery_enabled
 from .continuous_proof import (
     _shadow_scope,
     decision_shadow_readback as decision_shadow_readback,
@@ -1183,15 +1184,7 @@ def _live_options(values: list[str]):
 
 
 def _panel_lines(panel, frame, width):
-    names = (
-        "FactoryLine",
-        "SpecLine",
-        "ForgeLine",
-        "HSF",
-        "Prestige",
-        "AppForge",
-        "RED-TEAM",
-    )
+    names = "FactoryLine SpecLine ForgeLine HSF Prestige AppForge RED-TEAM".split()
     yield f"CODE FACTORY   {panel['open']} open   {panel['resolved']} resolved"
     for name, row in zip(names, panel["bricks"].values()):
         mark = "|/-\\"[frame % 4] if row["state"] == "RUNNING" else " "
@@ -1199,12 +1192,8 @@ def _panel_lines(panel, frame, width):
         yield f"{mark} {name:<12} {row['state']:<12} {detail}"[:width].rstrip()
     if panel["handoff"]:
         yield "Last handoff · " + " → ".join(panel["handoff"])
-    yield (
-        "Next · "
-        + panel["focus_brick"]
-        + " · "
-        + panel["next_action"].replace("_", " ").lower()
-    )
+    action = panel["next_action"].replace("_", " ").lower()
+    yield f"Next · {panel['focus_brick']} · {action}"
 
 
 def _terminal_view(root, directory):
@@ -1323,6 +1312,16 @@ def _local_check_policy(root, update=None):
     return "human_approval", True
 
 
+def _checked_result(report):
+    verdict, pin = report.get("verdict"), report.get("receipt_sha256")
+    if verdict not in {"PASS", "WARN", "NO_CHANGES", "BLOCK", "INCOMPLETE"}:
+        raise ValueError("Missing or unexpected staged verdict")
+    valid = isinstance(pin, str) and re.fullmatch("[a-f0-9]{64}", pin)
+    if verdict in ("PASS", "WARN") and not valid:
+        raise ValueError("Missing staged receipt")
+    return verdict, pin
+
+
 class LiveAssistant:
     """Serialize a single staged worker. Index metadata is a hint, never evidence."""
 
@@ -1365,17 +1364,13 @@ class LiveAssistant:
         verdict: str | None = None,
         elapsed_ms: int | None = None,
     ) -> None:
-        self.history.append(
-            {
-                "at": utc_iso(),
-                "action": action,
-                "state": state,
-                **({"verdict": verdict} if verdict is not None else {}),
-                **({"elapsed_ms": elapsed_ms} if elapsed_ms is not None else {}),
-            }
-        )
-        if len(self.history) > 12:
-            del self.history[:-12]
+        row = dict(at=utc_iso(), action=action, state=state)
+        if verdict is not None:
+            row["verdict"] = verdict
+        if elapsed_ms is not None:
+            row["elapsed_ms"] = elapsed_ms
+        self.history.append(row)
+        del self.history[:-12]
 
     def _index_stamp(self):
         try:
@@ -1402,6 +1397,10 @@ class LiveAssistant:
         self.pending = None
         self._notify()
 
+    def _needs_prepare(self, stamp, foreground):
+        deferred = self.mode == "DEFERRED" and not foreground
+        return self.pending is None and (stamp != self.stamp or deferred)
+
     def status(self, *, now=None, foreground=False):
         """Defer speculative work when a foreground scan already owns the index."""
         now = time.monotonic() if now is None else now
@@ -1409,7 +1408,7 @@ class LiveAssistant:
             self._settle()
             self.foreground = foreground
             stamp = self._index_stamp()
-            if self.pending is None and stamp != self.stamp:
+            if self._needs_prepare(stamp, foreground):
                 self.last_verdict = self.last_receipt_sha256 = None
                 self.mode, self.after, self.stamp = "WAITING", now + 0.65, stamp
             if stamp and self.mode == "WAITING":
@@ -1436,6 +1435,7 @@ class LiveAssistant:
             and stamp is not None
             and stamp != self.last_auto_stamp
             and self.mode == "READY"
+            and recovery_enabled(self.root)
         ):
             self.stamp, self.mode = stamp, "CHECKING"
             self.started = time.monotonic()
@@ -1457,6 +1457,7 @@ class LiveAssistant:
                 or self.foreground
                 or self.breaker_open
                 or stamp != self._index_stamp()
+                or not recovery_enabled(self.root)
             ):
                 self._record_event_locked("preflight", "DEFERRED")
                 return False
@@ -1508,14 +1509,13 @@ class LiveAssistant:
             }
 
     def _validate_policy(self, resolution_mode, paused, reset_breaker):
-        if resolution_mode is not None:
-            if (
-                not isinstance(resolution_mode, str)
-                or resolution_mode not in self.ALLOWED_RESOLUTION_MODES
-            ):
-                raise ValueError(
-                    "resolution_mode must be human_approval or auto_resolve_safe"
-                )
+        if resolution_mode is not None and (
+            not isinstance(resolution_mode, str)
+            or resolution_mode not in self.ALLOWED_RESOLUTION_MODES
+        ):
+            raise ValueError(
+                "resolution_mode must be human_approval or auto_resolve_safe"
+            )
         if paused is not None and not isinstance(paused, bool):
             raise ValueError("paused must be a boolean")
         if not isinstance(reset_breaker, bool):
@@ -1622,10 +1622,9 @@ class LiveAssistant:
                     self.last_verdict = self.last_receipt_sha256 = None
                     self._record_event_locked("check", "STALE")
                 return checked_stamp, "STALE"
+            verdict, receipt_sha = _checked_result(report)
             record_daily_check(self.root, report, operation=op.path)
-            verdict = report.get("verdict")
-            receipt_sha = report.get("receipt_sha256")
-            code = 2 if verdict in ("BLOCK", "INCOMPLETE") else 0
+            code = 0 if verdict in ("PASS", "WARN", "NO_CHANGES") else 2
             next_state = "EMPTY" if verdict == "NO_CHANGES" else "CHECKED"
             with self.lock:
                 self.last_verdict = verdict
@@ -1634,7 +1633,7 @@ class LiveAssistant:
                     self.consecutive_failures = 0
                     self.breaker_open = False
                     self.breaker_reason = None
-                elif verdict in ("BLOCK", "INCOMPLETE"):
+                elif code:
                     self.consecutive_failures += 1
                     if (
                         self.resolution_mode == "auto_resolve_safe"

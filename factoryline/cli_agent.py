@@ -753,7 +753,7 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
     name = _verification_name(command)
     off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
     if off or event.get("tool_name") not in _SHELL_TOOLS:
-        return {}
+        return _open_failure_stop(event, "claude", post=True)
     failed, fail_line = _host_output(event.get("tool_response"), _FAILED)
     shadow = _governor_hook(
         event, "post_tool_use", failure_sig=fail_line[:120] if failed else ""
@@ -863,6 +863,10 @@ def _host_hook(args: Any, raw: object) -> dict[str, Any]:
         stop := _open_failure_stop({**raw, "cwd": folder}, args.host)
     ):
         return stop
+    if args.event == "post-tool" and (
+        alert := _open_failure_stop({**raw, "cwd": folder}, args.host, post=True)
+    ):
+        return alert
     if os.environ.get("FACTORY_AGENT_HOOKS", "").lower() in _HOOKS_OFF:
         return {}
     root = _live_child(path) or _repo_root(path)
@@ -879,8 +883,6 @@ def _host_hook(args: Any, raw: object) -> dict[str, Any]:
         return _host_stop(args.host, raw, events, root, ledger)
     new = _host_events(raw)
     _ledger_add(ledger, new)
-    if alert := _open_failure_stop({**raw, "cwd": folder}, args.host, post=True):
-        return alert
     notes = []
     if any(_code_edit(e, root) for e in new) and not any(
         _code_edit(e, root) for e in events

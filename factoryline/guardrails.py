@@ -657,7 +657,10 @@ def _host_entry(host: str, event: str, user: bool) -> dict[str, Any]:
         "timeout": timeout,
     }
     if event == "post-tool":
-        return {"matcher": "apply_patch|Edit|Write|MultiEdit|Bash", "hooks": [hook]}
+        return {
+            "matcher": "apply_patch|Edit|Write|MultiEdit|Bash|exec_command|shell|powershell|terminal",
+            "hooks": [hook],
+        }
     return {"hooks": [hook]}
 
 
@@ -954,7 +957,7 @@ def _p0_scope(raw, inputs, folder, host, find, repo_root, paths):
     return None
 
 
-def _guard_operation(raw, host, folder, find, repo_root):
+def _guard_operation(raw, host, folder, find, repo_root, client_app):
     """Pre-tool gate shared by all adapters. No positive permission override."""
     inputs = _host_inputs(raw)
     tool = str(raw.get("tool_name") or raw.get("toolName") or "").lower()
@@ -966,10 +969,7 @@ def _guard_operation(raw, host, folder, find, repo_root):
         found, ref, same, root, cwd, session = scope
         command = raw.get("command") or inputs.get("command") or inputs.get("cmd")
         if tool in _HOST_SHELLS or (not tool and command):
-            app = (
-                os.environ.get("FACTORY_LIVE_APP")
-                or f"{host}-{sha256(session.encode()).hexdigest()[:12]}"
-            )
+            app = client_app(host, session)
             allowed = _p0_shell(str(command or "").strip(), ref, same, cwd, host, app)
         elif tool in _P0_READ_TOOLS and not command:
             allowed = True

@@ -6,7 +6,6 @@ import json
 import hashlib
 from types import SimpleNamespace
 import time
-import os
 import subprocess
 import tempfile
 import sys
@@ -404,7 +403,7 @@ def command_preflight(root, command, dispatch):
 def _doctor_probes(root, cli, options):
     checks = list(_coordination(root))
     can_repair = (
-        _automatic(options)
+        _automatic(options, root)
         and policy._safe_repairs(checks)
         and checks[0]["status"] != "transient"
     )
@@ -519,16 +518,15 @@ def _doctor_output(cli, mods, checks, live, report, strict, as_json, started):
     return report["exit_code"]
 
 
-def _automatic(options):
-    return (
-        getattr(options, "auto_repair", False)
-        or os.getenv("FACTORY_DOCTOR_AUTO_REPAIR") == "1"
-    )
+def _automatic(options, root):
+    return getattr(
+        options, "auto_repair", None
+    ) is not False and policy.recovery_enabled(root)
 
 
 def _diagnose(cli, root, strict, as_json, no_cache, options):
     started = time.perf_counter()
-    automatic = _automatic(options)
+    automatic = _automatic(options, root)
     brief = getattr(options, "brief", False)
     as_json = as_json or brief
     context = {}
@@ -570,7 +568,7 @@ def run_doctor(cli, strict, as_json, no_cache, options):
     try:
         if options and (rc := _doctor_action(options, root)) is not None:
             return rc
-        with policy.doctor_environment(_automatic(options)):
+        with policy.doctor_environment(_automatic(options, root)):
             return _diagnose(cli, root, strict, as_json, no_cache, options)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         failure = dict(

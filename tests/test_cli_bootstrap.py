@@ -4037,6 +4037,56 @@ def test_daily_check_autopilot_uses_explicit_feature_mission(
     assert report["verdict"] == "PASS" and report["task"] == "feature"
 
 
+def test_daily_check_restart_requires_single_trusted_mission(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import assembly
+
+    daily, _, _ = _daily_fixture(tmp_path, monkeypatch)
+    target = tmp_path / ".factory" / "prior.json"
+    target.parent.mkdir(exist_ok=True)
+    target.write_text("{}", encoding="utf8")
+    restart = ["--restart-failed", ".factory/prior.json"]
+    for flags in ([], ["--autopilot", "write"], ["--since", "BASE", "--trust-tests"]):
+        assert _daily_verdict(tmp_path, capsys, *restart, *flags)["verdict"] == "BLOCK"
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(autopilot="write", agent=False, restart_failed=restart[1])
+    assert daily._mission_flags(request, ["write"]) == [True, False, restart[1]]
+    with pytest.raises(ValueError):
+        daily._mission_flags(request, ["write", "other"])
+    monkeypatch.setattr(assembly, "_current_spec_gate", lambda *_: True)
+    calls = []
+
+    def build(root, name, **kw):
+        calls.append((root, name, kw))
+        return {}
+
+    monkeypatch.setattr(assembly, "assemble", build)
+    assert daily._prepare_mission(tmp_path, "write", restart[1])["state"] == "BLOCK"
+    assert calls == [
+        (
+            tmp_path,
+            "write",
+            dict(
+                restart_failed=target.resolve(),
+                release_contract_path=tmp_path
+                / ".factory/release-contracts/write.json",
+            ),
+        )
+    ]
+    for invalid in (
+        "",
+        "../prior.json",
+        str(target.resolve()),
+        "other/prior.json",
+        ".factory/../prior.json",
+    ):
+        with pytest.raises(ValueError):
+            assembly._mission_restart(tmp_path, "write", invalid)
+    assert len(calls) == 1
+
+
 def test_daily_check_routes_required_bricks_and_pins(tmp_path, monkeypatch, capsys):
     daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
     assert daily._daily_routes(

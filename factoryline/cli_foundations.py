@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from argparse import BooleanOptionalAction
 import json
 import os
 import stat
@@ -1767,8 +1768,8 @@ def _doctor_parser(sub):
     s.add_argument("--worker-config", help="verify a signed Polyglot plan offline")
     s.add_argument(
         "--auto-repair",
-        action="store_true",
-        help="apply and recheck process-only Doctor repairs",
+        action=BooleanOptionalAction,
+        help="verify safe process repairs by default, disable with --no-auto-repair",
     )
     s.add_argument("--janitor", action="store_true", help="verify Janitor receipts")
     s.add_argument(
@@ -1841,6 +1842,7 @@ def _check_options(sub: Any) -> None:
         metavar="FEATURE",
         help="run a feature mission and its gates with --since BASE --trust-tests",
     )
+    check.add_argument("--restart-failed", metavar="ARCHIVED_CONTRACT")
     check.add_argument("--root", default=".")
     check.add_argument(
         "--recheck-repair",

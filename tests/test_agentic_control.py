@@ -7114,7 +7114,9 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
     assert hooks["Stop"][1]["hooks"][0]["command"] == (
         "factory agent host-hook --host codex --event stop"
     )
-    assert hooks["PostToolUse"][0]["matcher"] == "apply_patch|Edit|Write|MultiEdit|Bash"
+    assert set(hooks["PostToolUse"][0]["matcher"].split("|")) == set(
+        "apply_patch Edit Write MultiEdit Bash exec_command shell powershell terminal".split()
+    )
     assert install("codex")["updated"] is False
     skill = project / ".agents/skills/cf-plan-intake/SKILL.md"
     assert first["plan_skill"] == {"path": str(skill), "updated": True}
@@ -7557,6 +7559,93 @@ def test_p0_before_tool_prevents_unrelated_work_until_exact_recovery(
     captured.record()
     assert denied(before("Edit", change))
     assert live.live_app() == label
+
+
+@pytest.mark.parametrize("host", ["claude", "codex", "cursor"])
+def test_p0_post_alert_survives_optional_hooks_off(captured, monkeypatch, host):
+    from factoryline import live_activity as live
+
+    monkeypatch.setenv("FACTORY_CLAUDE_HOOKS", "off")
+    monkeypatch.setenv("FACTORY_AGENT_HOOKS", "off")
+    monkeypatch.setenv("FACTORY_LIVE_APP", live.client_app("claude", "s1"))
+    event = dict(
+        cwd=str(captured.repo),
+        session_id="s1",
+        hook_event_name="PostToolUse",
+        tool_name="Read",
+        tool_input={"file_path": "fix.py"},
+    )
+
+    def post():
+        if host == "claude":
+            return _claude_post_tool(event)
+        return _host(host, "post-tool", event)
+
+    assert post() == {}
+    captured.record()
+    alert = json.dumps(post())
+    assert "[P0]" in alert and "factory agent repair" in alert
+    captured.record(exit_code=0)
+    assert post() == {}
+
+
+def test_first_open_recovery_precedes_exact_retry_exemption(captured, monkeypatch):
+    from factoryline import live_activity as live
+    from factoryline.ide_playbook import _first_open
+
+    root = captured.repo
+    monkeypatch.setattr(live, "live_directory", lambda _: root)
+
+    def result(second, pin, passed=False):
+        return dict(
+            brick="factory",
+            action="check",
+            target_sha256=pin * 64,
+            status="finished",
+            started_at=f"2026-01-01T00:00:{second:02d}+00:00",
+            heartbeat_at=f"2026-01-01T00:00:{second + 1:02d}+00:00",
+            exit_code=0 if passed else 2,
+            verdict="PASS" if passed else "BLOCK",
+            observations=[],
+        )
+
+    recent, passed, old = result(6, "b"), result(4, "a", True), result(1, "a")
+    rows = [recent, passed, old]
+    monkeypatch.setattr(live, "_workspace_operations", lambda *a, **kw: (rows, []))
+    assert _first_open(live, root)[0] == f"{root}:{recent['started_at']}"
+    assert _first_open(live, root, live._retry_key(passed))[0] == (
+        f"{root}:{recent['started_at']}"
+    )
+    assert _first_open(live, root, live._retry_key(recent)) is None
+    passed["started_at"] = old["started_at"]
+    assert _first_open(live, root, live._retry_key(recent))[0] == (
+        f"{root}:{old['started_at']}"
+    )
+
+
+@pytest.mark.parametrize(
+    "host,variable",
+    [("claude", "CLAUDE_CODE_SESSION_ID"), ("codex", "CODEX_THREAD_ID")],
+)
+def test_client_app_session_scope_and_overrides(monkeypatch, host, variable):
+    from factoryline import live_activity as live
+
+    for key in ("T3CODE_THREAD_ID", "FACTORY_LIVE_APP", variable):
+        monkeypatch.delenv(key, raising=False)
+    assert live.client_app(host, "") == host
+    session = live.client_app(host, "s1")
+    assert session == f"{host}-{hashlib.sha256(b's1').hexdigest()[:12]}"
+    assert live.client_app(host, "s2") != session
+    monkeypatch.setenv(variable, "s2")
+    assert live.client_app(host, "") == live.client_app(host, "s2")
+    assert live.client_app(host, "s1") == session
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread")
+    assert live.client_app(host, "s1") == ""
+    monkeypatch.setenv("FACTORY_LIVE_APP", "explicit")
+    assert live.client_app(host, "s1") == "explicit"
+    with live.app_scope("local"):
+        assert live.client_app(host, "s2") == "local"
+    assert live.client_app(host, "s2") == "explicit"
 
 
 def test_p0_parent_session_sees_its_registered_checkout(captured, monkeypatch):

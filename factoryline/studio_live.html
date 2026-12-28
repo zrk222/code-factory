@@ -8016,12 +8016,15 @@
       finishRetry();
       reconnectHelp.hidden = reconnect.hidden = true;
     }
-    reconnect.addEventListener("click", () => {
+    function resetConnection() {
       streamFailures = 0;
       clearTimeout(timer);
       stopStream();
       if(!paused) restartLoad();
       idleTag = null;
+    }
+    reconnect.addEventListener("click", () => {
+      resetConnection();
       reconnectHelp.hidden = true;
       reconnect.disabled = true;
       reconnect.textContent = "Retrying…";
@@ -8481,8 +8484,17 @@
         const retry = failures
           ? Math.min(3000, 400 * 2 ** Math.min(failures - 1, 3)) + Math.floor(Math.random() * 250)
           : isActive ? paceActive : paceIdle;
-        if (!paused && !document.hidden && !streamActive) timer = setTimeout(poll, retry);
+        if (!paused && !document.hidden && !streamActive) {
+          // Reset both transports once per outage, then retain their normal backoff.
+          timer = setTimeout(failures === 2 ? recoverConnection : poll, retry);
+        }
       }
+    }
+    function recoverConnection() {
+      timer = null;
+      if (paused || document.hidden || !agentEpoch || streamActive || inFlight) return;
+      resetConnection();
+      kickReconnect();
     }
     function kickReconnect() {
       if (paused || document.hidden) return;

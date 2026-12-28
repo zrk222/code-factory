@@ -8139,6 +8139,14 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
                 connection.request("GET", "/activity?view=guided")
                 page = connection.getresponse().read()
                 assert b"out of date" in page and b"local-proof" not in page
+                connection.request(
+                    "GET",
+                    "/api/live",
+                    headers={"X-Factory-Studio-Token": "local-proof"},
+                )
+                pinned = connection.getresponse()
+                assert pinned.status == 200
+                pinned.read()
             connection.request("GET", "/api/live")
             response = connection.getresponse()
             assert response.status == 403
@@ -8681,6 +8689,48 @@ def test_background_viewer_retires_changed_build_while_active(
         tmp_path, live.live_directory(tmp_path, create=True), 0, background=background
     )
     assert checks == [1]
+
+
+def test_active_viewer_waits_for_scoped_successor(tmp_path, monkeypatch):
+    from factoryline import live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    old = live.viewer_fingerprint()
+    new = "b" * 64
+    now = 0.0
+    monkeypatch.setattr(studio, "monotonic", lambda: now)
+    monkeypatch.setattr(studio, "_disk_build", lambda: new)
+    monkeypatch.setattr(studio, "sleep", lambda _: None)
+
+    def request(server):
+        nonlocal now
+        now += 1
+        assert now <= 4
+        server.last_page = server.last_view = now
+        if now == 1:
+            # A stale handoff must not end the pinned session.
+            marker = live.live_record(directory / "viewer.json")
+            live.write_live_record(
+                directory / "viewer-handoff.json",
+                dict(marker, successor=new, requested=now - 3),
+            )
+        elif now == 2:
+            # A successor for another build cannot claim the port.
+            marker = live.live_record(directory / "viewer.json")
+            live.write_live_record(
+                directory / "viewer-handoff.json",
+                dict(marker, successor="c" * 64, requested=now),
+            )
+        elif now == 4:
+            with monkeypatch.context() as successor:
+                successor.setattr(live, "viewer_fingerprint", lambda: new)
+                ports = studio._viewer_ports(tmp_path, directory)
+                assert next(ports) == next(ports) == server.server_port
+
+    monkeypatch.setattr(studio._LiveServer, "handle_request", request)
+    studio.serve_activity(tmp_path, directory, 0, background=True)
+    assert now == 4
+    assert live.viewer_fingerprint() == old
 
 
 @pytest.mark.parametrize(
@@ -10920,7 +10970,7 @@ def test_live_assist_single_flight_no_prepare_credit(tmp_path):
         index.write_bytes(b"changed")
         assert pilot.status()["state"] == "WAITING"
         assert pilot.status(now=10**12, foreground=True)["state"] == "DEFERRED"
-        assert pilot.status(now=10**12)["state"] == "DEFERRED"
+        assert pilot.status(now=10**12)["state"] == "WAITING"
         assert calls == ["prepare", "check"]
         assert len(live_view_snapshot(tmp_path)["operations"]) == 1
         index.write_bytes(b"later edit")
@@ -10930,7 +10980,7 @@ def test_live_assist_single_flight_no_prepare_credit(tmp_path):
         assert calls == ["prepare", "check", "prepare"]
 
 
-def test_live_assist_denies_arbitrary_actions(tmp_path):
+def test_live_assist_denies_arbitrary_actions(tmp_path, monkeypatch):
     import http.client
     from threading import Thread
     from http.server import ThreadingHTTPServer
@@ -10993,6 +11043,13 @@ def test_live_assist_denies_arbitrary_actions(tmp_path):
                 "Content-Security-Policy"
             )
             response.read()
+            monkeypatch.setattr("factoryline.studio._viewer_outdated", lambda: True)
+            for method, endpoint in (("POST", path), ("GET", "/api/live")):
+                conn.request(method, endpoint, headers=headers)
+                response = conn.getresponse()
+                assert response.status == 409
+                assert json.loads(response.read())["code"] == "VIEWER_OUTDATED"
+            assert actions == ["staged"]
         finally:
             conn.close()
             server.shutdown()
@@ -13132,6 +13189,66 @@ def test_local_assistant_policy_remembers_workspace_opt_out(tmp_path, monkeypatc
     assert not restarted.ops_status()["paused"]
 
 
+@pytest.mark.parametrize(
+    "policy", [("human_approval", False), ("auto_resolve_safe", True)]
+)
+def test_queued_recheck_observes_external_opt_out(tmp_path, monkeypatch, policy):
+    from unittest.mock import Mock
+
+    from factoryline.cli_studio import LiveAssistant, _local_check_policy
+    from factoryline.live_activity import live_directory
+
+    monkeypatch.setenv("FACTORY_DOCTOR_AUTO_REPAIR", "1")
+    index = tmp_path / "index"
+    index.write_bytes(b"staged")
+    pool = Mock()
+    pilot = LiveAssistant(
+        tmp_path,
+        live_directory(tmp_path, create=True),
+        "terminal",
+        lambda _: pytest.fail("revoked check ran"),
+        pool,
+        index,
+    )
+    pilot.mode = "READY"
+    stamp = pilot._index_stamp()
+    pilot._maybe_recheck(stamp, False)
+    _local_check_policy(tmp_path, policy)
+    run, *args = pool.submit.call_args.args
+    assert run(*args) == (stamp, "READY")
+    assert pilot.auto_rechecks_triggered == 0
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        {},
+        {"verdict": "UNKNOWN"},
+        {"verdict": "PASS"},
+        {"verdict": "WARN", "receipt_sha256": "invalid"},
+    ],
+)
+def test_malformed_staged_report_fails_closed(tmp_path, report):
+    from factoryline.cli_studio import LiveAssistant
+    from factoryline.live_activity import live_directory, live_view_snapshot
+
+    index = tmp_path / "index"
+    index.write_bytes(b"staged")
+    pilot = LiveAssistant(
+        tmp_path,
+        live_directory(tmp_path, create=True),
+        "terminal",
+        lambda _: report,
+        None,
+        index,
+    )
+    with pytest.raises(ValueError, match="staged"):
+        pilot._run()
+    snapshot = live_view_snapshot(tmp_path)
+    assert snapshot["daily_check"] is None
+    assert snapshot["operations"][0]["status"] == "interrupted"
+
+
 def test_local_assistant_policy_rejects_linked_preference(tmp_path):
     import os
     from factoryline.cli_studio import LiveAssistant
@@ -13869,6 +13986,7 @@ def test_live_recheck_exclusive_across_editor_processes(tmp_path):
                 )
                 assert pilot.recheck()
                 assert pilot.pending.result(timeout=5)[1] == "DEFERRED"
+                assert pilot.status()["state"] == "WAITING"
                 assert not invoked and pilot.auto_rechecks_triggered == 0
                 assert pilot.ops_status()["last_receipt_sha256"] is None
                 with app_scope("different-app"):
@@ -14592,6 +14710,62 @@ def test_live_output_rate_is_scoped_to_generated_tokens(tmp_path):
     assert observe_output_rate(path, "local", 14, tmp_path)["output_rate"] == 24
     assert not observe_output_rate(path, "other", 14, tmp_path)
     assert not observe_output_rate(path, "local", 14, tmp_path.parent)
+
+
+def test_live_auto_reconnect_after_failed_polls():
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Live polling requires Node")
+    page = (Path(__file__).parents[1] / "factoryline/studio_live.html").read_text(
+        "utf-8"
+    )
+    source = page[
+        page.index("function resetConnection()") : page.index(
+            'reconnect.addEventListener("click"'
+        )
+    ]
+    source += page[
+        page.index("async function poll()") : page.index(
+            'window.addEventListener("online", kickReconnect)'
+        )
+    ]
+    harness = """
+    const assert = require("node:assert/strict");
+    let token="fixture", failures=0, paused=false, agentEpoch={}, streamActive=false;
+    let inFlight=null, timer=null, streamRevision=0, checkGeneration=0, idleTag=null;
+    let isActive=false, streamFailures=0, resets=0, reads=0, meters=0;
+    const controls={hidden:true}, reconnect={}, workSignal={}, pilotCheck={}, cards=[];
+    const document={hidden:false, documentElement:{dataset:{}}, getElementById:()=>({dataset:{}})};
+    const noop=()=>{}, startStream=noop, paintFoundryFloor=noop, paintAgent=noop;
+    const resetScope=noop, signal=noop, pilotNode=()=>({}), paintHandoffs=noop;
+    const finishRetry=noop, bindAgentFrame=noop, refreshScope=noop;
+    const stopStream=()=>{streamRevision++; resets++}, restartLoad=()=>meters++;
+    const paintConnected=()=>{failures=0};
+    const fetch=async()=>{if(++reads<4) throw Error("offline"); return Response.json({})};
+    const clock=[], clearTimeout=noop;
+    const setTimeout=(fn,delay)=>{if(delay!==3500) clock.push(fn); return fn};
+    """
+    checks = """
+    (async()=>{
+      await poll();
+      await clock.shift()();
+      assert.equal(failures,2);
+      const retry=clock.shift();
+      paused=true;
+      retry();
+      assert.equal(resets,0);
+      paused=false;
+      retry();
+      await new Promise(setImmediate);
+      assert.equal(failures,3);
+      await clock.shift()();
+      assert.deepEqual([resets,meters,reads,failures],[1,1,4,0]);
+    })();
+    """
+    subprocess.run([node], input=harness + source + checks, text=True, check=True)
 
 
 def test_live_reconnect_replaces_pending_request_and_recovers(tmp_path):
