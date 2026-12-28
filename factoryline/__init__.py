@@ -2,7 +2,7 @@ import os
 import stat
 import time
 
-__version__ = "0.56.2"
+__version__ = "0.56.3"
 
 import ast
 import hashlib
@@ -185,6 +185,26 @@ _WINDOWS_RESERVED_NAMES = frozenset(
         for digit in "123456789\xb9\xb2\xb3"
     }
 )
+
+
+# Exact paths shared by Git's local policy and both untracked-file inventories.
+_GOVERNOR_SESSION = "governor_state/" + "[0-9a-f]" * 16 + ".json"
+_GOVERNOR_DATABASES = tuple(
+    db + suffix
+    for db in ("ontology.sqlite3", "shadow_ledger.sqlite3")
+    for suffix in ("", "-wal", "-shm", "-journal")
+)
+GOVERNOR_OUTPUTS = (_GOVERNOR_SESSION, *_GOVERNOR_DATABASES)
+
+
+def is_governor_output(name: str) -> bool:
+    """Match untracked Governor state by exact workspace-relative Git path."""
+    if not name.startswith(".factory/"):
+        return False
+    from fnmatch import fnmatchcase
+
+    relative = name.removeprefix(".factory/")
+    return relative in _GOVERNOR_DATABASES or fnmatchcase(relative, _GOVERNOR_SESSION)
 
 
 def windows_reserved_segment(part: str) -> bool:

@@ -22,7 +22,7 @@ from functools import lru_cache, wraps
 from threading import RLock
 from typing import Any, Iterable, Sequence
 
-from . import __version__
+from . import GOVERNOR_OUTPUTS, __version__
 
 
 LIFECYCLE_SCHEMA = "factory.ops-lifecycle.v1"
@@ -375,7 +375,7 @@ def _write_provenance_cache(cache: Path, value: dict[str, Any]) -> None:
 _LIFECYCLE_PATTERNS = (
     "/lifecycle/" + "[0-9a-f]" * 32 + ".json\n/lifecycle/.*.json.*.tmp\n"
 )
-_LOCAL_STATE = (
+_PRE_GOVERNOR_STATE = (
     "/.gitignore\n"
     + _LIFECYCLE_PATTERNS.replace("/lifecycle/", "/ops/lifecycle/")
     + "/cache/security-sensors.v1.json\n"
@@ -384,10 +384,21 @@ _LOCAL_STATE = (
     "/live*/operation-*.json\n"
     "/live*/operation-*.daily\n/live*/recheck.lock\n/live/telemetry.sqlite3*\n"
 ).encode("ascii")
+_LOCAL_STATE = (
+    _PRE_GOVERNOR_STATE + "".join(f"/{p}\n" for p in GOVERNOR_OUTPUTS).encode()
+)
 _LOCAL_POLICIES = {
     ".factory/.gitignore": _LOCAL_STATE,
     ".factory/ops/.gitignore": ("/.gitignore\n" + _LIFECYCLE_PATTERNS).encode("ascii"),
 }
+
+
+def install_governor_ignore(root: Path) -> None:
+    """A hook can run before the first lifecycle event in a new workspace."""
+    if (root / ".git").exists():
+        from .repo_coordination import install_local_ignore
+
+        install_local_ignore(root / ".factory/.gitignore", _LOCAL_STATE)
 
 
 def _lifecycle_directory(root: Path) -> Path:

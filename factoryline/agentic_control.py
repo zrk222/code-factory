@@ -3638,6 +3638,44 @@ def _audit_passed(name, report):
     )
 
 
+def _javascript_input(name, digest):
+    return (
+        isinstance(name, str)
+        and not re.search(r"[\\:\x00-\x1f]", name)
+        and all(part not in ("", ".", "..") for part in name.split("/"))
+        and Path(name).suffix.lower() in (".js", ".mjs", ".cjs")
+        and isinstance(digest, str)
+        and re.fullmatch(r"[a-f0-9]{64}", digest) is not None
+    )
+
+
+def _javascript_lane_passed(lane):
+    if not isinstance(lane, dict):
+        return False
+    if "javascript" not in lane:
+        return True
+    js = lane["javascript"]
+    if lane.get("lane") != "scan" or lane.get("state") != "PASS":
+        return False
+    if not isinstance(js, dict) or js.get("state") != "PASS":
+        return False
+    inputs = js.get("inputs")
+    if not isinstance(inputs, dict) or not inputs:
+        return False
+    if type(js.get("checked")) is not int or js["checked"] != len(inputs):
+        return False
+    return all(_javascript_input(name, digest) for name, digest in inputs.items())
+
+
+def _javascript_evidence_passed(lanes):
+    """A staged JS syntax check has its own coverage, separate from Python."""
+    return (
+        isinstance(lanes, list)
+        and bool(lanes)
+        and all(map(_javascript_lane_passed, lanes))
+    )
+
+
 def _passed_result(name, report):
     if not isinstance(report, dict) or tool_failed(report):
         return False
@@ -3652,6 +3690,12 @@ def _passed_result(name, report):
         return False
     if name == "forge qa":
         return report.get("passed") is True
+    if (
+        name == "factory check"
+        and "lanes" in report
+        and not _javascript_evidence_passed(report["lanes"])
+    ):
+        return False
     return report.get("verdict") == "PASS"
 
 

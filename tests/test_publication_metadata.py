@@ -1299,7 +1299,7 @@ def test_hosted_release_and_editor_versions_are_declared():
         ]
     assert project["version"] == __version__
     assert f"factoryline-code-factory=={project['version']}" in release_channels
-    assert vscode["version"] == "2.1.0"
+    assert vscode["version"] == "2.1.1"
     assert "hosted" in project["optional-dependencies"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", vscode["version"])
     assert vscode_lock["version"] == vscode["version"]
@@ -1776,7 +1776,10 @@ def test_zenodo_metadata_and_visual_evidence_are_publicly_archivable():
     assert "editorial workflow diagram" in visual_guide
 
     source_manifest = (ROOT / "MANIFEST.in").read_text(encoding="utf-8")
-    assert "recursive-include docs *.md *.gif *.png *.svg *.json" in source_manifest
+    assert "recursive-include docs *.md *.svg *.json" in source_manifest
+    assert not re.search(
+        r"^recursive-include docs .*\*\.(?:png|gif)", source_manifest, re.M
+    )
     assert "graph_ops.html" in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
     for path in (
@@ -1790,7 +1793,7 @@ def test_zenodo_metadata_and_visual_evidence_are_publicly_archivable():
     for entry in (
         "include .zenodo.json",
         "include CITATION.cff",
-        "recursive-include docs *.md *.gif *.png *.svg",
+        "recursive-include docs *.md *.svg",
         "*.json",
     ):
         assert entry in manifest

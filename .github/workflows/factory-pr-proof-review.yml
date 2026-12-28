@@ -83,7 +83,7 @@ jobs:
           touched=$(git --literal-pathspecs diff --name-only "$FORK_POINT" "$HEAD_SHA" -- "${proof_inputs[@]}")
           [[ -n "$touched" ]] || exit 0
           mkdir -p .factory/github-proof-review
-          python -m pip install 'pytest==9.0.2'
+          python -m pip install 'pytest==9.0.2' 'pytest-asyncio==1.3.0'
           started=$(date +%s%3N)
           if python -m pytest -q \
             --junitxml=.factory/github-proof-review/native-lane-tests.xml \
@@ -130,7 +130,7 @@ jobs:
               if not changed.isdisjoint(gate["inputs"] + gate.get("absent_inputs", []))
           ]
           if gates:
-              packages = ["pytest==9.0.2", "code-factory-2-forge==0.10.10"]
+              packages = ["pytest==9.0.2", "pytest-asyncio==1.3.0", "code-factory-2-forge==0.10.10"]
               selected = {gate["name"] for gate in gates}
               companion_for_gate = {
                   "module-ownership": "code-factory-3-compile",

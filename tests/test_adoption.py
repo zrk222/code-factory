@@ -10000,6 +10000,25 @@ def test_live_inline_change_must_preserve_surrounding_markup():
         assert not _same_inline_markup(old, (new[0].replace(b"blue", value), *new[1:]))
 
 
+def test_remaining_php_preserves_unchecked_languages_and_drops_stale_credit():
+    from factoryline.workflow_audit import remaining_php
+
+    row = {"php": {"executed": True}}
+    other = [".php", ".rs"]
+    scan = {"staged_scope": {"captured": []}}
+    calls = []
+
+    def checked(paths, actual, scope, compiler, capture, complete):
+        calls.append((paths, scope))
+        return True
+
+    args = (other, ["a.php", "b.rs"], row)
+    assert remaining_php(*args, "block", scan, True, None, checked) == other
+    assert "php" not in row and not calls
+    assert remaining_php(*args, "warn", scan, True, None, checked) == [".rs"]
+    assert calls == [(args[1], scan["staged_scope"])]
+
+
 def test_mixed_staged_sources_require_pinned_syntax_and_exact_bytes(
     tmp_path, monkeypatch
 ):

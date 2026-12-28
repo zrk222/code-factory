@@ -156,24 +156,28 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.56.0", "zrk222", "v0.56.0", "true", True),
         ("v0.56.1", "zrk222", "v0.56.1", "true", True),
         ("v0.56.2", "zrk222", "v0.56.2", "true", True),
+        ("v0.56.3", "zrk222", "v0.56.3", "true", True),
         ("v0.54.1", "zrk222", "v0.54.1", "false", False),
         ("v0.54.2", "zrk222", "v0.54.2", "false", False),
         ("v0.55.0", "zrk222", "v0.55.0", "false", False),
         ("v0.56.0", "zrk222", "v0.56.0", "false", False),
         ("v0.56.1", "zrk222", "v0.56.1", "false", False),
         ("v0.56.2", "zrk222", "v0.56.2", "false", False),
+        ("v0.56.3", "zrk222", "v0.56.3", "false", False),
         ("v0.54.1", "other-user", "v0.54.1", "true", False),
         ("v0.54.2", "other-user", "v0.54.2", "true", False),
         ("v0.55.0", "other-user", "v0.55.0", "true", False),
         ("v0.56.0", "other-user", "v0.56.0", "true", False),
         ("v0.56.1", "other-user", "v0.56.1", "true", False),
         ("v0.56.2", "other-user", "v0.56.2", "true", False),
+        ("v0.56.3", "other-user", "v0.56.3", "true", False),
         ("v0.54.1", "zrk222", "", "true", False),
         ("v0.54.2", "zrk222", "", "true", False),
         ("v0.55.0", "zrk222", "", "true", False),
         ("v0.56.0", "zrk222", "", "true", False),
         ("v0.56.1", "zrk222", "", "true", False),
         ("v0.56.2", "zrk222", "", "true", False),
+        ("v0.56.3", "zrk222", "", "true", False),
         ("v0.54.2", "zrk222", "v0.54.1", "true", False),
         ("v0.55.0", "zrk222", "v0.54.2", "true", False),
         ("v0.56.0", "zrk222", "v0.54.2", "true", False),
@@ -368,6 +372,7 @@ def test_publish_0496_guard_keeps_cooldown_cap_and_exact_owner(
         "0.56.0",
         "0.56.1",
         "0.56.2",
+        "0.56.3",
     ],
 )
 def test_publish_core_exception_record_binds_request_and_candidate_sha(
@@ -431,6 +436,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         "0.56.0",
         "0.56.1",
         "0.56.2",
+        "0.56.3",
     }:
         expected_requests = {
             "0.52.5": "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES",
@@ -449,6 +455,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
             "0.56.0": "EXCEPTION IS APPROVED FOR 0.56.0 WHEN ALL PRS ARE MERGED",
             "0.56.1": "these speed up fixes and all claude unpublished work, needs to be all included in 0.56.1 and approved exception for this",
             "0.56.2": "Approve v0.56.2 core cadence exception as zrk222",
+            "0.56.3": "Approve v0.56.3 core and 2.1.1 editor cadence exceptions as zrk222",
         }
         assert record["request"] == expected_requests[version]
         assert record["scope"] == [f"core {version}"]
@@ -479,7 +486,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         ("jetbrains-marketplace", "jetbrains", "jetbrains-marketplace"),
     ],
 )
-@pytest.mark.parametrize("version", ["1.3.6", "1.5.1", "2.0.0"])
+@pytest.mark.parametrize("version", ["1.3.6", "1.5.1", "2.0.0", "2.1.1"])
 def test_editor_dispatch_receipt_matches_runtime_policy(
     tmp_path, monkeypatch, workflow_name, channel, environment, version
 ):
@@ -492,7 +499,7 @@ def test_editor_dispatch_receipt_matches_runtime_policy(
     Path("release-train.json").write_text(
         json.dumps({"cadence": {"exceptions_enabled": False}})
     )
-    if version in {"1.5.1", "2.0.0"}:
+    if version in {"1.5.1", "2.0.0", "2.1.1"}:
         Path("release-train.json").write_bytes(
             (WORKFLOW.parents[2] / "release-train.json").read_bytes()
         )
@@ -526,8 +533,8 @@ def test_editor_dispatch_receipt_matches_runtime_policy(
     assert result["one_time_version_opt_in"] == version
     assert result["source_commit"] == "d" * 40
 
-    if version in {"1.5.1", "2.0.0"}:
-        assert result["monthly_cap_exception"] is False
+    if version in {"1.5.1", "2.0.0", "2.1.1"}:
+        assert result["monthly_cap_exception"] is (version == "2.1.1")
         cooldown = dict(
             release_train_status="valid",
             available=True,
@@ -537,11 +544,11 @@ def test_editor_dispatch_receipt_matches_runtime_policy(
             recent_count=1,
         )
         assert candidate._cadence_admission(cooldown, result)[0]
-        assert not candidate._cadence_admission(
+        assert candidate._cadence_admission(
             dict(cooldown, state="rate_limited", recent_count=4), result
-        )[0]
+        )[0] is (version == "2.1.1")
         for change in (
-            {"monthly_cap_exception": True},
+            {"monthly_cap_exception": "true" if version == "2.1.1" else True},
             {"owner_request_record": {}},
             {"environment": "pypi"},
             {"one_time_version_opt_in": "1.5.2"},
@@ -1085,17 +1092,72 @@ def test_build_provenance_creates_missing_editable_build_directory(
         assert runpy.run_path(str(target))["SOURCE_COMMIT"] == commit
 
 
-@pytest.mark.parametrize("skip_build", [False, True])
-def test_wheel_excludes_stale_modules_and_data_without_deleting_caches(
-    tmp_path, monkeypatch, skip_build
-):
+def test_egg_info_find_sources_preserves_optional_exclusions(tmp_path, monkeypatch):
     import runpy
 
     import setuptools
 
-    commands = {}
-    monkeypatch.setattr(setuptools, "setup", lambda **kwargs: commands.update(kwargs))
-    runpy.run_path(str(Path(__file__).resolve().parents[1] / "setup.py"))
+    monkeypatch.setattr(setuptools, "setup", lambda **kwargs: None)
+    hooks = runpy.run_path(str(Path(__file__).resolve().parents[1] / "setup.py"))
+    monkeypatch.chdir(tmp_path)
+    keep = ("docs/evidence/summary.json", "plugins/example/hook.py")
+    drop = (
+        "docs/evidence/recall-evaluation-raw.json",
+        "plugins/example/__pycache__/hook.cpython-311.pyc",
+        "plugins/example/old.pyo",
+        "plugins/example/old.pyd",
+    )
+    for name in keep + drop:
+        path = Path(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture", encoding="utf-8")
+    Path("MANIFEST.in").write_text("recursive-include docs *.json\ngraft plugins\n")
+    for pass_number in range(2):
+        dist = setuptools.Distribution({"name": "example", "version": "1.0.0"})
+        dist.script_name = "setup.py"
+        command = hooks["egg_info"](dist)
+        command.ensure_finalized()
+        Path(command.egg_info).mkdir(exist_ok=True)
+        command.find_sources()
+        sources = Path(command.egg_info, "SOURCES.txt").read_text().splitlines()
+        assert set(keep).issubset(sources)
+        assert set(drop).isdisjoint(sources)
+        assert sources == [Path(p).as_posix() for p in command.filelist.files]
+        if pass_number == 0:
+            for name in drop:
+                Path(name).unlink()
+
+
+@pytest.mark.parametrize("skip_build", [False, True])
+def test_wheel_excludes_stale_modules_and_data_without_deleting_caches(
+    tmp_path, monkeypatch, skip_build
+):
+    import setuptools
+    from setuptools import build_meta
+
+    setup = setuptools.setup
+    builds = []
+
+    def build_fixture(**kwargs):
+        dist = setup(
+            name="wheel-isolation-control",
+            version="1.0.0",
+            packages=["factoryline"],
+            options={
+                "build": {"build_lib": str(tmp_path / "build/lib")},
+                "bdist_wheel": {
+                    "bdist_dir": str(tmp_path / "old-stage"),
+                    "skip_build": skip_build,
+                },
+            },
+            **kwargs,
+        )
+        builds.append(Path(dist.get_command_obj("build").build_base))
+        return dist
+
+    monkeypatch.setattr(setuptools, "setup", build_fixture)
+    script = Path(__file__).resolve().parents[1] / "setup.py"
+    (tmp_path / "setup.py").write_bytes(script.read_bytes())
     monkeypatch.chdir(tmp_path)
     source = tmp_path / "factoryline"
     source.mkdir()
@@ -1110,24 +1172,7 @@ def test_wheel_excludes_stale_modules_and_data_without_deleting_caches(
             path = directory / name
             path.write_bytes(b"STALE_SENTINEL")
             stale.append(path)
-    distribution = setuptools.Distribution(
-        dict(
-            name="wheel-isolation-control",
-            version="1.0.0",
-            packages=["factoryline"],
-            **commands,
-        )
-    )
-    distribution.script_name = "setup.py"
-    build = distribution.get_command_obj("build")
-    build.build_lib = str(tmp_path / "build/lib")
-    build.ensure_finalized()
-    command = distribution.get_command_obj("bdist_wheel")
-    command.dist_dir = str(tmp_path / "dist")
-    command.ensure_finalized()
-    command.bdist_dir = str(tmp_path / "old-stage")
-    command.skip_build = skip_build
-    command.run()
+    build_meta.build_wheel(str(tmp_path / "dist"))
     wheels = list((tmp_path / "dist").glob("*.whl"))
     assert len(wheels) == 1
     with zipfile.ZipFile(wheels[0]) as wheel:
@@ -1135,7 +1180,7 @@ def test_wheel_excludes_stale_modules_and_data_without_deleting_caches(
         assert wheel.read("factoryline/__init__.py") == b"VALUE = 42\n"
     assert all(path.read_bytes() == b"STALE_SENTINEL" for path in stale)
     assert (source / "__init__.py").read_bytes() == b"VALUE = 42\n"
-    assert not Path(build.build_base).exists()
+    assert len(builds) == 1 and not builds[0].exists()
 
 
 def test_wheel_owned_scratch_is_cleaned_after_build_failure(tmp_path, monkeypatch):

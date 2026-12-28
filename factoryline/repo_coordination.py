@@ -13,8 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
-from . import canonical_sha as _sha
-from . import CodedError
+from . import CodedError, canonical_sha as _sha, is_governor_output
 from . import ascii_compat_sha, canonical_ascii_json_compat_bytes, compat_sha
 from functools import partial
 from threading import Timer
@@ -385,9 +384,10 @@ def _check_dirty(git, since):
         ":(exclude).factory/adoption/first-proof/**",
         ":(exclude).factory/cache/security-sensors.v1.json",
     )
-    # Existing Live directories may predate the local ignore rule.
+    # Existing workspaces can predate the local ignore rules.
     return any(
-        p and not _LIVE_CHECK.fullmatch(p) for p in os.fsencode(untracked).split(b"\0")
+        p and not (_LIVE_CHECK.fullmatch(p) or is_governor_output(os.fsdecode(p)))
+        for p in os.fsencode(untracked).split(b"\0")
     )
 
 

@@ -4464,6 +4464,88 @@ def _git_repo(repo: Path):
     return git
 
 
+def test_is_governor_output_requires_exact_private_names():
+    from factoryline import is_governor_output
+
+    assert is_governor_output(".factory/ontology.sqlite3-wal")
+    assert is_governor_output(".factory/governor_state/0123456789abcdef.json")
+    for name in (
+        "ontology.sqlite3",
+        ".factory/ontology.sqlite3.old",
+        ".factory/governor_state/0123456789abcdeg.json",
+        ".factory/governor_state/0123456789abcde.json",
+        ".factory/governor_state/0123456789abcdef0.json",
+    ):
+        assert not is_governor_output(name)
+
+
+def test_install_governor_ignore_preserves_user_policy_and_non_repos(tmp_path):
+    from factoryline.ops_telemetry import install_governor_ignore
+
+    state = tmp_path / ".factory"
+    state.mkdir()
+    marker = state / ".gitignore"
+    install_governor_ignore(tmp_path)
+    assert not marker.exists()
+    (tmp_path / ".git").mkdir()
+    install_governor_ignore(tmp_path)
+    assert b"/ontology.sqlite3-wal" in marker.read_bytes().splitlines()
+    marker.write_bytes(b"/user-cache/\n")
+    install_governor_ignore(tmp_path)
+    assert marker.read_bytes() == b"/user-cache/\n"
+
+
+@pytest.mark.parametrize("existing_policy", [False, True])
+def test_claude_push_governor_does_not_dirty_since_check(
+    tmp_path, capsys, monkeypatch, existing_policy
+):
+    import time
+
+    from factoryline.cli_agent import _check_preflight
+    from factoryline.deep_audit_io import _git_paths, _ignored_names
+    from factoryline.repo_coordination import _check_snapshot
+
+    monkeypatch.delenv("FACTORY_CLAUDE_HOOKS", raising=False)
+    monkeypatch.delenv("CF_GOVERNOR_DISABLE", raising=False)
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    root = _pushed_repo(tmp_path / "repo")
+    git = partial(subprocess.check_output, cwd=root)
+    git(["git", "config", "core.excludesFile", str(tmp_path / "empty")])
+    state = root / ".factory"
+    state.mkdir()
+    policy = state / ".gitignore"
+    if existing_policy:
+        policy.write_bytes(b"/.gitignore\n/my-cache/\n")
+    assert _pre_bash(root, capsys, monkeypatch, "git push") == {}
+    db = state / "ontology.sqlite3"
+    assert db.is_file() and list((state / "governor_state").glob("*.json"))
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        (state / ("shadow_ledger.sqlite3" + suffix)).touch()
+    assert _git_paths(root) == ["app.py"]
+    check = "factory check --since HEAD"
+    assert _check_preflight(check, root) is None
+    _check_snapshot(root, time.monotonic() + 10, "HEAD", False)
+    if existing_policy:
+        assert policy.read_bytes() == b"/.gitignore\n/my-cache/\n"
+    else:
+        assert git(["git", "status", "--porcelain"]) == b""
+        assert _ignored_names(root) == []
+    for name in (
+        "pending.py",
+        ".factory/ontology.sqlite3.backup",
+        ".factory/invariants.toml",
+        ".factory/governor_state/1234567890abcdef.json.bak",
+        ".factory/governor_state/manual.json",
+    ):
+        extra = root / name
+        extra.write_bytes(b"pending")
+        assert "uncommitted" in _check_preflight(check, root)
+        extra.unlink()
+    git(["git", "add", "-f", "--", ".factory/ontology.sqlite3"])
+    assert "uncommitted" in _check_preflight(check, root)
+    assert ".factory/ontology.sqlite3" in _git_paths(root)
+
+
 def test_check_preflight_names_the_fix_before_a_check_would_block(tmp_path) -> None:
     repo = tmp_path / "repo"
     git = _git_repo(repo)
@@ -8301,3 +8383,72 @@ def test_governor_storage_failure_visible_on_hooks_without_verification(
         assert "CF VERIFIED" not in str(reply)
         assert "private/file" not in str(reply)
     assert "private/file" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "state, checked, passed",
+    [
+        ("PASS", 1, True),
+        ("PASS", 0, False),
+        ("PASS", None, False),
+        ("WARN", 1, False),
+        ("INCOMPLETE", 1, False),
+        ("BLOCK", 1, False),
+    ],
+)
+def test_strict_stop_requires_complete_staged_javascript_evidence(
+    tmp_path, state, checked, passed
+):
+    from factoryline.cli_agent import _check_passed
+
+    lane = {
+        "lane": "scan",
+        "state": "PASS",
+        "audited": 0,
+        "complete": False,
+        "javascript": {
+            "state": state,
+            "checked": checked,
+            "inputs": {"app.js": "a" * 64},
+        },
+    }
+    proof = {"lane": "first-proof", "state": "TEST_CAUGHT_BREAK"}
+    report = {"schema": "factory.check.v1", "verdict": "PASS", "lanes": [lane, proof]}
+    events = [
+        ("edit", "Edit app.js", "app.js"),
+        ("verify", "factory check", _check_passed("factory check", json.dumps(report))),
+    ]
+    assert (_cf_check_problem(events, tmp_path) is None) is passed
+
+
+@pytest.mark.parametrize(
+    "lanes", [None, [], [None], {"javascript": {"state": "BLOCK"}}]
+)
+def test_staged_javascript_rejects_malformed_lanes(lanes):
+    from factoryline.cli_agent import _check_passed
+
+    report = {"schema": "factory.check.v1", "verdict": "PASS", "lanes": lanes}
+    assert not _check_passed("factory check", json.dumps(report))
+
+
+@pytest.mark.parametrize(
+    "path,digest,accepted",
+    [
+        ("app.js", None, False),
+        ("app.js", 123, False),
+        ("app.js", "0" * 63, False),
+        ("app.js", "z" * 64, False),
+        ("../app.js", "0" * 64, False),
+        ("C:/app.js", "0" * 64, False),
+        ("/app.js", "0" * 64, False),
+        ("app.ts", "0" * 64, False),
+        ("src/lib.cjs", "a" * 64, True),
+    ],
+)
+def test_staged_javascript_checks_every_input(path, digest, accepted):
+    from factoryline.cli_agent import _check_passed
+
+    js = {"state": "PASS", "checked": 2, "inputs": {"ok.mjs": "a" * 64, path: digest}}
+    lane = {"lane": "scan", "state": "PASS", "javascript": js}
+    report = {"schema": "factory.check.v1", "verdict": "PASS", "lanes": [lane]}
+    assert _check_passed("factory check", json.dumps(report)) is accepted

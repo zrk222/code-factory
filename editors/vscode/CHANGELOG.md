@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.1 - 2026-12-27
+
+- Pair with Code Factory core 0.56.3 to keep local governor records out of workspace change checks.
+
 ## 2.1.0 - 2026-12-26
 
 - Pair the editor with Code Factory core 0.56.2. Review unresolved checks in Live and rerun the affected check in the same workspace.

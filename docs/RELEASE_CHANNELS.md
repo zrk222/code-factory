@@ -43,16 +43,16 @@ not turn a source merge into release approval.
 | Channel | Artifact or surface | Release path | Success evidence |
 | --- | --- | --- | --- |
 | GitHub | Source tag, wheel, sdist, media and any editor packages included in the selected release mode | Dispatch `publish.yml` with an existing draft tag; its protected publisher attaches the verified bundle and publishes the release after PyPI | Public release URL and green workflow |
-| PyPI | `factoryline-code-factory==0.56.1` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
+| PyPI | `factoryline-code-factory==0.56.2` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
 | Official MCP Registry | `io.github.zrk222/code-factory` local stdio descriptor | Protected registry workflow after core publication | Public registry entry and green registry job |
 | Hugging Face | Static Code Factory Space | Manually dispatch the `huggingface` environment workflow | Green Space workflow and public Space |
 | Zenodo | Versioned source archive under concept DOI | GitHub release integration | Public version record; concept DOI remains stable |
-| VS Code / Open VSX | `factoryline-vscode-2.1.0.vsix` candidate | Upload VS Code through the Microsoft Marketplace website; use the protected publisher workflow for Open VSX | Installable VSIX and public marketplace version |
-| JetBrains | `factoryline-intellij-2.1.0.zip` candidate | Owner-authorized direct upload after required checks and live Marketplace validation; the protected publisher workflow remains available | Compatible ZIP plus an accepted Marketplace upload receipt; public availability still requires moderation |
-| Devin | `code-factory-evidence` plugin 2.1.0 | Source-pinned contribution to `CognitionAI/devin-marketplace`, after live plugin tool acceptance | Accepted marketplace contribution and indexed entry; a submitted PR is pending review, not public availability |
-| OpenCode | Native `code-factory-opencode` plugin 2.1.0 | Build a self-contained module and install under `.opencode/plugins/`; publish a registry package only after registry authentication and independent receipt | Project plugin loads and CF/ForgeLine lanes run or report exact limits |
-| Muse | 2.1.0 candidate. Published [Code Factory Build Audit 2.0.2](https://github.com/zrk222/code-factory/releases/download/v0.55.0/code-factory-build-audit-2.0.2.zip) | The plugin ZIP stays on its original release when core updates | Verify the plugin version locally and record Meta moderation independently |
-| Codex and Claude Code | Code Factory for LangGraph 2.1.0 | Local MCP plugin for core 0.56.2 | A local install does not establish directory approval |
+| VS Code / Open VSX | `factoryline-vscode-2.1.1.vsix` candidate | Upload VS Code through the Microsoft Marketplace website; use the protected publisher workflow for Open VSX | Installable VSIX and public marketplace version |
+| JetBrains | `factoryline-intellij-2.1.1.zip` candidate | Owner-authorized direct upload after required checks and live Marketplace validation; the protected publisher workflow remains available | Compatible ZIP plus an accepted Marketplace upload receipt; public availability still requires moderation |
+| Devin | `code-factory-evidence` plugin 2.1.1 | Source-pinned contribution to `CognitionAI/devin-marketplace`, after live plugin tool acceptance | Accepted marketplace contribution and indexed entry; a submitted PR is pending review, not public availability |
+| OpenCode | Native `code-factory-opencode` plugin 2.1.1 | Build a self-contained module and install under `.opencode/plugins/`; publish a registry package only after registry authentication and independent receipt | Project plugin loads and CF/ForgeLine lanes run or report exact limits |
+| Muse | 2.1.1 candidate. Published [Code Factory Build Audit 2.0.2](https://github.com/zrk222/code-factory/releases/download/v0.55.0/code-factory-build-audit-2.0.2.zip) | The plugin ZIP stays on its original release when core updates | Verify the plugin version locally and record Meta moderation independently |
+| Codex and Claude Code | Code Factory for LangGraph 2.1.1 | Local MCP plugin for core 0.56.3 | A local install does not establish directory approval |
 | Product Hunt | Product page, gallery, and YouTube link | Signed-in maker editor | Public page visibly reflects the new copy/media |
 
 ### Verify the release handoff
@@ -106,7 +106,7 @@ later on Intel and Apple silicon. Run `factory doctor --strict` with the new
 environment on your PATH. Signed native workers retain their workspace trust
 and authorization requirements.
 
-### Editor and plugin candidates 2.1.0
+### Editor and plugin candidates 2.1.1
 
 VS Code Marketplace and Open VSX use the same VSIX. JetBrains uses a
 separately verified ZIP. Check the OpenCode tarball against its package
@@ -114,8 +114,11 @@ manifest and the Muse MCP handshake against its plugin version. Devin,
 the session recorder and both LangGraph clients carry the same candidate
 version. Public downloads stay on their released versions until accepted.
 
-Core 0.56.2 and its MCP descriptor have a separate version. The core
-cadence exception does not cover editor packages.
+The owner approved one-time cadence exceptions for core `v0.56.3` on PyPI
+and editors `vscode-v2.1.1` on Marketplace and Open VSX and
+`jetbrains-v2.1.1` on JetBrains Marketplace. Each channel requires its own
+exact tag, approved commit, protected publisher, review and verification.
+Keep the JetBrains 2.1.0 submission intact while it is under review.
 
 ### Editors 2.0.0
 
@@ -125,9 +128,18 @@ The owner-approved cooldown exception applies only to `vscode-v2.0.0` on VS Code
 Marketplace and Open VSX and `jetbrains-v2.0.0` on JetBrains Marketplace.
 All other release checks and the monthly cap remain in effect.
 
-### Core 0.56.2 candidate
+### Core 0.56.3 candidate
 
-The candidate package is `factoryline-code-factory==0.56.2`. Publication and integration verification are pending.
+The candidate package is `factoryline-code-factory==0.56.3`. Dispatch the
+protected core publisher with `core_only=true` and `cadence_exception_tag=v0.56.3`
+only after the release checks pass. Confirm the PyPI hashes before updating
+the MCP Registry and Hugging Face.
+
+### Core 0.56.2
+
+[PyPI](https://pypi.org/project/factoryline-code-factory/0.56.2/) and
+[GitHub](https://github.com/zrk222/code-factory/releases/tag/v0.56.2)
+carry the released core. See the [Claude Code workaround](OVERVIEW.md) for this version.
 
 ### Core 0.56.1
 

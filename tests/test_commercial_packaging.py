@@ -990,7 +990,7 @@ def _commercial_entitlement_sign(_commercial_entitlement_keys, payload):
 
 def _commercial_entitlement_trust_root(_commercial_entitlement_keys):
     return json.loads(
-        open(_commercial_entitlement_keys["trust_root"], encoding="utf-8").read()
+        Path(_commercial_entitlement_keys["trust_root"]).read_text(encoding="utf-8")
     )
 
 
@@ -4368,13 +4368,30 @@ def test_cadence_exception_overrides_only_valid_cooldown() -> None:
     ],
 )
 def test_cadence_exception_does_not_override_other_blocks(cadence) -> None:
-    admitted, check, blocker = candidate._cadence_admission(
-        cadence, {"candidate_tag": "v0.48.1"}
-    )
+    exception = {"candidate_tag": "v0.56.3"}
+    admitted, check, blocker = candidate._cadence_admission(cadence, exception)
 
     assert admitted is False
     assert check["passed"] is False
     assert blocker["code"] == "E_RELEASE_CADENCE_BLOCKED"
+
+    # A valid cooldown must distinguish an absent exception from an approved one.
+    cooldown = {
+        "release_train_status": "valid",
+        "available": True,
+        "admission": False,
+        "state": "cooldown",
+        "recent_count": 3,
+        "max_releases_30d": 4,
+        "reason": "The minimum interval has not elapsed.",
+    }
+    allowed, audit, issue = candidate._cadence_admission(cooldown, exception)
+    assert allowed is True and issue is None
+    assert audit["passed"] is True
+    assert exception["candidate_tag"] in audit["evidence"]
+    allowed, audit, issue = candidate._cadence_admission(cooldown, None)
+    assert allowed is False and audit["passed"] is False
+    assert issue["code"] == "E_RELEASE_CADENCE_BLOCKED"
 
 
 def test_monthly_cap_exception_overrides_only_exact_vscode_candidate() -> None:
@@ -4439,6 +4456,18 @@ def test_monthly_cap_exception_does_not_apply_to_other_candidates(exception) -> 
     assert admitted is False
     assert check["passed"] is False
     assert blocker["code"] == "E_RELEASE_CADENCE_BLOCKED"
+
+    # Keep the same monthly cap and opt-in flag, changing only candidate identity.
+    approved = dict(
+        exception,
+        channel="vscode",
+        version="1.1.4",
+        candidate_tag="vscode-v1.1.4+build.1",
+    )
+    admitted, check, blocker = candidate._cadence_admission(cadence, approved)
+    assert admitted is True and blocker is None
+    assert check["passed"] is True
+    assert approved["candidate_tag"] in check["evidence"]
 
 
 def test_vscode_cadence_exception_is_bound_to_v114_run_attempt(
@@ -5060,6 +5089,10 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
         (
             "0.56.1",
             "these speed up fixes and all claude unpublished work, needs to be all included in 0.56.1 and approved exception for this",
+        ),
+        (
+            "0.56.3",
+            "Approve v0.56.3 core and 2.1.1 editor cadence exceptions as zrk222",
         ),
     ],
 )
