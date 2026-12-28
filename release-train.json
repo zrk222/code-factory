@@ -436,6 +436,14 @@
         "monthly_cap": true
       },
       {
+        "version": "2.1.2",
+        "channel": "jetbrains",
+        "candidate_tag": "jetbrains-v2.1.2",
+        "environment": "jetbrains-marketplace",
+        "owner_request": "Approve JetBrains-only 2.1.2 and its one-time cadence exception as zrk222",
+        "monthly_cap": true
+      },
+      {
         "version": "0.56.3",
         "channel": "core",
         "candidate_tag": "v0.56.3",
