@@ -8213,6 +8213,11 @@ def test_scan_workers_respects_pressure_even_with_explicit_cap(
     from factoryline import worker_budget
 
     _single_threaded(monkeypatch)
+    # Isolate the job threshold from host eligibility. No workers are started.
+    monkeypatch.setattr(scan_pool, "_can_fork", lambda: True)
+    assert scan_pool.scan_workers(3) == 1
+    assert scan_pool.scan_workers(4) == 2
+
     monkeypatch.setattr(worker_budget, "_pressure", lambda: (memory, busy))
     assert (
         worker_budget.optimal_worker_count(
