@@ -6491,6 +6491,104 @@ def test_daily_polyglot_requires_verified_native_paths(tmp_path, mixed):
             assert not scope.verified_worker_paths(scan), key
 
 
+def test_staged_sqlite_contract_requires_consistent_sources(tmp_path):
+    import time
+
+    from factoryline import cli_first_lap as daily, sha256_hex
+    from factoryline.adoption import run_repo_scan
+    from factoryline.repo_coordination import _check_git, _INDEX_DIFF
+
+    files = {
+        "factory.database.json": b'{"schema":"factory.database-context-config.v1","dialect":"sqlite"}',
+        "demo.sqlite.sql": b"CREATE TABLE sample(id INTEGER PRIMARY KEY);",
+        "client.py": b"import sqlite3\ndb = sqlite3.connect('application.db')\ndb.execute('SELECT id FROM sample')\n",
+    }
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "core.autocrlf", "false")
+    for name, raw in files.items():
+        (tmp_path / name).write_bytes(raw)
+    _git(tmp_path, "add", ".")
+    deadline = time.monotonic() + 20
+    scan = run_repo_scan(tmp_path, deep=False)
+    scan["staged_scope"] = dict(
+        change_sha256=sha256_hex(_check_git(tmp_path, deadline, *_INDEX_DIFF)),
+        captured=[dict(path=p, sha256=sha256_hex(raw)) for p, raw in files.items()],
+    )
+    row = dict(omitted=0, file_policy=scan["file_policy"])
+    other = [".json", ".sql"]
+
+    def remaining(*extra):
+        return daily._database_inputs(
+            other, [*files, *extra], row, scan, (tmp_path, deadline)
+        )
+
+    assert remaining() == []
+    assert row["database_checks"]["worker_credit"] is False
+    assert remaining("unrelated.json") == [".json"]
+    assert remaining("unrelated.sql") == [".sql"]
+    db = scan["static_security"]["database_context"]
+    for target, key, value in (
+        (db, "gaps", ["query_column_unresolved:sample.missing"]),
+        (db, "status", "PARTIAL"),
+        (db, "dialect", "mysql"),
+        (row, "omitted", 1),
+        (row["file_policy"], "state", "INCOMPLETE"),
+        (row["file_policy"], "gaps", 1),
+        (db["configuration_sources"][0], "sha256", "0" * 64),
+    ):
+        with pytest.MonkeyPatch.context() as override:
+            override.setitem(target, key, value)
+            assert remaining() == other
+            assert "database_checks" not in row
+    (tmp_path / "demo.sqlite.sql").write_bytes(b"CREATE TABLE changed(id TEXT);")
+    _git(tmp_path, "add", "demo.sqlite.sql")
+    with pytest.raises(ValueError, match="snapshot changed"):
+        remaining()
+    (tmp_path / "demo.sqlite.sql").write_bytes(
+        b"CREATE TABLE sample(id TEXT PRIMARY KEY AUTOINCREMENT);"
+    )
+    scan.update(run_repo_scan(tmp_path, deep=False))
+    db = scan["static_security"]["database_context"]
+    assert "invalid_autoincrement:demo.sqlite.sql" in db["gaps"]
+    assert db["status"] != "COMPLETE"
+    assert remaining() == other
+    assert "database_checks" not in row
+
+
+def test_sqlite_schema_policy_requires_table_declarations_and_valid_columns():
+    from factoryline.intent_quality import database_structure
+    from factoryline.migration import sqlite_schema_policy
+
+    schema = "CREATE TABLE sample(id INTEGER PRIMARY KEY);"
+    assert sqlite_schema_policy(schema) == ("sqlite_schema", ())
+    for unsupported in (
+        "",
+        schema + "DROP TABLE sample;",
+        schema * 65,
+        "CREATE TABLE sample AS SELECT 1;",
+        " " * 65537,
+    ):
+        assert sqlite_schema_policy(unsupported) == ("text_integrity", ())
+    with pytest.raises(ValueError, match="invalid SQLite schema"):
+        sqlite_schema_policy("CREATE TABLE sample(")
+    result = database_structure(
+        {
+            "demo.sqlite.sql": schema.encode(),
+            "query.sql": b"SELECT missing FROM sample;",
+        },
+        "sqlite",
+    )
+    assert "query_column_unresolved:sample.missing" in result["gaps"]
+    private = database_structure(
+        {
+            "demo.sqlite.sql": schema.encode(),
+            "client.py": b"import sqlite3\ndb = sqlite3.connect(':memory:')\ndb.execute('SELECT id FROM sample')\n",
+        },
+        "sqlite",
+    )
+    assert "query_table_unresolved:sample" in private["gaps"]
+
+
 def test_staged_mixed_language_checks_require_separate_current_results(
     tmp_path, monkeypatch
 ):

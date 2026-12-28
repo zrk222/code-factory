@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+from contextlib import closing
 from functools import partial
 import json
 import os
@@ -1750,6 +1751,47 @@ def workflow_store(root, clock=None, **options):
     return WorkflowEventStore(
         root, [("github", "account-1", "owner/repo")], clock=clock, **options
     )
+
+
+def test_local_store_schema_matches_live_databases(tmp_path):
+    import sqlite3
+    from factoryline.cli_scan_scope import _VerdictConnection
+
+    contract = Path(__file__).parent / "fixtures/local_stores.sqlite.sql"
+    declared = contract.read_text(encoding="utf8").splitlines()
+    with closing(sqlite3.connect(workflow_store(tmp_path).path)) as workflow:
+        rows = set(workflow.iterdump())
+    with closing(_VerdictConnection(":memory:")) as cache:
+        cache.initialize()
+        cache.initialize()
+        rows.update(cache.iterdump())
+    assert len(declared) == 4
+    assert set(declared) == {
+        statement
+        for statement in rows
+        if statement.startswith(
+            (
+                "CREATE TABLE items ",
+                "CREATE TABLE journal ",
+                "CREATE TABLE ingress ",
+                "CREATE TABLE scan_verdicts_v1(",
+            )
+        )
+    }
+
+
+def test_verdict_cache_refuses_incompatible_table_without_overwriting(tmp_path):
+    import sqlite3
+    from factoryline.cli_scan_scope import _VerdictConnection
+
+    path = tmp_path / "cache.db"
+    with closing(sqlite3.connect(path)) as old:
+        old.execute("CREATE TABLE scan_verdicts_v1(stale TEXT)")
+    with closing(_VerdictConnection(path)) as db:
+        original = db._definition()
+        with pytest.raises(ValueError, match="Unexpected scan cache schema"):
+            db.initialize()
+        assert db._definition() == original
 
 
 @pytest.fixture
@@ -8357,22 +8399,24 @@ def test_governor_transient_writer_retries_only_before_transaction(
     tmp_path, monkeypatch
 ):
     import sqlite3
-    from contextlib import closing
     from factoryline import platform_adapters as pa
 
-    ledger = pa.ShadowLedger(tmp_path / "ledger.sqlite3")
-    with closing(sqlite3.connect(ledger.db_path, isolation_level=None)) as holder:
-        holder.execute("BEGIN IMMEDIATE")
-        sleeps = []
+    class Writer(sqlite3.Connection):
+        def acquire(self):
+            super().execute("BEGIN IMMEDIATE")
 
-        def release_writer(seconds):
+        def release_on_retry(self, seconds):
             sleeps.append(seconds)
-            holder.execute("ROLLBACK")
+            self.rollback()
 
-        monkeypatch.setattr(pa.time, "sleep", release_writer)
+    ledger = pa.ShadowLedger(tmp_path / "ledger.sqlite3")
+    sleeps = []
+    with closing(Writer(ledger.db_path, isolation_level=None)) as holder:
+        holder.acquire()
+        monkeypatch.setattr(pa.time, "sleep", holder.release_on_retry)
         with pa._hook_budget():
             written = ledger.record_heartbeat("test")
-            holder.execute("BEGIN IMMEDIATE")
+            holder.acquire()
             with pytest.raises(sqlite3.OperationalError) as error:
                 ledger.record_heartbeat("test")
             assert pa.governor_database_busy(error.value)

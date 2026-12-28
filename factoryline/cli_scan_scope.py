@@ -150,66 +150,86 @@ def _lane_key(root, entry, engine, options, sources):
     return sha256(prep._prep_json(identity).encode()).hexdigest()
 
 
-def _verdict_connection(root):
-    path = prep._prep_db_path(root, ".factory/cache/scan_verdicts.sqlite3")
-    db = sqlite3.connect(str(path), timeout=0.25, isolation_level=None)
-    try:
-        db.execute("PRAGMA trusted_schema=OFF")
-        db.execute("PRAGMA journal_mode=WAL")
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS scan_verdicts_v1("
+class _VerdictConnection(sqlite3.Connection):
+    """Each scan owns its connection and checks the on-disk cache layout before reuse."""
+
+    def initialize(self):
+        super().execute("PRAGMA trusted_schema=OFF")
+        super().execute("PRAGMA journal_mode=WAL")
+        expected = (
+            "CREATE TABLE scan_verdicts_v1("
             "path TEXT, scope TEXT, body BLOB, tag BLOB, PRIMARY KEY(path,scope))"
         )
-        return db
-    except BaseException:
-        db.close()
-        raise
+        existing = self._definition()
+        if existing is None:
+            # A concurrent first writer can win between lookup and creation.
+            try:
+                super().execute(expected)
+            except sqlite3.OperationalError:
+                if self._definition() != (expected,):
+                    raise
+        elif existing != (expected,):
+            raise ValueError("Unexpected scan cache schema")
 
+    def _definition(self):
+        return (
+            super()
+            .execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='scan_verdicts_v1'"
+            )
+            .fetchone()
+        )
 
-def _cached_local_rows(db, key, scope, paths):
-    hits = {}
-    if not key:
+    def cached_rows(self, key, scope, paths):
+        hits = {}
+        if not key:
+            return hits
+        for name in paths:
+            row = (
+                super()
+                .execute(
+                    "SELECT body,tag FROM scan_verdicts_v1 WHERE path=? AND scope=?",
+                    (name, scope),
+                )
+                .fetchone()
+            )
+            if row and all(isinstance(x, bytes) for x in row):
+                body, tag = row
+                mac = hmac.digest(
+                    key, scope.encode() + name.encode() + b"\x00" + body, "sha256"
+                )
+                if hmac.compare_digest(mac, tag):
+                    hits[name] = json.loads(body)
         return hits
-    for name in paths:
-        row = db.execute(
-            "SELECT body,tag FROM scan_verdicts_v1 WHERE path=? AND scope=?",
-            (name, scope),
-        ).fetchone()
-        if row and all(isinstance(x, bytes) for x in row):
-            body, tag = row
-            mac = hmac.digest(
+
+    def record_result(self, key, scope, sources, row):
+        name = row.get("file") or row.get("rel_posix")
+        if (
+            name not in sources
+            or row.get("sha256") != sha256(sources[name]).hexdigest()
+        ):
+            raise ValueError("Unbound scan observation")
+        if key and row.get("state") not in {"ERROR", "INCOMPLETE", "INVALID"}:
+            body = prep._prep_json(row).encode()
+            tag = hmac.digest(
                 key, scope.encode() + name.encode() + b"\x00" + body, "sha256"
             )
-            if hmac.compare_digest(mac, tag):
-                hits[name] = json.loads(body)
-    return hits
-
-
-def _record_local_result(db, key, scope, sources, row):
-    name = row.get("file") or row.get("rel_posix")
-    if name not in sources or row.get("sha256") != sha256(sources[name]).hexdigest():
-        raise ValueError("Unbound scan observation")
-    if key and row.get("state") not in {"ERROR", "INCOMPLETE", "INVALID"}:
-        body = prep._prep_json(row).encode()
-        tag = hmac.digest(
-            key, scope.encode() + name.encode() + b"\x00" + body, "sha256"
-        )
-        db.execute(
-            "INSERT OR REPLACE INTO scan_verdicts_v1 VALUES (?,?,?,?)",
-            (name, scope, body, tag),
-        )
-    return name
+            super().execute(
+                "INSERT OR REPLACE INTO scan_verdicts_v1 VALUES (?,?,?,?)",
+                (name, scope, body, tag),
+            )
+        return name
 
 
 def _dispatch_delta(root, db, prepared, sources, entry, engine, options, budget, hook):
     key = _scan_auth_key(root)
     scope = _lane_key(root, entry, engine, options, sources)
-    rows = _cached_local_rows(db, key, scope, sources)
+    rows = db.cached_rows(key, scope, sources)
     reused = len(rows)
     pending = [name for name in sources if name not in rows]
 
     def checkpoint(row):
-        name = _record_local_result(db, key, scope, sources, row)
+        name = db.record_result(key, scope, sources, row)
         if name not in pending or name in rows:
             raise ValueError("Unexpected scan row")
         rows[name] = row
@@ -264,7 +284,11 @@ def run_diff_first_scan(
         prune_missing=scope is None,
         captured=sources,
     )
-    with closing(_verdict_connection(root)) as db:
+    cache = prep._prep_db_path(root, ".factory/cache/scan_verdicts.sqlite3")
+    with closing(
+        _VerdictConnection(str(cache), timeout=0.25, isolation_level=None)
+    ) as db:
+        db.initialize()
         rows, reused, result = _dispatch_delta(
             root,
             db,

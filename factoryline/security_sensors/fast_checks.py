@@ -106,6 +106,8 @@ def _text_kind(name: str) -> str | None:
     path = name.replace("\\", "/")
     if _WORKFLOW.fullmatch(path) or _GITLAB_TEMPLATE.fullmatch(path):
         return "workflow"
+    if path.lower().endswith(".sqlite.sql"):
+        return "sql"
     return _TEXT_KINDS.get(Path(name).suffix.lower())
 
 
@@ -180,7 +182,7 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
     toml = _toml_parser()
     coverage = {
         kind: dict(matched=0, checked=0, failed=0)
-        for kind in dict.fromkeys([*_TEXT_KINDS.values(), "workflow"])
+        for kind in dict.fromkeys([*_TEXT_KINDS.values(), "workflow", "sql"])
     }
     findings = []
     unsupported = set()
@@ -1140,7 +1142,7 @@ def _policy_plist(raw):
 _POLICY_CACHE_SCHEMA = "factory.file-policy-cache.v2"
 _POLICY_CACHE_FINGERPRINT = hashlib.sha256(
     json.dumps(
-        [_POLICY_CACHE_SCHEMA, "polyglot-xref-v6", sorted(_POLICY_RULES.items())],
+        [_POLICY_CACHE_SCHEMA, "polyglot-xref-v7", sorted(_POLICY_RULES.items())],
         separators=(",", ":"),
     ).encode("utf-8")
 ).hexdigest()
@@ -1582,6 +1584,10 @@ def _policy_format(raw, name, row):
 
 
 def _named_policy(name, text, language, ext, row):
+    if name.endswith(".sqlite.sql"):
+        from ..migration import sqlite_schema_policy
+
+        return sqlite_schema_policy(text)
     if ext == ".jsonl":
         return "json", _json_lines_policy(text, row)
     if name == "requirements.txt" or (

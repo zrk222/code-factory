@@ -646,7 +646,7 @@ def _check_scan(scan, staged):
 
 def _checked_language_paths(row, scan):
     checked = verified_worker_paths(scan)
-    for lane in ("document_checks", "php", "workflow_checks"):
+    for lane in ("document_checks", "php", "workflow_checks", "database_checks"):
         checked.update(row.get(lane, {}).get("files", {}))
     for language in ("javascript", "typescript", "shell"):
         evidence = row.get(language, {})
@@ -707,6 +707,51 @@ def _non_python_suffixes(paths):
     return sorted({Path(p).suffix.lower() or "(no extension)" for p in paths} - {".py"})
 
 
+def _database_inputs(other, paths, row, scan, compiler):
+    """Use only parser-verified SQLite declarations from this exact index."""
+    row.pop("database_checks", None)
+    db = scan.get("static_security", {}).get("database_context") or {}
+    if (
+        not compiler
+        or db.get("status") != "COMPLETE"
+        or db.get("gaps") != []
+        or db.get("dialect") != "sqlite"
+        or row.get("omitted") != 0
+        or not scan.get("staged_scope")
+    ):
+        return other
+    from .first_lap import _staged_source_blobs
+
+    names = [
+        p
+        for p in paths
+        if p == "factory.database.json" or p.lower().endswith(".sqlite.sql")
+    ]
+    if not 0 < len(names) <= 32:
+        return other
+    pins = {s["path"]: s["sha256"] for s in db.get("configuration_sources", [])}
+    policy = row.get("file_policy") or {}
+    if policy.get("state") != "OBSERVED" or policy.get("gaps") != 0:
+        return other
+    checked = {
+        s["path"]: s.get("sha256")
+        for s in policy["files"]
+        if s.get("handling")
+        == ("json" if s["path"] == "factory.database.json" else "sqlite_schema")
+    }
+    if not all(pins.get(p) and pins[p] == checked.get(p) for p in names):
+        return other
+    blobs = _staged_source_blobs(
+        *compiler, names, scan["staged_scope"], None, "database"
+    )
+    inputs = {p: hashlib.sha256(raw).hexdigest() for p, raw in blobs.items()}
+    if inputs != {p: pins[p] for p in names}:
+        return other
+    row["database_checks"] = dict(files=inputs, dialect="sqlite", worker_credit=False)
+    remaining = _non_python_suffixes(set(paths) - set(inputs))
+    return [s for s in other if s in remaining]
+
+
 def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
     from . import audit_action_refs, contract, first_lap
 
@@ -716,7 +761,7 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
     row.pop("shell", None)
     row.pop("php", None)
     row.pop("workflow_checks", None)
-    other = _non_python_suffixes(paths)
+    other = _database_inputs(_non_python_suffixes(paths), paths, row, scan, compiler)
     if compiler is None and other and scan.get("deep_audit"):
         other = unverified_suffixes(scan, paths, other)
     review = None

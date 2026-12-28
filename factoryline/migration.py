@@ -684,6 +684,31 @@ def _db_valid_create_items(table_node, items, exp, path, gaps):
     return True
 
 
+def sqlite_schema_policy(text):
+    """Check a bounded SQLite table declaration file without executing SQL."""
+    if not 0 < len(text) <= 65536:
+        return "text_integrity", ()
+    try:
+        import sqlglot
+    except ImportError:
+        return "missing_parser", ()
+    try:
+        statements = sqlglot.parse(
+            text, read="sqlite", error_level=sqlglot.ErrorLevel.RAISE
+        )
+    except sqlglot.errors.SqlglotError as exc:
+        raise ValueError("invalid SQLite schema") from exc
+    if not 0 < len(statements) <= 64 or not all(
+        isinstance(s, sqlglot.exp.Create)
+        and s.kind == "TABLE"
+        and isinstance(s.this, sqlglot.exp.Schema)
+        and not s.expression
+        for s in statements
+    ):
+        return "text_integrity", ()
+    return "sqlite_schema", ()
+
+
 def _db_create_table(statement, exp, dialect, loc, tables, operations, gaps):
     table_node = statement.this.this
     items = statement.this.expressions
