@@ -302,9 +302,10 @@ def test_continuity_promotion_rejects_tenant_purpose_expiry_and_repeat_attempts(
     assert expired.value.code == "E_RECORD_EXPIRED"
 
     with sqlite3.connect(db_path) as db:
+        expiry_values = (_record()["expires_at"], "promotion-record")
         db.execute(
             "UPDATE continuity_records SET expires_at = ? WHERE record_id = ?",
-            (_record()["expires_at"], "promotion-record"),
+            expiry_values,
         )
         db.commit()
     store.promote(
@@ -353,9 +354,10 @@ def test_continuity_withholds_expired_records_and_detects_audit_tampering(
     assert recalled["withheld_expired_record_ids"] == ["expiring"]
 
     with sqlite3.connect(db_path) as db:
+        payload_values = (json.dumps({"tampered": True}),)
         db.execute(
             "UPDATE continuity_audit_events SET payload_json = ?",
-            (json.dumps({"tampered": True}),),
+            payload_values,
         )
         db.commit()
     proof = store.prove(_principal("reader", ("reader",)), "tenant-a", "expiring")
@@ -1212,9 +1214,10 @@ def test_audit_tampering_is_detected_without_cross_tenant_leak(tmp_path):
     store.put(_operator(), _evidence(), evidence_id="e-1")
     store.put(_operator("tenant-b", "other"), _evidence("tenant-b"), evidence_id="e-2")
     with sqlite3.connect(db_path) as db:
+        payload_values = (json.dumps({"changed": True}), "tenant-a")
         db.execute(
             "UPDATE audit_events SET payload_json = ? WHERE tenant_id = ?",
-            (json.dumps({"changed": True}), "tenant-a"),
+            payload_values,
         )
         db.commit()
     result = store.verify_audit(_operator(), "tenant-a")
@@ -2117,6 +2120,73 @@ def test_native_owner_can_pause_bind_a_plan_and_resume_fresh(tmp_path: Path):
     exported = export_mission_graph(Path(mission["path"]), tmp_path)
     assert exported["marker"] == "MISSION_GRAPH_MERMAID_EXPORTED"
     assert Path(exported["path"]).is_file()
+
+
+def test_langgraph_adapter_owns_only_its_default_saver(tmp_path, monkeypatch):
+    import gc
+    import sys
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from factoryline import mission_graph as graph
+
+    events = []
+
+    class Saver:
+        @classmethod
+        @contextmanager
+        def from_conn_string(cls, path):
+            assert Path(path).name == "langgraph-checkpoints.sqlite3"
+            events.append("open")
+            try:
+                yield cls()
+            finally:
+                events.append("close")
+
+    class Builder:
+        fail = False
+
+        def add_node(self, *args):
+            pass
+
+        def add_edge(self, *args):
+            pass
+
+        def compile(self, *, checkpointer):
+            if self.fail:
+                raise RuntimeError("compile failed")
+            return SimpleNamespace(checkpointer=checkpointer)
+
+    doctor = dict(available=True, sqlite_checkpointer_available=True)
+    monkeypatch.setattr(graph, "langgraph_doctor", lambda: doctor)
+    monkeypatch.setattr(graph, "init_mission_graph", lambda *_: None)
+    monkeypatch.setattr(graph, "_db_path", lambda *_: tmp_path / "native.db")
+    builder = Builder()
+    monkeypatch.setitem(
+        sys.modules,
+        "langgraph.graph",
+        SimpleNamespace(END="end", START="start", StateGraph=lambda _: builder),
+    )
+    monkeypatch.setitem(
+        sys.modules, "langgraph.checkpoint.sqlite", SimpleNamespace(SqliteSaver=Saver)
+    )
+    args = tmp_path / "mission.json", tmp_path
+    injected = Saver()
+    assert (
+        build_langgraph_adapter(*args, checkpointer=injected).checkpointer is injected
+    )
+    assert not events
+    compiled = build_langgraph_adapter(*args)
+    shared = compiled.checkpointer
+    del compiled
+    gc.collect()
+    assert events == ["open"]
+    del shared
+    gc.collect()
+    assert events == ["open", "close"]
+    builder.fail = True
+    with pytest.raises(RuntimeError, match="compile failed"):
+        build_langgraph_adapter(*args)
+    assert events == ["open", "close", "open", "close"]
 
 
 def test_langgraph_adapter_checkpoints_native_transition(tmp_path: Path):

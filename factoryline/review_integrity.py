@@ -79,7 +79,10 @@ from .release_route_integrity import (
 from .source_provenance import NativeOraclePayload as NativeOraclePayload
 from . import _source_binding_helpers as _package_source_binding_helpers
 from . import _fresh_tree_index
-from .security_effect_audit import TLS_VERIFY_PROVIDERS as _TLS_VERIFY_PROVIDERS
+from .security_effect_audit import (
+    TLS_VERIFY_PROVIDERS as _TLS_VERIFY_PROVIDERS,
+    flow_taints,
+)
 from .primitive_observation_binding import (
     credential_context_cache_schema as credential_context_cache_schema,
     valid_source_span,
@@ -2793,15 +2796,15 @@ def _mod(name: str):
 
 def _security_flow_scope_snapshots(scope, aliases):
     fast = getattr(scope, "_security_flow_fast", None)
-    if fast is not None and fast[0] is aliases and len(aliases) == fast[1]:
-        return fast[2]
+    if fast is not None and fast[0] == aliases:
+        return fast[1]
     key = frozenset(aliases.items())
     cache = getattr(scope, "_security_flow_cache", {})
     if key not in cache:
         cache[key] = _security_flow_snapshots(scope, aliases)
         scope._security_flow_cache = cache
     res = cache[key]
-    scope._security_flow_fast = (aliases, len(aliases), res)
+    scope._security_flow_fast = (dict(aliases), res)
     return res
 
 
@@ -3202,14 +3205,14 @@ def _security_bind_flow_targets(expr, names, state, aliases):
     flow = isinstance(requests, _SecurityFlowState)
     view = requests.supported_view() if flow else requests
     structural = _security_structural_expression(expr, requests, aliases)
-    check = _security_expr_tainted
-    tainted = check(expr, requests, set(), aliases, structural)
+    tainted, via_params = flow_taints(
+        _security_expr_tainted, expr, requests, state[2], aliases, structural, None
+    )
     confirmed = tainted
     if view is not requests:
-        confirmed = view is not None and check(expr, view, set(), aliases)
-    via_params = tainted
-    if state[2]:
-        via_params = check(expr, requests, state[2], aliases, structural)
+        confirmed = view is not None and _security_expr_tainted(
+            expr, view, set(), aliases
+        )
     for values in state:
         values.difference_update(names)
     _security_clear_upload_tags(state[0], names, state[1])
@@ -4026,20 +4029,14 @@ def _security_flow_source_assignment(
     request_collection = intent_quality._credential_request_collection(
         value, password_fields, _security_request_args, aliases, scope, statement
     )
-    flags = (
-        isinstance(value, ast.AST)
-        and _security_expr_tainted(
-            value, requests, set(), aliases, structural, helper_reader
-        ),
-        isinstance(value, ast.AST)
-        and _security_password_source(
-            value, password_fields, aliases, scope, statement
-        ),
-        isinstance(value, ast.AST)
-        and _security_expr_tainted(
-            value, requests, parameters, aliases, structural, helper_reader
-        ),
+    taint = _security_expr_tainted
+    source, parameter = flow_taints(
+        taint, value, requests, parameters, aliases, structural, helper_reader
     )
+    password = isinstance(value, ast.AST) and _security_password_source(
+        value, password_fields, aliases, scope, statement
+    )
+    flags = source, password, parameter
     if binary_decode == "bytes":
         flags = (True, flags[1], True)
     upload_object = isinstance(value, ast.AST) and (

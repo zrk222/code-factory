@@ -32,6 +32,7 @@ from .signed_receipts import (
     verify_janitor_release_guard as verify_janitor_release_guard,
 )
 from .the_janitor_core import (
+    LEAD_FAMILIES,
     SCHEMA_BASE as _JANITOR,
     _janitor_scope_binding as _janitor_scope_binding,
     _janitor_release_findings as _janitor_release_findings,
@@ -756,8 +757,6 @@ def _janitor_history_git_env() -> dict:
 
 
 def _janitor_safe_metadata(value: str) -> str:
-    from .the_janitor_core import LEAD_FAMILIES
-
     if any(re.search(pattern, value) for pattern, _ in LEAD_FAMILIES):
         return "[redacted]"
     return value
@@ -858,6 +857,30 @@ def _janitor_sandbox_git() -> dict:
         key: value for key, value in os.environ.items() if not key.startswith("GIT_")
     }
     return {**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def _db_stage_config(target):
+    from .context_efficiency import _database_configuration
+
+    gaps = []
+    data, _ = _database_configuration(target, lambda r, n: (r / n).read_bytes(), gaps)
+    if gaps:
+        raise ValueError("Invalid Git database configuration")
+    return data.get("migration_order") or []
+
+
+def _db_stage_copy(root, target, rows, budget):
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+    sizes = list(_janitor_capture_sizes(root, rows, env))
+    total = sum(size for _, _, size in sizes)
+    if total > budget or any(size > 1_000_000 for _, _, size in sizes):
+        raise ValueError("Database supporting inputs exceed the snapshot budget")
+    for name, raw in _janitor_capture_blobs(root, sizes, env):
+        path = _janitor_inside(target, Path(name), missing=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as stream:
+            stream.write(raw)
+    return total
 
 
 def _janitor_capture(

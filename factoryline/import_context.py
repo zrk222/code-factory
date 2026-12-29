@@ -18,6 +18,8 @@ from .atomic_review_audit import (
 )
 from . import _replace_with_retry, security_effect_audit as _effects
 from .test_callback_closure import (
+    _db_plain_sqlite_table,
+    _db_sqlite_borrowed,
     _collect_import_bound_names as _collect_import_bound_names,
     _function_annotations as _function_annotations,
     _record_security_scope_call as _record_security_scope_call,
@@ -4120,6 +4122,9 @@ def _db_python_collect_bounds(nodes, symbols):
     return bound, mutated_modules
 
 
+_DB_DRIVER_MODULES = frozenset({"sqlite3", "contextlib", "psycopg", "psycopg2"})
+
+
 def _db_python_symbols(tree):
     scope = _DB_PROJECTION.get()
     if scope is not None and tree in scope.symbols:
@@ -4139,6 +4144,8 @@ def _db_python_symbols(tree):
         m + "." + k
         for m, k in (
             ("sqlite3", "connect"),
+            ("psycopg", "connect"),
+            ("psycopg2", "connect"),
             ("contextlib", "contextmanager"),
             ("contextlib", "closing"),
         )
@@ -4176,6 +4183,8 @@ def _db_python_direct_module_effect(node, symbols, bound, mutated_modules):
     ):
         if (symbols.get(node.value.id), node.attr) in {
             ("sqlite3", "connect"),
+            ("psycopg", "connect"),
+            ("psycopg2", "connect"),
             ("sqlite3", "Row"),
             ("contextlib", "contextmanager"),
             ("contextlib", "closing"),
@@ -4193,7 +4202,7 @@ def _db_python_direct_module_effect(node, symbols, bound, mutated_modules):
         and node.args
         and isinstance(node.args[0], ast.Name)
     ):
-        if symbols.get(node.args[0].id) in {"sqlite3", "contextlib"}:
+        if symbols.get(node.args[0].id) in _DB_DRIVER_MODULES:
             bound.add(node.args[0].id)
             mutated_modules.add(symbols[node.args[0].id])
     elif isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
@@ -4202,14 +4211,14 @@ def _db_python_direct_module_effect(node, symbols, bound, mutated_modules):
             isinstance(base, ast.Attribute)
             and base.attr == "__dict__"
             and isinstance(base.value, ast.Name)
-            and symbols.get(base.value.id) in {"sqlite3", "contextlib"}
+            and symbols.get(base.value.id) in _DB_DRIVER_MODULES
         ):
             bound.add(base.value.id)
             mutated_modules.add(symbols[base.value.id])
     elif (
         isinstance(node, (ast.Assign, ast.AnnAssign))
         and isinstance(node.value, ast.Name)
-        and symbols.get(node.value.id) in {"sqlite3", "contextlib"}
+        and symbols.get(node.value.id) in _DB_DRIVER_MODULES
     ):
         bound.add(node.value.id)
         mutated_modules.add(symbols[node.value.id])
@@ -4224,23 +4233,20 @@ def _db_python_reflective_module_effect(node, symbols, mutated_modules):
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
-        and node.func.id in {"exec", "eval", "globals", "locals", "__import__"}
+        and (
+            node.func.id in {"exec", "eval", "globals", "locals", "__import__"}
+            or node.func.id == "vars"
+            and not node.args
+        )
     ):
-        mutated_modules.update({"sqlite3", "contextlib"})
-    elif (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "vars"
-        and not node.args
-    ):
-        mutated_modules.update({"sqlite3", "contextlib"})
+        mutated_modules.update(_DB_DRIVER_MODULES)
     elif (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
         and node.func.id == "vars"
         and node.args
         and isinstance(node.args[0], ast.Name)
-        and symbols.get(node.args[0].id) in {"sqlite3", "contextlib"}
+        and symbols.get(node.args[0].id) in _DB_DRIVER_MODULES
     ):
         mutated_modules.add(symbols[node.args[0].id])
     elif (
@@ -4250,7 +4256,7 @@ def _db_python_reflective_module_effect(node, symbols, mutated_modules):
         and isinstance(node.value.value, ast.Name)
         and node.value.value.id == "sys"
         and isinstance(node.slice, ast.Constant)
-        and node.slice.value in {"sqlite3", "contextlib"}
+        and node.slice.value in _DB_DRIVER_MODULES
     ):
         mutated_modules.add(node.slice.value)
 
@@ -4547,8 +4553,9 @@ def _db_python_returned_sqlite_connect(function, symbols, shadowed, nodes):
         for node in parents
     ):
         return None
+    shadowed = shadowed | written | _db_python_argument_names(function.args)
     if any(
-        not _db_python_return_receiver_use(node, parents)
+        not _db_python_return_receiver_use(node, parents, symbols, shadowed)
         for node in parents
         if isinstance(node, ast.Name)
         and node.id == name
@@ -4563,9 +4570,14 @@ def _db_python_returned_sqlite_connect(function, symbols, shadowed, nodes):
     )
 
 
-def _db_python_return_receiver_use(node, parents):
+def _db_python_return_receiver_use(node, parents, symbols, shadowed):
     attribute = parents[node]
     call = parents.get(attribute)
+    if isinstance(call, ast.Assign) and call.targets == [attribute]:
+        return (
+            attribute.attr == "row_factory"
+            and _db_python_resolve(call.value, symbols, shadowed) == "sqlite3.Row"
+        )
     if not (
         isinstance(node.ctx, ast.Load)
         and isinstance(attribute, ast.Attribute)
@@ -4864,10 +4876,12 @@ def _db_python_transfer_call(
     readonly = table == "<constant>" or bool(
         table and all(table in schemas.get(actual, {}) for actual in actuals.values())
     )
-    if readonly or _db_guarded_borrow(context, actuals, local, closed):
-        # Require fresh column evidence after a writing helper.
+    contracts = sql_bindings.get(("sqlite_contracts",))
+    stable = readonly or _db_sqlite_borrowed(call, set(actuals.values()), contracts)
+    if stable or _db_guarded_borrow(context, actuals, local, closed):
+        # Invalidate column evidence unless every use preserves the schema.
         sql_bindings["sqlite_receiver_schemas",] = {
-            k: v for k, v in schemas.items() if readonly or k not in actuals.values()
+            k: v for k, v in schemas.items() if stable or k not in actuals.values()
         }
         return True, True
     _db_python_forget_escaped_schema(actuals.values(), sql_bindings)
@@ -5178,7 +5192,8 @@ def _db_python_query_native(
     base_sql = {
         ("sqlite_contracts",): contracts,
         ("sqlite_safety",): safety,
-        ("sqlite_guard_safe",): not safety[1] and _dca._db_sqlite_guard_safe(tree),
+        ("sqlite_guard_safe",): not safety[1]
+        and _dca._db_sqlite_guard_safe(tree, symbols, shadowed),
         ("sqlite_conn_modules",): frozenset()
         if safety[1]
         else frozenset(
@@ -5321,6 +5336,8 @@ def _db_python_local_refactor_identity_functions():
         _db_guarded_borrow,
         _db_consumed_receiver,
         _db_python_call_effects,
+        _db_statement_batch,
+        _dca._db_sqlite_control,
         *_db_sqlite_helpers(),
         *_dca._db_witness_identity_functions(),
         *_dca._db_server_graph_identity_functions(),
@@ -5498,31 +5515,21 @@ def _db_python_evaluated_argument_escapes(
         gaps.append("python_connection_escape_schema_unknown:" + path)
 
 
-def _db_plain_sqlite_table(stmt, exp):
-    return (
-        isinstance(stmt, exp.Create)
-        and stmt.kind == "TABLE"
-        and not any(
-            value for key, value in stmt.args.items() if key not in {"kind", "this"}
-        )
-        and isinstance(stmt.this, exp.Schema)
-        and isinstance(stmt.this.this, exp.Table)
-        and isinstance(stmt.this.this.this, exp.Identifier)
-        and len(stmt.this.this.parts) == 1
-        and bool(stmt.this.expressions)
-        and all(
-            isinstance(column, exp.ColumnDef) and not column.constraints
-            for column in stmt.this.expressions
-        )
-    )
-
-
 def _db_statement_batch(text, dialect, driver, script, sqlglot, exp, parse_sql):
     try:
         statements = parse_sql(sqlglot, text, dialect)
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return (), "python_sql_parse_error"
-    if script and not all(_db_plain_sqlite_table(stmt, exp) for stmt in statements):
+    if script and not all(
+        _db_plain_sqlite_table(stmt, exp)
+        or (
+            isinstance(stmt, exp.Create)
+            and stmt.kind == "INDEX"
+            and isinstance(stmt.this, exp.Index)
+            and not stmt.args.get("exists")
+        )
+        for stmt in statements
+    ):
         return (), "python_connection_method_unsupported"
     if not script and driver in _SQLITE_DRIVERS and len(statements) != 1:
         return (), "python_sqlite_multiple_statements_unsupported"
@@ -5601,9 +5608,7 @@ def _db_python_call_effects(current, path, *rest):
     )
     if escaped and not (handled and contained):
         contracts = sql_bindings.get(("sqlite_contracts",))
-        if contracts and contracts["provider"]._db_sqlite_borrowed(
-            current, escaped, contracts
-        ):
+        if _db_sqlite_borrowed(current, escaped, contracts):
             return
         _db_python_forget_escaped_schema(escaped, sql_bindings)
         gaps.append("python_connection_escape_schema_unknown:" + path)
@@ -5776,7 +5781,14 @@ def _db_python_nested_scope(
         return
     if (
         isinstance(current, ast.FunctionDef)
-        and not current.decorator_list
+        and (
+            not current.decorator_list
+            or (
+                len(current.decorator_list) == 1
+                and _db_python_resolve(current.decorator_list[0], symbols, shadowed)
+                == "contextlib.contextmanager"
+            )
+        )
         and not current.args.defaults
         and not any(current.args.kw_defaults)
         and not (_db_python_argument_names(current.args) & set(symbols))

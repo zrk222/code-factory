@@ -3479,21 +3479,25 @@ def _validated_root(root: Path) -> Path:
     return lexical.resolve()
 
 
+def _validate_usage_path(root, path):
+    raw_root = Path(root).absolute()
+    if _has_reparse_ancestor(raw_root):
+        raise ValueError("unsafe usage path")
+    workspace = raw_root.resolve()
+    factory_dir = workspace / ".factory"
+    cache_dir = _cache_dir(workspace)
+    if _unsafe_cache_path(workspace, factory_dir, cache_dir, path):
+        raise ValueError("unsafe usage path")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    if _unsafe_cache_path(workspace, factory_dir, cache_dir, path):
+        raise ValueError("unsafe usage path")
+
+
 def _record_cache_hit(root: Path, cache_key: str) -> bool:
     """Record bounded operational telemetry outside immutable packet bytes."""
     path = _cache_dir(root) / "usage.sqlite3"
     try:
-        raw_root = Path(root).absolute()
-        if _has_reparse_ancestor(raw_root):
-            return False
-        workspace = raw_root.resolve()
-        factory_dir = workspace / ".factory"
-        cache_dir = _cache_dir(workspace)
-        if _unsafe_cache_path(workspace, factory_dir, cache_dir, path):
-            return False
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        if _unsafe_cache_path(workspace, factory_dir, cache_dir, path):
-            return False
+        _validate_usage_path(root, path)
         with (
             _USAGE_LOCK,
             closing(sqlite3.connect(path, timeout=2)) as database,

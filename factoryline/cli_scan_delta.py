@@ -6,14 +6,22 @@ from collections import Counter
 from time import monotonic
 from hashlib import sha256
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 
 from .runtime_audit_stateful import summarize_scan_coverage
 from . import compat_sha, is_sha256_hex
 from .context_protocol_audit import _scan_auth_key
 from .proof_delta import _new_evidence
-from .repo_coordination import _check_snapshot, _make_scan_shard, _static_scan_cache_dir
+from .repo_coordination import (
+    run_workspace_git,
+    _janitor_blob,
+    _check_git,
+    _janitor_head,
+    _check_snapshot,
+    _make_scan_shard,
+    _static_scan_cache_dir,
+)
 from .repo_scan_lanes import _read_python_scan, _seal_python_scan
 
 
@@ -230,6 +238,100 @@ def _safe_input(name):
         and ":" not in name
         and "\\" not in name
     )
+
+
+def _db_stage_rows(root, commits, names, deadline=None):
+    if not names:
+        return []
+    command = (
+        ("ls-tree", "-z", commits[1]) if commits else ("ls-files", "--stage", "-z")
+    )
+    if deadline is None:
+        deadline = monotonic() + 5
+    args = ("--literal-pathspecs", *command, "--", *names)
+    raw = _check_git(root, deadline, *args, offline=True)
+    rows = []
+    for entry in raw.split(b"\0")[:-1]:
+        blob = _janitor_blob(entry, not commits)
+        if not blob or blob[0] not in names:
+            raise ValueError("Expected regular Git database inputs")
+        rows.append(blob)
+    return rows
+
+
+def _db_stage_paths(names):
+    if sum(map(len, names)) > 23_000 or len(set(map(str.casefold, names))) != len(
+        names
+    ):
+        raise ValueError("Duplicate database migration path")
+    for name in names:
+        if not (
+            _safe_input(name)
+            and name.lower().endswith(".sql")
+            and all(
+                re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", p) and not p.endswith(".")
+                for p in name.split("/")
+            )
+            and not any(PureWindowsPath(part).is_reserved() for part in name.split("/"))
+        ):
+            raise ValueError("Unsafe database migration path")
+    return names
+
+
+def staged_database_scope(root, commits, target, packets, ops):
+    """Only unchanged regular blobs can supply context outside the changed inventory."""
+    config = "factory.database.json"
+    names = {p["path"] for p in packets}
+    if not any(n == config or n.lower().endswith((".py", ".sql")) for n in names):
+        return None
+    rows = _db_stage_rows(root, commits, [config])
+    if not rows:
+        return None
+    budget = 96_000_000 - sum((target / n).stat().st_size for n in names)
+    extra = [] if config in names else rows
+    budget -= ops._db_stage_copy(root, target, extra, min(budget, 16_384))
+    paths = _db_stage_paths(ops._db_stage_config(target))
+    migrations = _db_stage_rows(root, commits, paths)
+    if sorted(n for n, _ in migrations) != sorted(paths):
+        raise ValueError("Missing Git database migration")
+    added = [(n, oid) for n, oid in migrations if n not in names]
+    ops._db_stage_copy(root, target, added, min(budget, 16_000_000))
+    if not extra and not added:
+        return None
+    pins = {n: sha256((target / n).read_bytes()).hexdigest() for n, _ in extra + added}
+    if commits:
+        return dict(scope="commit", supporting_inputs=pins)
+    head = run_workspace_git(root, "rev-parse", "--verify", "HEAD").decode().strip()
+    if sorted(_db_stage_rows(root, (head, head), pins)) != sorted(extra + added):
+        raise ValueError("Supporting inputs differ from Git HEAD")
+    return dict(scope="staged", supporting_inputs=pins, supporting_head=head)
+
+
+def verify_database_snapshot(root, result, diff, raw):
+    if head := result.get("supporting_head"):
+        if (
+            run_workspace_git(root, *diff) != raw
+            or _janitor_head(root) != head
+            or _db_stage_rows(root, None, result["supporting_inputs"])
+            != _db_stage_rows(root, (head, head), result["supporting_inputs"])
+        ):
+            raise ValueError("Database snapshot changed during capture")
+
+
+def _verify_support(root, deadline, snapshot, result, verify):
+    if pins := result.get("supporting_inputs"):
+        if result["supporting_head"] != snapshot["head"]:
+            raise ValueError("Git HEAD changed")
+        _db_stage_paths([n for n in pins if n != "factory.database.json"])
+        verify(root, deadline, sorted(_db_stage_rows(root, None, pins, deadline)), pins)
+    elif result.get("staged_scope"):
+        paths = snapshot.get("paths", [])
+        config = "factory.database.json"
+        if config not in paths and any(
+            p.lower().endswith((".sql", ".py")) for p in paths
+        ):
+            if _db_stage_rows(root, None, [config], deadline):
+                raise ValueError("Database configuration changed")
 
 
 def _input_snapshot(result):
@@ -769,6 +871,7 @@ def staged_live_clean(root, operation, result, live, verify_blobs):
         ] or snapshot["paths"] != sorted(expected):
             return False
         verify_blobs(root, deadline, rows, expected)
+        _verify_support(root, deadline, snapshot, result, verify_blobs)
         return _staged_language_proof(
             root, deadline, result, snapshot["paths"]
         ) and snapshot == _check_snapshot(root, deadline, None, False)

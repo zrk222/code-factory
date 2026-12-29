@@ -836,3 +836,121 @@ def test_driver_example_requires_no_dialect_only_when_inert(tmp_path, extra):
         assert graph["status"] == "NOT_APPLICABLE"
         assert graph["gaps"] == []
         assert graph["discovery"]["source_selection"] == "not_applicable"
+
+
+@pytest.mark.parametrize("driver", ["psycopg", "psycopg2"])
+def test_postgres_receiver_requires_unchanged_connect_and_cursor(driver):
+    from factoryline.intent_quality import _database_structure
+
+    def project(mutation="", factory="pg.connect", query="SELECT 1"):
+        source = (
+            f"import {driver} as pg\n{mutation}\n"
+            f"db = {factory}(dsn)\ncur = db.cursor()\ncur.execute({query!r})\n"
+        )
+        return _database_structure({"app.py": source.encode()}, "postgres", None)
+
+    proven = project()
+    assert proven["status"] == "COMPLETE" and len(proven["queries"]) == 1
+    missing = project(query="SELECT id FROM events")
+    assert "query_table_unresolved:events" in missing["gaps"]
+    for mutation in (
+        "pg.connect = replacement",
+        "del pg.connect",
+        "setattr(pg, 'connect', replacement)",
+        "monkeypatch.setattr(pg, 'connect', replacement)",
+        "pg.__dict__['connect'] = replacement",
+        "vars(pg)['connect'] = replacement",
+        "copy = pg\ncopy.connect = replacement",
+        f"import sys\nsys.modules['{driver}'].connect = replacement",
+    ):
+        report = project(mutation)
+        assert "python_execute_receiver_unproven:app.py" in report["gaps"], mutation
+        assert not report["queries"]
+    imported = project(
+        f"pg.connect = replacement\nfrom {driver} import connect", "connect"
+    )
+    assert "python_execute_receiver_unproven:app.py" in imported["gaps"]
+    injected = project(
+        "def wrapper(cursor: pg.Cursor):\n    cursor.execute('SELECT 2')", "custom"
+    )
+    assert "python_execute_receiver_unproven:app.py" in injected["gaps"]
+    assert not injected["queries"]
+
+
+def test_guarded_index_needs_native_receiver_and_exact_table_columns():
+    from factoryline.intent_quality import _database_structure
+
+    code = """import sqlite3
+def add(db):
+    if type(db) is not sqlite3.Connection:
+        raise TypeError
+    if not {'id'} <= {row[1] for row in db.execute('PRAGMA table_info(items)')}:
+        raise ValueError
+    db.execute('CREATE INDEX IF NOT EXISTS ix ON items(id)')
+"""
+
+    def project(source):
+        return _database_structure({"app.py": source.encode()}, "sqlite", None)
+
+    assert project(code)["status"] == "COMPLETE"
+    for bad in (
+        code.replace("items(id)", "items(other)"),
+        code.replace("items(id)", "orders(id)"),
+        code.replace("items(id)", "items(lower(id))"),
+        code.replace("raise TypeError", "pass"),
+        code.replace("raise ValueError", "pass"),
+        code.replace("table_info(items)", "table_info(other)"),
+        code + "    db.execute('SELECT missing FROM items')\n",
+    ):
+        assert project(bad)["status"] == "INCOMPLETE", bad
+
+
+def test_sqlite_second_schema_guard_requires_fresh_column_evidence():
+    from factoryline.intent_quality import _database_structure
+
+    def project(column):
+        code = f"""import sqlite3
+def read(conn):
+    if type(conn) is not sqlite3.Connection:
+        raise TypeError
+    if not {{"id"}} <= {{r[1] for r in conn.execute("PRAGMA table_info(records)")}}:
+        return None
+    if not {{"note"}} <= {{r[1] for r in conn.execute("PRAGMA table_info(records)")}}:
+        return None
+    return conn.execute("SELECT {column} FROM records").fetchone()
+"""
+        return _database_structure({"db.py": code.encode()}, "sqlite", None)
+
+    assert project("note")["status"] == "COMPLETE"
+    assert "query_column_unresolved:records.extra" in project("extra")["gaps"]
+
+
+def test_sqlite_borrowed_parameters_do_not_authorize_escape_or_dynamic_writes():
+    from factoryline.intent_quality import _database_structure
+
+    def project(operation):
+        code = f"""import sqlite3
+def helper(db: sqlite3.Connection, value):
+    {operation}
+def write():
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE items(id INTEGER)")
+    helper(db, 42)
+"""
+        return _database_structure({"db.py": code.encode()}, "sqlite", None)
+
+    execute = 'db.execute("UPDATE items SET id=?", (value,))'
+    assert (
+        "python_connection_escape_schema_unknown:db.py" not in project(execute)["gaps"]
+    )
+    for operation in (
+        "return " + execute,
+        "return (db.execute('SELECT 1').fetchone() for _ in range(2))",
+        "db.execute(value)",
+        "db.execute('DROP TABLE items')",
+        "db.execute('UPDATE items SET id=?', (mutate(db),))",
+    ):
+        assert (
+            "python_connection_escape_schema_unknown:db.py"
+            in project(operation)["gaps"]
+        )

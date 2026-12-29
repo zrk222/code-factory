@@ -591,6 +591,21 @@ def _captured_builtin_replaced(
     return False
 
 
+def flow_taints(tainted, expr, requests, parameters, aliases, fact, reader):
+    """Share one value projection for both views of an unchanged binding."""
+    if not isinstance(expr, ast.AST):
+        return False, False
+    source = tainted(expr, requests, set(), aliases, fact, reader)
+    if not parameters or fact is not None and not fact.unknown:
+        return source, source
+    return source, tainted(expr, requests, parameters, aliases, fact, reader)
+
+
+def _alias_pair_bytes(pairs):
+    """Charge exact UTF-8 widths, including non-ASCII aliases."""
+    return sum(len(str(k).encode()) + len(str(v).encode()) for k, v in pairs)
+
+
 def has_mutable_env(environment, value_cls):
     """Report whether structural flow must track containers or indexed bindings."""
     return any(
@@ -602,18 +617,9 @@ def has_mutable_env(environment, value_cls):
 
 def walk_load_attributes(expression):
     """Yield attribute reads beneath an expression without recursive traversal."""
-    ast_cls, list_cls, pending = ast.AST, list, [expression]
-    while pending:
-        node = pending.pop()
+    for node in _iter_ast_nodes(expression):
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
             yield node
-        ndict = node.__dict__
-        for fname in node._fields:
-            val = ndict.get(fname)
-            if isinstance(val, list_cls):
-                pending.extend(i for i in val if isinstance(i, ast_cls))
-            elif isinstance(val, ast_cls):
-                pending.append(val)
 
 
 def _module_may_shadow_builtin(module, name):

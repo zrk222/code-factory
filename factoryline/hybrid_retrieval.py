@@ -396,11 +396,6 @@ _SCHEMA_STMTS = (
     "CREATE VIRTUAL TABLE IF NOT EXISTS fts_trigram USING fts5(body, tokenize='trigram')",
 )
 
-_ELIGIBLE = (
-    "(c.tier = 'delta' OR NOT EXISTS "
-    "(SELECT 1 FROM tombstones t WHERE t.path = c.rel_path))"
-)
-
 
 def _required(value: object, label: str) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > 320:
@@ -538,8 +533,9 @@ class HybridIndex:
                     "E_PARTITION_MISMATCH",
                     "index partition belongs to another tenant, scope or vector layout",
                 )
+        metadata_rows = expected.items()
         db.executemany(
-            "INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)", expected.items()
+            "INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)", metadata_rows
         )
 
     def sync(self) -> dict[str, object]:
@@ -558,10 +554,8 @@ class HybridIndex:
                     head_stats = self._sync_tier(db, "head", head)
                     delta_stats = self._sync_tier(db, "delta", delta)
                     db.execute("DELETE FROM tombstones")
-                    db.executemany(
-                        "INSERT INTO tombstones(path) VALUES (?)",
-                        ((p,) for p in sorted(dirty)),
-                    )
+                    paths = ((p,) for p in sorted(dirty))
+                    db.executemany("INSERT INTO tombstones(path) VALUES (?)", paths)
             except sqlite3.Error as exc:
                 raise HybridIndexError("E_INDEX_WRITE", "index sync failed") from exc
             finally:
@@ -584,10 +578,8 @@ class HybridIndex:
                 with _write_tx(db):
                     stats = self._sync_tier(db, tier, files)
                     db.execute("DELETE FROM tombstones")
-                    db.executemany(
-                        "INSERT INTO tombstones(path) VALUES (?)",
-                        ((p,) for p in sorted(set(tombstones))),
-                    )
+                    paths = ((p,) for p in sorted(set(tombstones)))
+                    db.executemany("INSERT INTO tombstones(path) VALUES (?)", paths)
             except sqlite3.Error as exc:
                 raise HybridIndexError(
                     "E_INDEX_WRITE", "index tier sync failed"
@@ -596,7 +588,7 @@ class HybridIndex:
                 db.close()
         return stats
 
-    def _sync_tier(self, db, tier, files):
+    def _sync_tier(self, db: sqlite3.Connection, tier, files):
         previous = dict(
             db.execute("SELECT path, sha256 FROM merkle_nodes WHERE tier = ?", (tier,))
         )
@@ -632,7 +624,7 @@ class HybridIndex:
         }
 
     @staticmethod
-    def _drop_path(db, tier, path):
+    def _drop_path(db: sqlite3.Connection, tier, path):
         rows = db.execute(
             "SELECT id FROM index_chunks WHERE tier = ? AND rel_path = ?", (tier, path)
         ).fetchall()
@@ -643,7 +635,7 @@ class HybridIndex:
             "DELETE FROM index_chunks WHERE tier = ? AND rel_path = ?", (tier, path)
         )
 
-    def _index_path(self, db, tier, path, data) -> int:
+    def _index_path(self, db: sqlite3.Connection, tier, path, data) -> int:
         cached = {
             (row[0], row[1]): row[2]
             for row in db.execute(
@@ -671,7 +663,7 @@ class HybridIndex:
         return reused
 
     @staticmethod
-    def _insert_chunk(db, tier, chunk, header, vector):
+    def _insert_chunk(db: sqlite3.Connection, tier, chunk, header, vector):
         chunk_id = _sha(
             f"{tier}\0{chunk.rel_path}\0{chunk.start_line}\0{chunk.end_line}\0{chunk.chunk_hash}"
         )[:32]
@@ -693,14 +685,15 @@ class HybridIndex:
             ),
         )
         rowid = cursor.lastrowid
+        fields = (
+            rowid,
+            " ".join(identifier_tokens(chunk.symbol)),
+            _path_tokens(chunk.rel_path),
+            " ".join(identifier_tokens(chunk.text)),
+        )
         db.execute(
             "INSERT INTO fts_identifiers(rowid, symbol, path, body) VALUES (?, ?, ?, ?)",
-            (
-                rowid,
-                " ".join(identifier_tokens(chunk.symbol)),
-                _path_tokens(chunk.rel_path),
-                " ".join(identifier_tokens(chunk.text)),
-            ),
+            fields,
         )
         db.execute(
             "INSERT INTO fts_trigram(rowid, body) VALUES (?, ?)", (rowid, chunk.text)
@@ -719,18 +712,8 @@ class HybridIndex:
         try:
             rankings = (
                 _semantic_ranking(db, cleaned),
-                _fts_ranking(
-                    db,
-                    "fts_identifiers",
-                    _identifier_match(cleaned),
-                    "bm25(fts_identifiers, 3.0, 1.5, 1.0)",
-                ),
-                _fts_ranking(
-                    db,
-                    "fts_trigram",
-                    _trigram_match(cleaned),
-                    "bm25(fts_trigram)",
-                ),
+                _fts_ranking(db, _identifier_match(cleaned), identifiers=True),
+                _fts_ranking(db, _trigram_match(cleaned), identifiers=False),
             )
             fused = fuse_rankings(rankings)[: max(1, min(k, 100))]
             return [_hit(db, rowid, score) for rowid, score in fused]
@@ -749,9 +732,11 @@ def fuse_rankings(rankings, weights=RRF_WEIGHTS, k=RRF_K):
     return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
 
 
-def _semantic_ranking(db, text):
+def _semantic_ranking(db: sqlite3.Connection, text):
     rows = db.execute(
-        f"SELECT c.id, c.vector FROM index_chunks c WHERE {_ELIGIBLE}"
+        """SELECT c.id, c.vector FROM index_chunks c
+           LEFT JOIN tombstones t ON t.path = c.rel_path
+           WHERE c.tier = 'delta' OR t.path IS NULL"""
     ).fetchall()
     if not rows:
         return []
@@ -783,18 +768,29 @@ def _trigram_match(text):
     return " OR ".join(_quote(t) for t in terms)
 
 
-def _fts_ranking(db, table, match, rank_expr):
+def _fts_ranking(db: sqlite3.Connection, match, *, identifiers: bool):
     if not match:
         return []
-    rows = db.execute(
-        f"""SELECT f.rowid FROM {table} f JOIN index_chunks c ON c.id = f.rowid
-            WHERE {table} MATCH ? AND {_ELIGIBLE} ORDER BY {rank_expr} LIMIT ?""",
-        (match, CANDIDATE_DEPTH),
-    ).fetchall()
+    if identifiers:
+        rows = db.execute(
+            """SELECT f.rowid FROM fts_identifiers f JOIN index_chunks c ON c.id = f.rowid
+               LEFT JOIN tombstones t ON t.path = c.rel_path
+               WHERE f.fts_identifiers MATCH ? AND (c.tier = 'delta' OR t.path IS NULL)
+               ORDER BY bm25(f.fts_identifiers, 3.0, 1.5, 1.0) LIMIT ?""",
+            (match, CANDIDATE_DEPTH),
+        ).fetchall()
+    else:
+        rows = db.execute(
+            """SELECT f.rowid FROM fts_trigram f JOIN index_chunks c ON c.id = f.rowid
+               LEFT JOIN tombstones t ON t.path = c.rel_path
+               WHERE f.fts_trigram MATCH ? AND (c.tier = 'delta' OR t.path IS NULL)
+               ORDER BY bm25(f.fts_trigram) LIMIT ?""",
+            (match, CANDIDATE_DEPTH),
+        ).fetchall()
     return [row[0] for row in rows]
 
 
-def _hit(db, rowid, score):
+def _hit(db: sqlite3.Connection, rowid, score):
     row = db.execute(
         """SELECT chunk_id, tier, rel_path, symbol, start_line, end_line, chunk_hash,
            ast_subtree_hash FROM index_chunks WHERE id = ?""",

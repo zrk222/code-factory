@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import sqlite3
 import time
 from pathlib import Path
@@ -9,6 +10,24 @@ from pathlib import Path
 import pytest
 
 from factoryline import platform_adapters as pa
+
+
+def _read_ontology(path: Path):
+    """Give Governor the same read-only connection lifetime as the shadow hook."""
+    return closing(pa._governor_db(f"{path.as_uri()}?mode=ro", uri=True))
+
+
+def test_governor_read_handle_is_closed_and_never_creates_a_store(tmp_path):
+    path = tmp_path / "missing.db"
+    with pytest.raises(sqlite3.OperationalError):
+        with _read_ontology(path):
+            pytest.fail("read-only open created a missing store")
+    assert not path.exists()
+    receipt = pa.compile_ontology(tmp_path)
+    with _read_ontology(receipt.db_path) as reader:
+        assert isinstance(reader, sqlite3.Connection)
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        reader.commit()
 
 
 def test_compile_and_sub_ms_max_rule_lookup(tmp_path: Path) -> None:
@@ -96,14 +115,14 @@ roles = ["claude_worker"]
     cached = pa.ensure_ontology_compiled(tmp_path)
     assert cached.rebuilt is False and cached.policy_digest == receipt.policy_digest
 
-    conn = sqlite3.connect(str(receipt.db_path))
-    try:
+    with closing(sqlite3.connect(str(receipt.db_path))) as conn:
         eff_theta, hitl = conn.execute(
             "SELECT effective_theta, requires_hitl FROM domain_nodes WHERE domain_path = ?",
             ("repo.factoryline.commerce.refunds",),
         ).fetchone()
         assert eff_theta == 0.95 and hitl == 1
 
+    with _read_ontology(receipt.db_path) as conn:
         # Catch-all *.py at bottom of CODEOWNERS must NOT suppress higher-risk directory rules.
         pa.lookup_paths_max_rule(conn, ["README.md"])
         t0 = time.perf_counter()
@@ -135,8 +154,6 @@ roles = ["claude_worker"]
         assert skills[0]["beta_requires_hitl"] is True
         assert skills[0]["max_req_theta"] == 0.95
         assert path_ms < 10.0 and skill_ms < 10.0
-    finally:
-        conn.close()
 
 
 def test_ontology_tamper_detection_and_path_traversal_defenses(tmp_path: Path) -> None:
@@ -163,8 +180,7 @@ def test_ontology_tamper_detection_and_path_traversal_defenses(tmp_path: Path) -
     rebuilt = pa.ensure_ontology_compiled(tmp_path)
     assert rebuilt.rebuilt is True
 
-    conn = sqlite3.connect(str(receipt.db_path))
-    try:
+    with _read_ontology(receipt.db_path) as conn:
         # ** matches zero directories (src/payments.py) and case-insensitive matching works.
         res = pa.lookup_paths_max_rule(conn, ["src/payments.py"], case_insensitive=True)
         assert res["effective_theta"] == 0.93
@@ -183,8 +199,6 @@ def test_ontology_tamper_detection_and_path_traversal_defenses(tmp_path: Path) -
         ):
             with pytest.raises(pa.PlatformAdapterError):
                 pa.lookup_paths_max_rule(conn, [bad])
-    finally:
-        conn.close()
 
 
 def test_loop_guard_detects_self_loop_cycles_repeat_failure_and_turn_cap() -> None:
@@ -362,8 +376,7 @@ max_loop_turns = 10
         encoding="utf-8",
     )
     receipt = pa.compile_ontology(tmp_path)
-    conn = sqlite3.connect(str(receipt.db_path))
-    try:
+    with _read_ontology(receipt.db_path) as conn:
         sess = pa.GovernorSession(conn, "agent_worker")
 
         # 1. Clean low-risk edit -> ALLOW with empty unblock_plan.
@@ -454,8 +467,6 @@ max_loop_turns = 10
             )
             == []
         )
-    finally:
-        conn.close()
 
 
 def test_shadow_ledger_hash_chain_and_merge_certificate_verifier(
@@ -497,8 +508,7 @@ def test_shadow_ledger_hash_chain_and_merge_certificate_verifier(
     assert rollout["promotion"]["next_stage"] == "CANARY"
 
     # Merge-Queue verifier validates fresh CANARY cert, rejects stale policy / tamper / incident.
-    conn = sqlite3.connect(str(receipt.db_path))
-    try:
+    with _read_ontology(receipt.db_path) as conn:
         canary_cert = pa.issue_evidence_certificate(
             rollout_stage="CANARY",
             git_tree_sha="tree_canary",
@@ -556,8 +566,6 @@ def test_shadow_ledger_hash_chain_and_merge_certificate_verifier(
             last_cert, expected_git_tree_sha="tree_099", ontology_conn=conn
         )
         assert v_stale["valid"] is False and "STALE_POLICY_DIGEST" in v_stale["reasons"]
-    finally:
-        conn.close()
 
     # Retroactively deleting an incident row from shadow_ledger breaks the hash chain fail-closed!
     lconn = sqlite3.connect(str(ledger.db_path))
@@ -622,8 +630,7 @@ max_loop_turns = 8
         encoding="utf-8",
     )
     receipt = pa.compile_ontology(tmp_path)
-    conn = sqlite3.connect(str(receipt.db_path))
-    try:
+    with _read_ontology(receipt.db_path) as conn:
         # C3: Real ModuleCacheIndex.reverse_dependents + cyclic safety + theta-only escalation (no beta).
         cache = pa.ModuleCacheIndex(tmp_path / ".factory" / "cache.sqlite3")
         cache.put("utils/math.py", "a" * 64, ["utils/cycle.py"], b"ok")
@@ -726,8 +733,6 @@ max_loop_turns = 8
             {"domain_max_theta": None, "rollout_stage": "SHADOW"}
         )
         assert "effective_theta=1.00" in card
-    finally:
-        conn.close()
 
 
 def test_shadow_ledger_and_merge_cert_mutation_killers(tmp_path: Path) -> None:
@@ -804,8 +809,7 @@ def test_shadow_ledger_and_merge_cert_mutation_killers(tmp_path: Path) -> None:
 
     # C1 + C2 + H4: Merge-Queue verifier kills NaN/"" bypass, SHADOW forged flag, git_tree_sha mismatch,
     # missing shadow_ledger, bad HMAC, and atomic on-disk CODEOWNERS TOCTOU.
-    conn = sqlite3.connect(str(receipt.db_path))
-    try:
+    with _read_ontology(receipt.db_path) as conn:
         # C1: NaN + certificate_sha256 == "" MUST fail closed!
         forged_nan = {
             "schema": pa.EVIDENCE_CERTIFICATE_SCHEMA,
@@ -936,8 +940,6 @@ def test_shadow_ledger_and_merge_cert_mutation_killers(tmp_path: Path) -> None:
             signing_key=key,
         )
         assert "STALE_POLICY_DIGEST" in v_toctou["reasons"]
-    finally:
-        conn.close()
 
     # H2 + Mutant [1]: tail deletion caught by checkpoint; in-place payload tamper caught by digest check!
     n_rows, head_sha = ledger.verify_chain()
@@ -992,9 +994,8 @@ def test_shadow_ledger_and_merge_cert_mutation_killers(tmp_path: Path) -> None:
 
     # R1 + R2: CANARY cert on an envelope with >=1% HUMAN_REJECTED fails closed with ENVELOPE_NOT_PROMOTED;
     # deleting meta.content_digest fails closed with ONTOLOGY_DB_TAMPERED.
-    conn2 = sqlite3.connect(str(receipt.db_path))
-    try:
-        rec2 = pa.ensure_ontology_compiled(tmp_path)
+    rec2 = pa.ensure_ontology_compiled(tmp_path)
+    with _read_ontology(rec2.db_path) as conn2:
         c_rej = pa.issue_evidence_certificate(
             rollout_stage="CANARY",
             git_tree_sha="tree_rej",
@@ -1016,8 +1017,10 @@ def test_shadow_ledger_and_merge_cert_mutation_killers(tmp_path: Path) -> None:
         assert v_rej["valid"] is False and "ENVELOPE_NOT_PROMOTED" in v_rej["reasons"]
         assert v_rej["auto_merge_allowed"] is False
 
-        conn2.execute("DELETE FROM meta WHERE key = 'content_digest'")
-        conn2.commit()
+    with closing(sqlite3.connect(str(rec2.db_path))) as writer:
+        writer.execute("DELETE FROM meta WHERE key = 'content_digest'")
+        writer.commit()
+    with _read_ontology(rec2.db_path) as conn2:
         v_del = pa.verify_merge_certificate(
             c_rej,
             expected_git_tree_sha="tree_rej",
@@ -1026,8 +1029,6 @@ def test_shadow_ledger_and_merge_cert_mutation_killers(tmp_path: Path) -> None:
             envelope="env/**",
         )
         assert "ONTOLOGY_DB_TAMPERED" in v_del["reasons"]
-    finally:
-        conn2.close()
 
 
 def _seed_governor_repo(root: Path) -> Path:
@@ -1069,16 +1070,13 @@ def test_blast_radius_escalates_on_uncommitted_import_and_survives_cycles(
         "utils/helpers.py": "import utils.math\n",
         "factoryline/commerce/refunds.py": "from utils import math\n",
     }
-    conn = sqlite3.connect(str(db_path))
-    try:
+    with _read_ontology(db_path) as conn:
         blast = pa.compute_blast_radius(
             conn,
             ["utils/math.py"],
             reverse_deps={},
             changed_sources=dirty_sources,
         )
-    finally:
-        conn.close()
     assert blast["effective_theta"] == pytest.approx(0.95)
     assert blast["beta_requires_hitl"] is True
     assert blast["escalated"] is True
@@ -1139,24 +1137,20 @@ def test_governor_denies_agent_writes_to_factory_sqlite_files(
     tmp_path: Path, target_path: str
 ) -> None:
     db_path = _seed_governor_repo(tmp_path)
-    conn = sqlite3.connect(str(db_path))
-    try:
+    with _read_ontology(db_path) as conn:
         session = pa.GovernorSession(conn, role_id="agent_worker")
         result = session.evaluate_turn(
             state_digest="deadbeef",
             changed_paths=[target_path],
             tool_name="edit_file",
         )
-    finally:
-        conn.close()
     assert result["decision"] == "DENY"
     assert "REVERT_DENIED_PATH" in {d["action"] for d in result["unblock_plan"]}
 
 
 def test_governor_rejects_traversal_to_factory_sqlite(tmp_path: Path) -> None:
     db_path = _seed_governor_repo(tmp_path)
-    conn = sqlite3.connect(str(db_path))
-    try:
+    with _read_ontology(db_path) as conn:
         session = pa.GovernorSession(conn, role_id="agent_worker")
         with pytest.raises(pa.PlatformAdapterError):
             session.evaluate_turn(
@@ -1164,14 +1158,11 @@ def test_governor_rejects_traversal_to_factory_sqlite(tmp_path: Path) -> None:
                 changed_paths=["subdir/../.factory/shadow_ledger.sqlite3"],
                 tool_name="edit_file",
             )
-    finally:
-        conn.close()
 
 
 def test_metric_bounds_catches_negative_unaryop_and_exact_edges(tmp_path: Path) -> None:
     db_path = _seed_governor_repo(tmp_path)
-    conn = sqlite3.connect(str(db_path))
-    try:
+    with _read_ontology(db_path) as conn:
         neg_hits = pa.check_metric_bounds(
             conn,
             {
@@ -1185,8 +1176,6 @@ def test_metric_bounds_catches_negative_unaryop_and_exact_edges(tmp_path: Path) 
         over_hits = pa.check_metric_bounds(
             conn, {"over_cfg.py": "backoff_cap_s = 70.01\n"}
         )
-    finally:
-        conn.close()
     assert len(neg_hits) == 1 and neg_hits[0]["value"] == pytest.approx(-5.0)
     assert ok_hits == []
     assert len(over_hits) == 1 and over_hits[0]["value"] == pytest.approx(70.01)
@@ -1204,8 +1193,7 @@ def test_governor_warm_evaluate_turn_p95_under_50ms_on_500_modules(
             )
     src = {"pkg/mod_255.py": "import pkg.mod_254\nbackoff_cap_s = 30.0\n"}
 
-    conn = sqlite3.connect(str(db_path))
-    try:
+    with _read_ontology(db_path) as conn:
         session = pa.GovernorSession(conn, role_id="agent_worker")
         for k in range(3):
             session.loop_guard.reset()
@@ -1227,8 +1215,6 @@ def test_governor_warm_evaluate_turn_p95_under_50ms_on_500_modules(
             )
             samples_ms.append((time.perf_counter() - t0) * 1000.0)
             assert verdict["decision"] == "ALLOW"
-    finally:
-        conn.close()
     samples_ms.sort()
     p95_ms = samples_ms[int(0.95 * len(samples_ms)) - 1]
     assert p95_ms < 50.0, f"Warm p95 latency {p95_ms:.2f} ms exceeded 50 ms budget"

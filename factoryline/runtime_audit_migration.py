@@ -6,7 +6,7 @@ import ast
 import re
 from typing import Any
 
-from . import _bind_source_call as bind_source_call
+from .test_callback_closure import _db_sqlite_mutated
 
 from .runtime_audit_common import (
     exact_keys,
@@ -446,7 +446,10 @@ def _db_sqlite_factory(api, fn, symbols, blocked, nodes, assignments, parents):
     result = returns[0].value
     if isinstance(result, ast.Name):
         assign = assignments.get(result.id)
-        if not assign or not _db_sqlite_precedes(assign, result, parents):
+        if not assign or not (
+            _db_sqlite_precedes(assign, result, parents)
+            or _db_sqlite_try_open(assign, result, parents)
+        ):
             return None
         result = assign.value
     if api._db_python_sqlite_connect(result, symbols, blocked):
@@ -476,7 +479,9 @@ def _db_sqlite_path(path):
             return "argument:" + name
 
 
-def _db_sqlite_origin(api, call, owner, function, factories, symbols, blocked):
+def _db_sqlite_origin(
+    api, call, owner, function, factories, symbols, blocked, *, with_item=False
+):
     if not isinstance(call, ast.Call) or any(kw.arg is None for kw in call.keywords):
         return None
     if api._db_python_sqlite_connect(call, symbols, blocked):
@@ -487,6 +492,8 @@ def _db_sqlite_origin(api, call, owner, function, factories, symbols, blocked):
             if factories.get(("", name)):
                 return _db_sqlite_path(path)
         case ast.Call(ast.Attribute(ast.Name("self"), method), [], []) if owner:
+            if with_item and (owner, method, True) in factories:
+                return factories[owner, method, True]
             return factories.get((owner, method))
 
 
@@ -570,33 +577,16 @@ def _db_sqlite_methods(api, tree):
                     yield cls.name, method
 
 
-def _db_sqlite_field(owner, fn, arguments, mutated):
+def _db_sqlite_field(owner, fn, arguments, mutated, connect):
     if owner and fn.name == "__init__":
         for stmt in fn.body:
             match stmt:
                 case ast.Assign(
-                    [ast.Attribute(ast.Name("self"), attr) as field], ast.Name(arg)
+                    [ast.Attribute(ast.Name("self"), attr) as field], value
                 ):
-                    if arg in arguments and mutated.get(attr) is field:
+                    bound = isinstance(value, ast.Name) and value.id in arguments
+                    if mutated.get(attr) is field and (bound or connect(value)):
                         yield attr
-
-
-def _db_sqlite_mutated(parents):
-    mutated = {}
-    for node in parents:
-        match node:
-            case ast.Attribute(_, name, ast.Store() | ast.Del()):
-                mutated[name] = None if name in mutated else node
-            case ast.Call(ast.Name("setattr" | "delattr"), [_, ast.Constant(attr), *_]):
-                mutated[attr] = None
-            case ast.Call(ast.Name("setattr" | "delattr"), [ast.Name("self"), *_]):
-                scope = node
-                while scope in parents and not isinstance(scope, ast.ClassDef):
-                    scope = parents[scope]
-                mutated[getattr(scope, "name", None)] = None
-            case ast.Call(ast.Name("setattr" | "delattr")):
-                mutated[None] = None
-    return mutated
 
 
 def _db_sqlite_forwarded(owner, fn, path, writes):
@@ -621,6 +611,82 @@ def _db_sqlite_callable(fn, symbols, blocked):
     )
 
 
+def _db_sqlite_try_open(assign, result, parents):
+    block = parents[assign]
+    if not isinstance(block, ast.Try) or block.body != [assign]:
+        return False
+    return (
+        not block.orelse
+        and not block.finalbody
+        and _db_sqlite_precedes(block, result, parents)
+        and all(
+            handler.body
+            and isinstance(handler.body[-1], ast.Raise)
+            and not any(
+                isinstance(n, (ast.Break, ast.Continue)) for n in ast.walk(handler)
+            )
+            for handler in block.handlers
+        )
+    )
+
+
+def _db_sqlite_context_origin(fn, symbols, factories, owner):
+    """Only a verified context wrapper around a known direct self opener."""
+    if symbols.get(fn.decorator_list[0].id) != "contextlib.contextmanager":
+        return None
+    body = fn.body[1:] if ast.get_docstring(fn, clean=False) is not None else fn.body
+    match body:
+        case [
+            ast.Assign(
+                [ast.Name(name)],
+                ast.Call(ast.Attribute(ast.Name("self"), method), [], []),
+            ),
+            ast.Try(body=steps),
+        ]:
+            for step in steps:
+                match step:
+                    case ast.Expr(ast.Yield(ast.Name(yielded))) if name == yielded:
+                        break
+                    case ast.Expr(
+                        ast.Call(
+                            ast.Attribute(ast.Name(receiver), "execute"),
+                            [ast.Constant(str())],
+                            [],
+                        )
+                    ) if receiver == name:
+                        continue
+                    case _:
+                        return None
+            else:
+                return None
+            if (
+                sum(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(fn))
+                == 1
+            ):
+                return factories.get((owner, method))
+    return None
+
+
+def _db_sqlite_with_item(call, name, nodes, parents):
+    """Do not admit a reused name, a nested binding, or a use after the with."""
+    bindings = [
+        n
+        for n in nodes
+        if isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load)
+    ]
+    if len(bindings) != 1:
+        return None
+    item = parents[bindings[0]]
+    if not isinstance(item, ast.withitem):
+        return None
+    block = parents[item]
+    cursor = call
+    while cursor in parents and parents[cursor] is not block:
+        cursor = parents[cursor]
+    if isinstance(block, ast.With) and cursor in block.body:
+        return item
+
+
 def _db_sqlite_facts(api, tree, symbols, shadowed, parents):
     factories, fields, scopes = {}, {}, []
     mutated = _db_sqlite_mutated(parents)
@@ -632,10 +698,18 @@ def _db_sqlite_facts(api, tree, symbols, shadowed, parents):
         if owner and (None in mutated or owner in mutated or "self" in writes):
             continue
         params = _db_sqlite_parameters(fn, symbols, blocked, writes)
+
+        def connect(value):
+            return api._db_python_sqlite_connect(value, symbols, blocked)
+
         fields.setdefault(owner, set()).update(
-            _db_sqlite_field(owner, fn, params, mutated)
+            _db_sqlite_field(owner, fn, params, mutated, connect)
         )
         key = (owner, fn.name)
+        if owner and fn.decorator_list and fn.name not in mutated:
+            origin = _db_sqlite_context_origin(fn, symbols, factories, owner)
+            if origin:
+                factories[(*key, True)] = origin
         path = _db_sqlite_factory(
             api, fn, symbols, blocked, nodes, assignments, parents
         )
@@ -656,8 +730,24 @@ def _db_sqlite_target(call, scope, ctx):
     if isinstance(target, ast.Name):
         if target.id in params:
             return ""
+        if owner and target.id not in assignments:
+            item = _db_sqlite_with_item(call, target.id, scope[1], parents)
+            if item is not None:
+                return _db_sqlite_origin(
+                    api,
+                    item.context_expr,
+                    owner,
+                    function,
+                    factories,
+                    symbols,
+                    shadowed | names,
+                    with_item=True,
+                )
         assignment = assignments.get(target.id)
-        if assignment and _db_sqlite_precedes(assignment, call, parents):
+        if assignment and (
+            _db_sqlite_precedes(assignment, call, parents)
+            or _db_sqlite_try_open(assignment, call, parents)
+        ):
             return _db_sqlite_origin(
                 api,
                 assignment.value,
@@ -697,6 +787,17 @@ def _db_sqlite_evidence(api, tree, symbols, shadowed):
     return receivers, statements
 
 
+_SQL_EFFECTS = ast.Call, ast.Await, ast.Starred, ast.Yield, ast.YieldFrom, ast.NamedExpr
+
+
+def _db_sqlite_rollback(node):
+    if isinstance(node, ast.Attribute):
+        return node.attr == "rollback"
+    return isinstance(node, ast.Constant) and bool(
+        re.search(r"\bROLLBACK\b", str(node.value), re.I)
+    )
+
+
 def _db_sqlite_declaration_path(call, parents):
     """Do not project a table from an optional or unreachable DDL branch."""
     stmt = parents[call]
@@ -710,12 +811,14 @@ def _db_sqlite_declaration_path(call, parents):
             return False
         before = enclosing.body[: enclosing.body.index(stmt)]
         if any(
-            isinstance(n, (ast.Return, ast.Raise, ast.Break, ast.Continue))
-            for n in before
+            isinstance(n, (ast.Return, ast.Break, ast.Continue))
+            or isinstance(prior, ast.Raise)
+            for prior in before
+            for n in ast.walk(prior)
         ):
             return False
         if isinstance(enclosing, ast.FunctionDef):
-            return True
+            return not any(map(_db_sqlite_rollback, ast.walk(enclosing)))
         stmt, enclosing = enclosing, parents[enclosing]
     return False
 
@@ -734,15 +837,7 @@ def _db_sqlite_calls(scope, ctx, constants, receivers, statements, declarations)
         target = _db_sqlite_target(call, scope, ctx)
         if target is None:
             continue
-        effects = (
-            ast.Call,
-            ast.Await,
-            ast.Starred,
-            ast.Yield,
-            ast.YieldFrom,
-            ast.NamedExpr,
-        )
-        if any(isinstance(n, effects) for arg in call.args for n in ast.walk(arg)):
+        if any(isinstance(n, _SQL_EFFECTS) for arg in call.args for n in ast.walk(arg)):
             receivers[call], statements[call] = (owner, target), ()
             continue
         texts = _db_sqlite_text(call, names, constants, assignments, ctx[-1])
@@ -753,101 +848,6 @@ def _db_sqlite_calls(scope, ctx, constants, receivers, statements, declarations)
                 declarations.setdefault(owner, set()).add(target)
             statements[call] = texts
         receivers[call] = (owner, target)
-
-
-def _db_sqlite_borrowed(call, escaped, claims, depth=0):
-    """Follow a borrowed connection into closed, nonescaping local operations."""
-    if (
-        not claims
-        or depth >= 4
-        or len(escaped) != 1
-        or not isinstance(call.func, ast.Name)
-    ):
-        return False
-    functions, parents, managers = claims["local"]
-    fn = functions.get(call.func.id)
-    if not fn:
-        return False
-    name = _db_sqlite_borrowed_parameter(fn, call, escaped)
-    if not name or _db_sqlite_deferred_borrow(fn):
-        return False
-    tx = bool(fn.decorator_list)
-    if tx:
-        match fn.decorator_list, parents.get(call):
-            case [ast.Name(key)], ast.withitem(_, None) if key in managers:
-                pass
-            case _:
-                return False
-    uses = [n for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id == name]
-    return bool(uses) and all(_db_sqlite_closed_use(n, claims, tx, depth) for n in uses)
-
-
-def _db_sqlite_deferred_borrow(fn):
-    deferred = (
-        ast.FunctionDef,
-        ast.AsyncFunctionDef,
-        ast.ClassDef,
-        ast.Lambda,
-        ast.GeneratorExp,
-    )
-    return any(node is not fn and isinstance(node, deferred) for node in ast.walk(fn))
-
-
-def _db_sqlite_borrowed_parameter(fn, call, escaped):
-    try:
-        bound = bind_source_call(call, fn, apply_defaults=False)
-    except (TypeError, ValueError):
-        return None
-    if any(not isinstance(value, (ast.Name, ast.Constant)) for value in bound.values()):
-        return None
-    names = [
-        key
-        for key, value in bound.items()
-        if isinstance(value, ast.Name) and value.id in escaped
-    ]
-    return names[0] if len(names) == 1 else None
-
-
-def _db_sqlite_closed_use(node, claims, tx, depth):
-    parents = claims["local"][1]
-    parent = parents[node]
-    if isinstance(parent, ast.keyword):
-        parent = parents[parent]
-    if tx and (
-        isinstance(parent, ast.Yield)
-        or getattr(parent, "attr", None) == "in_transaction"
-    ):
-        return True
-    if isinstance(parent, ast.Call):
-        return _db_sqlite_borrowed(parent, {node.id}, claims, depth + 1)
-    stmt = parents.get(parent)
-    match stmt:
-        case ast.Call(
-            ast.Attribute(_, "execute"), [ast.Constant(str() as sql)], []
-        ) if stmt in claims["receivers"]:
-            return _db_sqlite_consumed(stmt, sql, parents, tx)
-    return False
-
-
-def _db_sqlite_consumed(stmt, sql, parents, tx):
-    result = parents.get(stmt)
-    if tx:
-        return isinstance(result, ast.Expr) and sql in {
-            "BEGIN IMMEDIATE",
-            "COMMIT",
-            "ROLLBACK",
-        }
-    if sql == "PRAGMA journal_mode=WAL" and isinstance(result, ast.Expr):
-        return True
-    if not (
-        sql.startswith("SELECT ")
-        or sql in {"PRAGMA journal_mode", "PRAGMA journal_mode=WAL"}
-    ):
-        return False
-    match parents.get(result):
-        case ast.Call(ast.Attribute(_, "fetchone" | "fetchall") as fetch, [], []):
-            return result is fetch
-    return False
 
 
 def _db_sqlite_cte_shape(statement, exp):

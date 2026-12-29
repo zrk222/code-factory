@@ -1848,9 +1848,9 @@ def _daily_coverage(args, root, deadline, report, snapshot):
     paths = snapshot["paths"]
     scan = _daily_scan_lane(args, root, deadline, report, snapshot)
     row = _check_scan(scan, not args.since)
-    if (
-        not args.since
-        and scan["staged_scope"]["change_sha256"] != snapshot["change_sha256"]
+    if not args.since and (
+        scan["staged_scope"]["change_sha256"] != snapshot["change_sha256"]
+        or scan.get("supporting_head", snapshot.get("head")) != snapshot.get("head")
     ):
         report["snapshot_changed"] = True
         raise ValueError("Git snapshot changed during capture. Retry the check.")
@@ -1904,6 +1904,9 @@ def _daily_inputs(args, root, deadline, report):
             report["reused_scan"] = False
             if matched:
                 _watch_verify_blobs(root, deadline, rows, cache["blobs"])
+                cli_scan_delta._verify_support(
+                    root, deadline, snapshot, cache["scan"], _watch_verify_blobs
+                )
             scanner = identity.result(timeout=_remaining(deadline))
             report["scanner_sha256"] = scanner
             report["reused_scan"] = matched and cache["identity"] == scanner
@@ -2624,53 +2627,54 @@ def _scan_staged(args: Any) -> dict:
     """Use the Janitor's bounded Git snapshot to scan index bytes offline."""
 
     from .adoption import run_repo_scan
-    from .cli_ops import _janitor_capture, _janitor_git
+    from . import cli_ops
     from .security_sensors.fast_checks import (
         check_staged_text,
         run_fast_checks,
         index_policy,
     )
 
+    options = (
+        "oracle_evidence oracle_trust_root oracle_trust_sha256 oracle_environment_sha256"
+    ).split()
     if (
         args.worker_config
         or args.check_deps
         or getattr(args, "partition", None) is not None
-        or any(
-            getattr(args, key, None)
-            for key in (
-                "oracle_evidence",
-                "oracle_trust_root",
-                "oracle_trust_sha256",
-                "oracle_environment_sha256",
-            )
-        )
+        or any(getattr(args, key, None) for key in options)
     ):
         raise ValueError(
             "Staged scans use offline source checks on the captured Git index"
         )
-    workspace = Path(args.root).resolve()
+    root = Path(args.root).resolve()
     commits = getattr(args, "commit_range", None)
-    (_SCAN_STATS.get() or {})["workspace"] = f"{bool(commits)}:{workspace}"
+    (_SCAN_STATS.get() or {})["workspace"] = f"{bool(commits)}:{root}"
+    if commits and not all(
+        re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", c) for c in commits
+    ):
+        raise ValueError("Use complete Git commit IDs")
     diff = _commit_diff(*commits) if commits else _INDEX_DIFF
-    raw = _janitor_git(workspace, *diff)
+    raw = cli_ops._janitor_git(root, *diff)
     skipped = []
     changed, rows = _index_changes(raw, skipped=skipped)
-    names = set(changed)
-    selected = {name for name, _ in rows}
-    generated = sorted(
-        name
-        for name in selected
-        if name.startswith(".factory/") or PRIVATE_MCP_PATH.search(name)
-    )
-    generated_names = set(generated)
-    rows = [row for row in rows if row[0] not in generated_names]
+    names, selected = set(changed), {name for name, _ in rows}
+    generated = {
+        n for n in selected if n.startswith(".factory/") or PRIVATE_MCP_PATH.search(n)
+    }
+    rows = [row for row in rows if row[0] not in generated]
+    reserved = sorted(generated)
     with TemporaryDirectory(
         prefix="factory-staged-", dir=getattr(args, "_scratch", None)
     ) as directory:
         captured = Path(directory)
-        packets, excluded = _janitor_capture(workspace, captured, rows)
-        result = run_repo_scan(captured, deep=False, max_files=args.max_files)
-        skipped.extend({"path": name, "reason_code": "reserved"} for name in generated)
+        packets, excluded = cli_ops._janitor_capture(root, captured, rows)
+        context = cli_scan_delta.staged_database_scope(
+            root, commits, captured, packets, cli_ops
+        )
+        result = run_repo_scan(
+            captured, deep=False, max_files=args.max_files, scan_scope=context
+        )
+        skipped.extend({"path": n, "reason_code": "reserved"} for n in reserved)
         skipped.extend({"path": name, "reason_code": "index_size"} for name in excluded)
         result["file_policy"] = index_policy(
             captured, result["file_policy"], packets, skipped, args.max_files or 2000
@@ -2684,6 +2688,7 @@ def _scan_staged(args: Any) -> dict:
                 deps=False,
                 captured={packet["path"]: packet["sha256"] for packet in packets},
             )
+    cli_scan_delta.verify_database_snapshot(root, result, diff, raw)
     cli_scan_scope.flag_private_configs(selected, integrity)
     result["text_integrity"] = integrity
     result["commit_scope" if commits else "staged_scope"] = {
@@ -2695,15 +2700,10 @@ def _scan_staged(args: Any) -> dict:
         "change_sha256": hashlib.sha256(raw).hexdigest(),
         "captured": packets,
         "excluded": excluded,
-        "excluded_factory_paths": generated,
+        "excluded_factory_paths": reserved,
         "deleted_or_nonregular": sorted(names - selected),
     }
-    result["evidence_limits"].insert(
-        0,
-        "Only changed, regular, bounded Git commit blobs were scanned. Cross-file context outside this diff was not checked."
-        if commits
-        else "Only changed, regular, bounded Git index blobs were available to this offline scan.",
-    )
+    result["evidence_limits"].insert(0, "Git changes and listed DB inputs only.")
     if integrity["findings"]:
         result.update(state="BLOCKED", verdict="BLOCKED")
     elif result["state"] == "PASS" and (

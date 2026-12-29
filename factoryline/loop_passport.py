@@ -430,9 +430,10 @@ def _runtime_session(connection: sqlite3.Connection) -> dict[str, Any] | None:
         raise ValueError("runtime ledger session limits must be an object")
     if row[5] == 1:
         limits = _runtime_values_to_units(limits)
+        limit_values = (json.dumps(limits, sort_keys=True),)
         connection.execute(
             "UPDATE session SET limits_json = ?, accounting_version = 2 WHERE id = 1",
-            (json.dumps(limits, sort_keys=True),),
+            limit_values,
         )
     elif row[5] != 2:
         raise ValueError("runtime ledger session accounting version is invalid")
@@ -1378,33 +1379,42 @@ def start_budget_session(
     try:
         connection = _runtime_connection(path, root=Path(root))
         connection.execute("BEGIN IMMEDIATE")
+        if not {
+            "id",
+            "loop_id",
+            "manifest_sha256",
+            "manifest_path",
+            "limits_json",
+            "status",
+            "created_at",
+            "accounting_version",
+        } <= {row[1] for row in connection.execute("PRAGMA table_info(session)")}:
+            raise ValueError("runtime ledger session schema is incomplete")
         current = _runtime_session(connection)
-        if current and current["manifest_sha256"] != passport["manifest_sha256"]:
+        if current is None:
+            marker = "RUNTIME_SESSION_PASSPORT_BOUND"
+            session_values = (
+                passport["loop_id"],
+                passport["manifest_sha256"],
+                passport["manifest_path"],
+                json.dumps(limits, sort_keys=True),
+                _now(),
+            )
+            connection.execute(
+                "INSERT INTO session (id, loop_id, manifest_sha256, manifest_path, limits_json, status, created_at, accounting_version) "
+                "VALUES (1, ?, ?, ?, ?, 'ACTIVE', ?, 2)",
+                session_values,
+            )
+        elif current["manifest_sha256"] != passport["manifest_sha256"]:
             connection.commit()
             return _runtime_failure(
                 "ACTION_CONFLICT", path, "run token is bound to a different passport"
             )
-        is_replay = current is not None
-        if current is None:
-            connection.execute(
-                "INSERT INTO session (id, loop_id, manifest_sha256, manifest_path, limits_json, status, created_at, accounting_version) "
-                "VALUES (1, ?, ?, ?, ?, 'ACTIVE', ?, 2)",
-                (
-                    passport["loop_id"],
-                    passport["manifest_sha256"],
-                    passport["manifest_path"],
-                    json.dumps(limits, sort_keys=True),
-                    _now(),
-                ),
-            )
-        marker = (
-            "RUNTIME_SESSION_REPLAY_SAFE"
-            if is_replay
-            else "RUNTIME_SESSION_PASSPORT_BOUND"
-        )
-        result = _runtime_result(
-            connection, path, _runtime_session(connection)["status"], markers=[marker]
-        )
+        else:
+            marker = "RUNTIME_SESSION_REPLAY_SAFE"
+        status = _runtime_session(connection)["status"]
+        markers = [marker]
+        result = _runtime_result(connection, path, status, markers=markers)
         connection.commit()
         return result
     except (OSError, sqlite3.Error, ValueError) as error:
@@ -1502,17 +1512,24 @@ def _runtime_reserve_action(
     if _runtime_exceeded(projected, limits):
         connection.execute("UPDATE session SET status = 'BUDGET_EXCEEDED' WHERE id = 1")
         return _runtime_result(connection, path, "BUDGET_EXCEEDED")
+    action_values = (
+        action_digest,
+        request_sha,
+        json.dumps(reserved, sort_keys=True),
+        _now(),
+    )
     connection.execute(
         "INSERT INTO action (action_digest, request_sha256, estimate_json, status, created_at, accounting_version) "
         "VALUES (?, ?, ?, 'ADMITTED', ?, 2)",
-        (action_digest, request_sha, json.dumps(reserved, sort_keys=True), _now()),
+        action_values,
     )
     result = _runtime_action_result(
         connection, path, "ADMITTED", "ADMITTED", reserved, projected
     )
+    admission_values = (json.dumps(result, sort_keys=True), action_digest)
     connection.execute(
         "UPDATE action SET admission_json = ? WHERE action_digest = ?",
-        (json.dumps(result, sort_keys=True), action_digest),
+        admission_values,
     )
     return result
 
@@ -1563,15 +1580,16 @@ def _runtime_settle_existing(
     }
     if any(value < 0 or value > _RUNTIME_MAX_UNITS for value in projected.values()):
         raise ValueError("runtime ledger settlement projection is invalid")
+    settlement_values = (
+        json.dumps(measured, sort_keys=True),
+        hashlib.sha256(_canonical(measured)).hexdigest(),
+        _now(),
+        action_digest,
+    )
     connection.execute(
         "UPDATE action SET actual_json = ?, settlement_sha256 = ?, status = 'SETTLED', settled_at = ? "
         "WHERE action_digest = ?",
-        (
-            json.dumps(measured, sort_keys=True),
-            hashlib.sha256(_canonical(measured)).hexdigest(),
-            _now(),
-            action_digest,
-        ),
+        settlement_values,
     )
     status = "BUDGET_EXCEEDED" if _runtime_exceeded(projected, limits) else "SETTLED"
     if status == "BUDGET_EXCEEDED":
@@ -1579,9 +1597,10 @@ def _runtime_settle_existing(
     result = _runtime_action_result(
         connection, path, status, "SETTLED", measured, projected
     )
+    result_values = (json.dumps(result, sort_keys=True), action_digest)
     connection.execute(
         "UPDATE action SET settlement_json = ? WHERE action_digest = ?",
-        (json.dumps(result, sort_keys=True), action_digest),
+        result_values,
     )
     return result
 
@@ -1719,6 +1738,10 @@ def budget_session_status(
     try:
         connection = _runtime_connection(path, root=Path(root))
         connection.execute("BEGIN IMMEDIATE")
+        if not {"status"} <= {
+            row[1] for row in connection.execute("PRAGMA table_info(action)")
+        }:
+            raise ValueError("runtime ledger action schema is incomplete")
         session, blocked = _runtime_guard(connection, passport, limits)
         if session is None or blocked == "INCOMPLETE":
             connection.commit()

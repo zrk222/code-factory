@@ -123,16 +123,26 @@ def test_trigger_comments_and_duplicate_names():
     )
 
 
+def native_index_fixture(sql, probe=""):
+    """Exercise the same isolated script against SQLite and the source analyzer."""
+    source = (
+        "import sqlite3\n"
+        "with sqlite3.connect(':memory:') as conn:\n"
+        f"    conn.executescript({sql!r})\n" + probe
+    )
+    # Project the same source, including deliberately invalid index controls.
+    projected = project(source)
+    assert projected["status"] == graph(sql)["status"]
+    assert "python_connection_method_unsupported:main.py" not in projected["gaps"]
+    return run_script(source)
+
+
 def test_index_columns_must_exist_and_be_simple():
     valid = 'CREATE TABLE t("id" INTEGER); CREATE INDEX ix ON t("id" DESC);'
     invalid = "CREATE TABLE t(id INTEGER); CREATE INDEX ix ON t(missing);"
-    with sqlite3.connect(":memory:") as conn:
-        conn.executescript(valid)
-    with (
-        sqlite3.connect(":memory:") as conn,
-        pytest.raises(sqlite3.OperationalError, match="no such column"),
-    ):
-        conn.executescript(invalid)
+    native_index_fixture(valid)
+    with pytest.raises(sqlite3.OperationalError, match="no such column"):
+        native_index_fixture(invalid)
     assert graph(valid)["status"] == "COMPLETE"
     assert graph(invalid)["status"] != "COMPLETE"
     assert (
@@ -146,11 +156,10 @@ def test_partial_index_distinguishes_keys_from_predicate_using_native_sqlite():
         "CREATE TABLE sequence_jobs(job_id TEXT, owned INTEGER); "
         "CREATE UNIQUE INDEX sequence_job_owner ON sequence_jobs(job_id) WHERE owned = 1;"
     )
-    with sqlite3.connect(":memory:") as conn:
-        conn.executescript(sql)
-        native_keys = [
-            row[2] for row in conn.execute("PRAGMA index_info(sequence_job_owner)")
-        ]
+    native_keys = native_index_fixture(
+        sql,
+        "    keys = [r[2] for r in conn.execute('PRAGMA index_info(sequence_job_owner)')]",
+    ).keys
     result = graph(sql)
     assert result["status"] == "COMPLETE", result["gaps"]
     index = result["tables"][0]["indexes"][0]
@@ -161,11 +170,8 @@ def test_partial_index_distinguishes_keys_from_predicate_using_native_sqlite():
 
 def test_partial_index_with_unresolved_predicate_is_incomplete():
     sql = "CREATE TABLE t(id INTEGER); CREATE INDEX idx ON t(id) WHERE missing = 1;"
-    with (
-        sqlite3.connect(":memory:") as conn,
-        pytest.raises(sqlite3.OperationalError, match="no such column"),
-    ):
-        conn.executescript(sql)
+    with pytest.raises(sqlite3.OperationalError, match="no such column"):
+        native_index_fixture(sql)
     assert graph(sql)["status"] != "COMPLETE"
 
 
@@ -396,3 +402,47 @@ def test_resolved_or_absent_aliases_do_not_hide_unsafe_nodes(statement, imported
     assert not stable(
         prefix + "def outer():\n    def inner(connection):\n        " + statement + "\n"
     )
+
+
+@pytest.mark.parametrize(
+    "sql, operation",
+    [
+        ("PRAGMA integrity_check", "integrity_check"),
+        ("PRAGMA index_info(ix)", "index_info"),
+        ("ALTER TABLE things ADD COLUMN note TEXT", "add_column"),
+        ("ALTER TABLE things ADD COLUMN n INTEGER NOT NULL DEFAULT 1", "add_column"),
+    ],
+)
+def test_sqlite_metadata_and_add_column_are_recorded_without_live_grants(
+    sql, operation
+):
+    prefix = "import sqlite3\nwith sqlite3.connect(':memory:') as db:\n    db.execute('CREATE TABLE things(value TEXT)')\n"
+    source = prefix + f"    db.execute({sql!r})\n"
+    run_script(source)
+    result = project(source)
+    assert result["status"] == "COMPLETE", result["gaps"]
+    assert result["queries"][-1]["operation"] == operation
+    assert result["queries"][-1]["source"]["line"] == 4
+    if operation == "add_column":
+        row = result["queries"][-1]
+        assert row["tables"] == ["things"]
+        follow = (
+            source + f"    db.execute('SELECT {row['added_column']} FROM things')\n"
+        )
+        assert project(follow)["status"] == "INCOMPLETE"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "PRAGMA writable_schema=ON",
+        "PRAGMA index_info(ix); DROP TABLE things",
+        "ALTER TABLE missing ADD COLUMN note TEXT",
+        "ALTER TABLE things ADD COLUMN VALUE TEXT",
+        "ALTER TABLE things DROP COLUMN value",
+        "ALTER TABLE things ADD COLUMN n TEXT REFERENCES other(id)",
+    ],
+)
+def test_sqlite_schema_controls_stay_bounded(sql):
+    source = "import sqlite3\nwith sqlite3.connect(':memory:') as db:\n    db.execute('CREATE TABLE things(value TEXT)')\n"
+    assert project(source + f"    db.execute({sql!r})\n")["status"] == "INCOMPLETE"

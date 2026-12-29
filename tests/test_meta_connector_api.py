@@ -411,7 +411,8 @@ def test_relink_requires_fresh_oauth_grant(tmp_path):
         == "FRESH_LINK_REQUIRED"
     )
     with sqlite3.connect(tmp_path / "meta.sqlite") as db:
-        db.execute("UPDATE meta_accounts SET revoked_at=?", (int(time.time()) - 5,))
+        revoked_at = (int(time.time()) - 5,)
+        db.execute("UPDATE meta_accounts SET revoked_at=?", revoked_at)
     fresh = _claims(scopes="cf.audit.link")
     fresh["auth_time"] = fresh["iat"]
     assert (
@@ -1055,10 +1056,14 @@ def test_retention_purges_expired_rows_without_new_upload(tmp_path):
     )
     now = int(time.time())
     with sqlite3.connect(database) as db:
-        db.executemany(
-            "INSERT INTO meta_audits(id,tenant,subject,created,payload) VALUES(?,?,?,?,?)",
-            [("old", "t", "s", now - 8 * 86400, "{}"), ("new", "t", "s", now, "{}")],
-        )
+        for row in [
+            ("old", "t", "s", now - 8 * 86400, "{}"),
+            ("new", "t", "s", now, "{}"),
+        ]:
+            db.execute(
+                "INSERT INTO meta_audits(id,tenant,subject,created,payload) VALUES(?,?,?,?,?)",
+                row,
+            )
     assert api.purge_expired() == 1
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT id FROM meta_audits").fetchall() == [("new",)]
@@ -1110,6 +1115,62 @@ def test_openapi_uses_configured_public_base_url(tmp_path):
     ]
 
 
+def _postgres_fixture_ddl(db, statement, parameters):
+    if type(db) is not sqlite3.Connection:
+        raise TypeError("native SQLite fixture required")
+    accounts = "CREATE TABLE IF NOT EXISTS meta_accounts (tenant TEXT NOT NULL, subject TEXT NOT NULL, revoked_at INTEGER, PRIMARY KEY (tenant, subject))"
+    audits = "CREATE TABLE IF NOT EXISTS meta_audits (id TEXT PRIMARY KEY, tenant TEXT NOT NULL, subject TEXT NOT NULL, created INTEGER NOT NULL, payload TEXT NOT NULL)"
+    if statement == accounts:
+        return db.execute(accounts, parameters)
+    if statement == audits:
+        return db.execute(audits, parameters)
+    if not {"id", "tenant", "subject", "created", "payload"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(meta_audits)")
+    }:
+        raise AssertionError("missing audit schema")
+    owner = "CREATE INDEX IF NOT EXISTS meta_audits_owner ON meta_audits(tenant, subject, created)"
+    expiry = "CREATE INDEX IF NOT EXISTS meta_audits_expiry ON meta_audits(created)"
+    if statement == owner:
+        return db.execute(owner, parameters)
+    if statement == expiry:
+        return db.execute(expiry, parameters)
+    return None
+
+
+def _postgres_fixture_query(db, statement, parameters):
+    """Replay only the connector's expected PostgreSQL shapes on native SQLite."""
+    if type(db) is not sqlite3.Connection:
+        raise TypeError("native SQLite fixture required")
+    if not {"tenant", "subject", "revoked_at"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(meta_accounts)")
+    }:
+        raise AssertionError("missing account schema")
+    if not {"id", "tenant", "subject", "created", "payload"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(meta_audits)")
+    }:
+        raise AssertionError("missing audit schema")
+    lookup = "SELECT revoked_at FROM meta_accounts WHERE tenant=? AND subject=?"
+    pg_lookup = lookup.replace("?", "%s")
+    if statement in (pg_lookup, pg_lookup + " FOR UPDATE"):
+        return db.execute(lookup, parameters)
+    register = "INSERT INTO meta_accounts(tenant, subject) VALUES (?,?) ON CONFLICT(tenant,subject) DO NOTHING"
+    if statement == register.replace("?", "%s"):
+        return db.execute(register, parameters)
+    purge = "DELETE FROM meta_audits WHERE created<?"
+    if statement == purge.replace("?", "%s"):
+        return db.execute(purge, parameters)
+    count = "SELECT COUNT(*) FROM meta_audits WHERE tenant=? AND subject=?"
+    if statement == count.replace("?", "%s"):
+        return db.execute(count, parameters)
+    insert = "INSERT INTO meta_audits VALUES (?,?,?,?,?)"
+    if statement == insert.replace("?", "%s"):
+        return db.execute(insert, parameters)
+    listing = "SELECT id,payload FROM meta_audits WHERE tenant=? AND subject=? AND created>=? ORDER BY created DESC,id DESC LIMIT ? OFFSET ?"
+    if statement == listing.replace("?", "%s"):
+        return db.execute(listing, parameters)
+    raise AssertionError("unexpected SQL in PostgreSQL adapter fixture")
+
+
 def test_postgres_adapter_keeps_audits_across_stateless_instances(
     tmp_path, monkeypatch
 ):
@@ -1123,8 +1184,12 @@ def test_postgres_adapter_keeps_audits_across_stateless_instances(
 
         def execute(self, statement, parameters=()):
             statements.append(statement)
-            translated = statement.replace("%s", "?").replace(" FOR UPDATE", "")
-            return self.db.execute(translated, parameters)
+            cursor = _postgres_fixture_ddl(self.db, statement, parameters)
+            return (
+                cursor
+                if cursor is not None
+                else _postgres_fixture_query(self.db, statement, parameters)
+            )
 
         def commit(self):
             self.db.commit()
@@ -1203,6 +1268,15 @@ def test_postgres_adapter_keeps_audits_across_stateless_instances(
     assert status == "200 OK" and listed["items"][0]["id"] == created["id"]
     assert any("FOR UPDATE" in statement for statement in statements)
     assert any("%s" in statement for statement in statements)
+    fake = FakePsycopgConnection()
+    try:
+        for invalid in ("DELETE FROM meta_audits", "SELECT 1 FOR UPDATE"):
+            with pytest.raises(AssertionError, match="unexpected SQL"):
+                _postgres_fixture_query(fake.db, invalid, ())
+    finally:
+        fake.close()
+    with pytest.raises(TypeError, match="native SQLite"):
+        _postgres_fixture_query(object(), "SELECT 1", ())
 
 
 def test_postgres_connection_errors_do_not_expose_dsn(monkeypatch):

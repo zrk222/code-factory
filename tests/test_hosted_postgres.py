@@ -618,10 +618,20 @@ def test_postgres_admin_audit_hashes_are_utc_stable_and_legacy_exact_only():
     original_connect = assurance.connect
 
     def set_session_timezone(zone):
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+        # Set the zone before the first transaction and verify the server accepted it.
+        if zone not in {"UTC", "America/New_York", "Asia/Kolkata"}:
+            raise ValueError("unexpected test timezone")
+
         def connect(dsn):
-            db = original_connect(dsn)
-            with db.cursor() as cursor:
-                cursor.execute("SELECT set_config('TimeZone', %s, false)", (zone,))
+            options = conninfo_to_dict(dsn).get("options", os.getenv("PGOPTIONS", ""))
+            db = original_connect(
+                make_conninfo(dsn, options=f"{options} -c TimeZone={zone}")
+            )
+            if db.info.parameter_status("TimeZone") != zone:
+                db.close()
+                pytest.fail("PostgreSQL did not apply the requested session timezone")
             return db
 
         assurance.connect = connect

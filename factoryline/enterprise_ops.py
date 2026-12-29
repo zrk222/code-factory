@@ -162,7 +162,7 @@ def _load_json(path: Path, *, code: str) -> Any:
         raise EnterpriseOpsError(code, f"unable to read {path.name}: {exc}") from exc
 
 
-def _connect(root: Path) -> sqlite3.Connection:
+def _evidence_connection(root: Path) -> sqlite3.Connection:
     connection = sqlite3.connect(_db_path(root))
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
@@ -191,9 +191,8 @@ def _ensure_initialized(root: Path) -> dict[str, Any]:
 
 
 def _initialize_db(root: Path) -> None:
-    with _connect(root) as db:
-        db.executescript(
-            """
+    with _evidence_connection(root) as db:
+        db.execute("""
             CREATE TABLE IF NOT EXISTS evidence (
                 evidence_id TEXT PRIMARY KEY,
                 tenant_id TEXT NOT NULL,
@@ -203,9 +202,13 @@ def _initialize_db(root: Path) -> None:
                 created_at TEXT NOT NULL,
                 expires_at TEXT NOT NULL,
                 inserted_by TEXT NOT NULL
-            );
+            )
+            """)
+        db.execute("""
             CREATE INDEX IF NOT EXISTS evidence_tenant_created
-              ON evidence(tenant_id, created_at, evidence_id);
+              ON evidence(tenant_id, created_at, evidence_id)
+            """)
+        db.execute("""
             CREATE TABLE IF NOT EXISTS audit_events (
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                 tenant_id TEXT NOT NULL,
@@ -216,11 +219,12 @@ def _initialize_db(root: Path) -> None:
                 previous_hash TEXT NOT NULL,
                 event_hash TEXT NOT NULL,
                 created_at TEXT NOT NULL
-            );
+            )
+            """)
+        db.execute("""
             CREATE INDEX IF NOT EXISTS audit_tenant_sequence
-              ON audit_events(tenant_id, sequence);
-            """
-        )
+              ON audit_events(tenant_id, sequence)
+            """)
 
 
 def _identities(root: Path) -> list[dict[str, Any]]:
@@ -278,7 +282,21 @@ def _audit(
 ) -> dict[str, Any]:
     created_at = _now()
     payload_json = _canonical(payload).decode("utf-8")
-    with _connect(root) as db:
+    with _evidence_connection(root) as db:
+        if not {
+            "sequence",
+            "tenant_id",
+            "action",
+            "actor",
+            "resource_id",
+            "payload_json",
+            "previous_hash",
+            "event_hash",
+            "created_at",
+        } <= {row[1] for row in db.execute("PRAGMA table_info(audit_events)")}:
+            raise EnterpriseOpsError(
+                "E_OPS_SCHEMA", "audit_events is missing required columns"
+            )
         previous = db.execute(
             "SELECT event_hash FROM audit_events WHERE tenant_id = ? ORDER BY sequence DESC LIMIT 1",
             (tenant_id,),
@@ -464,6 +482,15 @@ def provision_identity(
     }
 
 
+def _validated_evidence_id(evidence_id: str | None, digest: str) -> str:
+    supplied_id = evidence_id or "ev-" + digest[:32]
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", supplied_id):
+        raise EnterpriseOpsError(
+            "E_EVIDENCE_ID_INVALID", "evidence_id has an unsupported format"
+        )
+    return supplied_id
+
+
 def put_evidence(
     root: Path,
     tenant_id: str,
@@ -486,15 +513,24 @@ def put_evidence(
             "E_EVIDENCE_TENANT",
             "evidence payload must be an object bound to the selected tenant",
         )
-    supplied_id = evidence_id or "ev-" + _sha(payload)[:32]
-    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", supplied_id):
-        raise EnterpriseOpsError(
-            "E_EVIDENCE_ID_INVALID", "evidence_id has an unsupported format"
-        )
     digest = _sha(payload)
+    supplied_id = _validated_evidence_id(evidence_id, digest)
     now = datetime.now(timezone.utc)
     expires = now + timedelta(days=int(config["retention_days"]))
-    with _connect(root) as db:
+    with _evidence_connection(root) as db:
+        if not {
+            "evidence_id",
+            "tenant_id",
+            "payload_json",
+            "payload_sha256",
+            "verdict",
+            "created_at",
+            "expires_at",
+            "inserted_by",
+        } <= {row[1] for row in db.execute("PRAGMA table_info(evidence)")}:
+            raise EnterpriseOpsError(
+                "E_OPS_SCHEMA", "evidence is missing required columns"
+            )
         existing = db.execute(
             "SELECT * FROM evidence WHERE evidence_id = ?", (supplied_id,)
         ).fetchone()
@@ -515,18 +551,19 @@ def put_evidence(
                 "payload_sha256": digest,
                 "tenant_id": tenant_id,
             }
+        values = (
+            supplied_id,
+            tenant_id,
+            _canonical(payload).decode("utf-8"),
+            digest,
+            str(payload.get("verdict", "UNKNOWN")),
+            now.isoformat(),
+            expires.isoformat(),
+            subject,
+        )
         db.execute(
             "INSERT INTO evidence (evidence_id,tenant_id,payload_json,payload_sha256,verdict,created_at,expires_at,inserted_by) VALUES (?,?,?,?,?,?,?,?)",
-            (
-                supplied_id,
-                tenant_id,
-                _canonical(payload).decode("utf-8"),
-                digest,
-                str(payload.get("verdict", "UNKNOWN")),
-                now.isoformat(),
-                expires.isoformat(),
-                subject,
-            ),
+            values,
         )
     audit = _audit(
         root,
@@ -598,11 +635,35 @@ def verify_workspace(root: Path, tenant_id: str | None = None) -> dict[str, Any]
             "E_TENANT_BOUNDARY",
             "workspace verification cannot cross the initialized tenant",
         )
-    with _connect(root) as db:
+    with _evidence_connection(root) as db:
+        if not {
+            "evidence_id",
+            "tenant_id",
+            "payload_json",
+            "payload_sha256",
+            "created_at",
+        } <= {row[1] for row in db.execute("PRAGMA table_info(evidence)")}:
+            raise EnterpriseOpsError(
+                "E_OPS_SCHEMA", "evidence is missing required columns"
+            )
         evidence_rows = db.execute(
             "SELECT * FROM evidence WHERE tenant_id = ? ORDER BY created_at,evidence_id",
             (tenant_id,),
         ).fetchall()
+        if not {
+            "sequence",
+            "tenant_id",
+            "action",
+            "actor",
+            "resource_id",
+            "payload_json",
+            "previous_hash",
+            "event_hash",
+            "created_at",
+        } <= {row[1] for row in db.execute("PRAGMA table_info(audit_events)")}:
+            raise EnterpriseOpsError(
+                "E_OPS_SCHEMA", "audit_events is missing required columns"
+            )
         audit_rows = db.execute(
             "SELECT * FROM audit_events WHERE tenant_id = ? ORDER BY sequence",
             (tenant_id,),
@@ -624,7 +685,19 @@ def export_evidence(root: Path, out: Path) -> dict[str, Any]:
     """Export aggregate-safe evidence metadata and verification state."""
     verification = verify_workspace(root)
     config = _ensure_initialized(root)
-    with _connect(root) as db:
+    with _evidence_connection(root) as db:
+        if not {
+            "evidence_id",
+            "tenant_id",
+            "payload_sha256",
+            "verdict",
+            "created_at",
+            "expires_at",
+            "inserted_by",
+        } <= {row[1] for row in db.execute("PRAGMA table_info(evidence)")}:
+            raise EnterpriseOpsError(
+                "E_OPS_SCHEMA", "evidence is missing required columns"
+            )
         rows = db.execute(
             "SELECT evidence_id,payload_sha256,verdict,created_at,expires_at,inserted_by FROM evidence WHERE tenant_id = ? ORDER BY created_at,evidence_id",
             (config["tenant_id"],),
@@ -2279,13 +2352,23 @@ class WorkflowEventStore:
         self.phase_verifiers = _workflow_verifiers(phase_verifiers)
         self.source_observer = source_observer
         with self._connect() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS items (key TEXT PRIMARY KEY, payload TEXT NOT NULL, sha TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS ingress (id TEXT PRIMARY KEY, sha TEXT NOT NULL, source_key TEXT NOT NULL, outcome TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, source_key TEXT NOT NULL, action TEXT NOT NULL, payload TEXT NOT NULL, sha TEXT NOT NULL);
-                CREATE INDEX IF NOT EXISTS journal_source_sequence ON journal(source_key,seq);
-            """)
+            # executescript committed the pending transaction before running DDL.
+            db.commit()
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS items (key TEXT PRIMARY KEY, payload TEXT NOT NULL, sha TEXT NOT NULL)"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS ingress (id TEXT PRIMARY KEY, sha TEXT NOT NULL, source_key TEXT NOT NULL, outcome TEXT NOT NULL)"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, source_key TEXT NOT NULL, action TEXT NOT NULL, payload TEXT NOT NULL, sha TEXT NOT NULL)"
+            )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS journal_source_sequence ON journal(source_key,seq)"
+            )
             scope = _workflow_sha(sorted(self.allowed))
             db.execute("INSERT OR IGNORE INTO settings VALUES ('scope', ?)", (scope,))
             if (
@@ -2330,26 +2413,26 @@ class WorkflowEventStore:
             scope.add(normalized)
         return scope
 
-    def _connect(self):
-        @contextmanager
-        def transaction():
-            _runtime_path(self.path.parents[2])
-            db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
-            try:
-                db.execute("PRAGMA trusted_schema=OFF")
-                db.execute("BEGIN IMMEDIATE")
-                yield db
-                db.commit()
-            except BaseException:
-                db.rollback()
-                raise
-            finally:
-                db.close()
+    def _open_connection(self) -> sqlite3.Connection:
+        _runtime_path(self.path.parents[2])
+        return sqlite3.connect(self.path, timeout=5, isolation_level=None)
 
-        return transaction()
+    @contextmanager
+    def _connect(self):
+        db = self._open_connection()
+        try:
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
     @staticmethod
-    def _read(db, key):
+    def _read(db: sqlite3.Connection, key):
         _agentic_digest(key, "source key")
         row = db.execute("SELECT payload,sha FROM items WHERE key=?", (key,)).fetchone()
         if row is None:
@@ -2371,7 +2454,7 @@ class WorkflowEventStore:
         return item
 
     @staticmethod
-    def _write(db, item, action):
+    def _write(db: sqlite3.Connection, item, action):
         raw, seal = _workflow_bytes(item).decode(), _workflow_sha(item)
         db.execute(
             "INSERT INTO items VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,sha=excluded.sha",
@@ -2463,7 +2546,7 @@ class WorkflowEventStore:
                 "Reconcile source before selecting the next guarded phase",
             )
 
-    def _apply_source(self, db, key, source):
+    def _apply_source(self, db: sqlite3.Connection, key, source):
         exists = db.execute("SELECT 1 FROM items WHERE key=?", (key,)).fetchone()
         item = self._read(db, key) if exists else None
         if item is not None and source["revision"] < item["source"]["revision"]:

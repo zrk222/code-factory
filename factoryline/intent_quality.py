@@ -33,7 +33,13 @@ from .prd_grill import (
     normalize as normalize,
     require_clear as require_clear,
 )
-from . import database_context_audit, migration
+from . import (
+    database_context_audit,
+    import_context,
+    migration,
+    runtime_audit_migration,
+    test_callback_closure,
+)
 from . import fast_ast_nodes, tree_index
 from .database_context_audit import (
     _DB_PROJECTION,
@@ -4258,7 +4264,7 @@ _DB_CODE_IDENTITY_LOCK = threading.Lock()
 
 
 def _db_code_identity(inspect, digest_fn):
-    from . import _bind_source_call, _source_call_signature, runtime_audit_migration
+    from . import _bind_source_call, _source_call_signature
     from .credential_role_constructor_provider import _db_python_model
 
     helpers = (
@@ -4418,7 +4424,12 @@ def _db_code_identity(inspect, digest_fn):
 
     # Bind both the imported aliases and the leaf's actual call targets.
     bound = dict.fromkeys((*helpers, *flask_model_identity_functions()))
-    for owner in (database_context_audit, migration, runtime_audit_migration):
+    for owner in (
+        database_context_audit,
+        migration,
+        runtime_audit_migration,
+        test_callback_closure,
+    ):
         for name, fn in vars(owner).items():
             if name.startswith("_db_") or name in {
                 "_DBPythonWriteCollector",
@@ -4777,6 +4788,8 @@ def _db_sqlite_parse_segment(sqlglot, text, statements):
     if words and words[0] == "CREATE" and "TRIGGER" in words[1:4]:
         statements.append({"sqlite_trigger": text})
         return
+    if words[:3] == ["CREATE", "VIRTUAL", "TABLE"]:
+        text = database_context_audit._db_sqlite_fts5(text, sqlglot.errors.ParseError)
     parsed = sqlglot.parse(text, read="sqlite", error_level=sqlglot.ErrorLevel.RAISE)
     _db_sqlite_type_tokens(parsed, sqlglot, text)
     statements.extend(row for row in parsed if row is not None)
@@ -5018,8 +5031,6 @@ def _db_query_candidate(tree, path=None):
 
 def _db_python_query(tree, path, digest, symbols, *args, **kwargs):
     if symbols or _db_query_candidate(tree, path):
-        from . import runtime_audit_migration
-
         kwargs["provider"] = runtime_audit_migration
         args = (tree, path, digest, symbols, *args)
         return _db_python_query_native(*args, execute=_db_python_execute, **kwargs)
@@ -5388,15 +5399,8 @@ def _static_imports(
 
 
 def _collect_imported_ddl_for_file(
-    root: Path,
-    seed_rel: str,
-    selected: dict[str, bytes],
-    trees: dict[str, ast.AST] | None,
-    read_source: Callable[[Path, str], bytes],
-    has_ddl: Callable[[bytes], bool],
-    read_cache: dict[str, tuple[bytes, str] | None],
-    probe: Callable[[str], bool],
-) -> dict[str, tuple[bytes, str]]:
+    root, seed_rel, selected, trees, read_source, has_ddl, read_cache, probe
+):
     visited = {seed_rel}
     queue: list[tuple[str, bytes, ast.AST | None, int]] = [
         (seed_rel, selected[seed_rel], (trees or {}).get(seed_rel), 0)
@@ -5537,23 +5541,30 @@ def _sql_keyword_arg(call: ast.Call) -> ast.AST | None:
     return None
 
 
-def _table_signature(table: dict[str, Any]) -> tuple[tuple[str, str, bool], ...]:
+def _table_signature(table):
     cols = table.get("columns") or []
-    return tuple(
-        sorted(
-            (
-                str(c.get("name") or ""),
-                str(c.get("type") or "").upper(),
-                bool(c.get("nullable", True)),
-            )
-            for c in cols
-            if isinstance(c, dict)
+
+    def column(c):
+        return (
+            str(c.get("name") or ""),
+            str(c.get("type") or "").upper(),
+            bool(c.get("nullable", True)),
         )
-    )
+
+    return tuple(sorted(column(c) for c in cols if isinstance(c, dict)))
+
+
+def _ddl_statements(tree, iq, captured):
+    if captured:
+        return test_callback_closure._db_selected_ddl(
+            tree, iq, import_context, runtime_audit_migration
+        )
+    live = _iter_live_statements(tree.body, _type_checking_aliases(tree))
+    return _executed_ddl_literals(live, iq) if _module_imports_db_driver(live) else []
 
 
 def _extract_module_ddl_tables(
-    rel: str, raw: bytes, digest: str, dialect: str, iq: Any
+    rel: str, raw: bytes, digest: str, dialect: str, iq: Any, *, captured=False
 ) -> tuple[dict[str, dict[str, Any]], set[str]]:
     """Extract validated CREATE TABLE schemas from proven executed DDL calls only."""
     parser = iq._db_load_parser()
@@ -5564,18 +5575,18 @@ def _extract_module_ddl_tables(
         tree = ast.parse(raw.decode("utf-8", errors="strict"), filename=rel)
     except (UnicodeDecodeError, SyntaxError):
         return {}, set()
-    tc_names = _type_checking_aliases(tree)
-    live_stmts = _iter_live_statements(list(tree.body), tc_names)
-    if not _module_imports_db_driver(live_stmts):
-        return {}, set()
     tables: dict[str, dict[str, Any]] = {}
     sigs: dict[str, tuple[tuple[str, str, bool], ...]] = {}
     conflicts: set[str] = set()
-    for text in _executed_ddl_literals(live_stmts, iq):
+    sql = _ddl_statements(tree, iq, captured)
+    for text in sql:
         call_tables: dict[str, dict[str, Any]] = {}
+        errors = []
         iq._db_read_sql(
-            rel, text, digest, sqlglot, exp, dialect, call_tables, [], [], []
+            rel, text, digest, sqlglot, exp, dialect, call_tables, [], [], errors
         )
+        if errors:
+            continue
         for tname, table in call_tables.items():
             sig = _table_signature(table)
             if tname in sigs and sigs[tname] != sig:
@@ -5588,13 +5599,8 @@ def _extract_module_ddl_tables(
 
 
 def _resolve_file_tables(
-    ddl_modules: dict[str, tuple[bytes, str]],
-    unresolved: set[str],
-    base_tables: dict[str, dict[str, Any]],
-    dialect: str,
-    iq: Any,
-    extract_cache: dict[tuple[str, str], tuple[dict[str, dict[str, Any]], set[str]]],
-) -> tuple[dict[str, dict[str, Any]], set[str], list[tuple[str, bytes, str]]]:
+    ddl_modules, unresolved, base_tables, dialect, iq, extract_cache
+):
     candidates: dict[str, list[tuple[str, bytes, str, dict[str, Any]]]] = {}
     conflicts: set[str] = set()
     for rel, (raw, digest) in sorted(ddl_modules.items()):
@@ -5657,47 +5663,48 @@ def _group_queries_by_path(queries: list[Any]) -> dict[str, list[Any]]:
     return grouped
 
 
+def _merge_captured_ddl(seed, selected, modules, cache, iq):
+    bound = test_callback_closure._db_captured_ddl_modules(seed, selected, iq)
+    modules.update(bound)
+    if len(modules) > _MAX_MODULES:
+        return {}
+    if sum(len(raw) for raw, _ in modules.values()) > _MAX_TOTAL_BYTES:
+        return {}
+    for rel, (raw, digest) in bound.items():
+        if (rel, digest) not in cache:
+            cache[rel, digest] = _extract_module_ddl_tables(
+                rel, raw, digest, "sqlite", iq, captured=True
+            )
+    target = test_callback_closure._db_target
+    path = target(selected[seed], iq, cache)
+    if path is not None and not path:
+        return {}
+    return {k: v for k, v in modules.items() if target(v[0], iq, cache) == path}
+
+
 def _collect_per_file_ddl_resolutions(
-    root: Path,
-    seed_files: list[str],
-    selected: dict[str, bytes],
-    trees: dict[str, ast.AST] | None,
-    unresolved: set[str],
-    base_tables: dict[str, dict[str, Any]],
-    dialect: str,
-    read_source: Callable[[Path, str], bytes],
-    iq: Any,
-) -> tuple[
-    dict[str, dict[str, dict[str, Any]]],
-    dict[str, set[str]],
-    dict[str, tuple[bytes, str]],
-    dict[str, dict[str, Any]],
-    set[str],
-]:
-    read_cache: dict[str, tuple[bytes, str] | None] = {}
-    extract_cache: dict[
-        tuple[str, str], tuple[dict[str, dict[str, Any]], set[str]]
-    ] = {}
+    root, seed_files, selected, trees, unresolved, base_tables, dialect, read_source, iq
+):
+    read_cache, extract_cache = {}, {}
     file_tables: dict[str, dict[str, dict[str, Any]]] = {}
     file_conflicts: dict[str, set[str]] = {}
     consulted_map: dict[str, tuple[bytes, str]] = {}
     all_resolved = dict(base_tables)
     all_conflicts: set[str] = set()
-    resolved_root = None
+    resolved_root = lru_cache(maxsize=1)(root.resolve)
 
-    def probe(rel: str) -> bool:
-        nonlocal resolved_root
-        if rel in selected:
-            return False
-        if resolved_root is None:
-            resolved_root = root.resolve()
-        return _safe_candidate_file(root, resolved_root, rel)
+    def probe(rel):
+        return rel not in selected and _safe_candidate_file(root, resolved_root(), rel)
 
     has_ddl = lru_cache(maxsize=_MAX_MODULES)(iq._db_source_creates_table)
     for seed_rel in seed_files:
         ddl_mods = _collect_imported_ddl_for_file(
             root, seed_rel, selected, trees, read_source, has_ddl, read_cache, probe
         )
+        if dialect == "sqlite":
+            ddl_mods = _merge_captured_ddl(
+                seed_rel, selected, ddl_mods, extract_cache, iq
+            )
         if not ddl_mods:
             continue
         ftables, fconflicts, used = _resolve_file_tables(
@@ -5706,8 +5713,7 @@ def _collect_per_file_ddl_resolutions(
         file_tables[seed_rel] = ftables
         file_conflicts[seed_rel] = fconflicts
         all_conflicts.update(fconflicts)
-        for mrel, mraw, mdig in used:
-            consulted_map[mrel] = (mraw, mdig)
+        consulted_map.update({path: (raw, digest) for path, raw, digest in used})
         for tname, tbl in ftables.items():
             if tname not in all_resolved and tname not in all_conflicts:
                 all_resolved[tname] = tbl
@@ -5724,13 +5730,7 @@ def _bind_consulted_modules(
             bindings.append({"path": mrel, "sha256": mdig, "bytes": len(mraw)})
 
 
-def _revalidate_scoped_queries(
-    queries: list[Any],
-    base_tables: dict[str, dict[str, Any]],
-    file_tables: dict[str, dict[str, dict[str, Any]]],
-    file_conflicts: dict[str, set[str]],
-    dca: Any,
-) -> list[str]:
+def _revalidate_scoped_queries(queries, base_tables, file_tables, file_conflicts, dca):
     revalidated_gaps: list[str] = []
     for fpath, fqueries in _group_queries_by_path(queries).items():
         dca._db_validate_queries(

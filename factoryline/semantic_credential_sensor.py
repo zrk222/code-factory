@@ -4528,7 +4528,12 @@ def _security_scope_request_aliases(scope, aliases, flow_statement=None):
     )
     skip_apply = is_fn and has_sets and not _scope_has_import_or_global(scope, memo)
     eff_stop = None if skip_apply else flow_statement
-    alias_items = tuple(sorted(aliases.items()))
+    # Keep one admitted key per invocation. Compare contents even on identity
+    # hits because callers may update the alias map in place.
+    last = memo.get("last_aliases")
+    alias_items = (
+        last[1] if last and last[0] == aliases else tuple(sorted(aliases.items()))
+    )
     key = (module, scope, eff_stop, alias_items)
     if (cached := memo["values"].get(key)) is not None:
         return dict(cached)
@@ -4606,17 +4611,15 @@ def _security_store_request_alias_bindings(memo, key, alias_items, resolved):
     pair_count = len(alias_items) + len(value)
     if memo["pairs"] + pair_count > request_contracts._SECURITY_REQUEST_ALIAS_MAX_PAIRS:
         return
-    byte_count = sum(
-        len(str(k).encode("utf-8")) + len(str(v).encode("utf-8"))
-        for k, v in alias_items
-    )
-    byte_count += sum(
-        len(str(k).encode("utf-8")) + len(str(v).encode("utf-8"))
-        for k, v in value.items()
-    )
+    last = memo.get("last_aliases")
+    same = last and last[1] is alias_items
+    input_bytes = last[2] if same else _effects._alias_pair_bytes(alias_items)
+    byte_count = input_bytes + _effects._alias_pair_bytes(value.items())
     if memo["bytes"] + byte_count > request_contracts._SECURITY_REQUEST_ALIAS_MAX_BYTES:
         return
     memo["values"][key] = value
+    if not same:
+        memo["last_aliases"] = (dict(alias_items), alias_items, input_bytes)
     memo["pairs"] += pair_count
     memo["bytes"] += byte_count
 

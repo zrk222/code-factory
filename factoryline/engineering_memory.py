@@ -77,7 +77,7 @@ def _admit(root, row):
     }
 
 
-def _audit_events(connection, tenant):
+def _audit_events(connection: sqlite3.Connection, tenant):
     events = connection.execute(
         "SELECT * FROM continuity_audit_events WHERE tenant_id=? ORDER BY sequence LIMIT 10001",
         (tenant,),

@@ -3,7 +3,13 @@
 import ast
 from contextvars import ContextVar
 from copy import deepcopy
-from pathlib import Path
+from .test_callback_closure import (
+    _db_sqlite_control as _db_sqlite_control,
+    _db_sqlite_guard_safe as _db_sqlite_guard_base,
+    _db_sqlite_fts5 as _db_sqlite_fts5,
+    _db_python_module_name as _db_python_module_name,
+    _db_python_import_module as _db_python_import_module,
+)
 import hashlib
 import json
 import re
@@ -224,19 +230,16 @@ def _db_sqlite_type_tokens(statements, sqlglot, text):
                 continue
             index = bisect_right(starts, end)
             if index + 1 < len(tokens):
-                column.meta["sqlite_exact_integer_type"] = tokens[
-                    index
-                ].text.upper() == "INTEGER" and tokens[index + 1].token_type.name in {
-                    "PRIMARY_KEY",
-                    "NOT",
-                    "NULL",
-                    "UNIQUE",
-                    "CHECK",
-                    "REFERENCES",
-                    "CONSTRAINT",
-                    "COLLATE",
-                    "DEFAULT",
-                }
+                follows = tokens[index + 1].token_type.name
+                column.meta["sqlite_exact_integer_type"] = (
+                    tokens[index].text.upper() == "INTEGER"
+                    and follows in _SQLITE_INTEGER_BOUNDARIES
+                )
+
+
+_SQLITE_INTEGER_BOUNDARIES = frozenset(
+    "PRIMARY_KEY NOT NULL UNIQUE CHECK REFERENCES CONSTRAINT COLLATE DEFAULT".split()
+)
 
 
 def _db_read_statement(
@@ -497,19 +500,13 @@ def _db_python_sqlite_connect(node, symbols, shadowed):
         _db_python_call(node, "sqlite3.connect", symbols, shadowed)
         and 1 <= len(node.args) <= 5
         and all(not isinstance(arg, ast.Starred) for arg in node.args)
-        and all(
-            kw.arg
-            in {
-                "timeout",
-                "detect_types",
-                "isolation_level",
-                "check_same_thread",
-                "cached_statements",
-                "uri",
-            }
-            for kw in node.keywords
-        )
+        and all(kw.arg in _SQLITE_CONNECT_OPTIONS for kw in node.keywords)
     )
+
+
+_SQLITE_CONNECT_OPTIONS = frozenset(
+    "timeout detect_types isolation_level check_same_thread cached_statements uri".split()
+)
 
 
 def _db_python_private_memory(node):
@@ -902,12 +899,10 @@ def _db_python_escaped_receivers(value, connections):
 
 def _db_python_control_flow_branches(node):
     """Group uncertain control-flow paths so their binding facts stay isolated."""
-    if isinstance(node, ast.If):
+    if isinstance(node, (ast.If, ast.While)):
         return [[node.test], node.body, node.orelse]
     if isinstance(node, (ast.For, ast.AsyncFor)):
         return [[node.iter], node.body, node.orelse]
-    if isinstance(node, ast.While):
-        return [[node.test], node.body, node.orelse]
     if isinstance(node, (ast.Try, getattr(ast, "TryStar", ast.Try))):
         branches = [node.body]
         branches.extend(
@@ -1095,14 +1090,8 @@ class _DBPythonWriteCollector(ast.NodeVisitor):
 
 def _db_python_argument_names(arguments):
     """Collect all parameter names that shadow module-level connection facts."""
-    values = (
-        arguments.posonlyargs
-        + arguments.args
-        + arguments.kwonlyargs
-        + ([arguments.vararg] if arguments.vararg else [])
-        + ([arguments.kwarg] if arguments.kwarg else [])
-    )
-    return {argument.arg for argument in values}
+    fixed = arguments.posonlyargs + arguments.args + arguments.kwonlyargs
+    return {a.arg for a in (*fixed, arguments.vararg, arguments.kwarg) if a}
 
 
 def _db_python_import_names(node):
@@ -3116,22 +3105,15 @@ def _db_validate_references(tables, queries, gaps):
 
 def _db_validate_foreign_keys(tables, gaps):
     for table in tables.values():
-        for foreign_key in table["foreign_keys"]:
-            target = tables.get(foreign_key["target_table"])
+        for key in table["foreign_keys"]:
+            name = key["target_table"]
+            target = tables.get(name)
             if target is None:
-                gaps.append(
-                    "foreign_key_target_unresolved:" + str(foreign_key["target_table"])
-                )
-            else:
-                target_columns = {column["name"] for column in target["columns"]}
-                if any(
-                    column not in target_columns
-                    for column in foreign_key["target_columns"]
-                ):
-                    gaps.append(
-                        "foreign_key_target_column_unresolved:"
-                        + str(foreign_key["target_table"])
-                    )
+                gaps.append(f"foreign_key_target_unresolved:{name}")
+            elif not set(key["target_columns"]).issubset(
+                c["name"] for c in target["columns"]
+            ):
+                gaps.append(f"foreign_key_target_column_unresolved:{name}")
 
 
 _SQLITE_CATALOG_COLS = {
@@ -3164,10 +3146,7 @@ def _db_validate_queries(tables, queries, gaps):
                 item["name"] for item in table["columns"]
             }:
                 gaps.append(
-                    "query_column_unresolved:"
-                    + str(column["table"])
-                    + "."
-                    + str(column["name"])
+                    f"query_column_unresolved:{column['table']}.{column['name']}"
                 )
 
 
@@ -3802,44 +3781,37 @@ def _db_python_model_assumptions(node, model_bases):
     )
 
 
-def _db_sqlite_control(text, path, digest, line, queries):
-    """Account for a bounded integrity read, and recognize literal control statements."""
-    if re.fullmatch(r"\s*PRAGMA\s+quick_check\s*\(\s*1\s*\)\s*;?\s*", text, re.I):
-        source = dict(
-            kind="sqlite_execute", path=path, sha256=digest, line=line, statement=1
-        )
-        queries.append(
-            dict(operation="quick_check", tables=[], columns=[], source=source)
-        )
-        return True
-    return re.fullmatch(
-        r"\s*(?:PRAGMA\s+(?:foreign_keys\s*=\s*ON|journal_mode(?:\s*=\s*WAL)?|"
-        r"optimize|database_list|data_version|user_version(?:\s*=\s*[0-9]{1,10})?|synchronous\s*=\s*(?:NORMAL|FULL)|"
-        r"trusted_schema\s*=\s*OFF|query_only\s*=\s*ON|temp_store\s*=\s*MEMORY|max_page_count\s*=\s*[1-9][0-9]{0,8}|"
-        r"busy_timeout\s*=\s*[0-9]{1,10}|table_info\s*\(\s*[A-Za-z_][A-Za-z_0-9]*\s*\))|"
-        r"BEGIN(?:\s+IMMEDIATE)?)\s*;?\s*",
-        text,
-        re.IGNORECASE,
-    )
-
-
-def _db_sqlite_guard_safe(tree):
-    """Reject shadowed type checks and customized SQLite result rows."""
-    if _db_tree_meta(tree)[5] & {"row_factory", "text_factory"}:
+def _db_sqlite_guard_safe(tree, symbols, shadowed):
+    """Allow only the unmodified built-in SQLite Row on a fresh local connection."""
+    meta = _db_tree_meta(tree)
+    if "row_factory" not in meta[5]:
+        return _db_sqlite_guard_base(tree, _db_tree_meta, _db_module_nodes)
+    if meta[4]:
         return False
-    for node in _db_module_nodes(tree):
-        match node:
-            case ast.Name("__builtins__") | ast.Name("type", ast.Store() | ast.Del()):
-                return False
-            case (
-                ast.arg("type")
-                | ast.alias("type" | "builtins" | "*")
-                | ast.alias(_, "type")
-            ):
-                return False
-            case ast.MatchMapping(rest="type") | ast.AST(name="type"):
-                return False
-    return True
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        match fn.body:
+            case [
+                ast.Assign([ast.Name(name)], call),
+                ast.Assign(
+                    [ast.Attribute(ast.Name(target), "row_factory") as attr],
+                    ast.Attribute(ast.Name("sqlite3"), "Row"),
+                ),
+                *_,
+            ] if name == target:
+                written, wildcard = _db_python_write_names(fn)
+                blocked = shadowed | written | _db_python_argument_names(fn.args)
+                if (
+                    not wildcard
+                    and _db_python_sqlite_connect(call, symbols, blocked)
+                    and _db_python_resolve(fn.body[1].value, symbols, blocked)
+                    == "sqlite3.Row"
+                ):
+                    return _db_sqlite_guard_base(
+                        tree, _db_tree_meta, _db_module_nodes, attr
+                    )
+    return False
 
 
 def _db_sqlite_guard(statement, connections, bindings):
@@ -3890,7 +3862,7 @@ def _db_sqlite_guarded_columns(probe, columns, connections, bindings):
     key = ("sqlite_receiver_schemas",)
     schemas = dict(bindings.get(key, {}))
     local = dict(schemas.get(name, {}))
-    local.setdefault(match[1], {"columns": [{"name": c} for c in values]})
+    local[match[1]] = {"columns": [{"name": c} for c in values]}
     bindings[key] = {**schemas, name: local}
 
 
@@ -3907,9 +3879,38 @@ def _db_python_executed_statement(
     elif (
         driver in _SQLITE_DRIVERS
         and isinstance(statement, exp.Create)
-        and (statement.kind == "TABLE" or statement.args.get("exists"))
+        and (statement.kind in {"TABLE", "INDEX"} or statement.args.get("exists"))
     ):
         _db_python_scoped_create(parsed, name, bindings, output, read_statement)
+    elif (
+        driver in _SQLITE_DRIVERS
+        and isinstance(statement, exp.Alter)
+        and (
+            addition := re.fullmatch(
+                r"ALTER TABLE ([A-Za-z_]\w*) ADD COLUMN ([A-Za-z_]\w*) "
+                r"(?:TEXT|INTEGER)(?: NOT NULL DEFAULT [0-9]+)?",
+                statement.sql(dialect="sqlite"),
+                re.ASCII,
+            )
+        )
+    ):
+        # A conditional or rolled-back ADD is a dependency, not a live column.
+        location["kind"] = "sqlite_execute"
+        row = dict(
+            operation="add_column",
+            tables=[addition[1]],
+            columns=[],
+            added_column=addition[2],
+            source=location,
+        )
+        _db_python_scoped_query(row, driver, name, bindings)
+        local = row.get("scoped_tables", {}).get(addition[1], {})
+        if any(
+            c["name"].casefold() == addition[2].casefold()
+            for c in local.get("columns", ())
+        ):
+            gaps.append("alter_add_column_duplicate:" + location["path"])
+        queries.append(row)
     else:
         schemas = dict(bindings.get(("sqlite_receiver_schemas",), {}))
         schemas.pop(name, None)
@@ -3942,6 +3943,15 @@ def _db_python_scoped_create(parsed, name, bindings, output, read_statement):
     key = ("sqlite_conditional_ddl" if conditional else "sqlite_receiver_schemas",)
     schemas = dict(bindings.get(key, {}))
     tables = deepcopy(schemas.get(name, {}))
+    if conditional and isinstance(statement.this, exp.Index):
+        # A runtime column guard can validate an index but cannot grant a table.
+        table = _db_table_name(statement.this.args.get("table"), dialect)
+        scoped = bindings.get(("sqlite_receiver_schemas",), {}).get(name, {})
+        if table not in tables and table in scoped:
+            index = _db_index_name(statement.this, exp, path, dialect, gaps)
+            params = statement.this, index, statement, exp, dialect
+            _db_index_fact(*params, scoped[table], location, gaps)
+            return
     source = statement, exp, path, digest, location["statement"]
     read_statement(*source, dialect, tables, [], queries, gaps, line=location["line"])
     if conditional:
@@ -3963,9 +3973,9 @@ def _db_python_sql_literal(node, symbols, shadowed, bindings=None):
 
 
 def _db_python_is_text_call(node, symbols, shadowed):
-    return _db_python_call(
-        node, "sqlalchemy.text", symbols, shadowed
-    ) or _db_python_call(node, "sqlalchemy.sql.text", symbols, shadowed)
+    return isinstance(node, ast.Call) and _db_python_resolve(
+        node.func, symbols, shadowed
+    ) in {"sqlalchemy.text", "sqlalchemy.sql.text"}
 
 
 def _db_python_contains_text(node, symbols, shadowed, bindings=None):
@@ -3978,21 +3988,11 @@ def _db_python_contains_text(node, symbols, shadowed, bindings=None):
     )
 
 
-def _db_python_module_name(path):
-    parts = list(Path(path).with_suffix("").parts)
-    if parts and parts[-1] == "__init__":
-        parts.pop()
-    return ".".join(parts)
-
-
-def _db_python_import_module(current, node):
-    if node.level:
-        package = current.split(".")[:-1]
-        keep = max(0, len(package) - node.level + 1)
-        base = package[:keep]
-        suffix = node.module.split(".") if node.module else []
-        return ".".join(base + suffix)
-    return node.module or ""
-
-
-# SQLite statement execution uses explicit parser and projection callbacks.
+def _db_sqlite_file(tree, iq):
+    symbols = iq._db_python_symbols(tree)
+    paths = {
+        n.args[0].value if isinstance(n.args[0], ast.Constant) else None
+        for n in ast.walk(tree)
+        if _db_python_sqlite_connect(n, *symbols)
+    }
+    return next(iter(paths), None) if len(paths) < 2 else False

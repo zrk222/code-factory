@@ -482,13 +482,14 @@ class PRAssuranceStore:
         """Reserve one tenant delivery id or raise ``E_WEBHOOK_REPLAY`` atomically."""
         try:
             with self._connect() as db:
+                reservation_values = (
+                    tenant_id,
+                    event.delivery_id,
+                    canonical_json(event.to_dict()).decode("utf-8"),
+                )
                 db.execute(
                     "INSERT INTO pr_assurance_deliveries VALUES (?, ?, ?, NULL, NULL, 'reserved')",
-                    (
-                        tenant_id,
-                        event.delivery_id,
-                        canonical_json(event.to_dict()).decode("utf-8"),
-                    ),
+                    reservation_values,
                 )
         except sqlite3.IntegrityError as exc:
             raise PRAssuranceError(

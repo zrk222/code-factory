@@ -1820,9 +1820,9 @@ _ISOLATION_TESTS = {
 }
 _POSTGRES_TEST = "tests/test_hosted_postgres.py"
 _ISOLATION_PINS = {
-    _POSTGRES_TEST: "e3b4b0853ee18e33a13b5bc3a8b63dac5ac2d0d243954913e40cf076e9ceda14",
+    _POSTGRES_TEST: "ecbf2c2b07f2e4264edd926e19b89a7f838cabd6aba070e7dc637ae18f205083",
     "tests/test_hosted_control.py": "b50616873cc6e11496edf6687b9e61d5d7aaa83d76995beb3f8ae15fc25f9be3",
-    "tests/test_meta_connector_api.py": "69841a920aff184b1625712ec88991f7ed7e3eacfeaa17386aa8a005afd6441a",
+    "tests/test_meta_connector_api.py": "e7e1899c1b40634e0545ce34134fa550b88594fc5c1ef3a87bc93e06224efbf6",
 }
 
 
