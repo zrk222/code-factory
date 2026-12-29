@@ -11,6 +11,10 @@ from contextlib import ExitStack
 from pathlib import Path
 from . import worker_budget as budget
 from .runtime_audit_recovery import (
+    PinnedLocation as PinnedLocation,
+    pin_causal_span as pin_causal_span,
+    _confirmed_pin,
+    _pin_path_matches,
     database_note as database_note,
     record_database_note as record_database_note,
     _security_scan_action_summary as _security_scan_action_summary,
@@ -178,7 +182,8 @@ def _invariant_counts(
             "stateful_invariant",
             "INCOMPLETE",
             "STATEFUL_INVARIANT_UNEXERCISED",
-            "Every generated example must evaluate each approved invariant at least once.",
+            "Every generated example must evaluate each approved invariant "
+            "at least once.",
             details={"invariant": item_id, "checks": checks, "minimum": examples},
         )
     if checks > examples * actions:
@@ -340,7 +345,7 @@ def evaluate_stateful(
     engine: str,
     engine_version: str,
 ) -> dict[str, Any]:
-    """Evaluate generated transition coverage, replay stability, and every approved business invariant."""
+    """Evaluate transition coverage, replay stability and approved invariants."""
     validate_lane_policy("stateful_invariant", config)
     exact_keys(artifact, _ARTIFACT_KEYS)
     identity_error = _identity_result(artifact, engine, engine_version)
@@ -580,7 +585,7 @@ _PROVIDER_ROOTS = WeakKeyDictionary()
 
 
 def remember_import_roots(tree, raw, digest):
-    """Record an overestimate of all import roots reachable by the stock alias reader."""
+    """Overestimate import roots reachable by the stock alias reader."""
     if (
         ast.parse is not _STOCK_AST_PARSE
         or type(tree) is not ast.Module
@@ -678,7 +683,7 @@ def _late_parent_rows(jobs, retained, scan, replicas):
 
 
 def _spawn_precomputed_fingerprints(source):
-    """Extract (path, sha256) -> structural_ast_fingerprint pairs from a verified model."""
+    """Extract structural AST fingerprints indexed by path and SHA-256."""
     fps = getattr(source, "producer_fingerprints", None)
     if not fps:
         return None
@@ -962,3 +967,30 @@ def _scope_has_import_or_global(scope: ast.AST, memo: dict[str, Any]) -> bool:
         pending.extend(ast.iter_child_nodes(node))
     flags[scope] = hit
     return hit
+
+
+def _eligible_pin(item, path):
+    states = [item[k] for k in ("status", "verdict") if k in item]
+    if not states or not all(
+        isinstance(s, str)
+        and s.lower() in {"confirmed", "block", "alert", "true_positive"}
+        for s in states
+    ):
+        return False
+    if any(item.get(k) for k in ("dropped", "rejected", "abstained", "ambiguous")):
+        return False
+    if "confirmed" in item and item["confirmed"] is not True:
+        return False
+    return "original_line" not in item and _pin_path_matches(item, path)
+
+
+def reanchor_confirmed_findings(
+    findings, *, source, target_file, pr_diff_lines=(), max_span_lines=12
+) -> list[dict[str, Any]]:
+    """Copy findings and annotate only confirmed locations in this source."""
+    return [
+        _confirmed_pin(dict(item), source, target_file, pr_diff_lines, max_span_lines)
+        if _eligible_pin(item, target_file)
+        else dict(item)
+        for item in findings
+    ]
