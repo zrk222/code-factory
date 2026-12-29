@@ -526,6 +526,11 @@ def _meter_age():
         with closing(
             sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=0)
         ) as conn:
+            conn.execute("PRAGMA trusted_schema=OFF")
+            if not {"session", "at_ms"} <= {
+                row[1] for row in conn.execute("PRAGMA table_info(brief_latest)")
+            }:
+                return None
             key = hashlib.sha256(app.encode()).hexdigest()
             row = conn.execute(
                 "SELECT at_ms FROM brief_latest WHERE session=?", (key,)

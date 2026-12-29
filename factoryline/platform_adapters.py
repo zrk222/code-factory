@@ -1,24 +1,4 @@
-"""Enterprise platform adapters: per-module cache, agent gates, SARIF, DSSE, bundles, polyglot anchors & telemetry.
-
-Zero-network, fail-closed Plane 1 implementation designed for autonomous coding
-platforms (Devin, Blitzy, Factory.ai, Mastra) and enterprise AppSec pipelines:
-
-1. ``ModuleCacheIndex``: per-module reverse-dependency invalidation with SHA-256
-   and edge-integrity tamper rejection (SQLite WAL, ``BEGIN IMMEDIATE`` writes,
-   read-only ``?mode=ro`` reads).
-2. ``evaluate_agent_gate`` & ``render_sarif_210``: drop-in stop-hook gate with
-   ``>= 1`` BLOCK cap, ``<= 180``-line micro-bundles, fail-closed coverage, and
-   SARIF 2.1.0 export.
-3. ``create_dsse_passport`` & ``verify_dsse_passport``: DSSE-signed in-toto v1
-   verification passports with canonical PAE/base64, exact subject-set matching,
-   commit binding, author provenance and active waiver hashes.
-4. ``export_waiver_bundle`` & ``import_waiver_bundle``: signed org-wide
-   Precision Memory bundles containing only redacted verified references.
-5. ``polyglot_structural_anchor``: string-preserving lexer for comment/whitespace-
-   invariant structural hash anchors across TS/JS, Go, Rust, SQL, and IaC.
-6. ``compute_enterprise_telemetry``: validated deterministic CISO/VP-Eng KPI
-   rollups by agent platform without exposing source text.
-"""
+"""Local agent gates, evidence, governance, cache and telemetry adapters."""
 
 from __future__ import annotations
 
@@ -26,7 +6,7 @@ import ast
 import base64
 from collections import Counter, defaultdict
 import configparser
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -46,7 +26,7 @@ import time
 import tomllib
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
-from . import CodedRuntimeError, utc_iso as _now
+from . import CodedRuntimeError, guardrails as _guards, utc_iso as _now
 from .continuity import (
     ContinuityError,
     ContinuityPrincipal,
@@ -109,9 +89,7 @@ def _sha(value: Any) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-# --------------------------------------------------------------------------
 # 1. Per-Module Cache Invalidation Index (SQLite WAL + SHA-256 + Edge Check)
-# --------------------------------------------------------------------------
 
 _CACHE_LOCKS_GUARD = threading.Lock()
 _CACHE_LOCKS: dict[str, threading.RLock] = {}
@@ -461,9 +439,7 @@ class ModuleCacheIndex:
         return visited
 
 
-# --------------------------------------------------------------------------
 # 2. Drop-In Agent Gate (Devin/Blitzy/Factory.ai/Mastra) + SARIF 2.1.0
-# --------------------------------------------------------------------------
 
 
 def _extract_findings(report: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -691,9 +667,7 @@ def render_sarif_210(
     }
 
 
-# --------------------------------------------------------------------------
 # 3. Signed DSSE / in-toto Verification Passports (PAE + HMAC-SHA256)
-# --------------------------------------------------------------------------
 
 
 def _pae(payload_type: str, payload: bytes) -> bytes:
@@ -938,9 +912,7 @@ def verify_dsse_passport(
     return stmt
 
 
-# --------------------------------------------------------------------------
 # 4. Org-Wide Syncable Precision Memory Bundles (Redacted + Signed)
-# --------------------------------------------------------------------------
 
 
 def _is_expired(iso_ts: object) -> bool:
@@ -1051,9 +1023,7 @@ def import_waiver_bundle(
     return dict(pair for rec in doc["records"] if (pair := _active_waiver_pair(rec)))
 
 
-# --------------------------------------------------------------------------
 # 5. Enterprise Agent Velocity & Risk Telemetry
-# --------------------------------------------------------------------------
 
 
 def _non_neg_int(value: object, label: str) -> int:
@@ -1121,9 +1091,7 @@ def compute_enterprise_telemetry(
     return {**body, "telemetry_sha256": _sha(body)}
 
 
-# --------------------------------------------------------------------------
 # 7. CF-Governor v2: Zero-Authoring Ontology Compiler, LoopGuard & Shadow Certs
-# --------------------------------------------------------------------------
 
 ONTOLOGY_SCHEMA_VERSION = "cf.ontology.v1"
 EVIDENCE_CERTIFICATE_SCHEMA = "cf.evidence_certificate.v1"
@@ -2041,6 +2009,7 @@ _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _PROTECTED_GOVERNANCE_PATHS = (
     ".factory/*.sqlite3",
     ".factory/*.sqlite3-*",
+    ".factory/governor_state/",
 )
 
 
@@ -2325,9 +2294,7 @@ def issue_evidence_certificate(
     return out
 
 
-# --------------------------------------------------------------------------
 # 8. CF-Governor v2.5: Tier-A Turn Engine, Blast-Radius Escalation & Shadow Ledger
-# --------------------------------------------------------------------------
 
 SHADOW_OUTCOMES = frozenset(
     {"HUMAN_MERGED", "HUMAN_REJECTED", "REVERTED", "P0_P1_INCIDENT"}
@@ -3796,55 +3763,56 @@ def _save_loop_state(path: Path, state: Mapping[str, Any]) -> None:
 
 
 def _extract_hook_target_paths(event: Mapping[str, Any], repo_root: Path) -> list[str]:
-    tool_input = event.get("tool_input")
-    if not isinstance(tool_input, Mapping):
+    inputs = _guards._host_inputs(event)
+    tool = str(event.get("tool_name") or event.get("toolName") or "").lower()
+    command = event.get("command") or inputs.get("command") or inputs.get("cmd")
+    if tool in _guards._P0_READ_TOOLS and not command:
         return []
-    raw_paths: list[str] = []
-    for key in ("file_path", "path", "target_file"):
-        val = tool_input.get(key)
-        if isinstance(val, str) and val.strip():
-            raw_paths.append(val.strip())
-    multi = tool_input.get("paths")
-    if isinstance(multi, Sequence) and not isinstance(multi, (str, bytes)):
-        raw_paths.extend(str(p).strip() for p in multi if str(p).strip())
-    rel_paths: list[str] = []
-    root_resolved = repo_root.resolve()
-    for item in raw_paths:
-        cand = Path(item)
-        if cand.is_absolute():
-            try:
-                rel_paths.append(cand.resolve().relative_to(root_resolved).as_posix())
-                continue
-            except ValueError:
-                pass
-        rel_paths.append(item)
-    return rel_paths
+    paths = _guards._repair_files(event, inputs, tool)
+    paths.append(event.get("file_path"))
+    paths.extend(
+        inputs[key] for key in ("file_path", "path", "target_file") if inputs.get(key)
+    )
+    multi = inputs.get("paths", ())
+    if not isinstance(multi, (list, tuple)) or len(multi) > 64:
+        raise ValueError("Invalid edit paths")
+    paths.extend(multi)
+    if tool in _guards._HOST_EDITS and not any(paths):
+        raise ValueError("Missing edit target")
+    folder = Path(event.get("cwd") or repo_root) / (
+        inputs.get("workdir") or inputs.get("cwd") or "."
+    )
+    return sorted(
+        {(folder / p).resolve().relative_to(repo_root).as_posix() for p in paths if p}
+    )
 
 
-def _record_shadow_hook_cert(
-    repo_root: Path,
-    receipt: CompiledReceipt,
-    verdict: Mapping[str, Any],
-    *,
-    role_id: str,
-    phase: str,
-    diff_sha: str,
-) -> tuple[str, str, str]:
-    blast = verdict.get("blast_radius") or {}
-    decision = str(verdict.get("decision") or "ESCALATE_HITL")
+def _governor_active():
+    return os.getenv("CF_GOVERNOR_MODE", "").lower() != "shadow"
+
+
+def _governed_root(cwd):
+    parents = (p for p in (cwd, *cwd.parents) if (p / ".git").exists())
+    root = next(parents, cwd)
+    if any(os.path.lexists(root / p) for p in (".factory", *_CODEOWNERS_LOCATIONS)):
+        return root
+
+
+def _record_shadow_hook_cert(repo_root, receipt, verdict, *, role_id, phase, diff_sha):
+    blast, decision = verdict["blast_radius"], verdict["decision"]
+    count = sum(len(verdict[f"{k}_violations"]) for k in ("odrl", "import", "metric"))
+    mode = "enforce" if _governor_active() else "shadow"
     cert = issue_evidence_certificate(
         rollout_stage="SHADOW",
         git_tree_sha=diff_sha or "WORKTREE",
         policy_digest=receipt.policy_digest,
-        domain_max_theta=float(blast.get("effective_theta", 0.30)),
-        beta_policy_flag=bool(blast.get("beta_requires_hitl", False)),
-        actor={"role_id": role_id, "phase": phase},
+        domain_max_theta=blast["effective_theta"],
+        beta_policy_flag=blast["beta_requires_hitl"],
+        actor=dict(role_id=role_id, phase=phase, mode=mode),
         evidence_collected={
             "sync_tier_ms": verdict.get("latency_ms", 0.0),
             "decision": decision,
-            "violations_count": len(verdict.get("odrl_violations", ()))
-            + len(verdict.get("import_violations", ()))
-            + len(verdict.get("metric_violations", ())),
+            "violations_count": count,
         },
         loop_telemetry=dict(verdict.get("loop_state") or {}),
         gate_passed=(decision == "ALLOW"),
@@ -3854,37 +3822,40 @@ def _record_shadow_hook_cert(
     entry = ledger.record_certificate(
         f"hook:{diff_sha or phase}", str(domains[-1]), cert
     )
-    card = render_evidence_card(
-        cert,
-        blast_radius=blast,
-        violations_count=cert["evidence_collected"]["violations_count"],
-    )
+    card = render_evidence_card(cert, blast_radius=blast, violations_count=count)
     return cert["certificate_sha256"], entry["entry_sha256"], card
 
 
-def _governor_turn(session, phase, event, targets, diff_sha, failure_sig):
-    try:
-        return session.evaluate_turn(
-            state_digest=diff_sha or f"{phase}:{','.join(targets) or 'none'}",
-            changed_paths=targets,
-            tool_name=str(event.get("tool_name") or phase),
-            failure_digest=failure_sig or None,
+def _governor_turn(session, phase, event, targets, diff_sha, failure_sig, path):
+    """Remember failed attempts only. A different operation can repair the failure."""
+    inputs = _guards._host_inputs(event)
+    tool = str(event.get("tool_name") or event.get("toolName") or phase)
+    command = str(
+        event.get("command") or inputs.get("command") or inputs.get("cmd") or ""
+    )
+    operation = _sha([tool, command, targets, diff_sha])
+    prior = _load_loop_state(path)
+    same = prior.get("operation") == operation
+    failed = phase == "post_tool_use" and failure_sig and event.get("session_id")
+    latched = phase == "pre_tool_use" and prior.get("halted_reason")
+    if latched and command:
+        cwd = Path(event.get("cwd") or path.parents[2])
+        latched = not _guards._p0_shell(command, "", True, cwd)
+    if same and (failed or latched):
+        session.loop_guard.restore_state(prior)
+    verdict = session.evaluate_turn(
+        state_digest=diff_sha or _sha([operation, failure_sig]),
+        changed_paths=targets,
+        tool_name=tool,
+        failure_digest=_sha(failure_sig) if failed else None,
+    )
+    if failed:
+        _save_loop_state(
+            path, dict(session.loop_guard.export_state(), operation=operation)
         )
-    except PlatformAdapterError as exc:
-        return {
-            "decision": "DENY",
-            "latency_ms": 0.0,
-            "blast_radius": {
-                "effective_theta": 1.0,
-                "beta_requires_hitl": True,
-                "domains": ["repo"],
-            },
-            "odrl_violations": [{"kind": "denied_path", "target": str(exc)}],
-            "import_violations": [],
-            "metric_violations": [],
-            "loop_state": session.loop_guard.export_state(),
-            "unblock_plan": [{"action": "REVERT_DENIED_PATH", "target": str(exc)}],
-        }
+    elif (same and phase == "post_tool_use") or not path.exists():
+        _save_loop_state(path, {})
+    return verdict
 
 
 @_hook_budget()
@@ -3901,7 +3872,7 @@ def run_governor_shadow_hook(
     """Persist the Governor loop guard across hook subprocesses."""
     from .ops_telemetry import install_governor_ignore
 
-    enforce = os.environ.get("CF_GOVERNOR_MODE", "shadow").lower() == "enforce"
+    enforce = _governor_active()
     if not enforce and os.environ.get("CF_GOVERNOR_DISABLE") == "1":
         return {"stage": "DISABLED", "enforced": False}
     root = Path(repo_root).resolve()
@@ -3912,14 +3883,12 @@ def run_governor_shadow_hook(
     if state_path.is_symlink():
         raise PlatformAdapterError("E_GOVERNOR_STATE", "Refusing redirected state")
     targets = _extract_hook_target_paths(event, root)
-    conn = _governor_db(f"{receipt.db_path.as_uri()}?mode=ro", uri=True)
-    try:
+    uri = f"{receipt.db_path.as_uri()}?mode=ro"
+    with closing(_governor_db(uri, uri=True)) as conn:
         session = GovernorSession(conn, role_id)
-        session.loop_guard.restore_state(_load_loop_state(state_path))
-        verdict = _governor_turn(session, phase, event, targets, diff_sha, failure_sig)
-        _save_loop_state(state_path, session.loop_guard.export_state())
-    finally:
-        conn.close()
+        verdict = _governor_turn(
+            session, phase, event, targets, diff_sha, failure_sig, state_path
+        )
     cert_hash, entry_hash, card = (
         _record_shadow_hook_cert(
             root, receipt, verdict, role_id=role_id, phase=phase, diff_sha=diff_sha
@@ -3930,11 +3899,9 @@ def run_governor_shadow_hook(
     decision = str(verdict["decision"])
     return {
         "stage": "ENFORCE" if enforce else "SHADOW",
-        "enforced": enforce and decision in ("DENY", "HALT"),
+        "enforced": enforce and decision != "ALLOW",
         "advisory_verdict": decision,
-        "beta_requires_hitl": bool(
-            (verdict.get("blast_radius") or {}).get("beta_requires_hitl", False)
-        ),
+        "beta_requires_hitl": verdict["blast_radius"]["beta_requires_hitl"],
         "directives": list(verdict.get("unblock_plan", ())),
         "certificate_sha256": cert_hash,
         "ledger_entry_sha256": entry_hash,
@@ -3970,27 +3937,63 @@ def run(args: Any) -> int:
 
 def governor_host_event(runner, event, phase, **options):
     """Apply the configured host error policy around a single Governor turn."""
-    root = Path(str(event.get("cwd") or ".")).resolve()
-    owners = root / ".github" / "CODEOWNERS"
-    if not (root / ".factory").is_dir() and not owners.is_file():
-        return {"stage": "SHADOW", "enforced": False}
+    enforce = _governor_active()
     try:
-        return runner(repo_root=root, phase=phase, event=event, **options)
-    except Exception as exc:  # noqa: BLE001 - Stage 0 Shadow must never break host hooks
-        enforce = os.environ.get("CF_GOVERNOR_MODE", "shadow").lower() == "enforce"
+        root = _governed_root(Path(event.get("cwd") or ".").resolve())
+        if root is None:
+            return {"stage": "UNMANAGED", "enforced": False}
+        result = runner(repo_root=root, phase=phase, event=event, **options)
+        if enforce:
+            if result["advisory_verdict"] == "ALLOW" and result["stage"] != "ENFORCE":
+                raise ValueError("Missing enforced verdict")
+            result["enforced"] = result["advisory_verdict"] != "ALLOW"
+        return result
+    except Exception as exc:  # noqa: BLE001 - Never expose storage or policy details.
+        mode = "enforce" if enforce else "shadow"
         action = (
             "Database locked. Let the active writer finish and retry the check."
             if governor_database_busy(exc)
             else "Inspect Governor storage permissions and available disk space, then retry the check."
         )
         message = f"Code Factory Governor could not verify this event. {action}"
-        sys.stderr.write(
-            f"cf-governor {'enforce' if enforce else 'shadow'} warning ({phase}): {message}\n"
-        )
+        sys.stderr.write(f"cf-governor {mode} warning ({phase}): {message}\n")
         return {
-            "stage": "ENFORCE" if enforce else "SHADOW",
+            "stage": mode.upper(),
             "enforced": enforce,
             "advisory_verdict": "DENY" if enforce else "UNKNOWN",
             "error": type(exc).__name__,
             "message": message,
         }
+
+
+def _native_governor(hook, args, event, failure):
+    host, phase = args.host, args.event
+    if phase == "start":
+        return None
+    names = ("session_id", "sessionId", "conversation_id")
+    session = next((event[k] for k in names if event.get(k)), "")
+    keys = ("tool_response", "tool_result", "toolResult", "tool_output", "output")
+    response = next((event[k] for k in keys if k in event), None)
+    failed, text = _guards._host_output(response, failure)
+    stages = {
+        "pre-tool": "pre_tool_use",
+        "post-tool": "post_tool_use",
+        "stop": "stop_gate",
+    }
+    decision = hook(
+        dict(event, session_id=f"{host}:{session}" if session else ""),
+        stages[phase],
+        role_id=f"{host}_worker",
+        failure_sig=(text[:120] or "failed") if failed else "",
+        record_certificate=phase == "stop",
+    )
+    message = decision.get("message", "")
+    if phase == "pre-tool":
+        return _guards._p0_reply(host, message) if decision.get("enforced") else {}
+    if message:
+        block = (
+            phase == "stop"
+            and decision.get("enforced")
+            and not event.get("stop_hook_active")
+        )
+        return _guards._host_reply(host, phase, message, message if block else "")

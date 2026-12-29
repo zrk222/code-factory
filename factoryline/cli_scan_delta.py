@@ -344,3 +344,21 @@ def print_semantic_coverage(result):
     """Show the gate's semantic coverage summary when the scan recorded one."""
     if semantic := (result.get("gate") or {}).get("semantic_coverage"):
         print(semantic["summary"])
+
+
+def scan_heartbeat(stats, elapsed):
+    """Describe provisional file visits without implying semantic completion."""
+    reused = stats["python_files_reused"]
+    text = (
+        f"Scanning · {elapsed:.0f}s · {stats['phase']} · {reused} Python files reused"
+    )
+    done, total = stats.get("visited", (0, None))
+    if type(total) is not int or not 0 < done <= total:
+        return text
+    text += f" · {done}/{total} visited"
+    if done == total:
+        return text + " · verifying results"
+    if done - reused >= 5:
+        remaining = elapsed * (total - done) / (done - reused)
+        text += f" · ~{remaining:.0f}s of file checks left"
+    return text

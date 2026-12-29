@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import time
 import uuid
 from collections import OrderedDict
@@ -696,13 +697,13 @@ def _telemetry_db_path(root: Path, *, create: bool = True) -> Path:
         path = db.with_name(db.name + suffix)
         try:
             info = path.lstat()
+            # SQLite can unlink a sidecar while macOS is collecting its metadata.
+            if suffix and info.st_nlink == 0 and stat.S_ISREG(info.st_mode):
+                info = path.lstat()
         except FileNotFoundError:
             continue
-        if (
-            path.is_symlink()
-            or info.st_nlink != 1
-            or getattr(info, "st_file_attributes", 0) & 0x400
-        ):
+        reparse = getattr(info, "st_file_attributes", 0) & 0x400
+        if info.st_nlink != 1 or stat.S_ISLNK(info.st_mode) or reparse:
             raise ValueError("Linked telemetry file")
     return db
 

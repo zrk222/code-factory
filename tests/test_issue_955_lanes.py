@@ -592,3 +592,72 @@ def test_inline_sqlite_requires_unshadowed_driver_without_custom_factory():
         source.replace("sqlite3.connect", "sqlite3 = other\nsqlite3.connect"),
     ):
         assert "python_execute_receiver_unproven:db.py" in project(altered)["gaps"]
+
+
+def test_lazy_cli_import_keeps_both_targets_relative():
+    from factoryline import __version__, cli
+
+    assert cli._lazy_import("", "__version__") == __version__
+    assert cli._lazy_import("cli", "main") is cli.main
+
+
+def test_sqlite_health_controls_require_the_proven_driver_and_bounded_check():
+    from factoryline.intent_quality import _database_structure
+
+    def project(code):
+        return _database_structure({"db.py": code.encode()}, "sqlite", None)
+
+    source = (
+        "import sqlite3\ndb = sqlite3.connect('local.db')\n"
+        "db.execute('PRAGMA temp_store=MEMORY')\n"
+        "db.execute('PRAGMA quick_check(1)')\n"
+    )
+    result = project(source)
+    assert not result["gaps"]
+    [query] = result["queries"]
+    assert query["operation"] == "quick_check" and query["source"]["line"] == 4
+    for altered in (
+        source.replace("sqlite3.connect('local.db')", "other()"),
+        source.replace("quick_check(1)", "quick_check(2)"),
+        source.replace("MEMORY", "FILE"),
+        source.replace("quick_check(1)", "quick_check(1); DROP TABLE data"),
+    ):
+        assert project(altered)["gaps"]
+
+
+def test_sqlite_schema_guard_is_receiver_column_and_continuation_specific():
+    from factoryline.intent_quality import _database_structure
+
+    def project(code):
+        return _database_structure({"db.py": code.encode()}, "sqlite", None)
+
+    source = """import sqlite3
+def read(conn):
+    if type(conn) is not sqlite3.Connection:
+        raise TypeError
+    if not {"id"} <= {r[1] for r in conn.execute("PRAGMA table_info(records)")}:
+        return None
+    return conn.execute("SELECT id FROM records")
+"""
+    result = project(source)
+    assert not result["gaps"]
+    assert result["queries"][0]["scoped_tables"]["records"]["columns"] == [
+        {"name": "id"}
+    ]
+    assert (
+        "query_column_unresolved:records.other"
+        in project(source.replace("SELECT id", "SELECT other"))["gaps"]
+    )
+    for altered in (
+        source.replace("read(conn)", "read(conn, type)"),
+        source.replace("raise TypeError", "pass"),
+        source.replace("return None", "pass"),
+        source.replace("r[1]", "r[2]"),
+        source.replace("table_info(records)", "table_info(other)"),
+        source.replace(
+            "return conn", "conn = sqlite3.connect('other')\n    return conn"
+        ),
+        source.replace("if not", "conn.row_factory = forge\n    if not"),
+        source.replace("return conn", "external(conn)\n    return conn"),
+    ):
+        assert project(altered)["gaps"]

@@ -10132,6 +10132,36 @@ def test_scan_cache_key_binds_pytest_sources_without_collecting_twice(
         assert _scan_input_key(tmp_path, {}) is None
 
 
+def test_scan_heartbeat_counts_unique_visits_without_conferring_coverage():
+    from factoryline.cli_scan_delta import scan_heartbeat
+    from factoryline.worker_budget import _ScanProgress
+
+    stats = {"phase": "Python spawn analysis", "python_files_reused": 1}
+    progress = _ScanProgress(stats)
+    progress.observe(b'CF_SCAN {"total":9}')
+    for i in (0, 1, 1, 2, 3, 4):
+        progress.observe(
+            f'CF_SCAN {{"file":"{i}.py","findings":[],"audited":true}}'.encode()
+        )
+    first = scan_heartbeat(stats, 15)
+    assert "5/9 visited" in first and "~" not in first
+    progress.observe(b'CF_SCAN {"file":"5.py","findings":[],"audited":true}')
+    assert "6/9 visited · ~9s" in scan_heartbeat(stats, 15)
+    for i in range(6, 9):
+        progress.observe(
+            f'CF_SCAN {{"file":"{i}.py","findings":[],"audited":false}}'.encode()
+        )
+    assert "9/9 visited · verifying results" in scan_heartbeat(stats, 20)
+    assert (
+        progress.partial(240, True)["static_security"]["audit_coverage"][
+            "files_audited"
+        ]
+        == 6
+    )
+    progress.observe(b'CF_SCAN {"coverage":{"files_audited":6}}')
+    assert "visited" not in scan_heartbeat(stats, 25)
+
+
 def test_scan_progress_is_limited_to_stderr(capsys):
     from factoryline.cli_first_lap import _scan_heartbeat
     from unittest.mock import Mock

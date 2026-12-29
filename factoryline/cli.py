@@ -81,8 +81,7 @@ _FEATURE_CANARY_FIXTURES = {
 @lru_cache(maxsize=256)
 def _lazy_import(module: str, symbol: str):
     """Load command implementation symbols only when their command runs."""
-    relative = f".{module}" if module else "."
-    return getattr(import_module(relative, __package__), symbol)
+    return getattr(import_module(f".{module or ''}", __package__), symbol)
 
 
 def _canary_version(module) -> tuple[dict | None, dict | None]:

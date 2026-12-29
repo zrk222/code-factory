@@ -8294,7 +8294,7 @@ def test_run_governor_shadow_hook_records_certificate_without_blocking(
     from factoryline.cli_agent import _run_governor_shadow_hook
     from factoryline.platform_adapters import ShadowLedger
 
-    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.setenv("CF_GOVERNOR_MODE", "shadow")
     monkeypatch.delenv("CF_GOVERNOR_DISABLE", raising=False)
     (tmp_path / ".github").mkdir()
     (tmp_path / ".github" / "CODEOWNERS").write_text("* @core\n", encoding="utf-8")
@@ -8328,7 +8328,7 @@ def test_governor_shadow_persists_loop_guard_across_subprocess_turns(
 ) -> None:
     from factoryline.cli_agent import _run_governor_shadow_hook
 
-    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.setenv("CF_GOVERNOR_MODE", "shadow")
     monkeypatch.delenv("CF_GOVERNOR_DISABLE", raising=False)
     (tmp_path / ".factory").mkdir()
     (tmp_path / ".factory" / "settings.json").write_text(
@@ -8361,12 +8361,15 @@ def test_governor_shadow_persists_loop_guard_across_subprocess_turns(
     assert second["enforced"] is False
 
 
-def test_governor_enforce_opt_in_blocks_only_when_explicitly_enabled(
-    tmp_path: Path, monkeypatch
+@pytest.mark.parametrize("mode", [None, "enforce", "invalid"])
+def test_governor_defaults_to_enforcement_even_with_disable_flag(
+    tmp_path: Path, monkeypatch, mode
 ) -> None:
     from factoryline.cli_agent import _run_governor_shadow_hook
 
-    monkeypatch.setenv("CF_GOVERNOR_MODE", "enforce")
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    if mode:
+        monkeypatch.setenv("CF_GOVERNOR_MODE", mode)
     monkeypatch.setenv("CF_GOVERNOR_DISABLE", "1")
     (tmp_path / ".github").mkdir()
     (tmp_path / ".github" / "CODEOWNERS").write_text("* @core\n", encoding="utf-8")
@@ -8382,6 +8385,119 @@ def test_governor_enforce_opt_in_blocks_only_when_explicitly_enabled(
     )
     assert out["stage"] == "ENFORCE"
     assert out["enforced"] is True
+
+
+@pytest.mark.parametrize("host", ["codex", "cursor", "copilot", "junie"])
+def test_governor_native_host_checks_nested_patch_destinations(
+    tmp_path, monkeypatch, host
+):
+    from factoryline import cli_agent
+
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.delenv("FACTORY_AGENT_HOOKS", raising=False)
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "CODEOWNERS").write_text("* @owner\n")
+    folder = tmp_path / "src"
+    folder.mkdir()
+    args = SimpleNamespace(host=host, event="pre-tool")
+    event = dict(
+        cwd=str(folder),
+        sessionId="session",
+        toolName="apply_patch",
+        toolArgs={"patchText": "*** Update File: app.py\n"},
+    )
+    assert not cli_agent._host_hook(args, event)
+    target = tmp_path / ".factory" / "ontology.sqlite3"
+    event["toolArgs"]["patchText"] += f"*** Move to: {target}\n"
+    denied = cli_agent._host_hook(args, event)
+    assert "deny" in json.dumps(denied) and "Governor" in str(denied)
+    assert str(target) not in str(denied)
+    read = dict(event, toolName="read_file", toolArgs={"file_path": str(target)})
+    assert not cli_agent._host_hook(args, read)
+    read["toolArgs"]["command"] = "write"
+    assert "deny" in json.dumps(cli_agent._host_hook(args, read))
+
+
+def test_governor_only_counts_failed_operations_and_keeps_repairs_open(
+    tmp_path, monkeypatch
+):
+    from factoryline import cli_agent
+
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    (tmp_path / ".factory").mkdir()
+    event = dict(cwd=str(tmp_path), session_id="current", tool_name="Bash")
+
+    def call(command, phase="pre_tool_use", failure=""):
+        raw = dict(event, tool_input={"command": command})
+        return cli_agent._governor_hook(raw, phase, failure_sig=failure)
+
+    for _ in range(14):
+        assert call("git status")["advisory_verdict"] == "ALLOW"
+        assert call("git status", "post_tool_use")["advisory_verdict"] == "ALLOW"
+    for _ in range(2):
+        verdict = call("build confidential", "post_tool_use", "private failure")
+    assert verdict["advisory_verdict"] == "HALT" and verdict["enforced"]
+    assert call("build confidential")["enforced"]
+    assert not call("git status")["enforced"]
+    assert not call("factory-live --root . --host claude -- factory doctor --strict")[
+        "enforced"
+    ]
+    state = next((tmp_path / ".factory/governor_state").glob("*.json")).read_text()
+    assert "private failure" not in state and "confidential" not in state
+    edit = dict(event, tool_name="Edit", tool_input={"file_path": "src.py"})
+    for _ in range(2):
+        assert not cli_agent._governor_hook(edit, "pre_tool_use")["enforced"]
+    assert not cli_agent._governor_hook(event, "stop_gate")["enforced"]
+    check = "factory-live --root . --host claude -- factory check --staged"
+    for _ in range(2):
+        verdict = call(check, "post_tool_use", "test failed")
+    assert verdict["enforced"]
+    assert not call(check)["enforced"]
+    assert not call(check, "post_tool_use")["enforced"]
+
+
+def test_governor_cannot_overrule_p0_or_accept_a_shadow_allow(tmp_path, monkeypatch):
+    from factoryline import cli_agent
+
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.delenv("FACTORY_AGENT_HOOKS", raising=False)
+    (tmp_path / ".factory").mkdir()
+    args = SimpleNamespace(host="codex", event="pre-tool")
+    edit = dict(cwd=str(tmp_path), tool_name="Edit", tool_input={"file_path": "a.py"})
+    with monkeypatch.context() as p0:
+        p0.setattr(cli_agent, "_p0_decision", lambda *_: {"decision": "deny"})
+        p0.setattr(cli_agent, "_governor_hook", lambda *_: pytest.fail("P0 bypass"))
+        assert cli_agent._host_hook(args, edit) == {"decision": "deny"}
+    monkeypatch.setattr(
+        cli_agent,
+        "_run_governor_shadow_hook",
+        lambda **_: dict(stage="SHADOW", advisory_verdict="ALLOW", enforced=False),
+    )
+    reply = cli_agent._host_hook(args, edit)
+    assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_governor_active_stop_preserves_human_merge_and_repeated_stop(
+    tmp_path, monkeypatch
+):
+    from factoryline import cli_agent
+
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.delenv("FACTORY_STOP_GATE", raising=False)
+    (tmp_path / ".factory").mkdir()
+    event = dict(cwd=str(tmp_path), session_id="active")
+    result = cli_agent._governor_hook(event, "stop_gate", record_certificate=True)
+    assert result["stage"] == "ENFORCE" and not result["enforced"]
+    assert "human_merge=REQUIRED" in result["evidence_card"]
+    monkeypatch.setattr(cli_agent, "_read_session", lambda *_: [])
+    monkeypatch.setattr(cli_agent, "_open_failure_stop", lambda *_: {})
+    monkeypatch.setattr(cli_agent, "_run_governor_shadow_hook", lambda **_: {})
+    first = cli_agent._stop_gate_decision(event, strict=True)
+    assert first["decision"] == "block"
+    again = cli_agent._stop_gate_decision(
+        dict(event, stop_hook_active=True), strict=True
+    )
+    assert "systemMessage" in again and "CF VERIFIED" not in str(again)
 
 
 def test_governor_busy_ledger_does_not_stall_the_host(tmp_path, monkeypatch):
@@ -8421,7 +8537,7 @@ def test_governor_shadow_repair_visible_even_after_passing_command(
     from factoryline import cli_agent as host
 
     (tmp_path / ".factory").mkdir()
-    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.setenv("CF_GOVERNOR_MODE", "shadow")
     monkeypatch.delenv("CF_GOVERNOR_DISABLE", raising=False)
     monkeypatch.setattr(host, "_open_failure_stop", lambda *args, **kwargs: {})
     monkeypatch.setattr(host, "_p0_decision", lambda *args: {})
@@ -8475,13 +8591,13 @@ def test_governor_shadow_hook_fails_open_on_error_and_enforce_fails_closed(
     monkeypatch.setattr(cli_agent, "_run_governor_shadow_hook", boom)
     event = {"cwd": str(tmp_path), "tool_name": "Edit"}
 
-    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.setenv("CF_GOVERNOR_MODE", "shadow")
     sh = cli_agent._governor_hook(event, "pre_tool_use")
     assert sh["stage"] == "SHADOW" and sh["enforced"] is False
     assert "OperationalError" in sh["error"]
     assert "cf-governor shadow warning" in capsys.readouterr().err
 
-    monkeypatch.setenv("CF_GOVERNOR_MODE", "enforce")
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
     enf = cli_agent._governor_hook(event, "pre_tool_use")
     assert enf["stage"] == "ENFORCE" and enf["enforced"] is True
     assert enf["advisory_verdict"] == "DENY"

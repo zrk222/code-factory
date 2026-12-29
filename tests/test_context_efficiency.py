@@ -10,6 +10,7 @@ import json
 import multiprocessing
 import sys
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -475,9 +476,7 @@ def test_second_build_reuses_exact_cache(tmp_path):
     assert json.loads(cached_path.read_text(encoding="utf-8")) == first
     assert second["cache"]["hit"] is True
     assert second["packet_sha256"] != first["packet_sha256"]
-    assert second["packet_sha256"] == __import__(
-        "factoryline.context_efficiency", fromlist=["_packet_digest"]
-    )._packet_digest(second)
+    assert second["packet_sha256"] == _context_refactor._packet_digest(second)
     assert (
         verify_context_packet(tmp_path, tmp_path / first["cache"]["path"])["valid"]
         is True
@@ -494,9 +493,7 @@ def test_hit_output_is_valid_and_cache_file_stays_immutable(tmp_path):
     hit = build_context_packet(tmp_path, _request(), out=out)
     assert cache_path.read_bytes() == original
     assert json.loads(out.read_text(encoding="utf-8")) == hit
-    assert hit["packet_sha256"] == __import__(
-        "factoryline.context_efficiency", fromlist=["_packet_digest"]
-    )._packet_digest(hit)
+    assert hit["packet_sha256"] == _context_refactor._packet_digest(hit)
     assert verify_context_packet(tmp_path, out)["valid"] is True
 
 
@@ -592,10 +589,19 @@ def test_cache_hit_counter_is_separate_and_bounded(tmp_path):
     import sqlite3
 
     with sqlite3.connect(tmp_path / ".factory/context-efficiency/usage.sqlite3") as db:
-        db.executemany(
-            "INSERT INTO cache_usage(cache_key, hits) VALUES (?, 1)",
-            ((f"capacity-seed-{index}",) for index in range(MAX_USAGE_ROWS - 2)),
-        )
+        if not {"cache_key", "hits"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(cache_usage)")
+        }:
+            raise AssertionError("Missing usage counters")
+        for index in range(MAX_USAGE_ROWS - 2):
+            db.execute(
+                "INSERT INTO cache_usage(cache_key, hits) VALUES (?, 1)",
+                (f"capacity-seed-{index}",),
+            )
+        if not {"cache_key", "hits"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(cache_usage)")
+        }:
+            raise AssertionError("Missing usage counters")
         assert (
             db.execute("SELECT COUNT(*) FROM cache_usage").fetchone()[0]
             == MAX_USAGE_ROWS - 1
@@ -605,6 +611,10 @@ def test_cache_hit_counter_is_separate_and_bounded(tmp_path):
     assert _record_cache_hit(tmp_path, cache_key) is True
     assert _cache_hit_count(tmp_path, cache_key) == 3
     with sqlite3.connect(tmp_path / ".factory/context-efficiency/usage.sqlite3") as db:
+        if not {"cache_key", "hits"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(cache_usage)")
+        }:
+            raise AssertionError("Missing usage counters")
         count = db.execute("SELECT COUNT(*) FROM cache_usage").fetchone()[0]
     assert count == MAX_USAGE_ROWS
 
@@ -620,7 +630,11 @@ def test_cache_hit_closes_sqlite_connections(tmp_path, monkeypatch):
         connections.append(connection)
         return connection
 
-    monkeypatch.setattr(sqlite3, "connect", capture_connect)
+    monkeypatch.setattr(
+        _context_refactor,
+        "sqlite3",
+        _Namespace_refactor(connect=capture_connect, Error=sqlite3.Error),
+    )
     (tmp_path / "README.md").write_bytes(b"stable")
     build_context_packet(tmp_path, _request())
     hit = build_context_packet(tmp_path, _request())
@@ -628,6 +642,8 @@ def test_cache_hit_closes_sqlite_connections(tmp_path, monkeypatch):
     assert hit["cache"]["usage_count"] == 1
     assert len(connections) == 2
     for connection in connections:
+        if type(connection) is not sqlite3.Connection:
+            raise AssertionError("Expected a native SQLite connection")
         with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
             connection.execute("SELECT 1")
 
@@ -6652,6 +6668,7 @@ def test_precision257_context_cache_round_trip_and_rejects_missing_fields(tmp_pa
 
 
 def test_precision257_context_profiles_and_fixture_binders_fail_closed():
+    import hashlib
     from factoryline.context_efficiency import (
         application_profile_configuration,
         bind_application_fixture_context,
@@ -6674,7 +6691,7 @@ def test_precision257_context_profiles_and_fixture_binders_fail_closed():
     assert rows == [
         {
             "path": "requirements.txt",
-            "sha256": __import__("hashlib").sha256(raw).hexdigest(),
+            "sha256": hashlib.sha256(raw).hexdigest(),
             "bytes": len(raw),
         }
     ]
@@ -12233,8 +12250,15 @@ def test_scan_prep_cache_stat_sha_prune_and_readonly_workers(tmp_path):
     with ScanPrepReader(staged.db_path) as reader:
         assert set(reader.get_many(paths + paths)) == set(paths)
         assert reader.get("missing.py") is None
+        connection = reader._conn
+        if type(connection) is not sqlite3.Connection:
+            raise AssertionError("Expected a native SQLite connection")
+        if not {"rel_posix"} <= {
+            row[1] for row in connection.execute("PRAGMA table_info(file_prep)")
+        }:
+            raise AssertionError("Missing preparation table")
         with pytest.raises(sqlite3.OperationalError):
-            reader._conn.execute("DELETE FROM file_prep")
+            connection.execute("DELETE FROM file_prep")
 
     second.unlink()
     assert sync(paths, prune=True).pruned == 1
@@ -12284,7 +12308,6 @@ def test_load_all_summaries_captured_bytes_override_matching_metadata(
 
 def test_scan_prep_corruption_is_rejected_and_rebuilt(tmp_path):
     import sqlite3
-    from contextlib import closing
 
     from factoryline.runtime_audit_compatibility import ScanPrepReader, sync_scan_prep
 
@@ -12300,6 +12323,10 @@ def test_scan_prep_corruption_is_rejected_and_rebuilt(tmp_path):
 
     db = sync().db_path
     with closing(sqlite3.connect(db)) as connection, connection:
+        if not {"summary_json"} <= {
+            row[1] for row in connection.execute("PRAGMA table_info(file_prep)")
+        }:
+            raise AssertionError("Missing preparation data")
         connection.execute("UPDATE file_prep SET summary_json='{}'")
     with ScanPrepReader(db) as reader, pytest.raises(ValueError, match="Corrupt"):
         reader.get("a.py")
@@ -12307,6 +12334,10 @@ def test_scan_prep_corruption_is_rejected_and_rebuilt(tmp_path):
     with ScanPrepReader(db) as reader:
         assert reader.get("a.py").summary == {"bytes": 6}
     with closing(sqlite3.connect(db)) as connection, connection:
+        if not {"key", "value"} <= {
+            row[1] for row in connection.execute("PRAGMA table_info(prep_meta)")
+        }:
+            raise AssertionError("Missing preparation metadata")
         connection.execute(
             "UPDATE prep_meta SET value='obsolete' WHERE key='schema_version'"
         )

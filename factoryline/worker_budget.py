@@ -161,8 +161,7 @@ class _ScanProgress:
     """Retain only completed observations. No partial batch is proof of clean code."""
 
     def __init__(self, stats, validate_rows=None):
-        self.stats = stats
-        self.validate_rows = validate_rows
+        self.stats, self.validate_rows = stats, validate_rows
         self.total = self.finished = None
         self.files = {}
         self.pending_bytes = 0
@@ -182,8 +181,7 @@ class _ScanProgress:
                 self.dispatch[key] = event[key]
         if self.finished is not None:
             return True
-        if "total" in event:
-            self.total = event["total"]
+        self.total = event.get("total", self.total)
         if "file" in event:
             self.pending_bytes += len(line)
             if self.pending_bytes > 16 * 1024 * 1024:
@@ -191,8 +189,10 @@ class _ScanProgress:
                     "Pending file observations exceeded the capture limit."
                 )
             self.files[event["file"]] = event
+            self.stats["visited"] = len(self.files), self.total
         if "coverage" in event:
             self.finished = event
+            self.stats.pop("visited", None)
             self.files.clear()
             self.stats["python_files_reused"] = event.get("reused", 0)
         return True

@@ -5018,6 +5018,7 @@ def _db_python_local_sqlite_bindings(statements, params, base_sql):
     safe = frozenset(k for k, v in counts.items() if v == 1 and k not in written)
     return {
         ("sqlite_safety",): safety,
+        ("sqlite_guard_safe",): base_sql.get(("sqlite_guard_safe",), False),
         ("sqlite_conn_modules",): frozenset(base_sql.get(("sqlite_conn_modules",), ()))
         - written,
         ("sqlite_conn_classes",): frozenset(base_sql.get(("sqlite_conn_classes",), ()))
@@ -5123,6 +5124,7 @@ def _db_python_query_native(
     safety = _db_python_sqlite_module_safety(tree)
     base_sql = {
         ("sqlite_safety",): safety,
+        ("sqlite_guard_safe",): not safety[1] and _dca._db_sqlite_guard_safe(tree),
         ("sqlite_conn_modules",): frozenset()
         if safety[1]
         else frozenset(
@@ -5334,6 +5336,8 @@ def _db_python_scope_native(
             statement, symbols, shadowed, engines, connections, sql_bindings
         )
         _db_python_scope_calls_native(statement, *call_ctx, execute=execute)
+        if isinstance(statement, ast.If):
+            _dca._db_sqlite_guard(statement, connections, sql_bindings)
 
 
 def _db_python_scope_assignment(
@@ -5462,18 +5466,6 @@ def _db_python_evaluated_argument_escapes(
     if lost:
         _db_python_forget_escaped_schema(lost, bindings)
         gaps.append("python_connection_escape_schema_unknown:" + path)
-
-
-def _db_sqlite_control(query_text):
-    return re.fullmatch(
-        r"\s*(?:PRAGMA\s+(?:foreign_keys\s*=\s*ON|journal_mode(?:\s*=\s*WAL)?|"
-        r"user_version(?:\s*=\s*[0-9]{1,10})?|synchronous\s*=\s*(?:NORMAL|FULL)|"
-        r"trusted_schema\s*=\s*OFF|query_only\s*=\s*ON|"
-        r"busy_timeout\s*=\s*[0-9]{1,10}|table_info\s*\(\s*[A-Za-z_][A-Za-z_0-9]*\s*\))|"
-        r"BEGIN(?:\s+IMMEDIATE)?)\s*;?\s*",
-        query_text,
-        re.IGNORECASE,
-    )
 
 
 def _db_plain_sqlite_table(stmt, exp):
@@ -5947,7 +5939,11 @@ def _db_python_execute_native(
         return
     script = call.func.attr == "executescript"
     dialect = "sqlite" if script else dialect
-    if driver in _SQLITE_DRIVERS and not script and _db_sqlite_control(query_text):
+    if (
+        driver in _SQLITE_DRIVERS
+        and not script
+        and _dca._db_sqlite_control(query_text, path, digest, call.lineno, queries)
+    ):
         return
     statements, error = _db_statement_batch(
         query_text, dialect, driver, script, sqlglot, exp, parse_sql

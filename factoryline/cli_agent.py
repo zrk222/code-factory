@@ -33,6 +33,7 @@ from .cli_wrap import (
     probe_factory_hygiene as probe_factory_hygiene,
 )
 from .platform_adapters import (
+    _native_governor,
     governor_host_event,
     run_governor_shadow_hook as _run_governor_shadow_hook,
 )
@@ -417,7 +418,9 @@ def _stop_gate_decision(event: dict[str, Any], strict: bool = False) -> dict[str
         event, "stop_gate", failure_sig=(problem or "")[:120], record_certificate=True
     )
     if shadow.get("enforced"):
-        return {"decision": "block", "reason": shadow["message"]}
+        return _strict_stop_response(
+            shadow["message"], bool(event.get("stop_hook_active"))
+        )
     if not problem:
         if shadow.get("message"):
             return _governor_reply(shadow, {})
@@ -701,12 +704,8 @@ def _cf_check_first(event: dict[str, Any], command: str) -> dict[str, Any]:
 def _governor_hook(event, phase, **options):
     result = governor_host_event(_run_governor_shadow_hook, event, phase, **options)
     verdict = result.get("advisory_verdict")
-    if verdict in {"DENY", "HALT"} or result.get("enforced"):
-        repair = (
-            "Stop the repeated attempt. Review the failing step with the owner."
-            if verdict == "HALT"
-            else "Check the affected paths and policy before retrying the operation."
-        )
+    if verdict in {"DENY", "HALT", "ESCALATE_HITL"} or result.get("enforced"):
+        repair = "Review the operation and policy with the owner before retrying."
         result.setdefault("message", f"Code Factory Governor {verdict}. {repair}")
     return result
 
@@ -726,11 +725,11 @@ def _claude_pre_tool(event: object) -> dict[str, Any]:
     off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
     if off or "permissionDecision" in guard.get("hookSpecificOutput", {}):
         return guard
-    shadow = {}
-    if name in _EDIT_TOOLS or name in _SHELL_TOOLS:
-        shadow = _governor_hook(event, "pre_tool_use")
-        if shadow.get("enforced"):
-            return _deny(shadow["message"])
+    if name not in _EDIT_TOOLS and name not in _SHELL_TOOLS:
+        return guard
+    shadow = _governor_hook(event, "pre_tool_use")
+    if shadow.get("enforced"):
+        return _deny(shadow["message"])
     if name in _SHELL_TOOLS:
         command = str((event.get("tool_input") or {}).get("command") or "")
         routed = _route_cf_command(command, str(event.get("cwd") or "."))
@@ -758,9 +757,9 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
     off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
     if off or event.get("tool_name") not in _SHELL_TOOLS:
         return _open_failure_stop(event, "claude", post=True)
-    failed, fail_line = _host_output(event.get("tool_response"), _FAILED)
+    failed, text = _host_output(event.get("tool_response"), _FAILED)
     shadow = _governor_hook(
-        event, "post_tool_use", failure_sig=fail_line[:120] if failed else ""
+        event, "post_tool_use", failure_sig=(text[:120] or "failed") if failed else ""
     )
     if alert := _open_failure_stop(event, "claude", post=True):
         return _governor_reply(shadow, alert)
@@ -854,6 +853,18 @@ def _host_stop(host: str, raw: dict, events: list[tuple], root: Path, ledger: Pa
     )
 
 
+def _host_guard(args, event, path):
+    if args.event == "pre-tool":
+        if guard := _p0_decision(event, args.host, path):
+            return guard
+    elif args.event != "start":
+        if stop := _open_failure_stop(event, args.host, post=args.event == "post-tool"):
+            return stop
+    if os.environ.get("FACTORY_AGENT_HOOKS", "").lower() in _HOOKS_OFF:
+        return {}
+    return _native_governor(_governor_hook, args, event, _FAILED)
+
+
 def _host_hook(args: Any, raw: object) -> dict[str, Any]:
     """Run one Codex, Cursor, Copilot or Junie hook from its JSON payload."""
     if not isinstance(raw, dict):
@@ -861,18 +872,8 @@ def _host_hook(args: Any, raw: object) -> dict[str, Any]:
     roots = raw.get("workspace_roots")
     folder = raw.get("cwd") or raw.get("project_path") or (roots or ["."])[0]
     path = Path(str(folder)).resolve()
-    if args.event == "pre-tool":
-        return _p0_decision(raw, args.host, path)
-    if args.event == "stop" and (
-        stop := _open_failure_stop({**raw, "cwd": folder}, args.host)
-    ):
-        return stop
-    if args.event == "post-tool" and (
-        alert := _open_failure_stop({**raw, "cwd": folder}, args.host, post=True)
-    ):
-        return alert
-    if os.environ.get("FACTORY_AGENT_HOOKS", "").lower() in _HOOKS_OFF:
-        return {}
+    if (reply := _host_guard(args, dict(raw, cwd=folder), path)) is not None:
+        return reply
     root = _live_child(path) or _repo_root(path)
     if root is None:
         return {}

@@ -6,6 +6,7 @@ from copy import deepcopy
 from pathlib import Path
 import hashlib
 import json
+import re
 import weakref
 
 from . import (
@@ -410,6 +411,9 @@ def _db_query_wildcards(statement, exp, dialect, alias_map, path, gaps):
 
 
 def _db_query(statement, exp, dialect, loc, queries, gaps):
+    row = dict(
+        operation=type(statement).__name__.lower(), tables=[], columns=[], source=loc
+    )
     ctes = {cte.alias_or_name for cte in statement.find_all(exp.CTE)}
     nested = any(select is not statement for select in statement.find_all(exp.Select))
     if ctes or nested:
@@ -417,14 +421,7 @@ def _db_query(statement, exp, dialect, loc, queries, gaps):
             ("unsupported_cte_scope:" if ctes else "unsupported_nested_query_scope:")
             + loc["path"]
         )
-        queries.append(
-            {
-                "operation": type(statement).__name__.lower(),
-                "tables": [],
-                "columns": [],
-                "source": loc,
-            }
-        )
+        queries.append(row)
         return
     alias_map = {}
     for table in statement.find_all(exp.Table):
@@ -435,14 +432,7 @@ def _db_query(statement, exp, dialect, loc, queries, gaps):
                 and alias_map[table.alias_or_name] != relation
             ):
                 gaps.append("ambiguous_query_alias:" + loc["path"])
-                queries.append(
-                    {
-                        "operation": type(statement).__name__.lower(),
-                        "tables": [],
-                        "columns": [],
-                        "source": loc,
-                    }
-                )
+                queries.append(row)
                 return
             alias_map[table.alias_or_name] = relation
     tables = sorted(set(alias_map.values()))
@@ -461,14 +451,9 @@ def _db_query(statement, exp, dialect, loc, queries, gaps):
             gaps.append("unresolved_query_column_scope:" + loc["path"])
             continue
         columns.append({"table": target, "name": _db_ident(column.this, dialect)})
-    queries.append(
-        {
-            "operation": type(statement).__name__.lower(),
-            "tables": tables,
-            "columns": sorted(columns, key=lambda x: (x["table"], x["name"])),
-            "source": loc,
-        }
-    )
+    row["tables"] = tables
+    row["columns"] = sorted(columns, key=lambda x: (x["table"], x["name"]))
+    queries.append(row)
 
 
 def _db_python_resolve(node, symbols, shadowed):
@@ -877,35 +862,22 @@ def _db_python_guard_stable(node, symbols, shadowed, nodes):
     return _db_python_context_name_stable(name, nodes)
 
 
+_SQLITE_DRIVERS = frozenset({"sqlite", "sqlite_memory", "sqlite_uncertain"})
+
+
 def _db_python_escaped_receivers(value, connections):
     """Find SQLite receiver, bound-method or cursor escapes in finite containers."""
     pending, escaped = [value], set()
     while pending:
         node = pending.pop()
-        if isinstance(node, ast.Name) and connections.get(node.id) in {
-            "sqlite",
-            "sqlite_memory",
-            "sqlite_uncertain",
-        }:
-            escaped.add(node.id)
-        elif (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.value, ast.Name)
-            and connections.get(node.value.id)
-            in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
-        ):
-            escaped.add(node.value.id)
-        elif (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "cursor"
-            and isinstance(node.func.value, ast.Name)
-            and connections.get(node.func.value.id)
-            in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
-        ):
-            escaped.add(node.func.value.id)
-        elif isinstance(node, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.Starred)):
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.Starred)):
             pending.extend(ast.iter_child_nodes(node))
+            continue
+        match node:
+            case ast.Call(ast.Attribute(owner, "cursor")) | ast.Attribute(owner):
+                node = owner
+        if isinstance(node, ast.Name) and connections.get(node.id) in _SQLITE_DRIVERS:
+            escaped.add(node.id)
     return escaped
 
 
@@ -3808,6 +3780,101 @@ def _db_python_model_assumptions(node, model_bases):
     )
 
 
+def _db_sqlite_control(text, path, digest, line, queries):
+    """Account for a bounded integrity read, and recognize literal control statements."""
+    if re.fullmatch(r"\s*PRAGMA\s+quick_check\s*\(\s*1\s*\)\s*;?\s*", text, re.I):
+        source = dict(
+            kind="sqlite_execute", path=path, sha256=digest, line=line, statement=1
+        )
+        queries.append(
+            dict(operation="quick_check", tables=[], columns=[], source=source)
+        )
+        return True
+    return re.fullmatch(
+        r"\s*(?:PRAGMA\s+(?:foreign_keys\s*=\s*ON|journal_mode(?:\s*=\s*WAL)?|"
+        r"user_version(?:\s*=\s*[0-9]{1,10})?|synchronous\s*=\s*(?:NORMAL|FULL)|"
+        r"trusted_schema\s*=\s*OFF|query_only\s*=\s*ON|temp_store\s*=\s*MEMORY|"
+        r"busy_timeout\s*=\s*[0-9]{1,10}|table_info\s*\(\s*[A-Za-z_][A-Za-z_0-9]*\s*\))|"
+        r"BEGIN(?:\s+IMMEDIATE)?)\s*;?\s*",
+        text,
+        re.IGNORECASE,
+    )
+
+
+def _db_sqlite_guard_safe(tree):
+    """Reject shadowed type checks and customized SQLite result rows."""
+    if _db_tree_meta(tree)[5] & {"row_factory", "text_factory"}:
+        return False
+    for node in _db_module_nodes(tree):
+        match node:
+            case ast.Name("__builtins__") | ast.Name("type", ast.Store() | ast.Del()):
+                return False
+            case (
+                ast.arg("type")
+                | ast.alias("type" | "builtins" | "*")
+                | ast.alias(_, "type")
+            ):
+                return False
+            case ast.MatchMapping(rest="type") | ast.AST(name="type"):
+                return False
+    return True
+
+
+def _db_sqlite_guard(statement, connections, bindings):
+    """Admit only facts required to continue after a terminating mismatch."""
+    if (
+        not bindings.get(("sqlite_guard_safe",))
+        or statement.orelse
+        or len(statement.body) != 1
+        or not isinstance(statement.body[0], (ast.Raise, ast.Return))
+    ):
+        return
+    match statement.test:
+        case ast.Compare(
+            ast.Call(ast.Name("type"), [ast.Name(name)], []),
+            [ast.IsNot()],
+            [ast.Attribute(ast.Name(module), "Connection")],
+        ) if module in bindings.get(("sqlite_conn_modules",), ()):
+            connections.setdefault(name, "sqlite_uncertain")
+        case ast.UnaryOp(
+            ast.Not(), ast.Compare(ast.Set(columns), [ast.LtE()], [probe])
+        ):
+            _db_sqlite_guarded_columns(probe, columns, connections, bindings)
+
+
+def _db_sqlite_guarded_columns(probe, columns, connections, bindings):
+    match probe:
+        case ast.SetComp(
+            ast.Subscript(ast.Name(row), ast.Constant(1)),
+            [ast.comprehension(ast.Name(target), call, [], 0)],
+        ) if row == target:
+            pass
+        case _:
+            return
+    match call:
+        case ast.Call(
+            ast.Attribute(ast.Name(name), "execute"), [ast.Constant(str() as sql)], []
+        ):
+            if connections.get(name) not in _SQLITE_DRIVERS:
+                return
+        case _:
+            return
+    match = re.fullmatch(r"PRAGMA table_info\(([A-Za-z_][A-Za-z_0-9]*)\)", sql, re.I)
+    if not match or name in bindings.get(("sqlite_escaped_receivers",), ()):
+        return
+    if not all(
+        isinstance(c, ast.Constant) and isinstance(c.value, str) for c in columns
+    ):
+        return
+    key = ("sqlite_receiver_schemas",)
+    schemas = dict(bindings.get(key, {}))
+    table = match.group(1)
+    local = dict(schemas.get(name, {}))
+    local.setdefault(table, {"columns": [{"name": c.value} for c in columns]})
+    schemas[name] = local
+    bindings[key] = schemas
+
+
 def _db_python_executed_statement(
     statement,
     exp,
@@ -3824,40 +3891,20 @@ def _db_python_executed_statement(
     read_statement,
 ):
     if isinstance(statement, (exp.Select, exp.Insert, exp.Update, exp.Delete)):
-        _db_python_scoped_query(
-            statement,
-            exp,
-            dialect,
-            driver,
-            name,
-            bindings,
-            location,
-            queries,
-            gaps,
-            parse_sql=parse_sql,
-            query=query,
-            read_statement=read_statement,
-        )
+        owner = "sqlite" if driver in {"sqlite_memory", "sqlite_uncertain"} else driver
+        location["kind"] = owner + "_execute"
+        query(statement, exp, dialect, location, queries, gaps)
+        _db_python_scoped_query(queries[-1], driver, name, bindings)
     elif (
-        driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
+        driver in _SQLITE_DRIVERS
         and isinstance(statement, exp.Create)
-        and (statement.kind == "TABLE")
+        and statement.kind == "TABLE"
         and isinstance(statement.this, exp.Schema)
-        and (not statement.args.get("exists"))
+        and not statement.args.get("exists")
     ):
-        _db_python_scoped_create(
-            statement,
-            exp,
-            dialect,
-            name,
-            bindings,
-            location,
-            queries,
-            gaps,
-            parse_sql=parse_sql,
-            query=query,
-            read_statement=read_statement,
-        )
+        parsed = (statement, exp, dialect)
+        output = (location, queries, gaps)
+        _db_python_scoped_create(parsed, name, bindings, output, read_statement)
     else:
         schemas = dict(bindings.get(("sqlite_receiver_schemas",), {}))
         schemas.pop(name, None)
@@ -3865,75 +3912,32 @@ def _db_python_executed_statement(
         gaps.append("python_executed_non_query_unsupported:" + location["path"])
 
 
-def _db_python_scoped_query(
-    statement,
-    exp,
-    dialect,
-    driver,
-    name,
-    bindings,
-    location,
-    queries,
-    gaps,
-    *,
-    parse_sql,
-    query,
-    read_statement,
-):
-    location["kind"] = (
-        "sqlite" if driver in {"sqlite_memory", "sqlite_uncertain"} else driver
-    ) + "_execute"
-    query(statement, exp, dialect, location, queries, gaps)
+def _db_python_scoped_query(row, driver, name, bindings):
     if driver == "sqlite_memory":
-        queries[-1]["private_schema_only"] = True
+        row["private_schema_only"] = True
     if driver == "sqlite_uncertain" or name in bindings.get(
-        ("sqlite_escaped_receivers",), set()
+        ("sqlite_escaped_receivers",), ()
     ):
-        queries[-1]["schema_unknown"] = True
+        row["schema_unknown"] = True
     scoped = bindings.get(("sqlite_receiver_schemas",), {}).get(name, {})
-    relevant = {
-        table: deepcopy(scoped[table])
-        for table in queries[-1]["tables"]
-        if table in scoped
-    }
+    relevant = {key: deepcopy(scoped[key]) for key in row["tables"] if key in scoped}
     if relevant:
-        queries[-1]["scoped_tables"] = relevant
+        row["scoped_tables"] = relevant
 
 
-def _db_python_scoped_create(
-    statement,
-    exp,
-    dialect,
-    name,
-    bindings,
-    location,
-    queries,
-    gaps,
-    *,
-    parse_sql,
-    query,
-    read_statement,
-):
-    if name in bindings.get(("sqlite_escaped_receivers",), set()):
-        gaps.append("python_connection_escaped_schema_unproven:" + location["path"])
+def _db_python_scoped_create(parsed, name, bindings, output, read_statement):
+    statement, exp, dialect = parsed
+    location, queries, gaps = output
+    path, digest = location["path"], location["sha256"]
+    if name in bindings.get(("sqlite_escaped_receivers",), ()):
+        gaps.append("python_connection_escaped_schema_unproven:" + path)
         return
     key = ("sqlite_receiver_schemas",)
     schemas = dict(bindings.get(key, {}))
-    local_tables = deepcopy(schemas.get(name, {}))
-    read_statement(
-        statement,
-        exp,
-        location["path"],
-        location["sha256"],
-        location["statement"],
-        dialect,
-        local_tables,
-        [],
-        queries,
-        gaps,
-        line=location["line"],
-    )
-    schemas[name] = local_tables
+    tables = deepcopy(schemas.get(name, {}))
+    source = statement, exp, path, digest, location["statement"]
+    read_statement(*source, dialect, tables, [], queries, gaps, line=location["line"])
+    schemas[name] = tables
     bindings[key] = schemas
 
 

@@ -2874,8 +2874,7 @@ def _scan_heartbeat(stop, started, stats, *, interval=5):
     while not stop.wait(interval):
         try:
             print(
-                f"Scanning · {time.perf_counter() - started:.0f}s · {stats['phase']} · "
-                f"{stats['python_files_reused']} Python files reused",
+                cli_scan_delta.scan_heartbeat(stats, time.perf_counter() - started),
                 file=sys.stderr,
                 flush=True,
             )

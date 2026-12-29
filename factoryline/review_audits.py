@@ -3942,6 +3942,7 @@ def _project_oracle_context(
     if capture:
         opts["capture_identity"] = identity
     cache_key = _oracle_context_cache_key(root, manifest, config_identity, **opts)
+    stats = _SCAN_STATS.get()
     cache_flags = cache_enabled, source_cacheable, config_cacheable
     if _oracle_context_cache_eligible(*cache_flags):
         cached = _oracle_context_cache_read(cache_key)
@@ -3955,9 +3956,7 @@ def _project_oracle_context(
                     consume_cached_security_snapshots,
                 )
 
-                integrity.prefetch_worker_model(
-                    root, files, source_bytes, _SCAN_STATS.get()
-                )
+                integrity.prefetch_worker_model(root, files, source_bytes, stats)
                 consume_cached_security_snapshots(
                     sys.modules[__name__],
                     root,
@@ -3971,7 +3970,6 @@ def _project_oracle_context(
             return contexts, bindings, edges, source_bytes
     from .credential_role_constructor_provider import security_source_snapshots
 
-    stats = _SCAN_STATS.get()
     prefetch = (
         integrity.prefetch_python_database(root, files, source_bytes, stats)
         if database_context_out is not None and cache_enabled
