@@ -1364,3 +1364,36 @@ def test_checked_adapter_staged_support_uses_only_git_providers(tmp_path, commit
         result["supporting_inputs"] = {"unexpected.py": "a" * 64}
         with pytest.raises(ValueError, match="Unsafe database migration path"):
             cli_scan_delta._verify_support(tmp_path, deadline, snapshot, result, None)
+
+
+@pytest.mark.parametrize(
+    "shadow",
+    [
+        "psycopg.py",
+        "psycopg/__init__.py",
+        "sqlite3.py",
+        "sqlite3/__init__.py",
+        "factoryline/hosted_storage/__init__.py",
+        "factoryline/hosted_control/__init__.py",
+    ],
+)
+def test_checked_adapter_git_shadow_withholds_only_off_diff_support(tmp_path, shadow):
+    from factoryline import cli_scan_delta
+
+    provider = "factoryline/hosted_storage.py"
+    client = "factoryline/hosted_control.py"
+    _init_git_repo(tmp_path, {provider: "value = 1", shadow: "value = 2"})
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path).decode().strip()
+
+    head = git("rev-parse", "HEAD")
+    rows = cli_scan_delta._db_adapter_rows
+    assert not rows(tmp_path, None, {client})
+    assert not rows(tmp_path, None, {"ordinary.py"})
+    git("rm", "--cached", shadow)
+    # The untracked file still exists on disk, but the index no longer shadows.
+    assert rows(tmp_path, None, {client}) == [
+        (provider, git("rev-parse", "HEAD:" + provider))
+    ]
+    assert not rows(tmp_path, (head, head), {client})

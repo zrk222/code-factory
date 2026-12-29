@@ -897,13 +897,11 @@ def automatic_doctor(root, command, dispatch, evidence=None, *, as_json=False):
     with doctor_environment(automatic):
         opts = dict(command_name=command, auto_repair=automatic, extra=evidence or ())
         result = preflight_doctor_trigger(root, **opts)
-        if automatic and result["exit_code"] == 3 and recovery_enabled(root):
-            result = preflight_doctor_trigger(root, **opts)
         if result["exit_code"] in (2, 3):
             state = {2: "fail", 3: "transient"}[result["exit_code"]]
             checks = result["report"]["checks"]
             reason = next(c["summary"] for c in checks if c["status"] == state)
-            message = f"Doctor preflight: {reason}. Run factory doctor --strict."
+            message = f"Doctor preflight: {reason}. Use factory doctor --strict to diagnose. Verify recovery before rerunning."
             if as_json:
                 message = json.dumps({"code": "E_DOCTOR_PREFLIGHT", "message": message})
             print(message, file=sys.stderr)
@@ -919,20 +917,17 @@ _TRANSIENT_ERRORS = ("unreadable", "temporarily unavailable", "503", "locked", "
 
 
 def retry_canary(canary, module):
-    """Retry only temporary canary faults once and expose persistent failures."""
-    for attempt in range(2):
-        try:
-            result = canary(module)
-        except (TimeoutError, BlockingIOError):
-            result = {"ok": False, "reason": "temporarily unavailable"}
-        if result.get("ok"):
-            return result | {"recovered_transient": True} if attempt else result
-        reason = str(result.get("reason", "")).lower()
-        if not any(s in reason for s in (*_TRANSIENT_ERRORS, "timeout")):
-            return result
-        if not attempt:
-            time.sleep(0.15)
-    return result | {"transient": True}
+    """Classify a single observation without retrying unchanged inputs."""
+    try:
+        result = canary(module)
+    except (TimeoutError, BlockingIOError):
+        result = {"ok": False, "reason": "temporarily unavailable"}
+    reason = str(result.get("reason", "")).lower()
+    if not result.get("ok") and any(
+        s in reason for s in (*_TRANSIENT_ERRORS, "timeout")
+    ):
+        return result | {"transient": True}
+    return result
 
 
 def version_fault(result):

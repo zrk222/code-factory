@@ -200,7 +200,7 @@ def run(args):
 
 
 def doctor_ci_template() -> str:
-    """Emit a pinned GitHub Actions workflow with one transient retry."""
+    """Emit a pinned GitHub Actions workflow that preserves the first verdict."""
     return """name: Code Factory Doctor
 on:
   pull_request:
@@ -228,15 +228,7 @@ jobs:
       - run: python -m pip install -e '.[factory]' pytest
       - name: Run Doctor
         shell: bash
-        run: |
-          rc=0
-          python -I -m factoryline.cli doctor --strict --probe-scan --json || rc=$?
-          if [ "$rc" -eq 3 ]; then
-            sleep 3
-            rc=0
-            python -I -m factoryline.cli doctor --strict --probe-scan --json || rc=$?
-          fi
-          exit "$rc"
+        run: python -I -m factoryline.cli doctor --strict --probe-scan --json
 """
 
 
@@ -402,11 +394,6 @@ def command_preflight(root, command, dispatch, *, as_json=False):
 
 def _doctor_probes(root, cli, options):
     checks = list(_coordination(root))
-    can_repair = (
-        _automatic(options, root)
-        and policy._safe_repairs(checks)
-        and checks[0]["status"] != "transient"
-    )
     inventory = _polyglot_probe(root, cli, getattr(options, "probe_scan", False))
     checks.extend(
         (inventory, _codeql_probe(root, cli, inventory), _database_probe(root, cli))
@@ -430,7 +417,7 @@ def _doctor_probes(root, cli, options):
         checks.append(probes.probe_bounded_scan_smoke(root, probes._worker_sample))
     if getattr(options, "probe_scan", False) or getattr(options, "probe_sinks", False):
         scan = cli._lazy_import("review_audits", "_security_scan_tree")
-        checks.append(_sink_probe(root, scan, automatic=can_repair))
+        checks.append(_sink_probe(root, scan))
     if getattr(options, "online", False):
         checks.append(probes.probe_online_registry_drift(__version__))
     return checks
@@ -652,7 +639,7 @@ def _issue(row):
     if row["status"] == "transient":
         return (
             name + "_temporary",
-            "Retry once after the local state or service settles.",
+            "Identify the cause and verify recovery before rerunning Doctor.",
         )
     if name == "scan_survivability" and details.get("recommended_partitions", 1) > 1:
         return "memory_pressure", row["remediation"]
@@ -777,44 +764,32 @@ def _brief(report):
     }
 
 
-def _observe_sink(root, scan, rule, positive, source, automatic):
+def _observe_sink(root, scan, rule, positive, source):
     record = dict(
-        rule=rule, positive=positive, sha256=hashlib.sha256(source.encode()).hexdigest()
+        rule=rule,
+        positive=positive,
+        attempts=1,
+        sha256=hashlib.sha256(source.encode()).hexdigest(),
     )
-    for attempt in range(1, 2 + int(automatic)):
-        try:
-            findings = scan(
-                root,
-                root / "canary.py",
-                ast.parse(source),
-                security_only=True,
-                source_text=source,
-            )
-            matches = [(f["code"], f["line"]) for f in findings]
-            expected = [(rule, 5)] if positive else []
-            return record | dict(
-                attempts=attempt,
-                observed=len(matches),
-                matched=matches == expected,
-                at_line=matches.count((rule, 5)),
-                leads=sum(r == rule for r, _ in matches),
-            )
-        except (TimeoutError, BlockingIOError) as exc:
-            if attempt == 2 or not automatic:
-                return record | dict(
-                    attempts=attempt, temporary=True, error=type(exc).__name__
-                )
-        except (
-            OSError,
-            ValueError,
-            TypeError,
-            KeyError,
-            SyntaxError,
-            RuntimeError,
-        ) as exc:
-            return record | dict(
-                attempts=attempt, temporary=False, error=type(exc).__name__
-            )
+    try:
+        findings = scan(
+            root,
+            root / "canary.py",
+            ast.parse(source),
+            security_only=True,
+            source_text=source,
+        )
+        matches = [(f["code"], f["line"]) for f in findings]
+        expected = [(rule, 5)] if positive else []
+        return record | dict(
+            observed=len(matches),
+            matched=matches == expected,
+            at_line=matches.count((rule, 5)),
+            leads=sum(r == rule for r, _ in matches),
+        )
+    except (OSError, ValueError, TypeError, KeyError, SyntaxError, RuntimeError) as exc:
+        temporary = isinstance(exc, (TimeoutError, BlockingIOError))
+        return record | dict(temporary=temporary, error=type(exc).__name__)
 
 
 def _sink_status(rows):
@@ -825,7 +800,7 @@ def _sink_status(rows):
 
 def _sink_probe(root, scan, *, automatic=False):
     """Observe scanner output on isolated ASTs. Never execute a fixture or waive a lead."""
-    rows = [_observe_sink(root, scan, *case, automatic) for case in _sink_sources()]
+    rows = [_observe_sink(root, scan, *case) for case in _sink_sources()]
     positive = [r for r in rows if r["positive"] and "observed" in r]
     controls = [r for r in rows if not r["positive"] and "observed" in r]
     exact = sum(r["matched"] for r in positive)
@@ -850,7 +825,7 @@ def _sink_probe(root, scan, *, automatic=False):
         details,
         ""
         if state == "ok"
-        else "Inspect the failed rule and line. Rerun factory doctor --probe-sinks.",
+        else "Correct the failed fixture or scanner issue before rerunning factory doctor --probe-sinks.",
     )
 
 

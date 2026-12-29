@@ -746,3 +746,62 @@ def add_js_credential_findings(text, rel, findings, make_finding):
         if finding.line in lines:
             finding.snippet = "[redacted]"
             finding.sha256 = finding.evidence_digest()
+
+
+def _git_bytes(root: Path, *args: str) -> bytes | None:
+    try:
+        done = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None if done.returncode else done.stdout
+
+
+def _code_state(folders: list[Path]) -> str | None:
+    """Digest tracked edits and untracked files, or None when Git cannot say."""
+    digest = hashlib.sha256(str(Path(__file__).stat().st_mtime_ns).encode())
+    tops = [_git_bytes(folder, "rev-parse", "--show-toplevel") for folder in folders]
+    if None in tops:
+        return None
+    for top in dict.fromkeys(t.decode("utf-8", "replace").strip() for t in tops if t):
+        root = Path(top)
+        others = _git_bytes(root, "ls-files", "--others", "--exclude-standard", "-z")
+        head = _git_bytes(root, "rev-parse", "HEAD")
+        changes = _git_bytes(root, "diff", "HEAD", "--binary")
+        staged = _git_bytes(root, "diff", "--cached", "--binary")
+        if None in (others, head, changes, staged):
+            return None
+        for part in (top.encode(), head, changes, staged, others):
+            digest.update(f"{len(part)}\0".encode() + part)
+        for name in filter(None, others.decode("utf-8", "replace").split("\0")):
+            try:
+                info = (root / name).stat()
+            except OSError:
+                return None
+            digest.update(f"{info.st_size}:{info.st_mtime_ns}\0".encode())
+    return digest.hexdigest()
+
+
+def _repair_args(args):
+    """Live already normalizes output and budget flags. Bind root only once."""
+    values = iter(args)
+    scope = []
+    for arg in values:
+        if arg == "--root":
+            next(values, None)
+        elif not arg.startswith("--root="):
+            scope.append(arg)
+    return scope
+
+
+def repair_input_pin(root, args, state):
+    """Bind one IDE recovery to its measured Git inputs, across sessions."""
+    scope = _repair_args(args)
+    since = any(arg.partition("=")[0] == "--since" for arg in scope)
+    if "--staged" in scope or (scope[0] == "check" and not since):
+        # A touch or an unstaged change cannot repair a staged check.
+        index = _git_bytes(root, "ls-files", "--stage", "-z")
+        head = _git_bytes(root, "rev-parse", "--verify", "HEAD")
+        if index is None:
+            return None
+        state = hashlib.sha256((head or b"") + b"\0" + index).hexdigest()
+    return canonical_sha([scope, state])

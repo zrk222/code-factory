@@ -349,8 +349,8 @@ def test_doctor_hook_refuses_unsafe_targets(tmp_path):
 
 def test_doctor_hook_templates():
     workflow = cli_setup.doctor_ci_template()
-    assert "shell: bash" in workflow and '"$rc" -eq 3' in workflow
-    assert workflow.count("doctor --strict --probe-scan --json") == 2
+    assert "shell: bash" in workflow and "sleep" not in workflow
+    assert workflow.count("doctor --strict --probe-scan --json") == 1
     assert "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" in workflow
     assert "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0" in workflow
     task = json.loads(cli_setup.doctor_ide_template())["tasks"][0]
@@ -587,24 +587,31 @@ def test_doctor_meter_stale_read_only(tmp_path, monkeypatch):
     assert policy._meter_age() is None
 
 
-def test_doctor_canary_retries_only_temporary_errors(monkeypatch):
-    monkeypatch.setattr(policy.time, "sleep", lambda _: None)
-    transient = {"ok": False, "reason": "temporarily unavailable"}
-    for first, last, retries in (
-        (transient, {"ok": True}, 2),
-        (transient, transient, 2),
-        ({"ok": False, "reason": "incompatible"}, None, 1),
-    ):
-        calls = []
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"ok": True},
+        {"ok": False, "reason": "incompatible"},
+        {"ok": False, "reason": "temporarily unavailable"},
+        TimeoutError(),
+        BlockingIOError(),
+    ],
+)
+def test_doctor_canary_single_observation(result):
+    calls = []
 
-        def run(_):
-            calls.append(1)
-            return (first, last)[len(calls) - 1]
+    def run(module):
+        calls.append(module)
+        if isinstance(result, OSError):
+            raise result
+        return result
 
-        result = policy.retry_canary(run, None)
-        assert len(calls) == retries
-        assert bool(result.get("transient")) == (last is transient)
-        assert bool(result.get("recovered_transient")) == (last == {"ok": True})
+    observed = policy.retry_canary(run, "module")
+    assert calls == ["module"]
+    if isinstance(result, OSError) or result.get("reason") == "temporarily unavailable":
+        assert observed["transient"] and not observed["ok"]
+    else:
+        assert observed == result
 
 
 def test_doctor_inventory_no_canary_no_network(tmp_path, monkeypatch, capsys):
@@ -798,15 +805,17 @@ def test_doctor_probe_sinks_preserve_verdict_and_evidence(tmp_path, mode):
 
     row = cli_setup._sink_probe(tmp_path, scan, automatic=True)
     facts = row["details"]
-    assert row["status"] == {"temporary": "transient", "retry": "ok"}.get(mode, "fail")
-    assert facts["retries"] == {"temporary": 6, "retry": 1}.get(mode, 0)
+    assert row["status"] == {"temporary": "transient", "retry": "transient"}.get(
+        mode, "fail"
+    )
+    assert facts["retries"] == 0
     assert facts["missing"] == (3 if mode == "lost" else 0)
     assert facts["off_line"] == (3 if mode == "offset" else 0)
     assert facts["control_flags"] == (3 if mode == "false_positive" else 0)
-    assert len(calls) == 6 + facts["retries"]
-    if mode == "retry":
-        assert calls[0] == calls[1]
-    assert facts["unobserved"] == (6 if mode in {"temporary", "bad_result"} else 0)
+    assert len(calls) == len(set(calls)) == 6
+    assert facts["unobserved"] == {"temporary": 6, "bad_result": 6, "retry": 1}.get(
+        mode, 0
+    )
 
 
 def test_doctor_hook_cached_ide_result_never_overrides_hygiene(tmp_path, monkeypatch):
@@ -1140,10 +1149,8 @@ def test_doctor_recovery_default_and_opt_out(tmp_path, monkeypatch):
     assert not recovery_enabled(tmp_path)
 
 
-@pytest.mark.parametrize(
-    "initial,disabled,expected", [(3, False, 0), (3, True, 3), (2, False, 2)]
-)
-def test_doctor_default_retry_bound(tmp_path, monkeypatch, initial, disabled, expected):
+@pytest.mark.parametrize("initial,disabled", [(3, False), (3, True), (2, False)])
+def test_doctor_no_blind_retry(tmp_path, monkeypatch, initial, disabled, capsys):
     calls = []
     dispatched = []
 
@@ -1162,9 +1169,10 @@ def test_doctor_default_retry_bound(tmp_path, monkeypatch, initial, disabled, ex
     result = policy.automatic_doctor(
         tmp_path, "check", lambda: dispatched.append(True) or 0
     )
-    assert result == expected
-    assert calls == [not disabled] * (1 if expected else 2)
-    assert dispatched == ([] if expected else [True])
+    assert result == initial
+    assert calls == [not disabled]
+    assert not dispatched
+    assert "Verify recovery" in capsys.readouterr().err
 
 
 def test_doctor_restart_verifies_changed_contract(tmp_path, monkeypatch):

@@ -6,12 +6,18 @@ from collections import Counter
 from time import monotonic
 from hashlib import sha256
 import json
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import re
 
 from .runtime_audit_stateful import summarize_scan_coverage
 from . import compat_sha, is_sha256_hex
 from .context_protocol_audit import _scan_auth_key
+from .proof_reuse import (
+    _db_adapter_rows as _load_adapter_rows,
+    _db_adapter_support,
+    _db_stage_paths,
+    _safe_input,
+)
 from .proof_delta import _new_evidence
 from .repo_coordination import (
     run_workspace_git,
@@ -230,16 +236,6 @@ def _history(root):
     return shard / "observations-delta.bin", key, (identity,)
 
 
-def _safe_input(name):
-    return (
-        isinstance(name, str)
-        and name.isprintable()
-        and not any(part in {"", ".", ".."} for part in name.split("/"))
-        and ":" not in name
-        and "\\" not in name
-    )
-
-
 def _db_stage_rows(root, commits, names, deadline=None):
     if not names:
         return []
@@ -259,24 +255,6 @@ def _db_stage_rows(root, commits, names, deadline=None):
     return rows
 
 
-def _db_stage_paths(names):
-    folded = set(map(str.casefold, names))
-    if sum(map(len, names)) > 23_000 or len(folded) != len(names):
-        raise ValueError("Duplicate database migration path")
-    for name in names:
-        if not (
-            _safe_input(name)
-            and name.lower().endswith(".sql")
-            and all(
-                re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", p) and not p.endswith(".")
-                for p in name.split("/")
-            )
-            and not any(PureWindowsPath(part).is_reserved() for part in name.split("/"))
-        ):
-            raise ValueError("Unsafe database migration path")
-    return names
-
-
 def _db_migration_support(root, commits, target, names, ops, budget):
     config = "factory.database.json"
     rows = _db_stage_rows(root, commits, [config])
@@ -293,9 +271,12 @@ def _db_migration_support(root, commits, target, names, ops, budget):
     return extra + added, budget
 
 
+def _db_adapter_rows(root, commits, names):
+    return _load_adapter_rows(root, commits, names, _db_stage_rows)
+
+
 def staged_database_scope(root, commits, target, packets, ops):
     """Only unchanged regular blobs can supply context outside the changed inventory."""
-    from .service_boundaries import _db_adapter_support
 
     names = {p["path"] for p in packets}
     if not any(
@@ -305,8 +286,7 @@ def staged_database_scope(root, commits, target, packets, ops):
         return None
     budget = 96_000_000 - sum((target / n).stat().st_size for n in names)
     extra, budget = _db_migration_support(root, commits, target, names, ops, budget)
-    providers = _db_adapter_support(names)
-    added = _db_stage_rows(root, commits, providers)
+    added = _db_adapter_rows(root, commits, names)
     if added:
         ops._db_stage_copy(root, target, added, budget)
     if not extra and not added:
@@ -333,8 +313,6 @@ def verify_database_snapshot(root, result, diff, raw):
 
 
 def _verify_support(root, deadline, snapshot, result, verify):
-    from .service_boundaries import _db_adapter_support
-
     paths = snapshot.get("paths", [])
     config = "factory.database.json"
     pins = result.get("supporting_inputs") or {}
@@ -836,8 +814,6 @@ def _staged_live_bindings(result, packets):
     python = {name: digest for name, digest in expected.items() if name.endswith(".py")}
     supporting = result.get("supporting_inputs", {})
     if supporting:
-        from .service_boundaries import _db_adapter_support
-
         python.update(
             {p: supporting[p] for p in _db_adapter_support(expected) if p in supporting}
         )

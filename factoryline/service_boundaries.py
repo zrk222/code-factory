@@ -387,29 +387,6 @@ def _db_adapter_owners():
     }
 
 
-def _db_adapter_support(paths):
-    """Return only reviewed provider paths required by these exact consumers."""
-    groups = _db_adapter_owners()
-    owners = {module: name for name, modules in groups.items() for module in modules}
-    owners.update(
-        {
-            "factoryline.meta_connector_api": "connector",
-            "tests.test_hosted_postgres": "hosted",
-            "tests.test_commercial_packaging": "billing",
-        }
-    )
-    consumers = {
-        module.replace(".", "/") + ".py": key for module, key in owners.items()
-    }
-    required = {
-        provider.replace(".", "/") + ".py"
-        for path in paths
-        if path in consumers
-        for provider in groups[consumers[path]]
-    }
-    return sorted(required.difference(paths))
-
-
 def _db_adapter_constants(tree):
     return {
         n.targets[0].id: (n.value.value, n.lineno)

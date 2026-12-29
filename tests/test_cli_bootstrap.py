@@ -3267,6 +3267,75 @@ def test_the_runtime_does_not_repeat_an_agents_finished_check(
     assert runs() == 1
 
 
+@pytest.mark.parametrize(
+    "session",
+    [
+        "CLAUDE_CODE_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "T3CODE_THREAD_ID",
+        "FACTORY_LIVE_HOST",
+    ],
+)
+@pytest.mark.parametrize(
+    "action,option", [("check", "--budget"), ("scan", "--time-budget")]
+)
+def test_runtime_requires_repair_before_failed_retry(
+    tmp_path, monkeypatch, capsys, session, action, option
+):
+    from factoryline import cli_agent, cli_bootstrap, failure_guidance
+
+    repo = tmp_path / "work"
+    repo.mkdir()
+    _, git, _ = _daily_fixture(repo, monkeypatch)
+    git(
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-qm",
+        "base",
+    )
+    path = repo / "value.py"
+    path.write_bytes(b"value = 0\n")
+    git("add", "value.py")
+    ran, refused = [], []
+    monkeypatch.setattr(failure_guidance.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(cli_agent, "_open_failure", lambda *_: ("id", "open"))
+    monkeypatch.setattr(cli_agent, "_note_not_run", lambda: refused.append(True))
+    monkeypatch.setattr(cli_bootstrap, "_start_command", lambda v: ran.append(v) or 2)
+    monkeypatch.setenv(session, "test")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    command = [action, "--root", str(repo), "--staged"]
+    assert cli_bootstrap._run_command(command) == 2
+    path.write_bytes(b"value = 2\n")
+    assert cli_bootstrap._run_command(command + [option, "90", "--json"]) == 2
+    denied = json.loads(capsys.readouterr().out)
+    assert denied["verdict"] == "BLOCK" and denied["executed"] is False
+    assert ran == [command] and refused == [True]
+    git("add", "value.py")
+    assert cli_bootstrap._run_command(command) == 2
+    assert ran == [command, command]
+    path.write_bytes(b"value = 0\n")
+    git("add", "value.py")
+    assert cli_bootstrap._run_command(command) == 2
+    assert len(ran) == len(refused) == 2
+    monkeypatch.chdir(repo)
+    assert cli_bootstrap._run_command([action, "--staged", "--root=."]) == 2
+    assert len(ran) == 2 and len(refused) == 3
+    git(
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-qm",
+        "fixed",
+    )
+    assert cli_bootstrap._run_command(command) == 2
+    assert len(ran) == 3
+
+
 def test_daily_check_proof_trust_and_coverage(tmp_path, monkeypatch, capsys):
     daily, git, report = _daily_fixture(tmp_path, monkeypatch)
     (tmp_path / ".factory").mkdir()

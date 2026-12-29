@@ -157,13 +157,17 @@ _AGENT_ENV = (
 _PLAIN_CHECK = frozenset(
     "--root --since --staged --json --trust-tests --python --budget --budget-seconds".split()
 )
+_PLAIN_SCAN = frozenset(
+    "--root --staged --worktree --json --max-files --time-budget --static-only --full".split()
+)
 
 
 def _repeatable(values, flags):
-    """An agent's own plain check, never one that a test or another check started."""
+    """Only direct agent checks and scans with local, reproducible inputs."""
+    options = _PLAIN_SCAN if values[:1] == ["scan"] else _PLAIN_CHECK
     return (
-        values[:1] == ["check"]
-        and {f.partition("=")[0] for f in flags if f[:2] == "--"} <= _PLAIN_CHECK
+        values[:1] in (["check"], ["scan"])
+        and {f.partition("=")[0] for f in flags if f[:2] == "--"} <= options
         and "PYTEST_CURRENT_TEST" not in os.environ
         and any(map(os.environ.get, _AGENT_ENV))
     )
@@ -179,35 +183,52 @@ def _gated(values, run):
         return run()
     rules = _agent_rules()
     root = _root_from_argv(values, Path.cwd()).resolve()
-    own = "" if repeats else values[0]
-    found = rules._open_failure(root, "", "terminal", own)
+    found = rules._open_failure(root, "", "terminal", "" if repeats else values[0])
     if not repeats:
         if not found:
             return run()
         print(rules._failure_text(found), file=sys.stderr)
         rules._note_not_run()
         return 2
+    return _agent_check(values, root, rules, found, run)
+
+
+def _agent_check(values, root, rules, found, run):
+    action = values[0]
+    from . import live_activity
+
     event = {
         "cwd": str(root),
         "session_id": "runtime:" + json.dumps([os.getenv(k) for k in _AGENT_ENV]),
         "tool_input": {"command": " ".join(["factory", *values])},
         "argv": values,
+        "retry_target": live_activity.retry_target(root, "factory", action, values),
+        "open_failure": bool(found),
     }
-    if not found and rules._repeat_guard(event, "factory check"):
+    if rules._repeat_guard(event, "factory " + action):
+        if event.get("repair_required"):
+            message = f"[P0] Repair the failing {action} inputs before retrying."
+            blocked = dict(verdict="BLOCK", executed=False, actions=[message])
+            if "--json" in values:
+                print(json.dumps(blocked))
+            else:
+                print(message, file=sys.stderr)
+            rules._note_not_run()
+            return 2
         health = rules.probe_factory_hygiene(root)
         if health["status"] != "ok":
             print(health["summary"], file=sys.stderr)
             rules._note_not_run()
             return 2 if health["status"] == "fail" else 3
-        _say_unchanged("--json" in flags, event.get("prior"))
+        _say_unchanged("--json" in values, event.get("prior"))
         return 0
     token = rules._running_check.set(event)
     try:
         code = run()
     finally:
         rules._running_check.reset(token)
-    if code == 0:
-        rules._remember_run(event, "factory check", lambda *_: True)
+    event["exit_code"] = code
+    rules._remember_run(event, "factory " + action, lambda *_: code == 0)
     return code
 
 
