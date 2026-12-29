@@ -3327,6 +3327,9 @@ def test_container_publish_requires_the_canonical_release_and_verifies_digest() 
     assert not re.search(r"^  push:", source, re.MULTILINE)
     assert '[[ "$GITHUB_REF" == refs/heads/main ]]' in source
     assert "actions/workflows/publish.yml/runs" in source
+    assert 'head_sha=$commit&per_page=100" > "$runs_file"' in source
+    assert 'python - "$runs_file" "$commit"' in source
+    assert 'with open(sys.argv[1], encoding="utf-8") as response:' in source
     assert 'run.get("head_sha")==sys.argv[2]' in source
     assert "steps.build.outputs.digest" in source
     assert 'docker buildx imagetools inspect "$IMAGE:$VERSION"' in source
