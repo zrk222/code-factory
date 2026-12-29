@@ -451,6 +451,7 @@ def checked_cursor(cursor):
 
 @contextmanager
 def postgres_cursor(db):
+    """Yield a checked cursor scoped to the active PostgreSQL session."""
     if db is None or _active_session.get() is not db:
         raise PRAssuranceError("E_DATABASE", "unowned PostgreSQL session")
     with _checked_connection(db, idle=True).cursor() as native:
@@ -485,6 +486,7 @@ class PostgresAssuranceStore:
 
     @property
     def connect(self):
+        """Return the checked adapter for opening sessions for this store."""
         return self._adapter
 
     @contextmanager

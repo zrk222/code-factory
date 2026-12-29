@@ -485,10 +485,10 @@ def _uninstall_block(header, user, block, original, data, mode):
 
 
 def doctor_hook_result(outcome):
+    """Report managed Git hook failures and allow an absent optional runner."""
     code, report = outcome["exit_code"], outcome["report"]
     if not code:
         return 0
-    # A local Git hook does not run project tests. CI and --strict keep the warning.
     problems = [c for c in report["checks"] if c["status"] not in ("ok", "info")]
     states = {(r["probe_id"], r["status"]) for r in problems}
     if code == 1 and states == {("runner_and_lanes", "warn")}:

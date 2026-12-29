@@ -1173,3 +1173,7 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-29 12:27] PACKET checked-database-adapters T8 tokens=1351 sha=4046405d588627f5
 - [2026-12-29 12:34] VERIFY checked-database-adapters T8 status=TIMEOUT verify_pass=false
 - [2026-12-29 12:37] DONE checked-database-adapters T8 verify_pass=true receipt_seal=8f4e45e43daf7e8471ca2742c12441df8ffa582a0fab5d6734a92bc9ea7ad45d
+- [2026-12-29 12:45] DONE checked-database-adapters T4 verify_pass=true receipt_seal=e6571aea7ffa62209850b957f050b9716e216b2f90abc584868feddb3af4c15b
+- [2026-12-29 12:47] DONE checked-database-adapters T1 verify_pass=true receipt_seal=2b629be8fedcaed8831b2f667b04cebf6a5fdc9d2ee42cd36deafe552536fce0
+- [2026-12-29 12:47] DONE checked-database-adapters T3 verify_pass=true receipt_seal=33bbad550c6142d3228c606d37b3876ce615638af3f9541c0e7fd1322e36bf89
+- [2026-12-29 12:47] DONE checked-database-adapters T4 verify_pass=true receipt_seal=b4b85a26259e9398df2676f76f05a8e9f3ea83ad9f2344c3296b0d0de74f6566

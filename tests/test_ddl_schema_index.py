@@ -776,14 +776,7 @@ def read(path):
         assert resolve(b"", mixed) == missing
 
 
-def test_checked_sql_covers_every_migrated_site_and_binds_dialects():
-    root = Path(__file__).resolve().parents[1]
-    suppliers = boundaries._db_adapter_sources()
-    files = {name.replace(".", "/") + ".py" for name in suppliers}
-    assert len(files) == 7
-    sources = {path: (root / path).read_bytes() for path in files}
-    result = iq._database_structure(sources, "sqlite", None)
-    assert result["status"] == "COMPLETE", result["gaps"]
+def _migrated_execute_sites(sources):
     sites = {}
     for path, raw in sources.items():
         for node in ast.walk(ast.parse(raw)):
@@ -792,6 +785,18 @@ def test_checked_sql_covers_every_migrated_site_and_binds_dialects():
                 and getattr(node.func, "attr", "") == "execute"
             ):
                 sites[path, node.lineno] = node
+    return sites
+
+
+def test_checked_sql_covers_every_migrated_site_and_binds_dialects():
+    root = Path(__file__).resolve().parents[1]
+    suppliers = boundaries._db_adapter_sources()
+    files = {name.replace(".", "/") + ".py" for name in suppliers}
+    assert len(files) == 7
+    sources = {path: (root / path).read_bytes() for path in files}
+    result = iq._database_structure(sources, "sqlite", None)
+    assert result["status"] == "COMPLETE", result["gaps"]
+    sites = _migrated_execute_sites(sources)
     assert len(sites) == 178
     checked, dispatch, sqlite = set(), set(), set()
     for row in result["queries"]:
