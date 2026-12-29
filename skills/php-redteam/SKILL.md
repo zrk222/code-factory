@@ -88,7 +88,7 @@ syntax, not application semantics. Review every proposed change.
 
 `lib/Engine.php` owns scanning, `lib/php-rules.php` the rule catalogue,
 `phprt.php` CLI/fixes, `report.php` Markdown output. `tests.php` checks the seeded
-`../../fixtures/php-redteam/vuln.php`, safe controls and fix syntax. The
+`../../tests/fixtures/php-redteam/vuln.php`, safe controls and fix syntax. The
 sample is intentionally vulnerable and must never be served or executed as an
 application. Framework controls are kept alongside it in the same test-only
 fixture directory.

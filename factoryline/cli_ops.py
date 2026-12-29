@@ -3421,7 +3421,6 @@ def _save_python(root, names):
 
 
 def _save_scan(root, names, cache):
-    from hashlib import sha256
     from .live_activity import _scope
     from .security_sensors.core import save_sensor_identity
     from .security_sensors.fast_checks import (
@@ -3434,7 +3433,7 @@ def _save_scan(root, names, cache):
         raise ValueError("Save batch outside capture bounds")
     # Only digests and counts survive the batch. Bound transient bytes to 64 x 512 KiB.
     batch = {n: _audit_copy(root, n) for n in sorted(names)}
-    captured = {n: sha256(data).hexdigest() for n, data in batch.items()}
+    captured = {n: hashlib.sha256(data).hexdigest() for n, data in batch.items()}
     key = (root, _scope()[0], save_sensor_identity(), tuple(captured.items()))
     if key in cache:
         return (*cache[key], True)
@@ -3527,10 +3526,12 @@ def _audit_stamp(path):
 
 
 def _audit_git_paths(root):
-    from time import monotonic
-
     raw = repo_coordination._check_git(
-        root, monotonic() + 5, "rev-parse", "--absolute-git-dir", "--git-common-dir"
+        root,
+        time.monotonic() + 5,
+        "rev-parse",
+        "--absolute-git-dir",
+        "--git-common-dir",
     )
     git, common = (root / os.fsdecode(line) for line in raw.splitlines())
     return git, common
@@ -3621,7 +3622,6 @@ def _assembly_result(result):
 
 def _audit_handoff(root, directory, feature, report):
     """Dispatch at most one selected feature. Never replay a telemetry projection."""
-    from hashlib import sha256
     from .assembly_process import run_cli_detailed
     from .live_activity import write_live_record
 
@@ -3664,7 +3664,7 @@ def _audit_handoff(root, directory, feature, report):
         feature=feature,
         audit_sha256=report["receipt_sha256"],
         snapshot_sha256=compat_sha(snapshot),
-        output_sha256=sha256(result["stdout"]).hexdigest(),
+        output_sha256=hashlib.sha256(result["stdout"]).hexdigest(),
         assembly=state,
         release_approval=False,
     )

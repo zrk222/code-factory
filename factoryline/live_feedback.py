@@ -8,7 +8,10 @@ approves, publishes, deploys, signs, or uses credentials.
 
 from __future__ import annotations
 
+import os
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from threading import Event
 from hashlib import sha256
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
@@ -18,7 +21,7 @@ from typing import Any
 
 from .contract import load_json_object
 from .deep_audit_io import strict_json
-from .repo_coordination import git_environment_without_overrides
+from .repo_coordination import _static_scan_cache_dir, git_environment_without_overrides
 from .runtime_audit_common import canonical_bytes, exact_keys, reject_secret_material
 from .senior_assurance import (
     SeniorAssuranceError,
@@ -948,11 +951,6 @@ def verify_incident_regression(
 @contextmanager
 def viewer_prewarm(root, directory, background, policy, claim):
     """Only attached IDE sessions may prepare offline observations. Never run checks."""
-    import os
-    from .repo_coordination import _static_scan_cache_dir
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-
     stop = Event()
     with ThreadPoolExecutor(max_workers=2) as pool:
         if (

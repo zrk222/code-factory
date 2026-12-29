@@ -594,7 +594,7 @@ Do not reuse qualification receipts for a release candidate.
 
 Review the captured candidate, tool manifest, profile, rules and controls on
 the operator machine. The JavaScript positive fixture at
-`fixtures/deep-adapters/javascript-control.js` and negative fixture under
+`tests/fixtures/deep-adapters/javascript-control.js` and negative fixture under
 `deploy/deep-adapters/controls/` stay outside the scanner's default test
 exclusions. Require one positive match and zero negative and disabled-rule
 matches. These controls exercise a single rule.

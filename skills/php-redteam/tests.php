@@ -10,7 +10,7 @@ require __DIR__ . '/phprt.php';
 
 $rules = array_merge(require __DIR__ . '/lib/php-rules.php', require __DIR__ . '/lib/framework-rules.php');
 $scanner = new Scanner($rules);
-$src = file_get_contents(__DIR__ . '/../../fixtures/php-redteam/vuln.php');
+$src = file_get_contents(__DIR__ . '/../../tests/fixtures/php-redteam/vuln.php');
 $found = [];
 foreach ($scanner->scanFile('v.php', $src) as $f) {
     $found[$f->rule][] = $f->line;
@@ -50,7 +50,7 @@ foreach ($silent as $line => $banned) {
 
 $fwRules = require __DIR__ . '/lib/framework-rules.php';
 $fwScanner = new Scanner($fwRules);
-$fwSrc = file_get_contents(__DIR__ . '/../../fixtures/php-redteam/framework.php');
+$fwSrc = file_get_contents(__DIR__ . '/../../tests/fixtures/php-redteam/framework.php');
 $fwFound = [];
 foreach ($fwScanner->scanFile('f.php', $fwSrc) as $f) {
     $fwFound[$f->rule][] = $f->line;
