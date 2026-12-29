@@ -9,7 +9,7 @@
 Stage an edit in a trusted Git project. Check it locally, then see whether
 a passing test would catch a deliberate change to your code.
 
-**Python 3.11 or newer is required for core 0.56.4.** Python 3.10 cannot
+**Python 3.11 or newer is required for core 0.56.5.** Python 3.10 cannot
 install this release. An unpinned install on 3.10 can select the older 0.54.0
 instead. Use the explicit Python version below and check `factory --version`.
 
@@ -231,7 +231,7 @@ The [public ProofLab fixture](docs/OVERVIEW.md#run-the-five-brick-workflow)
 exercises five of the seven bricks in 0.56.1.
 **Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.56.4 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.56.4"` and check `factory --version`. The full `[factory]` install requires Python 3.11+.
 The [offline application bundle](docs/RELEASE_CHANNELS.md#install-the-six-local-bricks-offline)
-installs the core, AppForge and four separately distributed packages. Core 0.56.4
+installs the core, AppForge and four separately distributed packages. Core 0.56.5
 pins SpecLine 0.6.1, ForgeLine 0.10.10, HSF 0.6.1 and Prestige 0.9.1 in
 [`pyproject.toml`](pyproject.toml). Their source lives in the linked repositories.
 [Compare released and source-only changes](docs/OVERVIEW.md#release-and-source-status).
@@ -619,15 +619,21 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.56.4**
+**Code Factory 0.56.5**
 
-- **Live rechecks.** You can rerun a check without its new receipt blocking your next push. Tracked edits and unrelated files still count.
-- **Linux scans.** Code Factory checks for native threads before it forks. When it cannot safely fork, larger scans can still run in parallel using fresh worker processes.
-- **Wheel builds.** You can build from source when your temporary folder contains braces or dollar signs. The build keeps your existing caches and leaves stale files out of the wheel.
+- **First Proof exit codes.** `factory first-proof` now exits with code 1 when a test misses a deliberate break, including in the built-in demo. Use `--strict` to also fail on uncovered changed functions.
+- **Doctor recovery.** Before supported checks, Doctor can repair eligible local state and recheck it. Recovery is on by default. Set `FACTORY_DOCTOR_AUTO_REPAIR=0` to turn it off. A failed Assembly run stays in history when a retry starts.
+- **Governor hooks.** The Governor now enforces its decisions by default. Set `CF_GOVERNOR_MODE=shadow` for advisory checks. A hook decision does not authorize a merge.
+- **App handoff.** Run `factory app handoff` in a Lovable, Replit or Base44 export to see local findings, skipped files and what still needs testing. Add `--open codex` or `--open claude` to start a local session. The handoff does not run the app or verify its hosted services.
+- **AppForge onboarding.** Add an [onboarding policy](docs/APPFORGE_SUBMISSION_ASSURANCE.md#check-the-first-useful-action) to `factory appforge quality-audit` to check the first successful action, time and interaction limits, and trial or offer milestones against a local test journey.
+- **Live.** CPU, RAM and token-rate graphs retain recent samples when a tab resumes. Open AppForge designs inside Live to review readiness and copy the next command.
+- **Scans.** Worker scheduling accounts for memory pressure and the remaining time budget. Staged checks compare the selected files with the Git index and reject changes to supporting database inputs during capture.
+- **SQL coverage.** The SQLite checks now follow more connection aliases and validate column references against schema evidence. An unproven database receiver still counts as a coverage gap even when every file was read.
+- **Report size and API costs.** At the [December 29 Codex checkpoint](docs/SAVINGS_TRACKER.md#api-cost-estimates), 1,499 distinct reports totaled 53,662,317 tokens in full and 427,170 as briefs. The 53,235,147-token difference measures report length. The 30-day projection uses a 68-hour, 32-minute, 52-second interval on one machine. API charges depend on what reaches the model and the applicable rate. Subscription quotas vary.
 
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.56.4)
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.56.5)
 
-This is the source candidate. Install [0.56.2 from PyPI](https://pypi.org/project/factoryline-code-factory/0.56.2/). If Claude Code leaves your checkout dirty after a push, see the [workaround](docs/OVERVIEW.md#release-and-source-status).
+Check the [published files on PyPI](https://pypi.org/project/factoryline-code-factory/#files) before pinning a version.
 
 Live paid redemption and production tenant isolation remain unverified. Token comparisons measure report length. Provider usage and billing depend on what reaches the model.
 

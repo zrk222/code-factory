@@ -84,7 +84,7 @@ workspace against subsequent edits. See the [JetBrains VFS persistence guidance]
 ## Install
 
 Install the local CLI from PyPI or the
-[Code Factory 0.56.4 release](https://github.com/zrk222/code-factory/releases/tag/v0.56.4),
+[Code Factory 0.56.5 release](https://github.com/zrk222/code-factory/releases/tag/v0.56.5),
 then configure the workers your project needs.
 
 In the Junie panel, preview the updated project manifest before installing it.

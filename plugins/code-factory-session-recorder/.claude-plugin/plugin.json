@@ -1,6 +1,6 @@
 {
   "name": "code-factory-session-recorder",
-  "version": "2.1.1",
+  "version": "2.1.5",
   "description": "Hash-chain Claude Code tool boundaries and connect sessions to Code Factory governed evidence.",
   "author": {
     "name": "Richard Katz",

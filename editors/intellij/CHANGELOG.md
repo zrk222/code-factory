@@ -1,5 +1,9 @@
 # FactoryLine for IntelliJ Changelog
 
+## 2.1.5 - Candidate
+
+- Pair with Code Factory core 0.56.5 to keep Live meters connected across source updates.
+
 ## 2.1.2 - 2026-12-28
 
 - Restore automatic Live startup on IDEs that bundle JCEF without the optional module alias, including 2025.2 and 2025.3.0.

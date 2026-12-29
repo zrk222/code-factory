@@ -50,7 +50,7 @@ def test_cross_tool_plugin_manifests_are_aligned_and_version_bound() -> None:
 
     assert codex == claude
     assert codex["name"] == "code-factory-langgraph"
-    assert codex["version"] == "2.1.1"
+    assert codex["version"] == "2.1.5"
     assert codex["version"] == _json(ROOT / "editors/vscode/package.json")["version"]
     assert f"core {__version__}" in codex["interface"]["longDescription"]
     assert len(codex["interface"]["shortDescription"]) <= 30
