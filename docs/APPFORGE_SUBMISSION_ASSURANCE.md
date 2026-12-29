@@ -129,6 +129,60 @@ For a novice-friendly, candidate-bound setup workspace before collecting real
 evidence, start with [AppForge Evidence Kit](APPFORGE_EVIDENCE_KIT.md).
 
 
+## Check the first useful action
+
+Use `factory appforge quality-audit` with a local test journey to check that a
+new user can try the core feature before signup or payment. No analytics SDK
+or network connection is needed. Use elapsed times from a test run and leave
+out names, account IDs, transaction IDs and advertising data.
+
+Add an `onboarding` field to your existing quality contract. For example, this
+policy allows three interactions from first open to a successful result.
+
+```json
+{
+  "onboarding": {
+    "max_interactions": 3,
+    "steps": ["install", "OB1_hook_viewed", "OB2_problem_selected", "OB3_solution_experienced", "first_true_action"]
+  }
+}
+```
+
+Add the corresponding observations to the quality evidence for the same
+candidate and design. These example values describe a synthetic test.
+
+```json
+{
+  "onboarding": [
+    {"event": "install", "at_ms": 0},
+    {"event": "OB1_hook_viewed", "at_ms": 120},
+    {"event": "OB2_problem_selected", "at_ms": 1600},
+    {"event": "OB3_solution_experienced", "at_ms": 3250, "completed_success": true},
+    {"event": "first_true_action", "at_ms": 3300, "interaction_count": 3}
+  ]
+}
+```
+
+The receipt reports 3,300 ms to first value, three interactions and a digest
+of the observed steps. Use one clock starting at first open. Each timestamp
+must advance. Count all interactions through first value. If your contract
+includes this journey, missing steps, duplicates or extra fields block it.
+
+You can append `signup_completed`, `OB4_socialproof_viewed`,
+`OB5_paywall_presented`, `free_trial_start`, `purchase` and
+`OB6_referral_prompted` in that order, omitting stages your app does not use.
+For a paid journey require purchase and restore evidence. Specify the same
+`offer` in the contract's onboarding object and on every paywall, trial and
+purchase event. An example is
+`{"sku":"monthly","currency":"USD","price_minor":899,"period":"month","trial_days":5}`.
+Use week, month, quarter, year or lifetime for the billing period. A trial
+requires a recorded start. A paid conversion cannot precede its scheduled
+end. For a direct purchase use zero trial days and omit the trial event.
+
+A passing journey describes one supplied test run. Accessibility, device,
+checkout and entitlement evidence remain separate requirements. Omitting
+both onboarding fields keeps the existing audit unchanged.
+
 ## Verify a portable mobile release dossier
 
 Use an explicit mobile kit to generate the input templates. The [producer schemas](schemas/factory.appforge.evidence.schema.json) document the tool-report, privacy, dossier and outcome envelopes.

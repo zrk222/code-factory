@@ -783,7 +783,8 @@ def test_submission_packet_replays_store_quality_privacy_and_matrix(
 ):
     from factoryline import appforge_device_reality, appforge_mobile_evidence
 
-    _quality(tmp_path)
+    _, _, audit = _journey_case(tmp_path)
+    assert audit()["ok"]
     _media(tmp_path)
     binaries = {"ios": "a" * 64, "android": "b" * 64}
     for name in ("media-contract.json", "media-evidence.json"):
@@ -902,6 +903,14 @@ def test_submission_packet_replays_store_quality_privacy_and_matrix(
         tmp_path, dossier_path, expected_root=dossier["root_sha256"]
     )
     assert replay["lanes"]["prestige"]["state"] == "ready"
+    trace_path = paths["quality_evidence"]
+    trace_bytes = trace_path.read_bytes()
+    changed = json.loads(trace_bytes)
+    changed["onboarding"][4]["interaction_count"] = 4
+    _write_appforge_submission_assurance(trace_path, changed)
+    with pytest.raises(RevenueForgeError):
+        assurance_module.appforge_submission_packet(tmp_path, out, expected_root=pin)
+    trace_path.write_bytes(trace_bytes)
     matrix_result["platforms"]["ios"]["artifact_sha256"] = "f" * 64
     with pytest.raises(RevenueForgeError, match="exact platform binaries"):
         assurance_module.appforge_submission_packet(tmp_path, out, expected_root=pin)
@@ -1900,6 +1909,232 @@ def test_store_media_hash_and_metadata_share_one_bounded_file_read(
     assert any(
         item["code"] == "APPFORGE_MEDIA_FILE_TOO_LARGE" for item in blocked["findings"]
     )
+
+
+def _journey_case(tmp_path):
+    _quality(tmp_path)
+    contract_path = tmp_path / "quality-contract.json"
+    evidence_path = tmp_path / "quality-evidence.json"
+    policy = json.loads(contract_path.read_bytes())
+    evidence = json.loads(evidence_path.read_bytes())
+    offer = dict(
+        sku="monthly", currency="USD", price_minor=899, trial_days=5, period="month"
+    )
+    steps = [
+        "install",
+        "OB1_hook_viewed",
+        "OB2_problem_selected",
+        "OB3_solution_experienced",
+        "first_true_action",
+        "signup_completed",
+        "OB4_socialproof_viewed",
+        "OB5_paywall_presented",
+        "free_trial_start",
+        "purchase",
+        "OB6_referral_prompted",
+    ]
+    policy["onboarding"] = dict(steps=steps, max_interactions=3, offer=offer)
+    events = [dict(event=name, at_ms=i * 800) for i, name in enumerate(steps)]
+    events[3]["completed_success"] = True
+    events[4]["interaction_count"] = 3
+    events[9]["at_ms"] = events[8]["at_ms"] + 5 * 86_400_000
+    events[10]["at_ms"] = events[9]["at_ms"] + 800
+    for i in (7, 8, 9):
+        events[i]["offer"] = offer.copy()
+    evidence["onboarding"] = events
+
+    def audit():
+        _write_appforge_submission_assurance(contract_path, policy)
+        _write_appforge_submission_assurance(evidence_path, evidence)
+        return verify_quality_audit(tmp_path, contract_path, evidence_path, None)
+
+    return policy, evidence, audit
+
+
+def test_onboarding_trace_binds_value_timing_and_offer(tmp_path):
+    policy, evidence, audit = _journey_case(tmp_path)
+    ready = audit()
+    assert ready["ok"] and ready["onboarding"]["time_to_value_ms"] == 3200
+    assert ready["onboarding"]["interactions"] == 3
+    assert ready["onboarding"]["milestones"] == 11
+    assert ready == audit()
+    evidence["onboarding"][4]["at_ms"] += 1
+    assert audit()["receipt_sha256"] != ready["receipt_sha256"]
+    policy["onboarding"]["steps"] = policy["onboarding"]["steps"][:5]
+    del policy["onboarding"]["offer"]
+    evidence["onboarding"] = evidence["onboarding"][:5]
+    assert audit()["ok"]
+    del evidence["onboarding"]
+    assert not audit()["ok"]
+    del policy["onboarding"]
+    legacy = audit()
+    assert legacy["ok"] and "onboarding" not in legacy
+
+
+@pytest.mark.parametrize(
+    "index,field,value",
+    [
+        (0, "at_ms", True),
+        (1, "at_ms", -1),
+        (1, "at_ms", 0),
+        (2, "event", "install"),
+        (3, "completed_success", 1),
+        (4, "interaction_count", 4),
+        (4, "interaction_count", False),
+        (4, "at_ms", 2000),
+        (5, "event", "purchase"),
+        (5, "email", "private@example.invalid"),
+        (7, "offer", None),
+        (8, "trial_days", 6),
+        (9, "at_ms", 6400 + 5 * 86_400_000 - 1),
+        (9, "price_minor", 899.0),
+        (9, "currency", "GBP"),
+        (9, "transaction_id", "private-transaction"),
+        (10, "event", []),
+    ],
+)
+def test_onboarding_invalid_events_block_without_disclosure(
+    tmp_path, index, field, value
+):
+    _, evidence, audit = _journey_case(tmp_path)
+    row = evidence["onboarding"][index]
+    if field in {"trial_days", "price_minor", "currency"}:
+        row = row["offer"]
+    row[field] = value
+    report = audit()
+    assert not report["ok"] and "onboarding" not in report
+    assert report["findings"][0]["code"] == "APPFORGE_ONBOARDING_INVALID"
+    assert "private-" not in json.dumps(report) and "private@" not in json.dumps(report)
+
+
+def test_onboarding_policy_cannot_authorize_bad_sequence_or_skip_purchase_proof(
+    tmp_path,
+):
+    policy, evidence, audit = _journey_case(tmp_path)
+    trace = evidence["onboarding"]
+    steps = policy["onboarding"]["steps"]
+    steps[4], steps[5] = steps[5], steps[4]
+    trace[4], trace[5] = trace[5], trace[4]
+    trace[4]["at_ms"], trace[5]["at_ms"] = 3200, 4000
+    assert not audit()["ok"]
+    policy, evidence, audit = _journey_case(tmp_path)
+    policy["conditional"]["purchase_and_restore"]["status"] = "not_applicable"
+    evidence["checks"] = [
+        x for x in evidence["checks"] if x["id"] != "purchase_and_restore"
+    ]
+    assert not audit()["ok"]
+    del policy["onboarding"]
+    assert not audit()["ok"]
+
+
+def test_onboarding_trial_and_purchase_require_observed_terms(tmp_path):
+    policy, evidence, audit = _journey_case(tmp_path)
+    del policy["onboarding"]["steps"][9:]
+    del evidence["onboarding"][9:]
+    receipt = audit()
+    assert receipt["ok"] and "purchase" not in receipt["onboarding"]["observed_steps"]
+    policy["onboarding"]["steps"].pop()
+    evidence["onboarding"].pop()
+    assert not audit()["ok"]
+    policy, evidence, audit = _journey_case(tmp_path)
+    del policy["onboarding"]["steps"][8]
+    del evidence["onboarding"][8]
+    assert not audit()["ok"]
+    policy["onboarding"]["offer"]["trial_days"] = 0
+    for event in evidence["onboarding"]:
+        if "offer" in event:
+            event["offer"]["trial_days"] = 0
+    assert audit()["ok"]
+
+
+def test_onboarding_checks_stay_bound_to_the_validated_bytes(tmp_path, monkeypatch):
+    from factoryline import appforge_quality_audit as quality
+
+    _, _, audit = _journey_case(tmp_path)
+    expected = audit()
+    original = quality._collect_check_evidence
+
+    def replace_after_read(*args):
+        for filename in ("quality-contract.json", "quality-evidence.json"):
+            (tmp_path / filename).write_bytes(b"{}")
+        return original(*args)
+
+    monkeypatch.setattr(quality, "_collect_check_evidence", replace_after_read)
+    assert audit() == expected
+    assert expected["evidence_sha256"] != hashlib.sha256(b"{}").hexdigest()
+
+
+def test_onboarding_trace_bound_before_row_validation(tmp_path, monkeypatch):
+    from factoryline import appforge_quality_audit as quality
+
+    _, evidence, audit = _journey_case(tmp_path)
+    evidence["onboarding"].append({"event": "purchase"})
+
+    def unexpected(*args):
+        pytest.fail("Oversized trace reached per-event validation")
+
+    monkeypatch.setattr(quality, "_journey_step", unexpected)
+    assert not audit()["ok"]
+
+
+def test_onboarding_offline_replay_no_external_authority(tmp_path):
+    _, _, audit = _journey_case(tmp_path)
+    result = audit()
+    assert result["ok"] and all(flag is False for flag in result["authority"].values())
+    assert result["onboarding"]["observed_steps"][-1] == "OB6_referral_prompted"
+    assert "sku" not in json.dumps(result["onboarding"])
+
+
+def test_onboarding_cli_rejects_then_recovers_without_network(
+    tmp_path, capsys, monkeypatch
+):
+    import socket
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Unexpected outbound connection")
+
+    monkeypatch.setattr(socket.socket, "connect", unexpected)
+    policy, evidence, audit = _journey_case(tmp_path)
+    args = [
+        "appforge",
+        "quality-audit",
+        "--root",
+        str(tmp_path),
+        "--contract",
+        "quality-contract.json",
+        "--evidence",
+        "quality-evidence.json",
+        "--json",
+    ]
+    policy["onboarding"]["max_interactions"] = 2
+    assert not audit()["ok"]
+    assert main(args) == 1
+    failed = json.loads(capsys.readouterr().out)
+    assert failed["marker"] == "APPFORGE_QUALITY_AUDIT_BLOCKED"
+    evidence["onboarding"][4]["interaction_count"] = 2
+    assert audit()["ok"]
+    assert main(args) == 0
+    saved = json.loads(capsys.readouterr().out)
+    assert saved["onboarding"]["interactions"] == 2
+    assert saved["authority"]["app_review_submit"] is False
+    assert saved["receipt_sha256"] != failed["receipt_sha256"]
+    assert main(args[:-1]) == 0
+    assert "First value in 3200 ms after 2 interactions" in capsys.readouterr().out
+
+
+def test_onboarding_never_replaces_accessibility_or_build_checks(tmp_path):
+    _, evidence, audit = _journey_case(tmp_path)
+    original = evidence["candidate"]["build_number"]
+    evidence["candidate"]["build_number"] = "8888"
+    assert not audit()["ok"]
+    evidence["candidate"]["build_number"] = original
+    evidence["checks"] = [
+        check
+        for check in evidence["checks"]
+        if check["id"] != "accessibility_common_task_matrix"
+    ]
+    blocked = audit()
+    assert not blocked["ok"] and "onboarding" not in blocked
 
 
 def test_quality_audit_rejects_missing_user_design_confirmation_and_unbound_artifact(

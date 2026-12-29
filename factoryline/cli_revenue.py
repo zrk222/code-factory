@@ -1323,6 +1323,13 @@ def _render_mobile_build(payload: dict) -> None:
 
 
 def _export_guidance(command, payload):
+    if command == "quality-audit" and (journey := payload.get("onboarding")):
+        count = journey["interactions"]
+        print(
+            f"First value in {journey['time_to_value_ms']} ms after {count} "
+            f"{'interaction' if count == 1 else 'interactions'} "
+            f"across {journey['milestones']} observed milestones."
+        )
     if command == "appforge-ci-export":
         print(f"Add under provider_results[{payload['provider']}]:")
         print(json.dumps(payload["reference"], sort_keys=True))
