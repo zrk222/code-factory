@@ -829,10 +829,10 @@ def record_wal_event(
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         with _open_telemetry_db(root) as (conn, mode):
+            row = now, str(brick), str(action), str(status), elapsed_ms, receipt_sha256
             conn.execute(
-                "INSERT INTO ops_events(recorded_at, brick, action, status, elapsed_ms, receipt_sha256) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (now, str(brick), str(action), str(status), elapsed_ms, receipt_sha256),
+                "INSERT INTO ops_events(recorded_at, brick, action, status, elapsed_ms, receipt_sha256) VALUES (?, ?, ?, ?, ?, ?)",
+                row,
             )
             conn.execute(
                 "DELETE FROM ops_events WHERE id NOT IN "

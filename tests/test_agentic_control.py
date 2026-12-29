@@ -2113,6 +2113,10 @@ def test_runtime_stored_hash_drift_is_rejected(tmp_path, workflow_source):
     store = workflow_store(tmp_path)
     key = store.intake("delivery-one", workflow_source)["item"]["source_key"]
     with sqlite3.connect(store.path) as db:
+        if not {"key", "payload", "sha"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(items)")
+        }:
+            raise AssertionError("Incomplete workflow items schema")
         db.execute("UPDATE items SET sha=? WHERE key=?", ("0" * 64, key))
     with pytest.raises(AgenticControlError) as error:
         store.get(key)
@@ -2166,8 +2170,20 @@ def test_runtime_interrupted_event_write_rolls_back_atomically(
     with pytest.raises(RuntimeError, match="simulated interruption"):
         store.intake("delivery-one", workflow_source)
     with sqlite3.connect(store.path) as db:
+        if not {"key", "payload", "sha"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(items)")
+        }:
+            raise AssertionError("Incomplete workflow items schema")
         assert db.execute("SELECT count(*) FROM items").fetchone()[0] == 0
+        if not {"id", "sha", "source_key", "outcome"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(ingress)")
+        }:
+            raise AssertionError("Incomplete workflow ingress schema")
         assert db.execute("SELECT count(*) FROM ingress").fetchone()[0] == 0
+        if not {"seq", "source_key", "action", "payload", "sha"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(journal)")
+        }:
+            raise AssertionError("Incomplete workflow journal schema")
         assert db.execute("SELECT count(*) FROM journal").fetchone()[0] == 0
     monkeypatch.setattr(store, "_write", original)
     assert store.intake("delivery-one", workflow_source)["status"] == "created"
@@ -3263,6 +3279,10 @@ def test_runtime_history_rejects_corrupt_snapshot(tmp_path, workflow_source, pay
     store = workflow_store(tmp_path)
     key = store.intake("first", workflow_source)["item"]["source_key"]
     with sqlite3.connect(store.path) as db:
+        if not {"seq", "source_key", "action", "payload", "sha"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(journal)")
+        }:
+            raise AssertionError("Incomplete workflow journal schema")
         db.execute("UPDATE journal SET payload=?", (payload,))
     with pytest.raises(AgenticControlError) as caught:
         store.history(key)
@@ -3285,6 +3305,10 @@ def test_runtime_history_rejects_corrupt_current_item(
     store = workflow_store(tmp_path)
     key = store.intake("first", workflow_source)["item"]["source_key"]
     with sqlite3.connect(store.path) as db:
+        if not {"key", "payload", "sha"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(items)")
+        }:
+            raise AssertionError("Incomplete workflow items schema")
         db.execute("UPDATE items SET payload=?", (payload,))
     with pytest.raises(AgenticControlError) as caught:
         store.history(key)

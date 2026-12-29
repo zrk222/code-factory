@@ -5356,7 +5356,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             snapshot["redteam"]["wired"] = True
             page.evaluate("clearTimeout(timer); poll()")
             expect(page.locator("#report-health")).to_contain_text("1 active")
-            expect(page.locator('[data-brick="redteam"]')).to_contain_text(
+            expect(page.locator('.brick[data-brick="redteam"]')).to_contain_text(
                 "active on key"
             )
             expect(secondary).to_have_attribute("aria-checked", "true")
@@ -5386,7 +5386,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(page.locator("#report-summary")).to_have_text("")
             expect(page.locator("#bridge-status")).to_have_text("Reporting off")
             expect(page.locator("#report-controls")).to_be_hidden()
-            expect(page.locator('[data-brick="redteam"]')).to_have_attribute(
+            expect(page.locator('.brick[data-brick="redteam"]')).to_have_attribute(
                 "data-running", "false"
             )
             page.keyboard.press("1")
@@ -5583,7 +5583,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 "Strengthen the assertion"
             )
 
-            cards = [page.locator(f'[data-brick="{brick}"]') for brick in BRICKS]
+            cards = [page.locator(f'.brick[data-brick="{brick}"]') for brick in BRICKS]
             expect(page.locator("#preview-flow")).to_have_count(0)
             route = page.locator("#route-map")
             expect(route).to_be_hidden()
@@ -5730,7 +5730,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             _assert_live_pending_checks(page, expect)
             _assert_live_summary_shortcuts(page, expect)
             _assert_live_working_cards(page, snapshot, cards, expect)
-            reporting = page.locator('[data-brick="redteam"]')
+            reporting = page.locator('.brick[data-brick="redteam"]')
             job = {
                 "brick": "redteam",
                 "action": "redteam-report",
@@ -14775,7 +14775,8 @@ def test_live_open_issues_include_scopes_outside_recent_commands():
     paint();
     assert.equal(card.dataset.state,"complete");
     assert.equal(card.dataset.openIssue,"true");
-    assert.equal(attentionCount.textContent,"3");
+    const openCount=attentionCount.textContent;
+    assert.equal(openCount,"3");
     assert.equal(attentionCount["aria-label"],"3 open issues");
     assert.equal(attentionCard.dataset.alert,"true");
     assert.equal(focusStep.dataset.earlier,"true");
@@ -14792,8 +14793,15 @@ def test_live_open_issues_include_scopes_outside_recent_commands():
     assert.equal(card.dataset.openIssue,"false");
     assert.equal(focusStep.hidden,true);
     assert.equal(attentionBadge.textContent,"Clear");
+    console.log(JSON.stringify([openCount,attentionCount.textContent,attentionBadge.textContent]));
     """
-    subprocess.run([node], input=(source + checks).encode("utf-8"), check=True)
+    result = subprocess.run(
+        [node],
+        input=(source + checks).encode("utf-8"),
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    assert json.loads(result.stdout) == ["3", "0", "Clear"]
 
 
 def test_live_brief_meter_refreshes_changed_samples_and_marks_disconnected_totals():
@@ -14829,7 +14837,8 @@ def test_live_brief_meter_refreshes_changed_samples_and_marks_disconnected_total
     const latest={sequence:1,at_ms:Date.now(),full:"125",brief:"50",repeated:false};
     const paint=()=>paintBriefEvent("codex",{unit:"tokens",latest});
     paint();
-    assert.match(event.textContent,/75 fewer/);
+    const saving=event.textContent;
+    assert.match(saving,/75 fewer/);
     latest.brief="130";
     paint();
     assert.match(event.textContent,/5 more/);
@@ -14850,8 +14859,17 @@ def test_live_brief_meter_refreshes_changed_samples_and_marks_disconnected_total
     paintBriefEvent("codex",null);
     assert.match(event.textContent,/waiting for a report/);
 
+    console.log(JSON.stringify([saving,event.textContent]));
     """
-    subprocess.run([node], input=(source + checks).encode("utf-8"), check=True)
+    result = subprocess.run(
+        [node],
+        input=(source + checks).encode("utf-8"),
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    saving, waiting = json.loads(result.stdout)
+    assert "75 fewer" in saving
+    assert "waiting for a report" in waiting
 
 
 def test_live_auto_reconnect_after_failed_polls():

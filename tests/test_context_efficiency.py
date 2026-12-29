@@ -13014,6 +13014,60 @@ def test_pack_scan_sources_compression_and_round_trip(tmp_path):
     assert scan_snapshot_provider._restore_scan_sources(payload) == {path: data}
 
 
+@pytest.mark.parametrize("slots", [3, 5])
+def test_inventory_prefetch_before_pressure_drop(tmp_path, monkeypatch, slots):
+    from concurrent.futures import Future
+    from factoryline import context_efficiency as context, review_audits as audit
+    from factoryline import review_integrity as ras
+    from factoryline import runtime_audit_stateful as state, worker_budget as budget
+
+    files = [tmp_path / f"m{i}.py" for i in range(64)]
+    for path in files:
+        path.write_bytes(b"x = 1\n" + b" " * 114)
+    pool = _Namespace_refactor(_max_workers=1)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", pool)
+    monkeypatch.setattr(budget, "_SPAWN_POOL_FAILURE", None)
+    monkeypatch.setattr(budget, "monotonic", lambda: 10)
+    monkeypatch.setattr(scan_pool, "scan_workers", lambda _: 1)
+    monkeypatch.setattr(scan_snapshot_provider, "_SPAWN_WIRE_BYTES", 2048)
+    calls = []
+    monkeypatch.setattr(
+        scan_pool, "spawn_scan_workers", lambda *_: 3 if "inventory" in calls else slots
+    )
+    collect = context.provider_source_inventory
+
+    def inventory(*args):
+        calls.append("inventory")
+        return collect(*args)
+
+    def warm(owner, stats, root, packed, paths, limit):
+        assert owner is pool and root == tmp_path and paths == tuple(files)
+        assert limit == 2048
+        assert scan_snapshot_provider._restore_scan_sources(packed) == {
+            path: path.read_bytes() for path in files
+        }
+        calls.append("prefetch")
+        task = Future()
+        task.set_result(True)
+        return task
+
+    monkeypatch.setattr(context, "provider_source_inventory", inventory)
+    monkeypatch.setattr(ras, "_submit_warmup", warm)
+    token = budget._SCAN_STATS.set({"_scan_deadline": 100})
+    try:
+        _, _, _, retained = audit._project_oracle_context(
+            tmp_path, files, cache_enabled=False
+        )
+        if slots == 5:
+            assert calls == ["prefetch", "inventory"]
+            assert state._resident_scan_wire(retained, 1)
+        else:
+            assert calls == ["inventory"]
+            assert state._resident_scan_wire(retained, 1) is None
+    finally:
+        budget._SCAN_STATS.reset(token)
+
+
 def test_pending_single_replica_survives_tighter_dispatch(tmp_path, monkeypatch):
     from concurrent.futures import Future
     from factoryline import review_integrity as ras

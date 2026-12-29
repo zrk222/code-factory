@@ -28,6 +28,10 @@ from .test_callback_closure import (
     _security_scope_nonlocal_names as _security_scope_nonlocal_names,
 )
 from .runtime_audit_tenant import (
+    _db_sqlite_contracts,
+    _db_sqlite_project,
+    _db_sqlite_finish,
+    _db_sqlite_helpers,
     SQL_EXEC_METHODS,
     SQL_PARAMETERS,
     sql_alias_findings as sql_alias_findings,
@@ -4866,44 +4870,28 @@ def _db_python_transfer_call(
 
 def _db_python_closed_select(function, receiver_names):
     """Recognize only a single direct, literal SELECT with no resource escape."""
-    if (
-        len(receiver_names) != 1
-        or len(function.body) != 1
-        or not isinstance(function.body[0], ast.Return)
-    ):
-        return None
-    value = function.body[0].value
-    if (
-        isinstance(value, ast.Call)
-        and isinstance(value.func, ast.Attribute)
-        and value.func.attr in {"fetchone", "fetchall"}
-        and not value.args
-        and not value.keywords
-    ):
-        value = value.func.value
-    if not (
-        isinstance(value, ast.Call)
-        and isinstance(value.func, ast.Attribute)
-        and isinstance(value.func.value, ast.Name)
-        and value.func.value.id in receiver_names
-        and value.func.attr == "execute"
-        and len(value.args) == 1
-        and not value.keywords
-        and isinstance(value.args[0], ast.Constant)
-        and isinstance(value.args[0].value, str)
-    ):
-        return None
-    words = value.args[0].value.strip().split()
+    match function.body:
+        case [ast.Return(value)] if len(receiver_names) == 1:
+            pass
+        case _:
+            return None
+    match value:
+        case ast.Call(ast.Attribute(call, "fetchone" | "fetchall"), [], []):
+            value = call
+        case _:
+            return None
+    match value:
+        case ast.Call(
+            ast.Attribute(ast.Name(name), "execute"), [ast.Constant(str() as sql)], []
+        ) if name in receiver_names:
+            words = sql.split()
+        case _:
+            return None
     if len(words) == 2 and words[0].upper() == "SELECT" and words[1].isdigit():
         return "<constant>"
-    if (
-        len(words) == 4
-        and words[0].upper() == "SELECT"
-        and words[1].isidentifier()
-        and words[2].upper() == "FROM"
-        and words[3].isidentifier()
-    ):
-        return words[3].lower()
+    if len(words) == 4 and words[0].upper() == "SELECT" and words[2].upper() == "FROM":
+        if words[1].isidentifier() and words[3].isidentifier():
+            return words[3].lower()
     return None
 
 
@@ -5018,6 +5006,7 @@ def _db_python_local_sqlite_bindings(statements, params, base_sql):
     safe = frozenset(k for k, v in counts.items() if v == 1 and k not in written)
     return {
         ("sqlite_safety",): safety,
+        ("sqlite_contracts",): base_sql.get(("sqlite_contracts",)),
         ("sqlite_guard_safe",): base_sql.get(("sqlite_guard_safe",), False),
         ("sqlite_conn_modules",): frozenset(base_sql.get(("sqlite_conn_modules",), ()))
         - written,
@@ -5118,11 +5107,18 @@ def _db_python_query_native(
     gaps,
     *,
     execute,
+    provider=None,
 ):
     engines, connections = ({}, {})
     common = (path, digest, symbols, shadowed, dialect, sqlglot, exp)
     safety = _db_python_sqlite_module_safety(tree)
+    contracts = None
+    if not any(safety[:2]):
+        contracts = _db_sqlite_contracts(
+            tree, symbols, shadowed, provider, sys.modules[__name__]
+        )
     base_sql = {
+        ("sqlite_contracts",): contracts,
         ("sqlite_safety",): safety,
         ("sqlite_guard_safe",): not safety[1] and _dca._db_sqlite_guard_safe(tree),
         ("sqlite_conn_modules",): frozenset()
@@ -5174,6 +5170,7 @@ def _db_python_query_native(
             ) and not _db_node_has_db_activity(node, symbols):
                 continue
             _db_python_query_class(node, *common, queries, gaps, execute, base_sql)
+    _db_sqlite_finish(contracts, _dca._db_validate_references, gaps)
 
 
 def _db_python_query_class(
@@ -5263,6 +5260,7 @@ def _db_python_mark_plain_fields(contextual, fields, chains, before):
 
 def _db_python_local_refactor_identity_functions():
     return (
+        *_db_sqlite_helpers(),
         *_dca._db_witness_identity_functions(),
         *_dca._db_server_graph_identity_functions(),
         _dca._db_python_class_witness_accepted,
@@ -5272,7 +5270,7 @@ def _db_python_local_refactor_identity_functions():
             "_db_python_call_stable _db_python_resource_function "
             "_db_python_returned_sqlite_connect _db_python_return_receiver_use "
             "_db_python_return_driver _db_python_call_options "
-            "_db_python_query_class _db_python_mark_plain_fields",
+            "_db_python_query_class _db_python_mark_plain_fields _db_python_execute_driver",
         ),
     )
 
@@ -5519,6 +5517,12 @@ def _db_python_apply_evaluated_call(call, target, *rest):
     _db_python_evaluated_argument_escapes(
         call, before, connections, sql_bindings, gaps, path
     )
+    contracts = sql_bindings.get(("sqlite_contracts",))
+    if contracts and call in contracts["helpers"]:
+        return
+    if contracts and call in contracts["receivers"]:
+        execute(call, *rest[:7], connections, sql_bindings, queries, gaps)
+        return
     if _db_literal_sqlite_script(call, connections):
         execute(call, *rest[:7], connections, sql_bindings, queries, gaps)
         return
@@ -5555,6 +5559,11 @@ def _db_python_call_effects(current, path, *rest):
         *(_db_python_escaped_receivers(arg, connections) for arg in arguments)
     )
     if escaped and not (handled and readonly):
+        contracts = sql_bindings.get(("sqlite_contracts",))
+        if contracts and contracts["provider"]._db_sqlite_borrowed(
+            current, escaped, contracts
+        ):
+            return
         _db_python_forget_escaped_schema(escaped, sql_bindings)
         gaps.append("python_connection_escape_schema_unknown:" + path)
     if isinstance(current.func, ast.Attribute) and isinstance(
@@ -5896,39 +5905,35 @@ def _db_python_with_scope_native(
     )
 
 
-def _db_python_execute_native(
-    call,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    connections,
-    literal_texts,
-    queries,
-    gaps,
-    *,
-    parse_sql,
-    query,
-    read_statement,
-):
-    receiver = call.func.value
+def _db_python_execute_driver(receiver, connections, symbols, shadowed):
     name = _db_python_execute_receiver_name(receiver, connections)
+    if name is None and _db_python_sqlite_connect(receiver, symbols, shadowed):
+        name = f"<direct:{receiver.lineno}:{receiver.col_offset}>"
+        return name, "sqlite_memory" if _db_python_private_memory(
+            receiver
+        ) else "sqlite"
+    return name, connections.get(name)
+
+
+def _db_python_execute_native(call, *args, parse_sql, query, read_statement):
+    path, digest, symbols, shadowed, dialect, sqlglot, exp = args[:7]
+    connections, literal_texts, queries, gaps = args[7:]
+    contracts = literal_texts.get(("sqlite_contracts",))
+    if contracts and call in contracts["receivers"]:
+        source = path, digest, dialect, sqlglot, exp
+        hooks = parse_sql, read_statement, _dca._db_sqlite_control
+        return _db_sqlite_project(contracts, call, source, queries, gaps, *hooks)
     if not call.args:
         gaps.append("python_execute_sql_missing:" + path)
         return
     argument = call.args[0]
     query_text = _db_python_sql_literal(argument, symbols, shadowed, literal_texts)
-    if name is None and _db_python_sqlite_connect(receiver, symbols, shadowed):
-        name = f"<direct:{receiver.lineno}:{receiver.col_offset}>"
-        driver = "sqlite_memory" if _db_python_private_memory(receiver) else "sqlite"
-    elif name not in connections:
+    name, driver = _db_python_execute_driver(
+        call.func.value, connections, symbols, shadowed
+    )
+    if driver is None:
         gaps.append("python_execute_receiver_unproven:" + path)
         return
-    else:
-        driver = connections[name]
     if query_text is None or (
         driver == "sqlalchemy"
         and (not _db_python_contains_text(argument, symbols, shadowed, literal_texts))
@@ -5960,19 +5965,10 @@ def _db_python_execute_native(
             "line": call.lineno,
             "statement": index,
         }
+        parsed = statement, exp, dialect
+        output = location, queries, gaps
         _db_python_executed_statement(
-            statement,
-            exp,
-            dialect,
-            driver,
-            name,
-            literal_texts,
-            location,
-            queries,
-            gaps,
-            parse_sql=parse_sql,
-            query=query,
-            read_statement=read_statement,
+            parsed, driver, name, literal_texts, output, query, read_statement
         )
 
 

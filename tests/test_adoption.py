@@ -10138,20 +10138,25 @@ def test_scan_heartbeat_counts_unique_visits_without_conferring_coverage():
 
     stats = {"phase": "Python spawn analysis", "python_files_reused": 1}
     progress = _ScanProgress(stats)
-    progress.observe(b'CF_SCAN {"total":9}')
+    progress.observe(b'CF_SCAN {"total":12}')
     for i in (0, 1, 1, 2, 3, 4):
         progress.observe(
             f'CF_SCAN {{"file":"{i}.py","findings":[],"audited":true}}'.encode()
         )
-    first = scan_heartbeat(stats, 15)
-    assert "5/9 visited" in first and "~" not in first
+    first = scan_heartbeat(stats, 135)
+    assert "5/12 visited" in first and "~" not in first
     progress.observe(b'CF_SCAN {"file":"5.py","findings":[],"audited":true}')
-    assert "6/9 visited · ~9s" in scan_heartbeat(stats, 15)
-    for i in range(6, 9):
+    assert "~" not in scan_heartbeat(stats, 140)
+    for i in range(6, 10):
         progress.observe(
             f'CF_SCAN {{"file":"{i}.py","findings":[],"audited":false}}'.encode()
         )
-    assert "9/9 visited · verifying results" in scan_heartbeat(stats, 20)
+    assert "10/12 visited · ~4s" in scan_heartbeat(stats, 145)
+    for i in range(10, 12):
+        progress.observe(
+            f'CF_SCAN {{"file":"{i}.py","findings":[],"audited":false}}'.encode()
+        )
+    assert "12/12 visited · verifying results" in scan_heartbeat(stats, 150)
     assert (
         progress.partial(240, True)["static_security"]["audit_coverage"][
             "files_audited"
@@ -10159,7 +10164,7 @@ def test_scan_heartbeat_counts_unique_visits_without_conferring_coverage():
         == 6
     )
     progress.observe(b'CF_SCAN {"coverage":{"files_audited":6}}')
-    assert "visited" not in scan_heartbeat(stats, 25)
+    assert "visited" not in scan_heartbeat(stats, 155)
 
 
 def test_scan_progress_is_limited_to_stderr(capsys):

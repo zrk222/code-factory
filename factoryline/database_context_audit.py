@@ -410,32 +410,45 @@ def _db_query_wildcards(statement, exp, dialect, alias_map, path, gaps):
     return columns
 
 
+def _db_query_scope_gap(statement, exp):
+    if statement.find(exp.CTE):
+        return "unsupported_cte_scope:"
+    nested = [
+        select for select in statement.find_all(exp.Select) if select is not statement
+    ]
+    if isinstance(statement, exp.Delete) and len(nested) == 1:
+        relations = list(statement.find_all(exp.Table))
+        if (
+            len(relations) == 2
+            and relations[0] == relations[1]
+            and not relations[0].alias
+        ):
+            return None
+    return "unsupported_nested_query_scope:" if nested else None
+
+
 def _db_query(statement, exp, dialect, loc, queries, gaps):
     row = dict(
         operation=type(statement).__name__.lower(), tables=[], columns=[], source=loc
     )
-    ctes = {cte.alias_or_name for cte in statement.find_all(exp.CTE)}
-    nested = any(select is not statement for select in statement.find_all(exp.Select))
-    if ctes or nested:
-        gaps.append(
-            ("unsupported_cte_scope:" if ctes else "unsupported_nested_query_scope:")
-            + loc["path"]
-        )
+    if gap := _db_query_scope_gap(statement, exp):
+        gaps.append(gap + loc["path"])
         queries.append(row)
         return
     alias_map = {}
-    for table in statement.find_all(exp.Table):
-        if table.name and table.alias_or_name not in ctes:
-            relation = _db_table_name(table, dialect)
-            if (
-                table.alias_or_name in alias_map
-                and alias_map[table.alias_or_name] != relation
-            ):
-                gaps.append("ambiguous_query_alias:" + loc["path"])
-                queries.append(row)
-                return
-            alias_map[table.alias_or_name] = relation
+    for table in (t for t in statement.find_all(exp.Table) if t.name):
+        relation = _db_table_name(table, dialect)
+        if alias_map.setdefault(table.alias_or_name, relation) != relation:
+            gaps.append("ambiguous_query_alias:" + loc["path"])
+            queries.append(row)
+            return
     tables = sorted(set(alias_map.values()))
+    if (
+        isinstance(statement, exp.Insert)
+        and statement.args.get("conflict")
+        and len(tables) == 1
+    ):
+        alias_map.setdefault("excluded", tables[0])
     columns = _db_query_wildcards(statement, exp, dialect, alias_map, loc["path"], gaps)
     for column in statement.find_all(exp.Column):
         if not column.name or isinstance(column.this, exp.Star):
@@ -3792,8 +3805,8 @@ def _db_sqlite_control(text, path, digest, line, queries):
         return True
     return re.fullmatch(
         r"\s*(?:PRAGMA\s+(?:foreign_keys\s*=\s*ON|journal_mode(?:\s*=\s*WAL)?|"
-        r"user_version(?:\s*=\s*[0-9]{1,10})?|synchronous\s*=\s*(?:NORMAL|FULL)|"
-        r"trusted_schema\s*=\s*OFF|query_only\s*=\s*ON|temp_store\s*=\s*MEMORY|"
+        r"optimize|database_list|data_version|user_version(?:\s*=\s*[0-9]{1,10})?|synchronous\s*=\s*(?:NORMAL|FULL)|"
+        r"trusted_schema\s*=\s*OFF|query_only\s*=\s*ON|temp_store\s*=\s*MEMORY|max_page_count\s*=\s*[1-9][0-9]{0,8}|"
         r"busy_timeout\s*=\s*[0-9]{1,10}|table_info\s*\(\s*[A-Za-z_][A-Za-z_0-9]*\s*\))|"
         r"BEGIN(?:\s+IMMEDIATE)?)\s*;?\s*",
         text,
@@ -3876,20 +3889,10 @@ def _db_sqlite_guarded_columns(probe, columns, connections, bindings):
 
 
 def _db_python_executed_statement(
-    statement,
-    exp,
-    dialect,
-    driver,
-    name,
-    bindings,
-    location,
-    queries,
-    gaps,
-    *,
-    parse_sql,
-    query,
-    read_statement,
+    parsed, driver, name, bindings, output, query, read_statement
 ):
+    statement, exp, dialect = parsed
+    location, queries, gaps = output
     if isinstance(statement, (exp.Select, exp.Insert, exp.Update, exp.Delete)):
         owner = "sqlite" if driver in {"sqlite_memory", "sqlite_uncertain"} else driver
         location["kind"] = owner + "_execute"
@@ -3902,8 +3905,6 @@ def _db_python_executed_statement(
         and isinstance(statement.this, exp.Schema)
         and not statement.args.get("exists")
     ):
-        parsed = (statement, exp, dialect)
-        output = (location, queries, gaps)
         _db_python_scoped_create(parsed, name, bindings, output, read_statement)
     else:
         schemas = dict(bindings.get(("sqlite_receiver_schemas",), {}))
@@ -3942,18 +3943,15 @@ def _db_python_scoped_create(parsed, name, bindings, output, read_statement):
 
 
 def _db_python_sql_literal(node, symbols, shadowed, bindings=None):
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.Name) and bindings and node.id in bindings:
-        return bindings[node.id][0]
-    if (
-        isinstance(node, ast.Call)
-        and _db_python_is_text_call(node, symbols, shadowed)
-        and node.args
-        and isinstance(node.args[0], ast.Constant)
-        and isinstance(node.args[0].value, str)
-    ):
-        return node.args[0].value
+    match node:
+        case ast.Constant(str() as text):
+            return text
+        case ast.Name(name) if bindings and name in bindings:
+            return bindings[name][0]
+        case ast.Call(args=[ast.Constant(str() as text), *_]) if (
+            _db_python_is_text_call(node, symbols, shadowed)
+        ):
+            return text
     return None
 
 

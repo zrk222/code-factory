@@ -11856,7 +11856,7 @@ def test_zap_measurement_marks_zero_enabled_as_disabled_control_without_ledger(
                 raise FileNotFoundError
             return object()
 
-    monkeypatch.setattr(audit_io, "Path", LedgerPath)
+    monkeypatch.setattr("factoryline.deep_audit.Path", LedgerPath)
     monkeypatch.setattr(
         audit_io, "_zap_wait_ready", lambda *_args: {"version": "2.17.0"}
     )
@@ -11920,7 +11920,7 @@ def test_zap_zero_enabled_control_rejects_nonempty_or_unsafe_ledger(monkeypatch)
             return object()
 
     def prepare(state):
-        monkeypatch.setattr(audit_io, "Path", PresentLedgerPath)
+        monkeypatch.setattr("factoryline.deep_audit.Path", PresentLedgerPath)
         monkeypatch.setattr(
             audit_io, "_zap_wait_ready", lambda *_args: {"version": "2.17.0"}
         )

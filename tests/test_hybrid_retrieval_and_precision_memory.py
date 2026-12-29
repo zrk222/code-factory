@@ -992,9 +992,25 @@ def test_corrupt_vector_and_large_nul_query(tmp_path):
     huge = " ".join(f"tok{i}" for i in range(400)) + " \x00 alpha_beta"
     assert index.query(huge)
     db = sqlite3.connect(index.path)
-    db.execute("UPDATE index_chunks SET vector = ?", (b"short",))
-    db.commit()
-    db.close()
+    try:
+        if not {
+            "id",
+            "chunk_id",
+            "tier",
+            "rel_path",
+            "symbol",
+            "start_line",
+            "end_line",
+            "chunk_hash",
+            "ast_subtree_hash",
+            "header",
+            "vector",
+        } <= {row[1] for row in db.execute("PRAGMA table_info(index_chunks)")}:
+            raise AssertionError("Incomplete persisted index_chunks schema")
+        db.execute("UPDATE index_chunks SET vector = ?", (b"short",))
+        db.commit()
+    finally:
+        db.close()
     with pytest.raises(hr.HybridIndexError) as exc:
         index.query("alpha")
     assert exc.value.code == "E_VECTOR_CORRUPT"

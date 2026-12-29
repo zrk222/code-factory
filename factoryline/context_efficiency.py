@@ -2759,6 +2759,7 @@ def _database_configuration(
 ) -> tuple[dict, dict | None]:
     name = "factory.database.json"
     path = root / name
+    binding = None
     if not path.exists() and not path.is_symlink():
         return {}, None
     try:
@@ -2773,9 +2774,8 @@ def _database_configuration(
         config = json.loads(raw, object_pairs_hook=_database_json_pairs)
         if (
             not isinstance(config, dict)
-            or not {"schema", "dialect"}
-            <= set(config)
-            <= {"schema", "dialect", "migration_order"}
+            or not {"schema", "dialect"}.issubset(config)
+            or set(config) - {"schema", "dialect", "migration_order"}
             or config["schema"] != "factory.database-context-config.v1"
             or not isinstance(config["dialect"], str)
             or config["dialect"] not in {"postgres", "sqlite"}
@@ -2791,7 +2791,7 @@ def _database_configuration(
         return config, binding
     except (OSError, RuntimeAuditError, ValueError, UnicodeError):
         gaps.append("database_configuration_invalid")
-        return {}, locals().get("binding")
+        return {}, binding
 
 
 def _database_json_pairs(pairs):

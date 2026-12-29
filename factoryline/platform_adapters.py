@@ -148,10 +148,14 @@ def _governor_lock(path):
         lock.release()
 
 
-def _governor_db(path, **kwargs):
+def _governor_db(
+    path, *, timeout=15.0, uri=False, isolation_level=""
+) -> sqlite3.Connection:
     # SQLite's connect timeout also sets busy_timeout. Don't override it later.
-    timeout = kwargs.pop("timeout", 15.0)
-    return sqlite3.connect(path, timeout=0 if _HOOK_ACTIVE.get() else timeout, **kwargs)
+    timeout = 0 if _HOOK_ACTIVE.get() else timeout
+    return sqlite3.connect(
+        path, timeout=timeout, uri=uri, isolation_level=isolation_level
+    )
 
 
 def _enable_wal(db: sqlite3.Connection) -> None:
@@ -277,18 +281,13 @@ class ModuleCacheIndex:
             db = self._open_rw()
             try:
                 with _tx(db):
+                    metadata = json.dumps(clean_deps, separators=(",", ":"))
+                    entry = (norm, source_sha256, metadata, payload, digest, _now())
                     db.execute(
                         """INSERT OR REPLACE INTO module_entries
                            (rel_path, source_sha256, deps_json, payload_blob, entry_sha256, updated_at)
                            VALUES (?, ?, ?, ?, ?, ?)""",
-                        (
-                            norm,
-                            source_sha256,
-                            json.dumps(clean_deps, separators=(",", ":")),
-                            payload,
-                            digest,
-                            _now(),
-                        ),
+                        entry,
                     )
                     db.execute("DELETE FROM module_edges WHERE importer = ?", (norm,))
                     db.executemany(
@@ -316,11 +315,9 @@ class ModuleCacheIndex:
     def get(self, rel_path: str, expected_source_sha256: str) -> bytes | None:
         """Return verified payload bytes or None on miss, drift, or entry/edge tamper."""
         norm = _norm_path(rel_path)
-        db = (
-            self._open_ro()
-            if norm and isinstance(expected_source_sha256, str)
-            else None
-        )
+        if not norm or not isinstance(expected_source_sha256, str):
+            return None
+        db = self._open_ro()
         if db is None:
             return None
         try:
@@ -1157,19 +1154,16 @@ _ONTOLOGY_STMTS = (
         skill_id TEXT NOT NULL REFERENCES skills(skill_id),
         role_id TEXT NOT NULL,
         PRIMARY KEY (skill_id, role_id))""",
-)
-
-_ONTOLOGY_TABLES = (
-    "skill_roles",
-    "skill_domains",
-    "skills",
-    "roles",
-    "metric_bounds",
-    "import_contracts",
-    "path_rules",
-    "domain_closure",
-    "domain_nodes",
-    "meta",
+    "DELETE FROM skill_roles",
+    "DELETE FROM skill_domains",
+    "DELETE FROM skills",
+    "DELETE FROM roles",
+    "DELETE FROM metric_bounds",
+    "DELETE FROM import_contracts",
+    "DELETE FROM path_rules",
+    "DELETE FROM domain_closure",
+    "DELETE FROM domain_nodes",
+    "DELETE FROM meta",
 )
 
 
@@ -1619,8 +1613,6 @@ def _write_ontology_db(out_db: Path, rows: Mapping[str, Any]) -> None:
             with _tx(conn):
                 for stmt in _ONTOLOGY_STMTS:
                     conn.execute(stmt)
-                for tbl in _ONTOLOGY_TABLES:
-                    conn.execute(f"DELETE FROM {tbl}")
                 conn.executemany(
                     "INSERT INTO domain_nodes VALUES (?, ?, ?, ?)", rows["domains"]
                 )

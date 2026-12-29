@@ -1292,6 +1292,42 @@ def test_immutable_source_capture_keeps_hash_bound_snapshot_valid(tmp_path):
     assert index.validate(path) is True
 
 
+def test_reference_asts_evict_cold_modules_and_revalidate_drift():
+    from factoryline.source_provenance import (
+        _ast_matches_source,
+        _reference_ast_for_bytes,
+    )
+
+    padding = b"#" * 8192
+    raw = b"value = 0\n" + padding
+    captured = ast.parse(raw)
+    reference = _reference_ast_for_bytes(raw)
+    assert _ast_matches_source(raw, captured)
+    assert _reference_ast_for_bytes(raw) is reference
+    for value in range(1, 13):
+        other = f"value = {value}\n".encode() + padding
+        assert _ast_matches_source(other, ast.parse(other))
+    assert _reference_ast_for_bytes.cache_info().currsize <= 2
+    assert _reference_ast_for_bytes(raw) is not reference
+    captured.body[0].value.value = False
+    assert not _ast_matches_source(raw, captured)
+
+
+def test_small_reference_peers_reuse_parses_across_findings():
+    from factoryline.source_provenance import _ast_matches_source, _small_reference_ast
+
+    peers = [f"fixture_peer = {i}\n".encode() for i in range(12)]
+    captures = [(raw, ast.parse(raw)) for raw in peers]
+    for raw, tree in captures:
+        assert _ast_matches_source(raw, tree)
+    before = _small_reference_ast.cache_info()
+    for raw, tree in captures:
+        assert _ast_matches_source(raw, tree)
+    assert _small_reference_ast.cache_info().misses == before.misses
+    captures[-1][1].body[0].lineno += 1
+    assert not _ast_matches_source(*captures[-1])
+
+
 def test_ast_source_match_rejects_location_and_literal_type_drift():
     from factoryline.credential_role_constructor_provider import _ast_matches_source
 

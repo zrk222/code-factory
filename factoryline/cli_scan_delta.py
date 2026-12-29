@@ -358,7 +358,11 @@ def scan_heartbeat(stats, elapsed):
     text += f" · {done}/{total} visited"
     if done == total:
         return text + " · verifying results"
-    if done - reused >= 5:
-        remaining = elapsed * (total - done) / (done - reused)
-        text += f" · ~{remaining:.0f}s of file checks left"
+    # Exclude setup, replayed files and the first burst of buffered completions.
+    fresh = done - reused
+    if fresh > 0:
+        start, first = stats.setdefault("_rate_origin", (elapsed, fresh))
+        if elapsed > start and fresh - first >= 5:
+            remaining = (elapsed - start) * (total - done) / (fresh - first)
+            text += f" · ~{remaining:.0f}s of file checks left"
     return text

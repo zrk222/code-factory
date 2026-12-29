@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from dataclasses import dataclass
 import re
 from typing import Any
@@ -683,3 +684,314 @@ def sql_alias_findings(tree, scopes, relative, make_finding):
             receiver_kind=hit.receiver_kind,
             rule_id=hit.rule_id,
         )
+
+
+def _db_sqlite_helpers():
+    return (
+        _db_sqlite_helpers,
+        _db_sqlite_path,
+        _db_sqlite_producer,
+        _db_sqlite_block,
+        _db_sqlite_observe,
+        _db_sqlite_catalog,
+        _db_sqlite_migration,
+        _db_sqlite_pragmas,
+        _db_sqlite_owned,
+        _db_sqlite_contracts,
+        _db_sqlite_project,
+        _db_sqlite_finish,
+    )
+
+
+def _db_sqlite_path(expr, definitions, functions, depth=0):
+    """Identify a local path producer through a bounded, read-only URI conversion."""
+    if depth > 16:
+        return None
+
+    def owner(node):
+        return _db_sqlite_path(node, definitions, functions, depth + 1)
+
+    match expr:
+        case ast.Name(name) if name in definitions:
+            return owner(definitions[name])
+        case ast.BinOp(base, ast.Add(), ast.Constant("?mode=ro")):
+            return owner(base)
+        case ast.Call(ast.Attribute(base, "as_uri" | "resolve" | "absolute"), [], []):
+            return owner(base)
+        case ast.Call(ast.Name("str" | "Path"), [base], []):
+            return owner(base)
+        case ast.BinOp(base, ast.Div(), ast.Constant(str() as filename)):
+            prefix = owner(base)
+            return (prefix, filename) if prefix else None
+        case ast.Call(ast.Name(factory), [ast.Name()], options) if factory in functions:
+            return _db_sqlite_producer(functions[factory], options, owner(expr.args[0]))
+        case ast.Name(name):
+            return name
+    return None
+
+
+def _db_sqlite_producer(fn, options, supplied):
+    if fn.decorator_list or not supplied:
+        return None
+    match options:
+        case [] | [ast.keyword("create", ast.Constant(False))]:
+            results = [n.value for n in ast.walk(fn) if isinstance(n, ast.Return)]
+            if len(results) == 1 and isinstance(results[0], (ast.Name, ast.BinOp)):
+                return fn.name, supplied
+    return None
+
+
+def _db_sqlite_pragmas(function):
+    """Only direct, literal PRAGMA helpers can receive a connection without an escape."""
+    if function.decorator_list or len(function.args.args) != 1:
+        return ()
+    name = function.args.args[0].arg
+    nodes = tuple(ast.walk(function))
+    calls = []
+    for node in nodes:
+        match node:
+            case ast.Call(
+                ast.Attribute(
+                    ast.Call(
+                        ast.Attribute(ast.Name(var), "execute"),
+                        [ast.Constant(str() as sql)],
+                        [],
+                    ) as query,
+                    "fetchone" | "fetchall",
+                ),
+                [],
+                [],
+            ) if var == name:
+                if not re.fullmatch(
+                    r"PRAGMA (user_version|journal_mode(?:=WAL)?)", sql, re.I
+                ):
+                    return ()
+                calls.append(query)
+    if len(calls) != sum(isinstance(n, ast.Name) and n.id == name for n in nodes):
+        return ()
+    return calls
+
+
+def _db_sqlite_block(item, env, definitions, functions):
+    """Match a locally proved producer or a literal closing(connect(path)) block."""
+    symbols, shadowed, connect, owners = env
+    target, expr = item.optional_vars, item.context_expr
+    if not isinstance(expr, ast.Call) or not isinstance(expr.func, ast.Name):
+        return None, None
+    key = expr.func.id
+    if key in owners:
+        group, pair = owners[key]
+        if pair:
+            if not isinstance(target, ast.Tuple) or len(target.elts) != 2:
+                return None, None
+            target = target.elts[0]
+        return target, group
+    if symbols.get(key) == "contextlib.closing" and key not in shadowed:
+        match expr:
+            case ast.Call(_, [db], []) if connect(db, symbols, shadowed) and db.args:
+                group = _db_sqlite_path(db.args[0], definitions, functions)
+                if isinstance(group, tuple):
+                    return target, group
+    return None, None
+
+
+def _db_sqlite_observe(block, fn, name, group, claims, owners, unsafe):
+    functions, _, managers = claims["local"]
+    for call in ast.walk(block):
+        match call:
+            case ast.Call(ast.Attribute(ast.Name(var), "execute" | "executemany")) if (
+                var == name
+            ):
+                effects = (
+                    ast.Call,
+                    ast.Await,
+                    ast.NamedExpr,
+                    ast.Yield,
+                    ast.YieldFrom,
+                    ast.Starred,
+                )
+                if (
+                    not call.keywords
+                    and 1 <= len(call.args) <= 2
+                    and not any(
+                        isinstance(n, effects)
+                        for arg in call.args
+                        for n in ast.walk(arg)
+                    )
+                ):
+                    claims["receivers"][call] = group
+            case ast.Call(
+                ast.Name("hasattr"), [ast.Name(var), ast.Constant("setlimit")], []
+            ) if var == name and "hasattr" not in unsafe:
+                claims["helpers"].add(call)
+            case ast.Call(ast.Name(helper), [ast.Name(var)], []) if (
+                var == name and helper in functions
+            ):
+                if controls := _db_sqlite_pragmas(functions[helper]):
+                    claims["helpers"].add(call)
+                    claims["receivers"].update(dict.fromkeys(controls, group))
+            case ast.Yield(value) if len(fn.decorator_list) == 1:
+                deco = fn.decorator_list[0]
+                if not isinstance(deco, ast.Name) or deco.id not in managers:
+                    continue
+                pair = isinstance(value, ast.Tuple) and len(value.elts) == 2
+                result = value.elts[0] if pair else value
+                if isinstance(result, ast.Name) and result.id == name:
+                    owners[fn.name] = group, pair
+
+
+def _db_sqlite_catalog(tree, symbols, shadowed, claims):
+    nodes = tuple(ast.walk(tree))
+    unsafe = {
+        n.id
+        for n in nodes
+        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
+    }
+    unsafe.update(n.arg for n in nodes if isinstance(n, ast.arg))
+    unsafe.update(n.asname or n.name for n in nodes if isinstance(n, ast.alias))
+    counts = Counter(n.name for n in nodes if hasattr(n, "name"))
+    functions = {
+        fn.name: fn
+        for fn in tree.body
+        if isinstance(fn, ast.FunctionDef)
+        and fn.name not in unsafe
+        and counts[fn.name] == 1
+    }
+    parents = {c: n for n in nodes for c in ast.iter_child_nodes(n)}
+    managers = {
+        k
+        for k, v in symbols.items()
+        if v == "contextlib.contextmanager" and k not in shadowed
+    }
+    claims["local"] = functions, parents, managers
+    return functions, unsafe
+
+
+def _db_sqlite_owned(tree, symbols, shadowed, api, claims):
+    """Keep path-backed context manager contracts local to one immutable module."""
+    functions, unsafe = _db_sqlite_catalog(tree, symbols, shadowed, claims)
+    owners = {}
+    env = symbols, shadowed, api._db_python_sqlite_connect, owners
+    nested = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+    for fn in functions.values():
+        local = tuple(ast.walk(fn))
+        blocks = [n for n in local if isinstance(n, ast.With)]
+        if not blocks or any(isinstance(n, nested) and n is not fn for n in local):
+            continue
+        if sum(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in local) > 1:
+            continue
+        assignments = claims["provider"]._db_sqlite_assignments(api, local, set())
+        definitions = {key: node.value for key, node in assignments.items()}
+        writes = Counter(
+            n.id
+            for n in local
+            if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
+        )
+        for block in blocks:
+            for item in block.items:
+                target, group = _db_sqlite_block(item, env, definitions, functions)
+                if isinstance(target, ast.Name) and writes[target.id] == 1:
+                    _db_sqlite_observe(
+                        block, fn, target.id, group, claims, owners, unsafe
+                    )
+
+
+def _db_sqlite_contracts(tree, symbols, shadowed, provider, api):
+    if not provider or not any(
+        v == "sqlite3" and k not in shadowed for k, v in symbols.items()
+    ):
+        return None
+    receivers, statements = provider._db_sqlite_evidence(api, tree, symbols, shadowed)
+    claims = dict(receivers=receivers, statements=statements, provider=provider)
+    claims.update(helpers=set(), models={}, queries=[])
+    _db_sqlite_owned(tree, symbols, shadowed, api, claims)
+    return claims
+
+
+def _db_sqlite_migration(claims, call, stmt, exp):
+    """Admit unconditional DDL or a literal schema-version-zero migration."""
+    if not isinstance(stmt, (exp.Create, exp.Alter)):
+        return not isinstance(stmt, exp.Drop)
+    functions, parents, _ = claims["local"]
+    if claims["provider"]._db_sqlite_declaration_path(call, parents):
+        return True
+    branch = parents[parents[call]]
+    if (
+        not isinstance(branch, ast.If)
+        or branch.orelse
+        or parents[call] not in branch.body
+    ):
+        return False
+    match branch.test:
+        case ast.Compare(
+            ast.Call(ast.Name(fn), [ast.Name(var)], []) as check,
+            [ast.Eq()],
+            [ast.Constant(0)],
+        ) if check in claims["helpers"]:
+            controls = _db_sqlite_pragmas(functions[fn])
+            return (
+                var == getattr(call.func.value, "id", None)
+                and len(controls) == 1
+                and controls[0].args[0].value.upper() == "PRAGMA USER_VERSION"
+            )
+    return False
+
+
+def _db_sqlite_project(claims, call, source, queries, gaps, parse, read, control):
+    """Parse each closed alternative on its original receiver and source line."""
+    path, digest, dialect, sqlglot, exp = source
+    group = claims["receivers"][call]
+    texts = claims["statements"].get(call)
+    if texts is None and call.args and isinstance(call.args[0], ast.Constant):
+        texts = (call.args[0].value,)
+    if not texts or len(texts) > 128 or not all(isinstance(t, str) for t in texts):
+        gaps.append("python_dynamic_or_unwrapped_sql:" + path)
+        return
+    tables = claims["models"].setdefault(group, {})
+    for index, text in enumerate(texts, 1):
+        if control(
+            text, path, digest, call.lineno, queries
+        ) or text.strip().upper() in {"COMMIT", "ROLLBACK"}:
+            continue
+        try:
+            batch = parse(sqlglot, text, dialect)
+        except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+            gaps.append("python_sql_parse_error:" + path)
+            continue
+        if len(batch) != 1:
+            gaps.append("python_sqlite_multiple_statements_unsupported:" + path)
+            continue
+        stmt = batch[0]
+        if (
+            not _db_sqlite_migration(claims, call, stmt, exp)
+            or call.func.attr == "executemany"
+            and not isinstance(stmt, (exp.Insert, exp.Update, exp.Delete))
+        ):
+            gaps.append("python_connection_method_unsupported:" + path)
+            continue
+        prior = len(queries)
+        cte = claims["provider"]._db_sqlite_cte
+        if stmt.args.get("with_") and (fact := cte(stmt, exp)):
+            fact["source"] = dict(
+                path=path, sha256=digest, line=call.lineno, statement=index
+            )
+            queries.append(fact)
+        else:
+            source = stmt, exp, path, digest, index, dialect
+            read(*source, tables, [], queries, gaps, line=call.lineno)
+        for row in queries[prior:]:
+            row["source"]["kind"] = "sqlite_execute"
+            claims["queries"].append((group, row))
+
+
+def _db_sqlite_finish(claims, validate, gaps):
+    """Validate only the tables declared by the same connection owner."""
+    if not claims:
+        return
+    for tables in claims["models"].values():
+        validate(tables, [], gaps)
+    for group, row in claims["queries"]:
+        model = claims["models"][group]
+        relevant = {name: model[name] for name in row["tables"] if name in model}
+        if relevant:
+            row["scoped_tables"] = relevant

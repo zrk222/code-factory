@@ -594,6 +594,90 @@ def test_inline_sqlite_requires_unshadowed_driver_without_custom_factory():
         assert "python_execute_receiver_unproven:db.py" in project(altered)["gaps"]
 
 
+def test_sqlite_context_schema_stays_with_the_bound_path_and_owner():
+    from factoryline.intent_quality import _database_structure
+
+    def project(code):
+        return _database_structure({"db.py": code.encode()}, "sqlite", None)
+
+    source = """import sqlite3
+from contextlib import closing, contextmanager
+def location(root):
+    return root / "ops.db"
+def version(c):
+    return c.execute("PRAGMA user_version").fetchone()[0]
+@contextmanager
+def writer(root):
+    with closing(sqlite3.connect(str(location(root)))) as conn:
+        version(conn)
+        conn.execute("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, note TEXT)")
+        yield conn
+def record(root, value):
+    with writer(root) as db:
+        db.execute("INSERT INTO events (id, note) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET note=excluded.note", (value,))
+        db.execute("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 10)")
+def read(root):
+    uri = location(root).as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        return db.execute("SELECT note FROM events").fetchall()
+"""
+    result = project(source)
+    assert not result["gaps"]
+    assert [row["operation"] for row in result["queries"]] == [
+        "insert",
+        "delete",
+        "select",
+    ]
+    assert all("events" in row["scoped_tables"] for row in result["queries"])
+    for before, after, gap in (
+        (
+            "location(root).as_uri()",
+            '(root / "other.db").as_uri()',
+            "query_table_unresolved:events",
+        ),
+        ("excluded.note", "excluded.unknown", "query_column_unresolved:events.unknown"),
+        (
+            "SELECT id FROM events",
+            "SELECT missing FROM events",
+            "query_column_unresolved:events.missing",
+        ),
+        (
+            "SELECT id FROM events",
+            "SELECT id FROM unrelated",
+            "unsupported_nested_query_scope:db.py",
+        ),
+        (
+            "id INTEGER PRIMARY KEY",
+            "id INTEGER PRIMARY KEY, id TEXT",
+            "duplicate_column_declaration:events.id",
+        ),
+        (
+            "note TEXT",
+            "note TEXT REFERENCES unknown(id)",
+            "foreign_key_target_unresolved:unknown",
+        ),
+        (
+            "version(conn)",
+            "external(conn)",
+            "python_connection_escape_schema_unknown:db.py",
+        ),
+        ("yield conn", "yield other", "python_execute_receiver_unproven:db.py"),
+        (
+            "version(conn)",
+            "conn = replacement()",
+            "python_execute_receiver_unproven:db.py",
+        ),
+        (".fetchone()[0]", "", "python_connection_escape_schema_unknown:db.py"),
+        ("(value,)", "(invoke(db),)", "python_execute_receiver_unproven:db.py"),
+        (
+            "conn.execute",
+            "if optional:\n            conn.execute",
+            "python_connection_method_unsupported:db.py",
+        ),
+    ):
+        assert gap in project(source.replace(before, after))["gaps"], before
+
+
 def test_lazy_cli_import_keeps_both_targets_relative():
     from factoryline import __version__, cli
 

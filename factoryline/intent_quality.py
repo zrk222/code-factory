@@ -4258,10 +4258,7 @@ _DB_CODE_IDENTITY_LOCK = threading.Lock()
 
 
 def _db_code_identity(inspect, digest_fn):
-    from . import (
-        _bind_source_call,
-        _source_call_signature,
-    )
+    from . import _bind_source_call, _source_call_signature, runtime_audit_migration
     from .credential_role_constructor_provider import _db_python_model
 
     helpers = (
@@ -4421,7 +4418,7 @@ def _db_code_identity(inspect, digest_fn):
 
     # Bind both the imported aliases and the leaf's actual call targets.
     bound = dict.fromkeys((*helpers, *flask_model_identity_functions()))
-    for owner in (database_context_audit, migration):
+    for owner in (database_context_audit, migration, runtime_audit_migration):
         for name, fn in vars(owner).items():
             if name.startswith("_db_") or name in {
                 "_DBPythonWriteCollector",
@@ -5021,6 +5018,9 @@ def _db_query_candidate(tree, path=None):
 
 def _db_python_query(tree, path, digest, symbols, *args, **kwargs):
     if symbols or _db_query_candidate(tree, path):
+        from . import runtime_audit_migration
+
+        kwargs["provider"] = runtime_audit_migration
         args = (tree, path, digest, symbols, *args)
         return _db_python_query_native(*args, execute=_db_python_execute, **kwargs)
 
