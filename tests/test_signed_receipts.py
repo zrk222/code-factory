@@ -354,7 +354,21 @@ def test_receipt_compare_exact_provenance_is_advisory(
     )
     left, right = _compare_ci(aggregate), _compare_ci(aggregate)
     right["identity"]["run_id"] = "new attempt"
-    fields = _run_compare(tmp_path, capsys, left, right, "MATCH")["fields"]
+    from factoryline.verifier_plane import compare_receipt_metadata
+
+    result = _run_compare(tmp_path, capsys, left, right, "MATCH")
+    paths = (tmp_path / "PRIVATE-1.json", tmp_path / "PRIVATE-2.json")
+    assert receipts.compare_receipts(*paths) == result
+    assert (
+        compare_receipt_metadata(
+            *paths,
+            receipts._read_receipt,
+            receipts.CI_RECEIPT_SCHEMA,
+            receipts.CI_CHECK_SCHEMA,
+        )
+        == result
+    )
+    fields = result["fields"]
     assert set(fields.values()) == {"MATCH"}
     assert {p.name for p in tmp_path.iterdir()} == {"PRIVATE-1.json", "PRIVATE-2.json"}
 

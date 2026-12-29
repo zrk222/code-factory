@@ -817,6 +817,10 @@ def test_independent_dynamic_execution_bounded_reuse(tmp_path, monkeypatch):
         calls.append(args[0])
         return parse(*args, **kwargs)
 
+    # Instrument only the verifier. Lazy sensor imports parse their own models.
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(pm, "ast", SimpleNamespace(**vars(pm.ast)))
     monkeypatch.setattr(pm.ast, "parse", count)
     gate = pa.evaluate_agent_gate({"static_security": report}, root=tmp_path)
     assert gate["decision"] == "BLOCK"
@@ -841,6 +845,9 @@ def test_independent_dynamic_execution_skips_low_risk_rows(tmp_path, monkeypatch
     row = report["findings"][0]
     row["severity"] = "MEDIUM"
     row["independent_detection"] = {"status": "CONFIRMED"}
+    standalone = dict(row, static_severity_block=False)
+    pm.verify_dynamic_execution(tmp_path, report, [standalone], {})
+    assert "independent_detection" not in standalone
     monkeypatch.setattr(
         pm, "_read_source", lambda *_: pytest.fail("unexpected source read")
     )
