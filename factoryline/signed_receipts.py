@@ -10,7 +10,6 @@ from typing import Any
 from .enterprise_receipts import (
     EnterpriseReceiptError,
     canonical_json,
-    compare_receipt_metadata,
     generate_key_material,
     seal_receipt_v2,
     sign_revocations,
@@ -33,6 +32,7 @@ import sys
 from typing import Sequence
 
 from .enterprise_receipts import _json_loads
+from .verifier_plane import compare_receipt_metadata
 from .repo_coordination import (
     _janitor_head,
     _janitor_selected,

@@ -13445,7 +13445,7 @@ def test_flow_binding_reuses_exact_projection_without_promoting_unproven_names(
     ],
 )
 def test_scan_local_process_budget(cpus, busy, headroom, cap, expected):
-    from factoryline.assembly_process import _sensor_slots
+    from factoryline.capability_evidence import _sensor_slots
 
     profile = dict(
         effective_cpus=cpus,
@@ -13510,7 +13510,7 @@ def test_ready_scan_capacity_preserves_only_a_bound_resident(monkeypatch):
 
 
 def test_scan_local_sensor_result_parity_and_drift(tmp_path):
-    from factoryline import assembly_process as lane, security_sensors as sensors
+    from factoryline import capability_evidence as lane, security_sensors as sensors
 
     raw = b"import ctypes as ct\ndef copy(user_buf):\n    ct.memmove(0, user_buf, 1)\n"
     name = "bridge.py"
@@ -13552,7 +13552,7 @@ def test_scan_local_sensor_result_parity_and_drift(tmp_path):
 
 
 def test_scan_sensor_batches_bounded(tmp_path):
-    from factoryline import assembly_process as lane
+    from factoryline import capability_evidence as lane
 
     files = {tmp_path / f"m{i}.py": b"a" * max(1, i * 4096) for i in range(40)}
     batches = list(lane._sensor_batches(tmp_path, files))
@@ -13567,7 +13567,7 @@ def test_local_sensor_spawned_parity_and_early_retirement(tmp_path, monkeypatch)
     import os
     import threading
     import time
-    from factoryline import assembly_process as lane, review_integrity as owner
+    from factoryline import capability_evidence as lane, review_integrity as owner
     from factoryline import security_sensors as sensors, worker_budget as budget
 
     retired = threading.Event()
@@ -13616,7 +13616,7 @@ def test_local_sensor_spawned_parity_and_early_retirement(tmp_path, monkeypatch)
 def test_local_sensor_delayed_workers_stop_only_owned_pool(monkeypatch):
     import threading
     import time
-    from factoryline import assembly_process as lane, review_integrity as owner
+    from factoryline import capability_evidence as lane, review_integrity as owner
 
     spawned = threading.Event()
     submitted, stopped = [], []
@@ -13658,7 +13658,7 @@ def test_local_sensor_delayed_workers_stop_only_owned_pool(monkeypatch):
 
 
 def test_local_sensor_budget_shared_with_model_workers(tmp_path, monkeypatch):
-    from factoryline import assembly_process as lane, worker_budget as budget
+    from factoryline import capability_evidence as lane, worker_budget as budget
 
     files = {tmp_path / f"f{i}.py": b"x" * 8192 for i in range(128)}
     profile = dict(effective_cpus=8, worker_budget_mib=8192, reserved_mib=2048)
@@ -13687,7 +13687,7 @@ def test_local_sensor_result_budget_and_failed_batch_keep_cold_path(
 ):
     from concurrent.futures import Future
     import time
-    from factoryline import assembly_process as lane, security_sensors as sensors
+    from factoryline import capability_evidence as lane, security_sensors as sensors
 
     name = "sample.py"
     text = "# " + chr(0x202E) + "hidden"

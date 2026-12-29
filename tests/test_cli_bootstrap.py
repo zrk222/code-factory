@@ -8798,6 +8798,8 @@ def test_staged_request_schema_never_runs_or_waives_gates():
         dict(gate, command=[*gate["command"], "tests/../outside.py"]),
         dict(gate, inputs=["../path"]),
         dict(gate, inputs=["README.md"]),
+        dict(gate, absent_inputs=[gate["command"][5].split("::")[0] + "."]),
+        dict(gate, absent_inputs=["tests./test_publication_metadata.py"]),
         dict(gate, absent_inputs=[gate["command"][5].split("::")[0].upper()]),
         dict(gate, inputs=[*gate["inputs"], gate["inputs"][0].upper()]),
         dict(gate, absent_inputs=gate["inputs"]),

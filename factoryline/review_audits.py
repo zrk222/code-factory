@@ -118,7 +118,7 @@ from .runtime_audit_integrity import oracle_bound_row
 from .runtime_audit_integrity import reconcile_runtime_oracles
 from .runtime_audit_integrity import tenant_scope_read, validate_tenant_scopes
 from .security_configuration import _keyword
-from . import assembly_process as _local, security_sensors as _sensors
+from . import capability_evidence as _local, security_sensors as _sensors
 from .semantic_credential_sensor import (
     configuration_and_credential_findings as configuration_findings,
 )

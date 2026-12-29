@@ -104,7 +104,12 @@ def _request_paths(present, absent, selectors):
         return False
     selected = {arg.split("::", 1)[0] for arg in selectors}
     paths = present + absent
-    if not all(_safe_input(p) and re.fullmatch(r"[\w./-]+", p) for p in paths):
+    if not all(
+        _safe_input(p)
+        and re.fullmatch(r"[\w./-]+", p)
+        and not any(part.endswith(".") for part in p.split("/"))
+        for p in paths
+    ):
         return False
     # A portable request must bind each selected file exactly, without Windows aliases.
     return selected <= set(present) and len({p.casefold() for p in paths}) == len(paths)
