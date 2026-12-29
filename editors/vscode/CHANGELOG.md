@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.5 - Candidate
+
+- Pair with Code Factory core 0.56.5 to keep Live meters connected across source updates.
+
 ## 2.1.1 - 2026-12-27
 
 - Pair with Code Factory core 0.56.3 to keep local governor records out of workspace change checks.

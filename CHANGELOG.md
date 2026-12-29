@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.56.5 (2026-12-29)
+
 - **First Proof exit codes.** `factory first-proof` now exits with code 1 when a test misses a deliberate break, including in the built-in demo. Use `--strict` to also fail on uncovered changed functions.
 - **Doctor recovery.** Before supported checks, Doctor can repair eligible local state and recheck it. Recovery is on by default. Set `FACTORY_DOCTOR_AUTO_REPAIR=0` to turn it off. A failed Assembly run stays in history when a retry starts.
 - **Governor hooks.** The Governor now enforces its decisions by default. Set `CF_GOVERNOR_MODE=shadow` for advisory checks. A hook decision does not authorize a merge.

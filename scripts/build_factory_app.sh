@@ -73,11 +73,14 @@ with TemporaryDirectory(prefix="factory-app-") as work:
     for target in targets:
         platforms = [arg for platform in target for arg in ("--platform", platform)]
         extra = [str(intel)] if target == ("macosx_11_0_x86_64",) else []
+        if target == ("win_amd64",):
+            # Cross-platform pip download evaluates pytest markers on the build host.
+            extra.append("colorama==0.4.6")
         subprocess.run([
             sys.executable, "-m", "pip", "--isolated", "--disable-pip-version-check",
             "download", "--index-url", "https://pypi.org/simple",
             "--only-binary=:all:", "--implementation", "cp", "--python-version", "3.11",
-            "--abi", "cp311", *platforms, "--dest", str(wheels), f"{wheel}[factory]", *extra,
+            "--abi", "cp311", *platforms, "--dest", str(wheels), f"{wheel}[factory]", "pytest==9.0.2", *extra,
         ], check=True)
     if (wheels / intel.name).read_bytes() != intel.read_bytes():
         raise SystemExit("Intel dependency mismatch.")
@@ -88,7 +91,7 @@ with TemporaryDirectory(prefix="factory-app-") as work:
     ), encoding="ascii")
     (app / "install.py").write_text(installer.lstrip(), encoding="utf-8")
     (app / "requirements.txt").write_text(
-        f"factoryline-code-factory[factory]=={version}\n", encoding="ascii",
+        f"factoryline-code-factory[factory]=={version}\npytest==9.0.2\n", encoding="ascii",
     )
     output.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(output, "x") as archive:

@@ -791,6 +791,13 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
     assert 'git show "$GITHUB_SHA:scripts/build_factory_app.sh"' in gate["run"]
     assert "cryptography-51.0.1-*-macosx_11_0_x86_64.whl" in gate["run"]
     assert "scripts/build_factory_app.sh dist/*.whl" in gate["run"]
+    bundle = (ROOT / "scripts/build_factory_app.sh").read_text(encoding="utf-8")
+    assert (
+        '"pytest==9.0.2"'
+        in bundle.split('"download",', 1)[1].split("], check=True)", 1)[0]
+    )
+    assert 'extra.append("colorama==0.4.6")' in bundle
+    assert r"\npytest==9.0.2\n" in bundle.split('app / "requirements.txt"', 1)[1]
     assert "factory doctor --strict --json" in gate["run"]
     assert (
         jobs["validate_python"]["outputs"]["app_sha256"]
@@ -1309,7 +1316,7 @@ def test_hosted_release_and_editor_versions_are_declared():
         ]
     assert project["version"] == __version__
     assert f"factoryline-code-factory=={project['version']}" in release_channels
-    assert vscode["version"] == "2.1.1"
+    assert vscode["version"] == "2.1.5"
     assert "hosted" in project["optional-dependencies"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", vscode["version"])
     assert vscode_lock["version"] == vscode["version"]
@@ -1326,7 +1333,7 @@ def test_hosted_release_and_editor_versions_are_declared():
         ROOT / "editors" / "intellij" / "build.gradle.kts", r'^version = "([^"]+)"$'
     )
     assert re.fullmatch(r"\d+\.\d+\.\d+", intellij_version)
-    assert intellij_version == "2.1.2"
+    assert intellij_version == "2.1.5"
     assert f"factoryline-intellij-{intellij_version}.zip" in release_channels
     assert f"jetbrains-v{intellij_version}" in release_channels
     assert f'version = "{intellij_version}"' in gradle
