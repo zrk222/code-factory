@@ -3117,6 +3117,58 @@ def test_workspace_collection_policy_is_confined_to_disposable_offline_scans(tmp
     assert gc.get_threshold() == before
 
 
+@pytest.mark.parametrize(
+    ("host", "flags", "inherit"),
+    (
+        ("nt", ("--static-only",), True),
+        ("posix", ("--static-only",), False),
+        ("nt", ("--static-only", "--check-deps"), False),
+        ("nt", ("--deep",), False),
+        ("nt", ("--staged",), False),
+        ("nt", ("--staged", "--commit-range", "base", "head"), False),
+    ),
+)
+def test_check_worker_inherits_only_offline_windows_deadline(
+    tmp_path, monkeypatch, host, flags, inherit
+):
+    import sys
+    import time
+    from types import SimpleNamespace
+
+    from factoryline import assembly_process as process, cli_first_lap as lap
+    from factoryline import worker_budget as budget
+    from factoryline.runtime_audit_stateful import _skip_scan_startup
+
+    deadline = time.monotonic() + 40.125
+
+    def capture(executable, argv, package, **limits):
+        assert 0 < limits["timeout"] <= 40.125
+        assert argv[4] == "scan" and tuple(argv[8 : 8 + len(flags)]) == flags
+        assert "--time-budget" not in argv
+        return ["child", *argv[4:]]
+
+    def inspect(args):
+        with lap._scan_clock(args) as stats:
+            assert stats.get("_scan_deadline") == (deadline if inherit else None)
+            assert budget._SCAN_STATS.get() is stats
+            assert budget._scan_limit(args) is None
+            assert not _skip_scan_startup(stats, 100, False, lambda: deadline - 20)
+            assert (
+                _skip_scan_startup(stats, 100, False, lambda: deadline - 19) is inherit
+            )
+            return 17
+
+    parent = budget._SCAN_STATS.get()
+    monkeypatch.setattr(process, "os", SimpleNamespace(name=host))
+    argv = process._spawn_check_child(
+        tmp_path, deadline, "scan", flags, tmp_path, capture
+    )
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(lap, "_run_scan", inspect)
+    assert lap._offline_scan_child() == 17
+    assert budget._SCAN_STATS.get() is parent
+
+
 def test_staged_worker_lock_respects_deadline(tmp_path):
     import time
     from factoryline.assembly_process import _StagedScanWorker

@@ -2593,6 +2593,7 @@ def _offline_scan_child():
     commands = parser.add_subparsers(dest="cmd")
     add_scan_parser(commands)
     commands.choices["scan"].add_argument("--commit-range", nargs=2)
+    commands.choices["scan"].add_argument("--check-deadline", type=float)
     return run_scan_child(_run_scan, parser.parse_args())
 
 
@@ -2887,6 +2888,8 @@ def _scan_clock(args):
             or getattr(args, "partition", None)
         ),
     )
+    if (deadline := getattr(args, "check_deadline", None)) is not None:
+        stats["_scan_deadline"] = deadline
     token = _SCAN_STATS.set(stats)
     stop = threading.Event()
     started = time.perf_counter()

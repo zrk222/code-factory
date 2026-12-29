@@ -1309,6 +1309,10 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
         # Only disposable offline scans retain the syntax snapshot.
         if flags == ("--static-only",) or flags[:1] == ("--staged",):
             launch = _SCAN_LAUNCH
+        # Give prefetch and checkpoints the parent's remaining window without
+        # starting a nested supervisor or resetting time spent on Assembly.
+        if flags == ("--static-only",) and os.name == "nt":
+            flags = (*flags, "--check-deadline", str(deadline))
         launch += "from factoryline.cli_first_lap import _offline_scan_child;sys.exit(_offline_scan_child())"
     else:
         launch += "from factoryline.cli_bootstrap import main;sys.exit(main())"
