@@ -5,6 +5,7 @@ from __future__ import annotations
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 
 from .runtime_audit_stateful import summarize_scan_coverage
 from . import compat_sha, is_sha256_hex
@@ -61,6 +62,142 @@ def _database_inputs(other, paths, row, scan, compiler):
     row["database_checks"] = dict(files=inputs, dialect="sqlite", worker_credit=False)
     remaining = _non_python_suffixes(set(paths) - set(inputs))
     return [s for s in other if s in remaining]
+
+
+_CORE_REQUEST = "evidence/core-proof-review-request.json"
+
+
+def _request_gate(gate, names, command_digest):
+    """Recognize the reviewed, read-only pytest request shape without running it."""
+    fields = {"name", "command", "inputs", "outputs", "read_only", "safe_to_skip"}
+    if not isinstance(gate, dict) or set(gate) - {"absent_inputs"} != fields:
+        return False
+    name, argv = gate["name"], gate["command"]
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,119}", name):
+        return False
+    if (
+        name in names
+        or gate["read_only"] is not True
+        or gate["safe_to_skip"] is not False
+    ):
+        return False
+    names.add(name)
+    command_digest(argv)
+    output = f".factory/github-proof-review/{name}.xml"
+    return (
+        gate["outputs"] == [output]
+        and argv[:5] == ["python", "-m", "pytest", "-q", "--junitxml=" + output]
+        and len(argv) > 5
+        and all(_test_selector(arg) for arg in argv[5:])
+        and _request_paths(gate["inputs"], gate.get("absent_inputs", []), argv[5:])
+    )
+
+
+def _test_selector(arg):
+    return _safe_input(arg.split("::", 1)[0]) and re.fullmatch(
+        r"tests/test_[A-Za-z0-9_]+\.py(?:::[A-Za-z0-9_]+)*", arg
+    )
+
+
+def _request_paths(present, absent, selectors):
+    if not isinstance(present, list) or not present or not isinstance(absent, list):
+        return False
+    selected = {arg.split("::", 1)[0] for arg in selectors}
+    paths = present + absent
+    if not all(_safe_input(p) and re.fullmatch(r"[\w./-]+", p) for p in paths):
+        return False
+    # A portable request must bind each selected file exactly, without Windows aliases.
+    return selected <= set(present) and len({p.casefold() for p in paths}) == len(paths)
+
+
+def _proof_request_count(raw):
+    from .proof_reuse import ProofReuseError, _command_digest, _validated_gates
+    from .release_route_integrity import _distinct_fields
+
+    try:
+        manifest = json.loads(raw.decode("utf8"), object_pairs_hook=_distinct_fields)
+        gates = _validated_gates(manifest)
+        names = set()
+        if set(manifest) == {"schema", "gates"} and all(
+            _request_gate(gate, names, _command_digest) for gate in gates
+        ):
+            return len(gates)
+    except (ProofReuseError, ValueError, RecursionError):
+        pass
+    return 0
+
+
+def _request_documents(names, row, scope, compiler):
+    from .first_lap import _staged_source_blobs
+    from .release_route_integrity import _document_fully_checked
+
+    policy = row.get("file_policy") or {}
+    integrity = row.get("text_integrity") or {}
+    files = [f for f in policy.get("files", []) if f.get("handling") == "json"]
+    captured = [f["path"] for f in scope.get("captured", ()) if f["path"] in names]
+    if (
+        policy.get("state") != "OBSERVED"
+        or sorted(captured) != sorted(names)
+        or integrity.get("findings") != []
+        or integrity.get("coverage", {}).get("json", {}).get("matched") != len(names)
+        or not _document_fully_checked(row, len(names), "json")
+        or len(files) != len(names)
+        or {f["path"] for f in files} != set(names)
+    ):
+        return None
+    blobs = _staged_source_blobs(*compiler, names, scope, None, "proof request")
+    for item in files:
+        raw = blobs[item["path"]]
+        if len(raw) != item.get("bytes") or sha256(raw).hexdigest() != item.get(
+            "sha256"
+        ):
+            return None
+    return blobs
+
+
+def _request_payload(paths, row, scope, compiler):
+    names = [p for p in paths if Path(p).suffix.lower() == ".json"]
+    database = "factory.database.json"
+    if sorted(names) not in ([_CORE_REQUEST], [_CORE_REQUEST, database]):
+        return None
+    blobs = _request_documents(names, row, scope, compiler)
+    if not blobs:
+        return None
+    if database in blobs:
+        pins = row.get("database_checks", {}).get("files", {})
+        if pins.get(database) != sha256(blobs[database]).hexdigest():
+            return None
+    return blobs[_CORE_REQUEST]
+
+
+def staged_proof_request(other, paths, row, scan, compiler, policy):
+    """Cover only a staged request and any separately proven SQLite configuration."""
+    scope = scan.get("staged_scope")
+    if not (compiler and scope and policy in ("warn", "observe") and ".json" in other):
+        return other, None
+    if scope.get("kind") != "git_index" or row.get("pattern_state") != "OK":
+        return other, None
+    raw = _request_payload(paths, row, scope, compiler)
+    if raw is None:
+        return other, None
+    if not (count := _proof_request_count(raw)):
+        return other, None
+    proof = dict(
+        files={_CORE_REQUEST: sha256(raw).hexdigest()},
+        checks=["text_integrity", "json", "proof_request_schema", "pytest_argv"],
+        gates=count,
+        executed=False,
+        worker_credit=False,
+    )
+    return [s for s in other if s != ".json"], proof
+
+
+def record_staged_request(row, request):
+    """Keep file-specific evidence when an HTML or Markdown check also ran."""
+    if request:
+        documents = row.setdefault("document_checks", {"files": {}, "executed": False})
+        documents["files"].update(request["files"])
+        documents["proof_request"] = request
 
 
 def _history(root):

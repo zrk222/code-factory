@@ -8782,3 +8782,118 @@ def test_explicit_root_preserves_last_choice_before_terminator(tmp_path):
     assert explicit_root(args, tmp_path) == (tmp_path / "b").resolve()
     assert explicit_root(["--root=a", "--root"], tmp_path) == (tmp_path / "a").resolve()
     assert explicit_root(["--", "--root=c"], tmp_path) == tmp_path.resolve()
+
+
+def test_staged_request_schema_never_runs_or_waives_gates():
+    from factoryline.cli_scan_delta import _CORE_REQUEST, _proof_request_count
+
+    raw = (Path(__file__).resolve().parents[1] / _CORE_REQUEST).read_bytes()
+    request = json.loads(raw)
+    assert _proof_request_count(raw) == len(request["gates"]) > 0
+    gate = request["gates"][0]
+    schema = request["schema"]
+    for altered in (
+        dict(gate, command=["python", "-c", "pass"]),
+        dict(gate, command=[*gate["command"], "--override-ini"]),
+        dict(gate, command=[*gate["command"], "tests/../outside.py"]),
+        dict(gate, inputs=["../path"]),
+        dict(gate, inputs=["README.md"]),
+        dict(gate, absent_inputs=[gate["command"][5].split("::")[0].upper()]),
+        dict(gate, inputs=[*gate["inputs"], gate["inputs"][0].upper()]),
+        dict(gate, absent_inputs=gate["inputs"]),
+        dict(
+            gate,
+            command=[*gate["command"], "tests/test_missing.py::test_missing"],
+            absent_inputs=["tests/test_missing.py"],
+        ),
+        dict(gate, outputs=["other.xml"]),
+        dict(gate, read_only=1),
+        dict(gate, safe_to_skip=True),
+        dict(gate, approval=True),
+    ):
+        raw = json.dumps(dict(schema=schema, gates=[altered])).encode()
+        assert not _proof_request_count(raw)
+    assert not _proof_request_count(
+        json.dumps(dict(schema=schema, gates=[gate] * 2)).encode()
+    )
+    assert not _proof_request_count(b'{"schema":1,"schema":2,"gates":[]}')
+    assert not _proof_request_count(b'{"gates":')
+
+
+def test_staged_mixed_live_request_and_sqlite_are_index_bound(tmp_path, monkeypatch):
+    import shutil
+    import time
+    from factoryline import cli_first_lap as daily, cli_scan_delta as delta, sha256_hex
+    from factoryline.adoption import run_repo_scan
+    from factoryline.repo_coordination import _check_git, _INDEX_DIFF
+    from factoryline.security_sensors.fast_checks import (
+        check_staged_text,
+        run_fast_checks,
+    )
+
+    runner = shutil.which("node")
+    if not runner:
+        pytest.skip("Node unavailable")
+    node = Path(runner).resolve()
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(node))
+    monkeypatch.setenv("FACTORY_STAGED_NODE_SHA256", sha256_hex(node.read_bytes()))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "core.autocrlf", "false")
+    page = "factoryline/studio_live.html"
+    original = b'<script type="application/x-factory-live">let n=0;</script>'
+    (tmp_path / "factoryline").mkdir()
+    (tmp_path / page).write_bytes(original)
+    _commit(tmp_path, "base")
+    request = delta._CORE_REQUEST
+    config = "factory.database.json"
+    files = {
+        page: original.replace(b"let n=0;", b"throw new Error('do not run');"),
+        request: (Path(__file__).resolve().parents[1] / request).read_bytes(),
+        config: b'{"schema":"factory.database-context-config.v1","dialect":"sqlite"}',
+        "store.sqlite.sql": b"CREATE TABLE sample(id INTEGER PRIMARY KEY);",
+        "client.py": b"import sqlite3\ndb = sqlite3.connect('app.db')\ndb.execute('SELECT id FROM sample')\n",
+    }
+    (tmp_path / "evidence").mkdir()
+    for name, raw in files.items():
+        (tmp_path / name).write_bytes(raw)
+    _git(tmp_path, "add", ".")
+    deadline = time.monotonic() + 60
+    scan = run_repo_scan(tmp_path, deep=False)
+    scan["staged_scope"] = dict(
+        kind="git_index",
+        change_sha256=sha256_hex(_check_git(tmp_path, deadline, *_INDEX_DIFF)),
+        captured=[dict(path=p, sha256=sha256_hex(raw)) for p, raw in files.items()],
+    )
+    pins = {p: sha256_hex(raw) for p, raw in files.items()}
+    scan["fast_checks"] = run_fast_checks(tmp_path, captured=pins)
+    scan["text_integrity"] = check_staged_text(tmp_path, list(files), len(files))
+    row = daily._check_scan(scan, True)
+    (tmp_path / request).write_bytes(b"{}")
+    (tmp_path / page).write_bytes(original)
+
+    def check(*extra):
+        return daily._check_scan_actions(
+            row, scan, [*files, *extra], "warn", compiler=(tmp_path, deadline)
+        )
+
+    assert check() == [], (row["pattern_state"], row["file_policy"]["counts"])
+    proof = row["document_checks"]
+    assert proof["files"] == {p: sha256_hex(files[p]) for p in (page, request)}
+    assert proof["executed"] is proof["worker_credit"] is False
+    assert proof["proof_request"]["executed"] is False
+    assert proof["proof_request"]["gates"] == len(json.loads(files[request])["gates"])
+    assert set(row["database_checks"]["files"]) == {config, "store.sqlite.sql"}
+    assert any(".json" in reason for reason in check("other.json"))
+    assert "document_checks" not in row
+    with monkeypatch.context() as change:
+        change.delenv("FACTORY_STAGED_NODE_SHA256")
+        assert any(".html" in reason for reason in check())
+        assert set(row["document_checks"]["files"]) == {request}
+    with monkeypatch.context() as change:
+        change.setitem(
+            scan["static_security"]["database_context"], "status", "INCOMPLETE"
+        )
+        assert any(".json" in reason for reason in check())
+    _git(tmp_path, "add", request)
+    with pytest.raises(ValueError, match="snapshot changed"):
+        check()

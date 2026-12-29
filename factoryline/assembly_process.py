@@ -1679,6 +1679,7 @@ def _take_sensor_rows(state, relative, text, sensors):
 
 
 def local_sensor_findings(path, relative, tree, text, sensors):
+    """Reuse validated findings for these exact bytes or scan the source locally."""
     state = _LOCAL_SENSORS.get()
     if state is not None and text is not None:
         rows = _take_sensor_rows(state, relative, text, sensors)

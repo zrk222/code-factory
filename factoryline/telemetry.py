@@ -634,6 +634,10 @@ def project_usage(app, views):
         totals = _session_reports(app)
     if not totals:
         return
+    _project_totals(views, totals, native)
+
+
+def _project_totals(views, totals, native):
     local = (views.get("context_comparison") or {}).get("workspace_latest")
     shared = (totals["comparison"] or {}).get("latest") or {}
     if local and local["at_ms"] > shared.get("at_ms", 0):

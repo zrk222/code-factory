@@ -3567,7 +3567,7 @@ def map_scan_jobs_spawned(
 
     from .runtime_audit_integrity import scan_parallel_admission
 
-    work = sum(len(retained.get(job[0]) or b"") for job in jobs)
+    work = sum(len(retained.get(job[0], b"")) for job in jobs)
     workers, pinned = scan_parallel_admission(
         sys.modules[__name__], jobs, work, retained
     )

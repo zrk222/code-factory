@@ -222,7 +222,8 @@
         "tests/test_pytest_readiness.py",
         "tests/test_review_integrity.py",
         "tests/test_runtime_audit.py",
-        "tests/test_runtime_audit_observations.py"
+        "tests/test_runtime_audit_observations.py",
+        "tests/test_agentic_control.py"
       ],
       "outputs": [
         ".factory/github-proof-review/evidence-boundaries.xml"
@@ -593,7 +594,6 @@
         "tests/test_audit_rule_search.py",
         "tests/test_adoption_guide.py",
         "tests/test_publication_metadata.py",
-        "tests/test_product_missions.py",
         "factoryline/review_audits.py",
         "tests/fixtures/command-canary.txt",
         "tests/fixtures/command-canary-recorder.txt",
@@ -611,7 +611,8 @@
         "tests/test_context_efficiency.py",
         "factoryline/pytest_collection_audit.py",
         "factoryline/test_oracle_misuse.py",
-        "tests/test_oracle_misuse_findings.py"
+        "tests/test_oracle_misuse_findings.py",
+        "tests/test_e2e_proof.py"
       ],
       "outputs": [
         ".factory/github-proof-review/scan-and-first-proof-routing.xml"
@@ -709,7 +710,9 @@
         "factoryline/privacy.py",
         "tests/test_operations_control_plane.py",
         "factoryline/target_compiler.py",
-        "tests/test_assembly.py"
+        "tests/test_assembly.py",
+        "tests/test_adoption.py",
+        "tests/test_janitor.py"
       ],
       "absent_inputs": [
         "factoryline/optimizer.py",
@@ -873,7 +876,11 @@
         "factoryline/repair_sandbox.py",
         "factoryline/mock_fixture_provenance.py",
         "architecture-boundaries.json",
-        "factoryline/cli_foundations.py"
+        "factoryline/cli_foundations.py",
+        "tests/test_context_efficiency.py",
+        "tests/test_deep_audit.py",
+        "tests/test_mcp.py",
+        "tests/test_publication_metadata.py"
       ],
       "absent_inputs": [
         "tests/test_credential_role_receiver_lifetime.py",
@@ -950,7 +957,7 @@
         "tests/test_graph_ops.py",
         "tests/test_import_context_profiles.py",
         "tests/test_integrations.py",
-        "tests/test_mcp.py"
+        "tests/test_cli_bootstrap.py"
       ],
       "outputs": [
         ".factory/github-proof-review/shared-proof-planning.xml"
@@ -1080,7 +1087,8 @@
         "factoryline/studio.py",
         "tests/test_e2e_proof.py",
         "tests/test_integrations.py",
-        "tests/test_studio.py"
+        "tests/test_studio.py",
+        "tests/test_cli_bootstrap.py"
       ],
       "outputs": [
         ".factory/github-proof-review/proof-issue-sync.xml"
@@ -1184,9 +1192,7 @@
         "tests/qualify_native_first_proof.mjs",
         "tests/test_appforge_design.py",
         "tests/test_appforge_device_reality.py",
-        "tests/test_appforge_design.py",
         "tests/test_appforge_mobile_evidence.py",
-        "tests/test_appforge_submission_assurance.py",
         "tests/test_appforge_submission_assurance.py",
         "tests/test_langchain_plugin.py",
         "tests/test_studio.py",
@@ -1202,9 +1208,7 @@
         "factoryline/cli_deep_audit.py",
         "tests/test_cli_bootstrap.py",
         "factoryline/appforge_oracle.py",
-        "tests/test_appforge_submission_assurance.py",
-        "factoryline/appforge_release_rehearsal.py",
-        "tests/test_appforge_submission_assurance.py"
+        "factoryline/appforge_release_rehearsal.py"
       ],
       "outputs": [
         ".factory/github-proof-review/mobile-agent-assurance.xml"
@@ -1266,8 +1270,6 @@
         "scripts/t3_checkpoint_projection.test.mjs",
         "specs/mobile-agent-assurance.md",
         "t3.json",
-        "tests/test_appforge_design.py",
-        "tests/test_appforge_design.py",
         "tests/test_appforge_design.py",
         "tests/test_adoption.py",
         "tests/test_appforge_mobile_evidence.py",
@@ -1431,7 +1433,6 @@
         "tests/test_appforge_submission_assurance.py",
         "tests/test_langchain_plugin.py",
         "tests/test_adoption_guide.py",
-        "tests/test_langchain_plugin.py",
         "tests/test_mcp.py",
         "tests/test_publication_metadata.py",
         "tests/test_commercial_packaging.py",
@@ -1532,7 +1533,9 @@
     },
     {
       "name": "muse-signed-read-scope",
-      "absent_inputs": ["deploy/hosted/README.md"],
+      "absent_inputs": [
+        "deploy/hosted/README.md"
+      ],
       "command": [
         "python",
         "-m",
@@ -1788,7 +1791,6 @@
         "scripts/audit_condition_inventory.py",
         "factoryline/deep_audit_sarif.py",
         ".github/workflows/deep-audit-keyless-coordinator.yml",
-        ".gitattributes",
         "deploy/deep-adapters/controls/javascript-control.js",
         "deploy/deep-adapters/controls/javascript-negative.js",
         "docs/DEEP_AUDIT_DECISIONS.md",
@@ -1838,12 +1840,15 @@
         "plugins/muse-code-factory-audit/skills/cf-fl-build-audit/SKILL.md",
         "plugins/muse-code-factory-audit/tests/mcp-server.test.mjs",
         "scripts/install_muse_extensions.mjs",
-        "tests/test_langchain_plugin.py",
         "docs/MCP.md",
         "plugins/code-factory-cursor/rules/cf-live.mdc",
         "examples/decision-tables/README.md",
         "tests/test_agentic_control.py",
-        "factoryline/cli_agent.py"
+        "factoryline/cli_agent.py",
+        "tests/test_adoption_guide.py",
+        "tests/test_deep_audit.py",
+        "tests/test_mcp.py",
+        "tests/test_security_sensors_pack.py"
       ],
       "outputs": [
         ".factory/github-proof-review/daily-runtime-and-handoffs.xml"
@@ -2026,7 +2031,6 @@
         "factoryline/ops_telemetry.py",
         "factoryline/prd_grill.py",
         "factoryline/reality_check.py",
-        "factoryline/run_metrics.py",
         "factoryline/runtime_audit_common.py",
         "factoryline/runtime_audit_performance.py",
         "factoryline/senior_assurance.py",
@@ -2039,7 +2043,6 @@
         "tests/test_deep_audit.py",
         "tests/test_operations_control_plane.py",
         "tests/test_enterprise_receipts.py",
-        "tests/test_operations_control_plane.py",
         "tests/test_product_missions.py",
         "tests/test_runtime_audit.py"
       ],
@@ -2200,7 +2203,8 @@
         "tests/test_publication_metadata.py",
         "tests/test_oracle_firewall.py",
         "tests/test_studio.py",
-        "tests/test_assembly.py"
+        "tests/test_assembly.py",
+        "tests/test_factoryline.py"
       ],
       "outputs": [
         ".factory/github-proof-review/coordinator-and-review-boundaries.xml"

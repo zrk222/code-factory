@@ -723,6 +723,9 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
     for key in ("javascript", "typescript", "shell", "php", "workflow_checks"):
         row.pop(key, None)
     other = _database_inputs(_non_python_suffixes(paths), paths, row, scan, compiler)
+    other, request = cli_scan_delta.staged_proof_request(
+        other, paths, row, scan, compiler, policy
+    )
     if compiler is None and other and scan.get("deep_audit"):
         other = unverified_suffixes(scan, paths, other)
     review = None
@@ -739,6 +742,7 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
         contract._validated_forge_acceptance,
         review,
     )
+    cli_scan_delta.record_staged_request(row, request)
     gaps = [] if noted else _check_static_actions(row, scan, paths)
     policy_report = row.get("file_policy", {})
     if policy_report.get("leads") or policy_report.get("gaps"):
