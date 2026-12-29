@@ -793,3 +793,46 @@ def read(key):
         ("type(db)", "other(db)"),
     ):
         assert project(source.replace(before, after))["gaps"], after
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "",
+        "import sqlite3",
+        "from sqlite3 import connect",
+        "exec(example)",
+        "builtins.exec(example)",
+        "alias = exec",
+        "conn.execute(query)",
+        "__import__('sqlite3')",
+        "invalid =",
+        "import sqlite3 as driver",
+        "alias = 'sqlite3'",
+        "db.executescript(query)",
+        "eval(example)",
+        "compile(example, name, mode)",
+    ],
+)
+def test_driver_example_requires_no_dialect_only_when_inert(tmp_path, extra):
+    from factoryline import context_efficiency as ce, review_audits
+
+    path = tmp_path / "test_example.py"
+    raw = b"example = 'import sqlite3\\ndb = sqlite3.connect(path)'\n" + extra.encode()
+    raw = b"def execute(node): return node\ncallback = execute\n" + raw
+    if extra != "invalid =":
+        ast.parse(raw)
+    path.write_bytes(raw)
+    graph = ce.database_workspace_context(
+        tmp_path,
+        {path: raw},
+        review_audits._security_source_bytes,
+        [dict(path=path.name, state="read", retained=True)],
+    )
+    if extra:
+        assert graph["status"] == "INCOMPLETE"
+        assert "database_dialect_confirmation_required" in graph["gaps"]
+    else:
+        assert graph["status"] == "NOT_APPLICABLE"
+        assert graph["gaps"] == []
+        assert graph["discovery"]["source_selection"] == "not_applicable"

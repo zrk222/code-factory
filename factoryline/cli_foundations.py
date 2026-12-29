@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from argparse import ArgumentParser, BooleanOptionalAction
 import json
 import os
@@ -16,7 +17,7 @@ from .protocol import _SCRIPT_LANGUAGE_SUFFIXES, cli_command as cli_command
 from .failure_guidance import explain_failure
 
 
-class CommandParser(ArgumentParser):
+class CommandParser(ArgumentParser, ABC):
     """Parse errors that name the closest command or flag instead of all of them."""
 
     def parse_known_args(self, args=None, namespace=None):
@@ -24,6 +25,7 @@ class CommandParser(ArgumentParser):
         self.factory_argv = list(sys.argv[1:] if args is None else args)
         return super().parse_known_args(args, namespace)
 
+    @abstractmethod
     def render_error(self, message: str) -> str:
         """Return a user-facing message for an invalid command line."""
         raise NotImplementedError
@@ -158,13 +160,18 @@ _APP_STACK_CHOICES = (
 
 
 def add_app_parser(sub: Any) -> None:
-    """Register the PRD and prompt app-scaffolding commands."""
-    s = sub.add_parser("app", help="PRD-to-full-stack app builder")
+    """Register app handoff and scaffolding commands."""
+    s = sub.add_parser("app", help="Check an exported app or build from a PRD")
     app_sub = s.add_subparsers(dest="app_cmd", required=True)
     app_sub.add_parser("stacks", help="list supported deterministic starter stacks")
-    a_prd = app_sub.add_parser(
-        "from-prd", help="scaffold an app from a PRD markdown file"
+    h = app_sub.add_parser("handoff", help="check an export and connect a local editor")
+    h.add_argument("path", nargs="?", default=".", help="trusted app folder")
+    mode = h.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--open", choices=("codex", "claude"), help="start with CF for this session"
     )
+    mode.add_argument("--json", action="store_true")
+    a_prd = app_sub.add_parser("from-prd", help="scaffold from a PRD markdown file")
     _add_scaffold_arguments(a_prd, "prd")
     a_prompt = app_sub.add_parser(
         "from-prompt", help="scaffold an app from a plain-English app idea"

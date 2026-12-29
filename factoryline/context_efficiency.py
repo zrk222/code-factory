@@ -2556,6 +2556,9 @@ def _database_workspace_context(
         ),
         expected_digests=_expected_digests,
     )
+
+    original = root, python_sources, read_source, orig_inv, oracle_snapshots
+    retry = dict(_allow_defer=False, _expected_digests=streamed.deferred)
     python_gaps = iq._database_python_inventory_gaps(python_inventory)
     gaps.extend(python_gaps)
     database_signals = bool(paths or streamed.signaled) or any(
@@ -2573,15 +2576,7 @@ def _database_workspace_context(
     imported_schemas = None
     if not (selected or released) or any("limit" in gap for gap in gaps):
         if streamed.deferred:
-            return _database_workspace_context(
-                root,
-                python_sources,
-                read_source,
-                orig_inv,
-                oracle_snapshots,
-                _allow_defer=False,
-                _expected_digests=streamed.deferred,
-            )
+            return _database_workspace_context(*original, **retry)
         result = iq._empty_database_projection()
     else:
         candidates = (
@@ -2613,15 +2608,7 @@ def _database_workspace_context(
                 cache_only=bool(streamed.deferred),
             )
         if "_deferred_cache_miss" in result:
-            return _database_workspace_context(
-                root,
-                python_sources,
-                read_source,
-                orig_inv,
-                oracle_snapshots,
-                _allow_defer=False,
-                _expected_digests=streamed.deferred,
-            )
+            return _database_workspace_context(*original, **retry)
         from . import database_context_audit as dca
 
         imported_schemas = iq.resolve_imported_ddl_tables(
@@ -2630,7 +2617,13 @@ def _database_workspace_context(
         if "dialect" not in config and not iq._sqlite_projection_confirmed(
             result, candidates
         ):
-            gaps.append("database_dialect_confirmation_required")
+            if _fixture_projection(
+                result, selected, iq, paths or released or gaps or bindings
+            ):
+                result = iq._empty_database_projection()
+                database_signals, selected = False, {}
+            else:
+                gaps.append("database_dialect_confirmation_required")
     result["gaps"] = sorted(set(result["gaps"] + gaps))
     if result["gaps"]:
         result["status"] = "INCOMPLETE"
@@ -2646,6 +2639,18 @@ def _database_workspace_context(
     result["graph_digest"] = _sha(result)
     result["_bindings"] = bindings
     return result
+
+
+def _fixture_projection(result, selected, iq, excluded):
+    if excluded or result["status"] != "COMPLETE":
+        return False
+    if any(result.get(key) for key in ("tables", "queries", "operations", "gaps")):
+        return False
+    return all(
+        iq.migration._db_fixture_literals(path, raw, iq._DB_SIGNALS)
+        for path, raw in selected.items()
+        if any(name in raw for name in iq._DB_SIGNALS)
+    )
 
 
 def _populate_oracle_database_context(
@@ -2686,19 +2691,9 @@ def _database_sql_sources(root, paths, read_source, selected, gaps):
 
 
 def _database_sql_paths(root: Path) -> tuple[list[str], list[str]]:
-    ignored = {
-        ".git",
-        ".factory",
-        ".venv",
-        "venv",
-        "build",
-        "dist",
-        "tmp",
-        "vendor",
-        "site-packages",
-        "__pycache__",
-        "node_modules",
-    }
+    ignored = set(
+        ".git .factory .venv venv build dist tmp vendor site-packages __pycache__ node_modules".split()
+    )
     paths, gaps, entries = [], [], 0
     for directory, dirs, names in os.walk(
         root,

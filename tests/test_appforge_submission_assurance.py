@@ -2169,10 +2169,18 @@ def test_quality_audit_rejects_missing_user_design_confirmation_and_unbound_arti
         == saved
     )
     assert receipt["marker"] == "APPFORGE_QUALITY_AUDIT_BLOCKED"
-    assert {item["code"] for item in receipt["findings"]} >= {
+    assert {item["code"] for item in receipt["findings"]} == {
         "APPFORGE_QUALITY_USER_DESIGN_UNCONFIRMED",
         "APPFORGE_QUALITY_ARTIFACT_HASH_MISMATCH",
     }
+    policy, journey, audit = _journey_case(tmp_path)
+    assert audit()["ok"]
+    del journey["onboarding"]
+    missing = audit()
+    assert not missing["ok"]
+    assert [f["code"] for f in missing["findings"]] == ["APPFORGE_ONBOARDING_INVALID"]
+    del policy["onboarding"]
+    assert audit()["ok"]
 
 
 def test_submission_projection_fails_closed_on_non_object_receipt(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from . import canonical_ascii_json_compat_bytes as _canonical
 
+import ast
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -568,6 +569,29 @@ def verify_repository_context(receipt_path: Path) -> dict[str, Any]:
 
 
 # Static SQL facts are separate from signed runtime rehearsal results.
+def _db_fixture_literals(path, raw, signals):
+    """Identify embedded source examples only after an empty SQL projection."""
+    try:
+        tree = ast.parse(raw)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    methods = "exec eval compile execute executemany executescript connect".split()
+    prefix = tuple(b"import " + sig + b"\n" for sig in signals)
+    dynamic = {"exec", "eval", "compile"}
+    found = False
+    for node in ast.walk(tree):
+        if getattr(node, "attr", "") in methods or getattr(node, "id", "") in dynamic:
+            return False
+        for _, value in ast.iter_fields(node):
+            data = value.encode("utf8", "replace") if isinstance(value, str) else value
+            if not isinstance(data, bytes) or not any(s in data for s in signals):
+                continue
+            if not isinstance(node, ast.Constant) or not data.startswith(prefix):
+                return False
+            found = True
+    return found and Path(path).match("test_*.py")
+
+
 def _db_table_name(table, dialect):
     if table is None:
         return None

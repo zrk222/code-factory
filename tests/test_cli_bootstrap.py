@@ -8768,8 +8768,8 @@ def test_render_error_consistent_for_lazy_and_daily_parsers():
     from factoryline.cli_foundations import CommandParser
 
     message = "argument cmd: invalid choice: 'chek' (choose from 'check', 'doctor')"
-    with pytest.raises(NotImplementedError):
-        CommandParser(prog="factory").render_error(message)
+    with pytest.raises(TypeError, match="render_error"):
+        CommandParser(prog="factory")
     actual = cli.FactoryParser(prog="factory").render_error(message)
     assert actual == cli_first_lap.FactoryParser(prog="factory").render_error(message)
     assert "unknown command 'chek'" in actual and "factory check" in actual
@@ -8885,6 +8885,14 @@ def test_staged_mixed_live_request_and_sqlite_are_index_bound(tmp_path, monkeypa
     assert proof["proof_request"]["executed"] is False
     assert proof["proof_request"]["gates"] == len(json.loads(files[request])["gates"])
     assert set(row["database_checks"]["files"]) == {config, "store.sqlite.sql"}
+    remaining, evidence = delta.staged_proof_request(
+        [".html", ".json"], list(files), row, scan, (tmp_path, deadline), "warn"
+    )
+    assert remaining == [".html"] and evidence == proof["proof_request"]
+    combined = {"document_checks": {"files": {page: pins[page]}, "executed": False}}
+    delta.record_staged_request(combined, evidence)
+    assert combined["document_checks"]["files"] == proof["files"]
+    assert combined["document_checks"]["proof_request"]["worker_credit"] is False
     assert any(".json" in reason for reason in check("other.json"))
     assert "document_checks" not in row
     with monkeypatch.context() as change:
@@ -8899,3 +8907,188 @@ def test_staged_mixed_live_request_and_sqlite_are_index_bound(tmp_path, monkeypa
     _git(tmp_path, "add", request)
     with pytest.raises(ValueError, match="snapshot changed"):
         check()
+
+
+def _handoff(*args):
+    import argparse
+    from factoryline import cli_app
+
+    parser = argparse.ArgumentParser()
+    cli_app.add_parser(parser.add_subparsers(dest="command"))
+    return cli_app.run(parser.parse_args(["app", "handoff", *map(str, args)]))
+
+
+@pytest.mark.parametrize(
+    ("platform", "name", "content", "check"),
+    [
+        (
+            "Lovable",
+            "package.json",
+            '{"devDependencies":{"lovable-tagger":"1"}}',
+            "sign-in",
+        ),
+        ("Replit", ".replit", 'run = "never-execute"', "database"),
+        ("Base44", "package.json", '{"dependencies":{"@base44/sdk":"1"}}', "app ID"),
+        ("Base44", "base44/config.jsonc", "// example\n{}", "app ID"),
+    ],
+)
+def test_app_handoff_local_preview(tmp_path, capsys, platform, name, content, check):
+    from factoryline.app_builder import app_handoff
+
+    file = tmp_path / name
+    file.parent.mkdir(exist_ok=True)
+    file.write_text(content, encoding="utf8")
+    (tmp_path / "index.tsx").write_text("export default 1", encoding="utf8")
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    assert _handoff(tmp_path, "--json") == 0
+    report = json.loads(capsys.readouterr().out)
+    assert app_handoff(tmp_path) == report
+    assert report["builders"] == [platform]
+    assert check in " ".join(report["verify_separately"])
+    assert report["test_files"] == 0 and "test" in report["next_step"]
+    assert report["files_checked"] == 2
+    assert report["coverage"] == "OK" and report["release_approval"] is False
+    assert report["tests_run"] is False and report["hosted_verified"] is False
+    assert _handoff(tmp_path, "--json") == 0
+    assert report == json.loads(capsys.readouterr().out)
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+    (tmp_path / "index.tsx").write_text("export default 2", encoding="utf8")
+    assert _handoff(tmp_path, "--json") == 0
+    assert (
+        report["source_sha256"] != json.loads(capsys.readouterr().out)["source_sha256"]
+    )
+
+
+@pytest.mark.parametrize("name", [".env", ".ENV", ".env.local"])
+def test_app_handoff_stays_private_and_local(tmp_path, monkeypatch, capsys, name):
+    from factoryline import cli_app
+
+    monkeypatch.setattr(
+        cli_app, "_open_editor", lambda *_: pytest.fail("opened client")
+    )
+    hidden = "do-not-print-this-value"
+    if name == ".env.local":
+        (tmp_path / ".gitignore").write_text(".env.local\n", encoding="utf8")
+    (tmp_path / name).write_text("TOKEN=" + hidden, encoding="utf8")
+    (tmp_path / "index.jsx").write_text(
+        '<Route path="/' + hidden + '"/>', encoding="utf8"
+    )
+    assert _handoff(tmp_path, "--json") == 1
+    text = capsys.readouterr().out
+    assert hidden not in text and str(tmp_path.name) not in text
+    assert json.loads(text)["blockers"] >= 1
+    (tmp_path / name).write_text("TOKEN=changed", encoding="utf8")
+    assert _handoff(tmp_path, "--json") == 1
+    assert json.loads(capsys.readouterr().out) == json.loads(text)
+    assert _handoff(tmp_path, "--open", "codex") == 1
+    output = capsys.readouterr().out
+    assert "secret" in output.lower() and hidden not in output
+
+
+def test_app_handoff_mixed_case_routes_and_non_test_files(tmp_path, capsys):
+    for path, body in {
+        "src/Pages/Home.jsx": "export default 1",
+        "App/page.tsx": "export default 2",
+        "tests/README.md": "No automated checks yet.",
+        "src/main.js": 'const fixture = "eyJhbGciOiJub25lIn0.WzEsMiwzLDRd.aaaaaaaaaaaa"',
+    }.items():
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body, encoding="utf8")
+    assert _handoff(tmp_path, "--json") == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["routes"] == 2 and report["test_files"] == 0
+    assert "Add one test" in report["next_step"]
+
+
+def test_app_handoff_partial_capture(tmp_path, monkeypatch, capsys):
+    from factoryline import cli_app
+
+    monkeypatch.setattr(
+        cli_app, "_open_editor", lambda *_: pytest.fail("opened client")
+    )
+    assert _handoff(tmp_path, "--open", "claude") == 2
+    assert "folder" in capsys.readouterr().out
+    (tmp_path / "large.ts").write_bytes(b"x" * 262145)
+    (tmp_path / "small.ts").write_bytes(b"export const price=1")
+    assert _handoff(tmp_path, "--json") == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["skipped"] == 1 and report["coverage"] == "INCOMPLETE"
+    assert _handoff(tmp_path / "absent", "--json") == 2
+    assert json.loads(capsys.readouterr().out)["error"]
+
+
+def test_app_handoff_honest_summary(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    Path("package.json").write_text(
+        '{"description":"lovable @base44/sdk"}', encoding="utf8"
+    )
+    Path("app.js").write_text("export const value = 1", encoding="utf8")
+    Path("app.test.js").write_text("throw Error('never run me')", encoding="utf8")
+    assert _handoff() == 0
+    text = capsys.readouterr().out
+    assert "Lovable" not in text and "Base44" not in text
+    assert "1 test file" in text and "not run" in text
+    assert "--open codex" in text and "--open claude" in text
+
+
+@pytest.mark.parametrize("editor", ["codex", "claude"])
+def test_app_handoff_launch_is_session_scoped(tmp_path, monkeypatch, capsys, editor):
+    import subprocess
+    import sys
+    from factoryline import cli_app
+
+    root = tmp_path / "company & shop"
+    root.mkdir()
+    (root / ".replit").write_text('run="untrusted"', encoding="utf8")
+    (root / "index.ts").write_text("export default 1", encoding="utf8")
+    exe = tmp_path / (editor + ".exe")
+    exe.touch()
+    calls = []
+    monkeypatch.setattr(cli_app, "_editor_binary", lambda *_: exe)
+    monkeypatch.setattr(
+        subprocess, "call", lambda argv, **kw: calls.append((argv, kw)) or 0
+    )
+    assert _handoff(root, "--open", editor) == 0
+    argv, kwargs = calls.pop()
+    assert kwargs == dict(cwd=root.resolve(), shell=False)
+    assert argv[0] == str(exe)
+    assert not any("untrusted" in arg for arg in argv)
+    if editor == "claude":
+        server = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"][
+            "code-factory"
+        ]
+        assert "plan" in argv
+    else:
+        import tomllib
+
+        server = tomllib.loads(argv[argv.index("-c") + 1])["mcp_servers"][
+            "code-factory"
+        ]
+        assert "read-only" in argv
+    assert server["command"] == sys.executable
+    assert server["args"] == [
+        "-I",
+        "-m",
+        "factoryline.cli",
+        "mcp",
+        "serve",
+        "--root",
+        str(root.resolve()),
+    ]
+    assert not (root / ".mcp.json").exists() and not (root / ".codex").exists()
+
+
+def test_app_handoff_rejects_workspace_editor(tmp_path, monkeypatch, capsys):
+    import os
+    from factoryline import cli_app
+
+    tool = tmp_path / ("codex.exe" if os.name == "nt" else "codex")
+    tool.write_text("never execute", encoding="utf8")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(ValueError):
+        cli_app._editor_binary("codex", tmp_path)
+    (tmp_path / "app.js").write_text("export default 1", encoding="utf8")
+    assert _handoff(tmp_path, "--open", "codex") == 2
+    assert "PATH" in capsys.readouterr().err

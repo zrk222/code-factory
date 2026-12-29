@@ -191,6 +191,23 @@ included in the core. For offline installation, download and verify the [offline
 application bundle](docs/RELEASE_CHANNELS.md#install-the-six-local-bricks-offline)
 before copying it to the offline machine.
 
+### Bring an exported app to Codex or Claude Code
+
+In a trusted local copy of a Lovable, Replit or Base44 project, run
+`factory app handoff` to preview the checks. To start directly, pick one.
+
+```sh
+factory app handoff --open codex
+factory app handoff --open claude
+```
+
+The command checks the export locally before opening your installed client.
+Codex starts read-only and Claude Code starts in plan mode. Code Factory
+connects through MCP for that session. No global configuration changes.
+If files were skipped or private settings are present, review the export first.
+Use `factory app handoff --json` for a local summary. Hosted services and
+tests still need separate verification.
+
 ## The seven bricks
 
 Start with First Proof. For a full mission, SpecLine records intent, ForgeLine

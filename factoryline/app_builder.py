@@ -2542,13 +2542,15 @@ def _collect_launch_workspace(
     errors = []
     for rel in _launch_paths(workspace, _LAUNCH_SKIP_DIRS, errors):
         name = rel.rsplit("/", 1)[-1]
-        if _is_test_path(rel) and not name.startswith(".env"):
-            test_count += 1
+        if _is_test_path(rel) and not name.lower().startswith(".env"):
+            if Path(name).suffix.lower() in _LAUNCH_CODE_EXTS - {".json", ".html"}:
+                test_count += 1
             continue
         if not (
             Path(name).suffix.lower() in _LAUNCH_CODE_EXTS
             or name in _LAUNCH_RULE_NAMES
-            or name.startswith(".env")
+            or rel in ("base44/config.jsonc", "base44/.app.jsonc")
+            or name.lower().startswith(".env")
         ):
             continue
         text = (
@@ -2570,11 +2572,7 @@ def _discover_app_routes(files_text: dict[str, str]) -> list[str]:
         if low.startswith(("app/", "src/app/")) and low.rsplit("/", 1)[-1].startswith(
             "page."
         ):
-            sub = (
-                rel.split("app/", 1)[1].rsplit("/", 1)[0]
-                if "/" in rel.split("app/", 1)[1]
-                else ""
-            )
+            sub = rel[low.index("app/") + 4 :].rpartition("/")[0]
             route = "/" + "/".join(
                 p for p in sub.split("/") if p and not p.startswith("(")
             )
@@ -2582,7 +2580,7 @@ def _discover_app_routes(files_text: dict[str, str]) -> list[str]:
         elif low.startswith(("pages/", "src/pages/")) and not low.rsplit("/", 1)[
             -1
         ].startswith("_"):
-            sub = rel.split("pages/", 1)[1].rsplit(".", 1)[0]
+            sub = rel[low.index("pages/") + 6 :].rsplit(".", 1)[0]
             if not sub.startswith("api/"):
                 route = "/" if sub == "index" else "/" + sub.removesuffix("/index")
                 routes.add(route)
@@ -2591,11 +2589,33 @@ def _discover_app_routes(files_text: dict[str, str]) -> list[str]:
     return sorted(routes)
 
 
+def _builder_dependencies(text):
+    try:
+        pkg = json.loads(text)
+    except (ValueError, RecursionError):
+        return set()
+    if not isinstance(pkg, dict):
+        return set()
+    return {
+        name
+        for key in ("dependencies", "devDependencies")
+        if isinstance(pkg.get(key), dict)
+        for name in pkg[key]
+    }
+
+
 def _detect_stack_tags(pkg_text: str, names: set[str]) -> list[str]:
-    low_pkg = pkg_text.lower()
+    packages = _builder_dependencies(pkg_text)
     checks = (
         ("replit", ".replit" in names),
-        ("lovable", "lovable-tagger" in pkg_text or "lovable" in low_pkg),
+        ("lovable", bool(packages & {"lovable-tagger", "@lovable.dev/cloud-auth-js"})),
+        (
+            "base44",
+            bool(
+                packages & {"@base44/sdk", "@base44/vite-plugin"}
+                or names & {"base44/config.jsonc", "base44/.app.jsonc"}
+            ),
+        ),
         (
             "nextjs",
             "next" in pkg_text or any(n.startswith("next.config.") for n in names),
@@ -2627,7 +2647,7 @@ def detect_vibe_app_stack(
     files_text: dict[str, str] | None = None,
     test_count: int | None = None,
 ) -> dict:
-    """Detect Lovable/Bolt/Replit/Next/Vite/Supabase/Firebase stack and test presence."""
+    """Detect supported app builder and framework markers and test presence."""
     workspace = Path(root).resolve()
     if files_text is None or test_count is None:
         files_text, test_count, _ = _collect_launch_workspace(workspace, 256)
@@ -2672,13 +2692,13 @@ def _scan_env_hygiene(workspace, files_text: dict[str, str]) -> tuple[list[dict]
     has_env = False
     for rel, text in files_text.items():
         name = rel.rsplit("/", 1)[-1]
-        if not name.startswith(".env"):
+        if not name.lower().startswith(".env"):
             continue
         has_env = True
         for line in text.splitlines():
             if "=" in line and not line.lstrip().startswith("#"):
                 defined_env.add(line.split("=", 1)[0].strip())
-        if not _private_env_name(name):
+        if not _private_env_name(name.lower()):
             continue
         in_index = tracked(rel)
         if in_index or not ignored(rel):
@@ -2742,13 +2762,18 @@ def run_no_test_launch_check(
     root: Path, *, max_files: int = 256, live_url: str | None = None
 ) -> dict:
     """Run a fast, plain-English Launch Check that works even when an app has zero tests."""
+    workspace = Path(root).resolve()
+    return _launch_report(
+        workspace, *_collect_launch_workspace(workspace, max_files), live_url
+    )
+
+
+def _launch_report(workspace, files_text, test_count, skipped, live_url):
     from .appforge_quality_audit import (
         scan_launch_file_security,
         translate_launch_report,
     )
 
-    workspace = Path(root).resolve()
-    files_text, test_count, skipped = _collect_launch_workspace(workspace, max_files)
     stack = detect_vibe_app_stack(
         workspace, files_text=files_text, test_count=test_count
     )
@@ -2763,6 +2788,93 @@ def run_no_test_launch_check(
     return translate_launch_report(
         stack, findings, skipped_files=skipped, live_url=live_url
     )
+
+
+_EXPORT_CHECKS = {
+    "lovable": (
+        "Lovable",
+        "Check sign-in redirects, stored files and database access on the new host.",
+    ),
+    "replit": (
+        "Replit",
+        "Check runtime secrets, database connection and the start command outside Replit.",
+    ),
+    "base44": (
+        "Base44",
+        "Confirm the Base44 app ID, access rules, entities and functions before using live data.",
+    ),
+    "supabase": (
+        "Supabase",
+        "Verify migrations and row access with two separate test accounts.",
+    ),
+    "firebase": ("Firebase", "Verify sign-in and storage rules with test accounts."),
+}
+
+
+def _handoff_step(report, secrets):
+    if secrets:
+        return "Keep private settings outside the app folder. Rotate any exposed secrets before opening an agent."
+    if report["coverage"] != "OK":
+        return "Choose an exported app folder with readable files and review skipped inputs."
+    if report["blocker_count"] or report["warning_count"]:
+        return "Review the local Launch Check findings before changing the app."
+    if report["no_tests_detected"]:
+        return (
+            "Add one test for a real user action and prove it catches a broken result."
+        )
+    return (
+        "Run the existing tests in a trusted copy and check that a broken result fails."
+    )
+
+
+def app_handoff(root: Path) -> dict:
+    """Summarize a local export without uploading, launching or echoing project data."""
+    from .security_sensors.fast_checks import _private_env_name
+
+    root = root.resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("Expected an app folder.")
+    files, tests, skipped = _collect_launch_workspace(root, 256)
+    report = _launch_report(root, files, tests, skipped, None)
+    stack = report["stack"]
+    tags = set(stack["stacks"])
+    selected = [v for k, v in _EXPORT_CHECKS.items() if k in tags]
+    issues = report["blockers"] + report["warnings"]
+    areas = {issue["category"] for issue in issues}
+    # Git ignore rules do not prevent a local editor from reading private settings.
+    if "secrets" not in areas and any(
+        _private_env_name(Path(name).name.lower()) for name in files
+    ):
+        areas.add("secrets")
+        report["blocker_count"] += 1
+    manifest = {
+        name: sha256(body.encode()).hexdigest()
+        for name, body in files.items()
+        if not Path(name).name.lower().startswith(".env")
+    }
+    return {
+        "schema": "factory.app-handoff.v1",
+        "source_sha256": sha256(_studio_json(manifest)).hexdigest(),
+        "builders": [
+            v[0]
+            for k, v in _EXPORT_CHECKS.items()
+            if k in tags and k in {"lovable", "replit", "base44"}
+        ],
+        "files_checked": len(files),
+        "skipped": report["skipped_files"],
+        "coverage": report["coverage"],
+        "test_files": tests,
+        "tests_run": False,
+        "routes": len(stack["routes"]),
+        "blockers": report["blocker_count"],
+        "warnings": report["warning_count"],
+        "review": sorted(areas),
+        "verify_separately": [item for _, item in selected]
+        or ["Check hosting settings, sign-in and data access with test accounts."],
+        "hosted_verified": False,
+        "release_approval": False,
+        "next_step": _handoff_step(report, "secrets" in areas),
+    }
 
 
 def _js_smoke_test_source(routes: list[str]) -> str:

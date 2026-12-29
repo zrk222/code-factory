@@ -572,7 +572,7 @@ def _jwt_role(token: str) -> str | None:
         data = json.loads(
             base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
         )
-        role = data.get("role")
+        role = data.get("role") if isinstance(data, dict) else None
         return str(role) if isinstance(role, str) else None
     except (ValueError, UnicodeDecodeError, json.JSONDecodeError, IndexError):
         return None
