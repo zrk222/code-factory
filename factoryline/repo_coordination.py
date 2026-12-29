@@ -82,11 +82,14 @@ _GIT = ("git", "--no-replace-objects", "-c", "core.fsmonitor=false")
 _BASE = ("rev-parse", "--verify", "-q", "--end-of-options")
 
 
-def _check_git(root, deadline, *args):
+def _check_git(root, deadline, *args, offline=False):
     try:
         result = subprocess.run(
             [*_GIT, *args],
             cwd=root,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+            if offline
+            else None,
             capture_output=True,
             timeout=_remaining(deadline),
             check=True,

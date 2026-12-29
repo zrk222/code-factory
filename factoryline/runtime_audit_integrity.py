@@ -5900,3 +5900,36 @@ def _runtime_completion_only_eligible(schema, eligible, parameterized):
         and schema
         in {TEST_ORACLE_VERIFICATION_SCHEMA, TEST_ORACLE_VERIFICATION_SCHEMA_V2}
     )
+
+
+def ready_scan_capacity(budget, stats, retained, lookup):
+    """An admitted worker already owns its ASTs. No new allocation or transfer."""
+    if not stats or not stats.get("_resident_scan"):
+        return False
+    profile = budget.cpu_kernel_profile()
+    limits = (profile.get("override"), budget._positive_env_int("FACTORY_SCAN_WORKERS"))
+    return (
+        profile["effective_cpus"] >= 2
+        and 1 not in limits
+        and (profile.get("busy_percent") or 0) < 85
+        and profile["worker_budget_mib"] - profile["reserved_mib"]
+        >= budget._PROCESS_SLOT_MIB
+        and stats.get("_scan_deadline", 0) - budget.monotonic() >= 30
+        and getattr(budget._SPAWN_POOL, "_max_workers", 0) == 1
+        and lookup(retained, 1)
+    )
+
+
+def scan_parallel_admission(owner, jobs, work, retained):
+    """Only a memory-limited dispatch may reuse a resident without fresh transfer."""
+    count = owner.spawn_scan_workers(len(jobs), work)
+    if count != 1 or len(jobs) < 4 or work < owner._SPAWN_SCAN_WARM_BYTES:
+        return count, None
+    budget = owner.worker_budget
+    if not budget.spawn_pool_running() or owner._can_fork():
+        return count, None
+    if wire := ready_scan_capacity(
+        budget, owner._SCAN_STATS.get(), retained, owner._resident_scan_wire
+    ):
+        return 2, wire
+    return count, None

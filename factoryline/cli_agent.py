@@ -4,16 +4,14 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import hashlib
 import io
 import json
 import os
 import re
 import shlex
 import subprocess
-import tempfile
-import time
 from functools import partial
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 import sys
@@ -29,8 +27,13 @@ from .cli_wrap import (
     repo_untouched,
     run_contract_command,
     unchanged_check,
+    _ide_marker,
+    _check_ide_health,
+    _ide_coordination,
+    probe_factory_hygiene as probe_factory_hygiene,
 )
 from .platform_adapters import (
+    _native_governor,
     governor_host_event,
     run_governor_shadow_hook as _run_governor_shadow_hook,
 )
@@ -415,7 +418,9 @@ def _stop_gate_decision(event: dict[str, Any], strict: bool = False) -> dict[str
         event, "stop_gate", failure_sig=(problem or "")[:120], record_certificate=True
     )
     if shadow.get("enforced"):
-        return {"decision": "block", "reason": shadow["message"]}
+        return _strict_stop_response(
+            shadow["message"], bool(event.get("stop_hook_active"))
+        )
     if not problem:
         if shadow.get("message"):
             return _governor_reply(shadow, {})
@@ -489,7 +494,7 @@ _CF_ARGS = re.compile(
     re.IGNORECASE,
 )
 _DOCTOR_TIMEOUT = 45
-_DOCTOR_TTL = 12 * 60 * 60  # a passing doctor is trusted this long
+
 _NO_CF_CHECK = "no Code Factory check ran after your last code edit"
 _HOOKS_OFF = frozenset({"off", "0", "false"})
 
@@ -594,19 +599,13 @@ def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
 
 
 def _doctor_marker(root: Path) -> Path:
-    """A passing doctor holds across sessions until CF, Python or config change."""
-    try:
-        config = (root / "factory.toml").read_bytes()
-    except OSError:
-        config = b""
-    key = f"{__version__}\0{sys.executable}\0{root}\0".encode() + config
-    name = hashlib.sha256(key).hexdigest()[:32]
-    return Path(tempfile.gettempdir()) / "factoryline-claude" / name
+    """Bind a cached companion check to this environment and workspace."""
+    return _ide_marker(root, __version__)
 
 
 def _run_cf_doctor(root: Path, host: str = "claude") -> dict[str, Any]:
     """Run `factory doctor --strict --json` through factory-live in ``root``."""
-    command = [sys.executable, "-c", _LIVE_SCRIPT, "--root", str(root)]
+    command = [sys.executable, "-I", "-c", _LIVE_SCRIPT, "--root", str(root)]
     command += ["--host", host, "--", "factory", "doctor", "--strict", "--json"]
     try:
         done = subprocess.run(
@@ -636,21 +635,24 @@ def _run_cf_doctor(root: Path, host: str = "claude") -> dict[str, Any]:
         if key.endswith("_ok") and value is not True
     ]
     fixes = [fix for fix in report.get("fixes") or () if isinstance(fix, str)]
+    decision = report.get("diagnosis")
+    step = decision.get("first_action") if isinstance(decision, dict) else None
+    if isinstance(step, dict) and isinstance(step.get("next"), str):
+        fixes.insert(0, step["next"][:250])
     detail = "; ".join(fixes) or ", ".join(failed) or f"exit code {done.returncode}"
     return {"ok": ok, "url": found and found.group(0), "detail": "" if ok else detail}
 
 
+def _ide_studio():
+    return import_module(".cli_studio", __package__)
+
+
 def _ensure_doctor(root: Path, *hosts: str) -> tuple[bool, dict[str, Any]]:
-    marker = _doctor_marker(root)
-    try:
-        fresh = time.time() - marker.stat().st_mtime < _DOCTOR_TTL
-    except OSError:
-        fresh = False
-    result = {"ok": True, "url": None} if fresh else _run_cf_doctor(root, *hosts)
-    if not fresh and result["ok"]:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.touch()
-    return fresh, result
+    verify = partial(_run_cf_doctor, root, *hosts)
+    refresh = partial(cli_wrap._refresh_ide, _ide_studio)
+    return _check_ide_health(
+        root, _doctor_marker(root), verify, _ide_coordination, refresh=refresh
+    )
 
 
 def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
@@ -702,12 +704,8 @@ def _cf_check_first(event: dict[str, Any], command: str) -> dict[str, Any]:
 def _governor_hook(event, phase, **options):
     result = governor_host_event(_run_governor_shadow_hook, event, phase, **options)
     verdict = result.get("advisory_verdict")
-    if verdict in {"DENY", "HALT"} or result.get("enforced"):
-        repair = (
-            "Stop the repeated attempt. Review the failing step with the owner."
-            if verdict == "HALT"
-            else "Check the affected paths and policy before retrying the operation."
-        )
+    if verdict in {"DENY", "HALT", "ESCALATE_HITL"} or result.get("enforced"):
+        repair = "Review the operation and policy with the owner before retrying."
         result.setdefault("message", f"Code Factory Governor {verdict}. {repair}")
     return result
 
@@ -727,11 +725,11 @@ def _claude_pre_tool(event: object) -> dict[str, Any]:
     off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
     if off or "permissionDecision" in guard.get("hookSpecificOutput", {}):
         return guard
-    shadow = {}
-    if name in _EDIT_TOOLS or name in _SHELL_TOOLS:
-        shadow = _governor_hook(event, "pre_tool_use")
-        if shadow.get("enforced"):
-            return _deny(shadow["message"])
+    if name not in _EDIT_TOOLS and name not in _SHELL_TOOLS:
+        return guard
+    shadow = _governor_hook(event, "pre_tool_use")
+    if shadow.get("enforced"):
+        return _deny(shadow["message"])
     if name in _SHELL_TOOLS:
         command = str((event.get("tool_input") or {}).get("command") or "")
         routed = _route_cf_command(command, str(event.get("cwd") or "."))
@@ -758,10 +756,10 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
     name = _verification_name(command)
     off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
     if off or event.get("tool_name") not in _SHELL_TOOLS:
-        return {}
-    failed, fail_line = _host_output(event.get("tool_response"), _FAILED)
+        return _open_failure_stop(event, "claude", post=True)
+    failed, text = _host_output(event.get("tool_response"), _FAILED)
     shadow = _governor_hook(
-        event, "post_tool_use", failure_sig=fail_line[:120] if failed else ""
+        event, "post_tool_use", failure_sig=(text[:120] or "failed") if failed else ""
     )
     if alert := _open_failure_stop(event, "claude", post=True):
         return _governor_reply(shadow, alert)
@@ -855,6 +853,18 @@ def _host_stop(host: str, raw: dict, events: list[tuple], root: Path, ledger: Pa
     )
 
 
+def _host_guard(args, event, path):
+    if args.event == "pre-tool":
+        if guard := _p0_decision(event, args.host, path):
+            return guard
+    elif args.event != "start":
+        if stop := _open_failure_stop(event, args.host, post=args.event == "post-tool"):
+            return stop
+    if os.environ.get("FACTORY_AGENT_HOOKS", "").lower() in _HOOKS_OFF:
+        return {}
+    return _native_governor(_governor_hook, args, event, _FAILED)
+
+
 def _host_hook(args: Any, raw: object) -> dict[str, Any]:
     """Run one Codex, Cursor, Copilot or Junie hook from its JSON payload."""
     if not isinstance(raw, dict):
@@ -862,14 +872,8 @@ def _host_hook(args: Any, raw: object) -> dict[str, Any]:
     roots = raw.get("workspace_roots")
     folder = raw.get("cwd") or raw.get("project_path") or (roots or ["."])[0]
     path = Path(str(folder)).resolve()
-    if args.event == "pre-tool":
-        return _p0_decision(raw, args.host, path)
-    if args.event == "stop" and (
-        stop := _open_failure_stop({**raw, "cwd": folder}, args.host)
-    ):
-        return stop
-    if os.environ.get("FACTORY_AGENT_HOOKS", "").lower() in _HOOKS_OFF:
-        return {}
+    if (reply := _host_guard(args, dict(raw, cwd=folder), path)) is not None:
+        return reply
     root = _live_child(path) or _repo_root(path)
     if root is None:
         return {}
@@ -884,8 +888,6 @@ def _host_hook(args: Any, raw: object) -> dict[str, Any]:
         return _host_stop(args.host, raw, events, root, ledger)
     new = _host_events(raw)
     _ledger_add(ledger, new)
-    if alert := _open_failure_stop({**raw, "cwd": folder}, args.host, post=True):
-        return alert
     notes = []
     if any(_code_edit(e, root) for e in new) and not any(
         _code_edit(e, root) for e in events

@@ -652,3 +652,156 @@ def _janitor_complete_guard(body: dict, selection: list) -> bool:
             re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) for item in body["inputs"]
         )
     )
+
+
+@dataclass(frozen=True, slots=True)
+class CredentialHit:
+    rule_id: str
+    severity: str
+    lineno: int
+    message: str
+    snippet: str = "[redacted]"
+
+
+_CREDENTIAL_FORMATS = {
+    "CRED_AWS_ACCESS_KEY_ID": r"\b(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}\b",
+    "CRED_AWS_SECRET_ACCESS_KEY": (
+        r"(?i)\b(?:aws_secret_access_key|awsSecretAccessKey|secretAccessKey)\b"
+        r"""["']?\s*[:=]\s*['"`][A-Za-z0-9/+=]{40}['"`]"""
+    ),
+    "CRED_GITHUB_TOKEN": (
+        r"\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})\b"
+    ),
+    "CRED_STRIPE_LIVE_KEY": r"\b(?:sk_live|rk_live)_[0-9A-Za-z]{24,}\b",
+    "CRED_AI_PROVIDER_KEY": (
+        r"\b(?:sk-(?:proj|ant)-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35})\b"
+    ),
+    "CRED_SLACK_TOKEN": r"\bxox[baprs]-[0-9A-Za-z-]{10,48}\b",
+    "CRED_PRIVATE_KEY_PEM": r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----",
+    "CRED_GENERIC_SECRET_ASSIGN": (
+        r"(?i)\b(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|"
+        r"""db[_-]?password)\b["']?\s*[:=]\s*['"`]([A-Za-z0-9_./+=-]{20,})['"`]"""
+    ),
+}
+_CREDENTIAL_RULES = {
+    key: re.compile(pattern) for key, pattern in _CREDENTIAL_FORMATS.items()
+}
+_PLACEHOLDER = re.compile(
+    r"(?i)(?:your[_-]|changeme|placeholder|dummy|fake[_-]|sample[_-]|xxxx|000000)"
+)
+_JS_CREDENTIAL_TOKEN = re.compile(
+    r"""//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)|"(?:\\.|[^"\\\n])*" """
+    r"""|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`""",
+    re.VERBOSE,
+)
+
+
+def _credential_source(source, language):
+    if language == "python":
+        return re.sub(r"(?m)^\s*#[^\n]*", "", source)
+
+    def strip(match):
+        text = match[0]
+        return re.sub(r"[^\n]", " ", text) if text.startswith("/") else text
+
+    return _JS_CREDENTIAL_TOKEN.sub(strip, source)
+
+
+def scan_credentials_shared(source: str, *, language="javascript"):
+    """Report only format, severity and location, never the matching credential."""
+    hits = []
+    for line_number, line in enumerate(
+        _credential_source(source, language).splitlines(), 1
+    ):
+        for key, pattern in _CREDENTIAL_RULES.items():
+            generic = key == "CRED_GENERIC_SECRET_ASSIGN"
+            if not any(
+                not generic or not _PLACEHOLDER.search(match[1])
+                for match in pattern.finditer(line)
+            ):
+                continue
+            hits.append(
+                CredentialHit(
+                    key,
+                    "MEDIUM" if generic else "HIGH",
+                    line_number,
+                    "Hardcoded credential",
+                )
+            )
+    return hits
+
+
+def add_js_credential_findings(text, rel, findings, make_finding):
+    """Report credential matches and redact every finding on the same line."""
+    hits = scan_credentials_shared(text)
+    lines = {hit.lineno for hit in hits}
+    for hit in hits:
+        level = "error" if hit.severity == "HIGH" else "warning"
+        findings.append(
+            make_finding(
+                hit.rule_id, level, "798", hit.message, rel, hit.lineno, hit.snippet, ""
+            )
+        )
+    for finding in findings:
+        if finding.line in lines:
+            finding.snippet = "[redacted]"
+            finding.sha256 = finding.evidence_digest()
+
+
+def _git_bytes(root: Path, *args: str) -> bytes | None:
+    try:
+        done = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None if done.returncode else done.stdout
+
+
+def _code_state(folders: list[Path]) -> str | None:
+    """Digest tracked edits and untracked files, or None when Git cannot say."""
+    digest = hashlib.sha256(str(Path(__file__).stat().st_mtime_ns).encode())
+    tops = [_git_bytes(folder, "rev-parse", "--show-toplevel") for folder in folders]
+    if None in tops:
+        return None
+    for top in dict.fromkeys(t.decode("utf-8", "replace").strip() for t in tops if t):
+        root = Path(top)
+        others = _git_bytes(root, "ls-files", "--others", "--exclude-standard", "-z")
+        head = _git_bytes(root, "rev-parse", "HEAD")
+        changes = _git_bytes(root, "diff", "HEAD", "--binary")
+        staged = _git_bytes(root, "diff", "--cached", "--binary")
+        if None in (others, head, changes, staged):
+            return None
+        for part in (top.encode(), head, changes, staged, others):
+            digest.update(f"{len(part)}\0".encode() + part)
+        for name in filter(None, others.decode("utf-8", "replace").split("\0")):
+            try:
+                info = (root / name).stat()
+            except OSError:
+                return None
+            digest.update(f"{info.st_size}:{info.st_mtime_ns}\0".encode())
+    return digest.hexdigest()
+
+
+def _repair_args(args):
+    """Live already normalizes output and budget flags. Bind root only once."""
+    values = iter(args)
+    scope = []
+    for arg in values:
+        if arg == "--root":
+            next(values, None)
+        elif not arg.startswith("--root="):
+            scope.append(arg)
+    return scope
+
+
+def repair_input_pin(root, args, state):
+    """Bind one IDE recovery to its measured Git inputs, across sessions."""
+    scope = _repair_args(args)
+    since = any(arg.partition("=")[0] == "--since" for arg in scope)
+    if "--staged" in scope or (scope[0] == "check" and not since):
+        # A touch or an unstaged change cannot repair a staged check.
+        index = _git_bytes(root, "ls-files", "--stage", "-z")
+        head = _git_bytes(root, "rev-parse", "--verify", "HEAD")
+        if index is None:
+            return None
+        state = hashlib.sha256((head or b"") + b"\0" + index).hexdigest()
+    return canonical_sha([scope, state])

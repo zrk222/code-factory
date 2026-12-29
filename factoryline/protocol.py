@@ -688,6 +688,7 @@ def _bounded_language_rows(result, expected):
 APPFORGE_SHORT_NAMES = {
     "init": "appforge-init",
     "build": "appforge-build",
+    "cloud": "appforge-cloud",
     "design": "appforge-design",
     "kit": "evidence-kit",
     "status": "appforge-status",

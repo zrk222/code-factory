@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from contextlib import nullcontext
 import re
 import os
+import shutil
 import sys
 import stat
 from collections import deque
@@ -23,6 +24,8 @@ import hashlib
 import importlib
 from contextvars import ContextVar
 
+if os.name == "nt" or sys.platform == "darwin":
+    import ctypes as c
 
 # Embedded callers (including the daily check worker) own their outer deadlines.
 _CONSOLE_BUDGET = ContextVar("console_scan_budget", default=None)
@@ -67,40 +70,31 @@ def scan_identity(root):
     return (_SCAN_STATS.get() or {}).get("workspace") or str(root)
 
 
+def _valid_retry_budget(raw, check):
+    if check:
+        return re.fullmatch(r"[0-9]{1,3}", raw) and 0 < int(raw) <= 300
+    try:
+        return 0 < float(raw) < math.inf
+    except ValueError:
+        return False
+
+
 def strip_retry_budget(args, action):
     """Match retries across time changes only, keeping every coverage option."""
-    if action == "check":
-        _strip_retry_budget(args)
-        return
+    check = action == "check"
+    daily = r"--budget(?:=(?:[1-9][0-9]?|[12][0-9]{2}|300))?"
+    option = daily if check else r"--time-budget(?:=.*)?"
     for i, value in enumerate(args):
-        if value == "--":
+        if value == "--" and not check:
             break
-        name, sep, raw = value.partition("=")
-        if name != "--time-budget":
+        if not re.fullmatch(option, value, re.DOTALL):
             continue
+        _, sep, raw = value.partition("=")
         if not sep:
             raw = next(iter(args[i + 1 :]), "")
-        try:
-            seconds = float(raw)
-        except ValueError:
-            return
-        if math.isfinite(seconds) and seconds > 0:
+        if _valid_retry_budget(raw, check):
             del args[i : i + (1 if sep else 2)]
         return
-
-
-def _strip_retry_budget(args):
-    for i, arg in enumerate(args):
-        if arg == "--budget" and i + 1 < len(args):
-            if (
-                re.fullmatch(r"[0-9]{1,3}", args[i + 1])
-                and 1 <= int(args[i + 1]) <= 300
-            ):
-                del args[i : i + 2]
-            break
-        if re.fullmatch(r"--budget=(?:[1-9][0-9]?|[12][0-9]{2}|300)", arg):
-            del args[i]
-            break
 
 
 def scan_progress(**event):
@@ -134,6 +128,15 @@ def scan_file_progress(path, row):
     return row
 
 
+def _release_scan_chunk(epoch):
+    # Derived queries rebuild lazily. Keep the owned snapshot and its verification ledger.
+    if epoch is not None and epoch.active:
+        epoch.query_facts = None
+    if _freeze_full_collection_survivors in gc.callbacks:
+        gc.unfreeze()
+        gc.collect()
+
+
 def _provisional_polyglot(event, validate_rows):
     """Only bounded local observations survive an interrupted scan."""
     raw = event["polyglot"]
@@ -158,8 +161,7 @@ class _ScanProgress:
     """Retain only completed observations. No partial batch is proof of clean code."""
 
     def __init__(self, stats, validate_rows=None):
-        self.stats = stats
-        self.validate_rows = validate_rows
+        self.stats, self.validate_rows = stats, validate_rows
         self.total = self.finished = None
         self.files = {}
         self.pending_bytes = 0
@@ -179,8 +181,7 @@ class _ScanProgress:
                 self.dispatch[key] = event[key]
         if self.finished is not None:
             return True
-        if "total" in event:
-            self.total = event["total"]
+        self.total = event.get("total", self.total)
         if "file" in event:
             self.pending_bytes += len(line)
             if self.pending_bytes > 16 * 1024 * 1024:
@@ -188,8 +189,10 @@ class _ScanProgress:
                     "Pending file observations exceeded the capture limit."
                 )
             self.files[event["file"]] = event
+            self.stats["visited"] = len(self.files), self.total
         if "coverage" in event:
             self.finished = event
+            self.stats.pop("visited", None)
             self.files.clear()
             self.stats["python_files_reused"] = event.get("reused", 0)
         return True
@@ -273,7 +276,6 @@ def supervised_scan(args, stats, local, process, validate_rows=None):
     package = Path(__file__).resolve().parents[1]
     worker = "from factoryline.cli_bootstrap import _scan_worker;_scan_worker()"
     launch = process._SCAN_LAUNCH + worker
-
     capture = options["staged"] or options["changed_default"]
     scratch = TemporaryDirectory(prefix="factory-scan-") if capture else nullcontext()
     with scratch as options["_scratch"]:
@@ -310,14 +312,16 @@ def seal_deadline(result, stats, digest):
         else f"{audited} of {total} Python files audited, {coverage['files_remaining']} remaining"
     )
     if failure:
-        stop = f"Scan worker exit {failure['exit_code']} ({failure['reason']})"
-        action = "Inspect the worker failure before retrying."
+        stop = f"Scan worker stopped unexpectedly (exit {failure['exit_code']})"
+        action = "Free memory and retry with FACTORY_SCAN_WORKERS=1 or scan a smaller folder."
+        if failure["exit_code"] in (-9, 137):
+            action = "The system may have run out of memory. " + action
     else:
         stop = f"BUDGET · stopped at {deadline['seconds']:g}s"
         again = "on a subfolder"
         if kept := stats.get("kept"):
             again = f"unchanged to continue after {kept} finished file(s),"
-        action = f"Rerun {again} or increase --time-budget SECONDS."
+        action = f"Rerun {again} or set --time-budget SECONDS."
     if progress := result.get("polyglot_progress"):
         rows = progress["languages"]
         seen = sum(row.get("local_checked", 0) for row in rows)
@@ -361,17 +365,11 @@ def _requires_native_lookup(name: str) -> bool:
 def cli_command(name: str) -> str:
     """Prefer the launcher's script directory over an ambient PATH lookup."""
     launcher = Path(sys.argv[0])
-    script_dirs = [
-        Path(
-            sys.executable
-        ).parent,  # a venv's bin/, even when its python is a symlink out of the venv
-        Path(sys.executable).resolve().parent,
-    ]
-    if (
-        launcher.name.lower()
-        in {"factory", "factory.exe", "factory.cmd", "factory-launcher.py"}
-        and launcher.is_absolute()
-    ):
+    python = Path(sys.executable)
+    # Keep a venv's own bin/ first even when Python is a symlink.
+    script_dirs = [python.parent, python.resolve().parent]
+    names = {"factory", "factory.exe", "factory.cmd", "factory-launcher.py"}
+    if launcher.is_absolute() and launcher.name.lower() in names:
         script_dirs.insert(0, launcher.resolve().parent)
     for scripts in dict.fromkeys(script_dirs):
         for suffix in (".exe", ".cmd", ""):
@@ -413,50 +411,47 @@ def _which_candidates(directory: str, names: tuple[str, ...]) -> tuple[str, ...]
 
 
 def _positive_env_int(name: str | None, *, maximum: int = 64) -> int | None:
-    if not name:
-        return None
-    raw = (os.environ.get(name) or "").strip()
-    if not raw:
-        return None
     try:
-        value = int(raw)
+        value = int(os.environ.get(name, "0")) if name else 0
     except ValueError:
         return None
-    return max(1, min(maximum, value)) if value > 0 else None
+    return min(maximum, value) if value > 0 else None
 
 
 def _cgroup_cpu_limit() -> int | None:
     try:
-        raw = Path("/sys/fs/cgroup/cpu.max").read_text(encoding="utf-8").split()
-    except OSError:
+        quota, period = map(int, Path("/sys/fs/cgroup/cpu.max").read_text().split()[:2])
+        return math.ceil(quota / period) if quota > 0 and period > 0 else None
+    except (OSError, ValueError):
         return None
-    if len(raw) < 2 or raw[0] == "max":
+
+
+def _cgroup_free(name):
+    if sys.platform != "linux":
         return None
     try:
-        quota, period = int(raw[0]), int(raw[1])
-    except ValueError:
+        usage = Path("/sys/fs/cgroup") / name
+        maximum = int(usage.with_suffix(".max").read_text())
+        return max(0, maximum - int(usage.with_suffix(".current").read_text()))
+    except (OSError, ValueError):
         return None
-    return max(1, math.ceil(quota / period)) if quota > 0 and period > 0 else None
 
 
 def _effective_cpu_count() -> tuple[int, int, bool]:
-    logical = max(1, os.cpu_count() or 1)
-    effective = logical
+    logical = effective = max(1, os.cpu_count() or 1)
     if os.name == "nt":
-        import ctypes as c
-
         process, system = c.c_size_t(), c.c_size_t()
         if c.windll.kernel32.GetProcessAffinityMask(
             c.c_void_p(-1), c.byref(process), c.byref(system)
         ):
             effective = min(logical, process.value.bit_count() or logical)
-        return logical, effective, effective < logical
-    if hasattr(os, "sched_getaffinity"):
+    elif hasattr(os, "sched_getaffinity"):
         try:
             effective = min(logical, max(1, len(os.sched_getaffinity(0))))
         except OSError:
             pass
-    effective = min(effective, _cgroup_cpu_limit() or effective)
+    if sys.platform == "linux":
+        effective = min(effective, _cgroup_cpu_limit() or effective)
     return logical, effective, effective < logical
 
 
@@ -472,8 +467,6 @@ _pool_worker = local()
 
 def _darwin_stats(flavor: int) -> tuple[int, ...]:
     """Read Mach HOST_VM_INFO (2) or HOST_CPU_LOAD_INFO (3) without a subprocess."""
-    import ctypes as c
-
     try:
         lib = c.CDLL("/usr/lib/libSystem.B.dylib")
         task = c.c_uint.in_dll(lib, "mach_task_self_")
@@ -494,8 +487,6 @@ def _darwin_stats(flavor: int) -> tuple[int, ...]:
 def _memory_headroom_mib() -> int | None:
     """Available physical memory, bounded by the remaining cgroup v2 allowance."""
     if os.name == "nt":
-        import ctypes as c
-
         # MEMORYSTATUSEX has two DWORDs followed by seven DWORDLONGs.
         state = (c.c_uint64 * 8)()
         state[0] = c.sizeof(state)
@@ -516,26 +507,17 @@ def _memory_headroom_mib() -> int | None:
                 break
     except (OSError, ValueError, IndexError):
         pass
-    try:
-        root = Path("/sys/fs/cgroup")
-        maximum = int((root / "memory.max").read_text())
-        limits.append(
-            max(0, maximum - int((root / "memory.current").read_text())) >> 20
-        )
-    except (OSError, ValueError):
-        pass
+    if (remaining := _cgroup_free("memory")) is not None:
+        limits.append(remaining >> 20)
     return min(limits, default=None)
 
 
 def _cpu_times() -> tuple[int, int]:
     """Return cumulative total and idle ticks without a polling sleep."""
     if os.name == "nt":
-        import ctypes as c
-
         idle, kernel, user = c.c_uint64(), c.c_uint64(), c.c_uint64()
-        if not c.windll.kernel32.GetSystemTimes(
-            c.byref(idle), c.byref(kernel), c.byref(user)
-        ):
+        times = c.windll.kernel32.GetSystemTimes
+        if not times(c.byref(idle), c.byref(kernel), c.byref(user)):
             raise OSError("CPU counters unavailable")
         return kernel.value + user.value, idle.value
     if sys.platform == "darwin":
@@ -558,10 +540,8 @@ def _pressure() -> tuple[int | None, int | None]:
         except (OSError, ValueError, IndexError):
             counters = None
         if _previous and _previous[1] and counters and now - _previous[0] <= 30:
-            previous_total, previous_idle = _previous[1]
-            total, idle = counters
-            span = total - previous_total
-            free = idle - previous_idle
+            span = counters[0] - _previous[1][0]
+            free = counters[1] - _previous[1][1]
             if 0 <= free <= span and span:
                 busy = round(100 * (span - free) / span)
         _previous = now, counters
@@ -577,19 +557,15 @@ def _scan_warmup_slots(workers, size, wire_limit):
     if size <= wire_limit:
         return workers
     profile = cpu_kernel_profile()
-    slots = (
-        profile["worker_budget_mib"] - profile["reserved_mib"]
-    ) // _PROCESS_SLOT_MIB
-    return min(workers, max(1, slots - math.ceil(size / wire_limit)))
+    free = profile["worker_budget_mib"] - profile["reserved_mib"]
+    slots = free // _PROCESS_SLOT_MIB - math.ceil(size / wire_limit)
+    return min(workers, max(1, slots))
 
 
 def cpu_kernel_profile() -> dict[str, Any]:
     """Return bounded host CPU topology and worker-pool budgets per workload class."""
     logical, effective, constrained = _effective_cpu_count()
-    limits = (
-        _positive_env_int("FACTORY_WORKERS"),
-        _positive_env_int("FACTORY_CPU_QUOTA"),
-    )
+    limits = map(_positive_env_int, ("FACTORY_WORKERS", "FACTORY_CPU_QUOTA"))
     override = min(filter(None, limits), default=None)
     memory, busy = _pressure()
     active = min(override or effective, effective)
@@ -605,7 +581,12 @@ def cpu_kernel_profile() -> dict[str, Any]:
     reserve = max(2048, budget // 4)
     heavy = max(1, (budget - reserve) // _PROCESS_SLOT_MIB)
     io_limit = max(2, min(16, (budget - 512) // 384))
-    sub_workers = active if active <= 4 else max(4, active // 2)
+    task_slots = _cgroup_free("pids")
+    # Reserve Linux task slots for pool management or child pipe readers.
+    pool = min(16, heavy, active)
+    sub = min(pool, active if active <= 4 else max(4, active // 2))
+    if task_slots is not None:
+        pool, sub = min(pool, max(1, task_slots - 3)), min(sub, max(1, task_slots // 3))
     return {
         "logical_cpus": logical,
         "effective_cpus": effective,
@@ -616,10 +597,38 @@ def cpu_kernel_profile() -> dict[str, Any]:
         "worker_budget_mib": budget,
         "reserved_mib": reserve,
         "cpu_bound": min(heavy, active),
-        "subprocess": max(1, min(16, heavy, sub_workers)),
+        "task_slots": task_slots,
+        "subprocess": sub,
         "io_bound": max(2, min(io_limit, active * 2)),
-        "process_pool": max(1, min(16, heavy, active)),
+        "process_pool": pool,
     }
+
+
+def _disk_free_mib(root, issues):
+    try:
+        free = shutil.disk_usage(root).free >> 20
+    except OSError:
+        return None
+    if free < 512:
+        issues["disk"] = "Check free disk space before writing audit evidence."
+    return free
+
+
+def machine_guidance(root="."):
+    """Report scan ceilings. Source size and startup cost may reduce actual jobs."""
+    p, issues = cpu_kernel_profile().copy(), {}
+    cap = _positive_env_int("FACTORY_SCAN_WORKERS") or 64
+    for key in ("process_pool", "subprocess", "io_bound", "cpu_bound"):
+        p[key] = min(p[key], cap)
+    if p["worker_budget_mib"] - p["reserved_mib"] < 2 * _PROCESS_SLOT_MIB:
+        issues["memory"] = "Run one scan at a time until more memory is available."
+    if (p["busy_percent"] or 0) >= 85:
+        issues["cpu"] = "Defer concurrent scans while CPU use is high."
+    if p["task_slots"] is not None and p["task_slots"] < 6:
+        issues["tasks"] = "Wait for container task slots before launching workers."
+    free = _disk_free_mib(root, issues)
+    p.update(reasons=list(issues), recommendations=list(issues.values()))
+    return dict(p, disk_free_mib=free, state="CONSTRAINED" if issues else "READY")
 
 
 def optimal_worker_count(
@@ -648,8 +657,7 @@ def shared_resource_budget(
 ) -> dict[str, int | None]:
     """Advise an equal share, including the remainder for an indexed brick."""
     profile = cpu_kernel_profile()
-    bricks = max(0, active_bricks)
-    divisor = max(1, bricks)
+    bricks, divisor = max(0, active_bricks), max(1, active_bricks)
     if brick_index is not None and not 0 <= brick_index < bricks:
         raise ValueError("brick_index must identify an active brick")
 
@@ -710,11 +718,11 @@ def ordered_work(
 
 
 def pack_scan_sources(retained, workers):
-    """Bind and compress large immutable inputs in parallel, keeping wire order."""
+    """Use level 4 to fit large source sets under the wire cap, preserving order."""
 
     def pack(item):
         path, data = item
-        return path, (len(data), hashlib.sha256(data).digest()), zlib.compress(data, 1)
+        return path, (len(data), hashlib.sha256(data).digest()), zlib.compress(data, 4)
 
     bindings, packed = {}, {}
     rows = ordered_work(
@@ -735,10 +743,8 @@ def _run_worker(fn, kind, check, item):
             def ready():
                 if check:
                     check()
-                return (
-                    _waiting_workers[0] is ticket
-                    and _running_workers < _pool_profile()[kind]
-                )
+                first = _waiting_workers[0] is ticket
+                return first and _running_workers < _pool_profile()[kind]
 
             while not _pool_slots.wait_for(ready, timeout=0.25):
                 continue
@@ -789,12 +795,9 @@ def _worker_results(run, items, workers, kind):
         while True:
             with _pool_slots:
                 profile = _pool_profile()
-            limit, available = profile[kind], profile["available_mib"]
-            # Drain queued work in order when capacity drops. Never expand
-            # beyond this iterator's original reservation on recovery.
-            window = min(workers, limit) * (
-                2 if available is not None and available >= 4096 else 1
-            )
+            # Drain in order when capacity drops. Never exceed the reservation.
+            prefetch = 2 if (profile["available_mib"] or 0) >= 4096 else 1
+            window = min(workers, profile[kind]) * prefetch
             for item in islice(source, max(0, window - len(pending))):
                 pending.append(pool.submit(run, item))
             if not pending:
@@ -836,13 +839,11 @@ def persistent_spawn_pool(workers: int, replica_bytes: int | None = None):
             return _SPAWN_POOL
         stats = _SCAN_STATS.get() or {}
         bounded = "_scan_deadline" in stats
-        limit = min(workers, 4, os.cpu_count() or 2) if bounded else 8
+        limit = min(workers, 8, os.cpu_count() or 2) if bounded else 8
         prescan = stats.get("_prescan") if bounded else None
-        size = (
-            int(replica_bytes)
-            if replica_bytes is not None
-            else (sum(map(len, prescan[2][0].values())) if prescan else 0)
-        )
+        if replica_bytes is None:
+            replica_bytes = sum(map(len, prescan[2][0].values())) if prescan else 0
+        size = int(replica_bytes)
         context = multiprocessing.get_context("spawn")
         pool = ProcessPoolExecutor(
             limit, mp_context=context, initializer=_init_scan_replica, initargs=(size,)

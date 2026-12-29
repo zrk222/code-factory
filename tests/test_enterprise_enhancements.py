@@ -217,6 +217,7 @@ def test_prompt_injection_and_bidi_block_staged_check_and_agent_stop_hook(tmp_pa
         encoding="utf-8",
     )
     staged = check_staged_text(root, ["script.ts"], 10)
+    assert staged["unsupported_extensions"] == [".ts"]
     assert staged["findings"] and "AI-INJECT-002" in staged["findings"][0]["message"]
 
     (root / "app.py").write_text(
@@ -1072,6 +1073,17 @@ def test_blood_target_binds_inputs_and_rejects_partial_builds(tmp_path, monkeypa
     with pytest.raises(tc.ScaffoldOutputExists):
         tc.compile_blood_target(out, **options)
     assert len(calls) == 3
+    outputs = tc._blood_outputs
+
+    def changed(*args):
+        generated = outputs(*args)
+        (args[4] / "module.wasm").write_bytes(wasm[:-1] + b"?")
+        return generated
+
+    monkeypatch.setattr(tc, "_blood_outputs", changed)
+    with pytest.raises(tc.TargetCompileError, match="BLOOD_DRIFT"):
+        tc.compile_blood_target(source.parent / "changed", **options)
+    assert not (source.parent / "changed").exists()
 
 
 def test_blood_janitor_parity_rejects_disagreement_and_changed_module(
@@ -1107,3 +1119,281 @@ def test_blood_janitor_parity_rejects_disagreement_and_changed_module(
     module.write_bytes(b"drift")
     with pytest.raises(tc.TargetCompileError, match="BLOOD_DRIFT"):
         cli_blueprint._blood_janitor_parity(tmp_path, compiled)
+
+
+def test_independent_compile_reopens_artifacts_and_requires_evidence(tmp_path):
+    from factoryline import target_compiler as tc
+
+    out = tmp_path / "target"
+    result = tc.create_target_from_prompt("Build a validation CLI", "cli", out)
+    pin = result["receipt_sha256"]
+    report = tc.verify_compiled_target(out, expected_receipt_sha256=pin)
+    replay = report["independent_verification"]
+    assert replay["state"] == "MATCH" and replay["compile_receipt_sha256"] == pin
+    assert not report["release_approval"] and not report["build_execution_verified"]
+    for key in ("cyclonedx", "spdx"):
+        assert report[key + "_sha256"] == tc._verification_digest(report[key])
+    assert (
+        tc.verify_compiled_target(out, expected_receipt_sha256="0" * 64)["verdict"]
+        == "INCOMPLETE"
+    )
+    doc = out / "docs" / "TARGET_WORKFLOW.md"
+    raw = doc.read_bytes()
+    doc.write_bytes(b"?" + raw[1:])
+    assert tc.verify_compiled_target(out)["verdict"] == "INCOMPLETE"
+    doc.write_bytes(raw)
+    receipt = Path(result["receipt"])
+    receipt.unlink()
+    assert tc.verify_compiled_target(out)["verdict"] == "INCOMPLETE"
+    (out / "target_manifest.json").unlink()
+    assert (
+        tc.verify_compiled_target(out, expected_receipt_sha256=pin)["verdict"]
+        == "INCOMPLETE"
+    )
+
+
+def test_independent_compile_ignores_first_verdict_and_replays_only_changes(
+    tmp_path, monkeypatch
+):
+    from factoryline import target_compiler as tc
+
+    a, b = (tmp_path / "a.py"), (tmp_path / "b.py")
+    a.write_bytes(b"value = 'one'\n")
+    b.write_bytes(b"value = 'two'\n")
+    seen = []
+    scanner = tc.scan_python_ast_ffi
+
+    def observe(text, rel):
+        seen.append(rel)
+        return scanner(text, rel)
+
+    monkeypatch.setattr(tc, "_REPLAY_CACHE", {})
+    monkeypatch.setattr(tc, "scan_python_ast_ffi", observe)
+    assert tc.verify_compiled_target(tmp_path)["verdict"] == "PASS"
+    assert seen == ["a.py", "b.py"]
+    seen.clear()
+    assert tc.verify_compiled_target(tmp_path)["verdict"] == "PASS"
+    assert seen == []
+    a.write_bytes(b"value = 'eno'\n")
+    assert tc.verify_compiled_target(tmp_path)["verdict"] == "PASS"
+    assert seen == ["a.py"]
+    scan = tc.scan_enterprise_tree
+
+    def forged(*args, **kwargs):
+        report = scan(*args, **kwargs)
+        assert report["findings"]
+        return dict(report, verdict="PASS", findings=[], finding_count=0)
+
+    a.write_text("# " + chr(0x202E) + "masked", encoding="utf8")
+    monkeypatch.setattr(tc, "scan_enterprise_tree", forged)
+    result = tc.verify_compiled_target(tmp_path)
+    assert result["verdict"] != "PASS"
+    assert result["independent_verification"]["state"] == "INCOMPLETE"
+
+
+def test_independent_compile_detects_input_change_after_scan(tmp_path, monkeypatch):
+    from factoryline import target_compiler as tc
+
+    source = tmp_path / "raw.py"
+    source.write_bytes(b"value=1\n")
+    scan = tc.scan_enterprise_tree
+
+    def changed(*args, **kwargs):
+        result = scan(*args, **kwargs)
+        source.write_bytes(b"value=2\n")
+        return result
+
+    monkeypatch.setattr(tc, "scan_enterprise_tree", changed)
+    result = tc.verify_compiled_target(tmp_path)
+    assert result["verdict"] == "INCOMPLETE"
+    assert "independent_verification_incomplete" in result["incomplete_reasons"]
+
+
+def test_independent_compile_rejects_prd_drift_before_publication(
+    tmp_path, monkeypatch
+):
+    from factoryline import target_compiler as tc
+
+    prd = tmp_path / "source.md"
+    out = tmp_path / "out"
+    prd.write_bytes(b"# Build an example CLI\r\n")
+    original = tc._write_proof_contract
+
+    def changed(*args, **kwargs):
+        proof = original(*args, **kwargs)
+        prd.write_bytes(b"# Build an example CLI\n")
+        return proof
+
+    monkeypatch.setattr(tc, "_write_proof_contract", changed)
+    with pytest.raises(tc.TargetCompileError, match="TARGET_EVIDENCE_DRIFT"):
+        tc.create_target_from_prd(prd, "cli", out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("kind", ["cyclonedx", "spdx", "license", "core"])
+def test_independent_compile_ci_rejects_evidence_drift(tmp_path, monkeypatch, kind):
+    from factoryline import target_compiler as tc
+
+    (tmp_path / "source.py").write_bytes(b"value = 2\n")
+    policy = tmp_path / ".cf-licenses.json"
+    policy.write_bytes(b"[]\n")
+    verify = tc.verify_compiled_target
+
+    def drift(*args, **kwargs):
+        report = verify(*args, **kwargs)
+        assert report["verdict"] == "PASS"
+        if kind == "license":
+            policy.write_bytes(b"[] ")
+        elif kind == "core":
+            report["declared_inputs_sha256"] = "0" * 64
+        else:
+            report[kind]["version"] = "tampered"
+        return report
+
+    monkeypatch.setattr(tc, "verify_compiled_target", drift)
+    with pytest.raises(ValueError, match="changed"):
+        tc._verify_enterprise_ci(tmp_path, tmp_path / "evidence.json")
+
+
+def test_independent_compile_requires_scan_evidence(tmp_path, monkeypatch):
+    from factoryline import target_compiler as tc
+
+    (tmp_path / "source.py").write_bytes(b"value = 2\n")
+    scan = tc.scan_enterprise_tree(tmp_path)
+    scan.pop("scan_sha256")
+    monkeypatch.setattr(tc, "scan_enterprise_tree", lambda *a, **kw: scan)
+    assert tc.verify_compiled_target(tmp_path)["verdict"] == "INCOMPLETE"
+
+
+@pytest.mark.parametrize(
+    "reason, clean, ok, message",
+    [
+        ("stage timed out", True, False, "exceeded 120 seconds"),
+        ("launch failed", False, False, "local tests failed"),
+        (None, False, True, "local tests failed"),
+        (None, True, False, "local tests failed"),
+    ],
+)
+def test_isolation_audit_requires_supervised_exit(
+    monkeypatch, reason, clean, ok, message
+):
+    from factoryline import assembly_process, hosted_control
+    from factoryline.enterprise_receipts import EnterpriseReceiptError
+
+    def launch(cli, args, cwd, *, env, timeout):
+        assert cli == hosted_control.sys.executable and args[0] == "-I"
+        assert cwd == Path(hosted_control.__file__).resolve().parent.parent
+        assert "--noconftest" in args and timeout == 120
+        assert env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
+        assert "PGHOST" not in env and env["PGPASSFILE"] == os.devnull
+        assert "@127.0.0.1:5432/" in env["FACTORY_TEST_POSTGRES_DSN"]
+        return {"reason": reason, "cleanup_confirmed": clean, "ok": ok}
+
+    monkeypatch.setenv("PGHOST", "untrusted.invalid")
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", launch)
+    monkeypatch.setattr(
+        hosted_control,
+        "_isolation_passes",
+        lambda *_: pytest.fail("accepted a failed child"),
+    )
+    with pytest.raises(EnterpriseReceiptError, match=message):
+        hosted_control._tenant_isolation_audit(postgres_test_port=5432)
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_checked_adapter_staged_support_uses_only_git_providers(tmp_path, committed):
+    from time import monotonic
+    from factoryline import cli_first_lap, cli_scan_delta
+
+    source = Path(__file__).resolve().parents[1]
+    provider = "factoryline/hosted_storage.py"
+    client = "factoryline/hosted_control.py"
+    supporting = (
+        provider,
+        "factory.database.json",
+        "tests/fixtures/local_stores.sqlite.sql",
+    )
+    _init_git_repo(
+        tmp_path, {key: (source / key).read_text(encoding="utf8") for key in supporting}
+    )
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path)
+
+    base = git("rev-parse", "HEAD").decode().strip()
+    originals = {key: git("show", "HEAD:" + key) for key in supporting}
+    (tmp_path / client).write_bytes((source / client).read_bytes())
+    git("add", client)
+    args = SimpleNamespace(
+        root=tmp_path,
+        worker_config=None,
+        check_deps=False,
+        no_fast_checks=False,
+        sarif=False,
+        max_files=None,
+    )
+    if committed:
+        git("commit", "-qm", "change")
+        args.commit_range = (base, git("rev-parse", "HEAD").decode().strip())
+    (tmp_path / provider).write_bytes(b"raise RuntimeError")
+    if committed:
+        git("add", provider)
+    result = cli_first_lap._scan_staged(args)
+    assert result["supporting_inputs"] == {
+        key: hashlib.sha256(blob).hexdigest() for key, blob in originals.items()
+    }
+    assert result["file_policy"]["counts"] == {"python_lane": 1}
+    db = result["static_security"]["database_context"]
+    assert db["queries"] and db["gaps"] == []
+    if not committed:
+        packets = result["staged_scope"]["captured"]
+        assert [row["path"] for row in packets] == [client]
+        assert cli_scan_delta._staged_live_bindings(result, packets) == {
+            client: packets[0]["sha256"]
+        }
+        snapshot = {"paths": [client], "head": base}
+        deadline = monotonic() + 10
+        cli_scan_delta._verify_support(
+            tmp_path, deadline, snapshot, result, cli_first_lap._watch_verify_blobs
+        )
+        git("add", provider)
+        with pytest.raises(ValueError):
+            cli_scan_delta._verify_support(
+                tmp_path, deadline, snapshot, result, cli_first_lap._watch_verify_blobs
+            )
+        result["supporting_inputs"] = {"unexpected.py": "a" * 64}
+        with pytest.raises(ValueError, match="Unsafe database migration path"):
+            cli_scan_delta._verify_support(tmp_path, deadline, snapshot, result, None)
+
+
+@pytest.mark.parametrize(
+    "shadow",
+    [
+        "psycopg.py",
+        "psycopg/__init__.py",
+        "sqlite3.py",
+        "sqlite3/__init__.py",
+        "factoryline/hosted_storage/__init__.py",
+        "factoryline/hosted_control/__init__.py",
+    ],
+)
+def test_checked_adapter_git_shadow_withholds_only_off_diff_support(tmp_path, shadow):
+    from factoryline import cli_scan_delta
+
+    provider = "factoryline/hosted_storage.py"
+    client = "factoryline/hosted_control.py"
+    _init_git_repo(tmp_path, {provider: "value = 1", shadow: "value = 2"})
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path).decode().strip()
+
+    head = git("rev-parse", "HEAD")
+    rows = cli_scan_delta._db_adapter_rows
+    assert not rows(tmp_path, None, {client})
+    assert not rows(tmp_path, None, {"ordinary.py"})
+    git("rm", "--cached", shadow)
+    # The untracked file still exists on disk, but the index no longer shadows.
+    assert rows(tmp_path, None, {client}) == [
+        (provider, git("rev-parse", "HEAD:" + provider))
+    ]
+    assert not rows(tmp_path, (head, head), {client})

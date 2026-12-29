@@ -652,28 +652,30 @@ def _native_worker_lane(
     )
 
 
-def _worker_plan_current(workspace, config, execution):
+def _worker_binding_failure(workspace, config, execution):
     current = inspect_worker_config(workspace, config or _WORKER_CONFIG)
-    pins = ("manifest_sha256", "candidate_sha256", "authorization_sha256")
-    if current["state"] != "SIGNATURE_VERIFIED" or any(
-        current[key] != execution.get(key) for key in pins
-    ):
-        return False
+    if current["state"] != "SIGNATURE_VERIFIED":
+        return current.get("code") or "SIGNATURE_UNVERIFIED"
+    for key in ("manifest_sha256", "candidate_sha256", "authorization_sha256"):
+        if current[key] != execution.get(key):
+            return key
     try:
         snapshot = inventory_candidate(workspace)
     except (OSError, ValueError):
-        return False
-    return (
-        not snapshot["gaps"]
-        and snapshot["candidate_sha256"] == current["candidate_sha256"]
-    )
+        return "INVENTORY_UNAVAILABLE"
+    if snapshot["gaps"]:
+        return snapshot["gaps"][0].get("code") or "INVENTORY_INCOMPLETE"
+    if snapshot["candidate_sha256"] != current["candidate_sha256"]:
+        return "SOURCE_CHANGED"
+    return None
 
 
 def _revalidate_worker_plan(workspace, config, execution, lanes):
     """An early signed run must still match its grant and candidate after the other lanes."""
     if not execution or "manifest_sha256" not in execution:
         return
-    if _worker_plan_current(workspace, config, execution):
+    failure = _worker_binding_failure(workspace, config, execution)
+    if failure is None:
         return
     for i, lane in enumerate(lanes):
         name = lane["measurement_id"]
@@ -684,6 +686,7 @@ def _revalidate_worker_plan(workspace, config, execution, lanes):
                 applicable=True,
                 result={
                     "verification": "STALE",
+                    "binding_failure": failure,
                     "gaps": [{"code": "E_WORKER_BINDING_DRIFT"}],
                     "stale_result_sha256": _digest(lane.get("result")),
                 },

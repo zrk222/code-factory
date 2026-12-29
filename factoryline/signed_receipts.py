@@ -32,6 +32,7 @@ import sys
 from typing import Sequence
 
 from .enterprise_receipts import _json_loads
+from .verifier_plane import compare_receipt_metadata
 from .repo_coordination import (
     _janitor_head,
     _janitor_selected,
@@ -534,8 +535,8 @@ def bundle_path_for(receipt_path: Path) -> Path:
     return Path(f"{Path(receipt_path)}.sigstore.json")
 
 
-def validate_receipt(receipt_path: Path) -> dict:
-    """Validate receipt structure or raise SignedReceiptError with a stable code."""
+def _read_receipt(receipt_path: Path) -> dict:
+    """Share the bounded strict JSON reader without broadening signable schemas."""
     path = Path(receipt_path)
     try:
         with path.open("rb") as stream:
@@ -555,6 +556,12 @@ def validate_receipt(receipt_path: Path) -> dict:
         raise SignedReceiptError("E_INVALID_RECEIPT", str(exc)) from exc
     if not isinstance(payload, dict):
         raise SignedReceiptError("E_INVALID_RECEIPT", "receipt must be a JSON object")
+    return payload
+
+
+def validate_receipt(receipt_path: Path) -> dict:
+    """Validate receipt structure or raise SignedReceiptError with a stable code."""
+    payload = _read_receipt(receipt_path)
     schema = payload.get("schema")
     if not isinstance(schema, str) or not schema.startswith("factory.receipt."):
         raise SignedReceiptError(
@@ -589,6 +596,13 @@ def _run(command: list[str], *, timeout: int) -> subprocess.CompletedProcess[str
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SignedReceiptError("E_SIGNING_FAILED", str(exc)) from exc
+
+
+def compare_receipts(left: Path, right: Path) -> dict:
+    """Compare declared inputs without exposing paths or invoking signing tools."""
+    return compare_receipt_metadata(
+        left, right, _read_receipt, CI_RECEIPT_SCHEMA, CI_CHECK_SCHEMA
+    )
 
 
 def receipt_status(receipt_path: Path) -> SigstoreResult:

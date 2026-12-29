@@ -7,13 +7,13 @@ from contextvars import ContextVar
 import hashlib
 import json
 import re
-import subprocess
 import tempfile
 import time
 from pathlib import Path
 from typing import Any, Iterable
 
 from . import canonical_sha
+from .the_janitor_core import _git_bytes, _code_state, repair_input_pin
 
 
 def _automatic(point, action):
@@ -826,39 +826,6 @@ _PYTEST = re.compile(r"(?:\S*python[\d.]*(?:\.exe)?\s+-m\s+)?pytest\s+([^;&|<>\n
 _PLAIN_FLAGS = frozenset("-q -qq -v -vv -x -s -p no:cacheprovider --tb=short".split())
 
 
-def _git_bytes(root: Path, *args: str) -> bytes | None:
-    try:
-        done = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return None if done.returncode else done.stdout
-
-
-def _code_state(folders: list[Path]) -> str | None:
-    """Digest tracked edits and untracked files, or None when Git cannot say."""
-    digest = hashlib.sha256(str(Path(__file__).stat().st_mtime_ns).encode())
-    tops = [_git_bytes(folder, "rev-parse", "--show-toplevel") for folder in folders]
-    if None in tops:
-        return None
-    for top in dict.fromkeys(t.decode("utf-8", "replace").strip() for t in tops if t):
-        root = Path(top)
-        others = _git_bytes(root, "ls-files", "--others", "--exclude-standard", "-z")
-        head = _git_bytes(root, "rev-parse", "HEAD")
-        changes = _git_bytes(root, "diff", "HEAD", "--binary")
-        staged = _git_bytes(root, "diff", "--cached", "--binary")
-        if None in (others, head, changes, staged):
-            return None
-        for part in (top.encode(), head, changes, staged, others):
-            digest.update(f"{len(part)}\0".encode() + part)
-        for name in filter(None, others.decode("utf-8", "replace").split("\0")):
-            try:
-                info = (root / name).stat()
-            except OSError:
-                return None
-            digest.update(f"{info.st_size}:{info.st_mtime_ns}\0".encode())
-    return digest.hexdigest()
-
-
 def _run_identity(event: dict[str, Any]) -> tuple[Path, str, str] | None:
     """Return this session's run ledger, the command's key and the code state."""
     folder = Path(str(event.get("cwd") or ".")).resolve()
@@ -905,6 +872,16 @@ def _repeat_guard(event: dict[str, Any], name: str | None) -> dict[str, Any]:
     if not name or not (run := _run_identity(event)):
         return {}
     (ledger, key, state), now = run, time.time()
+    if target := event.get("retry_target"):
+        root, args = target
+        failures = _ledger("repair-inputs", root)
+        pin = repair_input_pin(Path(root), args, state)
+        event["repair_pin"] = failures, pin
+        if event["open_failure"] or name == "factory scan":
+            if pin and event["open_failure"] and _still_failed(failures, pin):
+                event["repair_required"] = True
+                return _deny("Repair the failing inputs before retrying.")
+            return {}
     history = _ledger_events(ledger)
     fresh = {
         event_name
@@ -926,6 +903,13 @@ def _repeat_guard(event: dict[str, Any], name: str | None) -> dict[str, Any]:
     event["started_key"] = f"{key}:{state}"
     _ledger_add(ledger, [("started", event["started_key"], now)])
     return {}
+
+
+def _still_failed(ledger, pin):
+    for kind, value, _ in reversed(_ledger_events(ledger)):
+        if value == pin and kind in ("failed", "cleared"):
+            return kind == "failed"
+    return False
 
 
 def _fresh_answer(name, when, now):
@@ -977,6 +961,13 @@ def _completed_warning(output):
 
 def _remember_run(event: dict[str, Any], name: str | None, passed: Any) -> None:
     """Record a finished foreground check, unless the code changed while it ran."""
+    if binding := event.get("repair_pin"):
+        failed = event["exit_code"] != 0
+        ledger, pin = binding
+        if pin and (failed or _still_failed(ledger, pin)):
+            _ledger_add(ledger, [("failed" if failed else "cleared", pin, time.time())])
+        if failed or name == "factory scan" or event["open_failure"]:
+            return
     inputs, response = event.get("tool_input") or {}, event.get("tool_response")
     output = response.get("stdout") if isinstance(response, dict) else response
     output, cf = str(output or ""), str(name).split()[0] in ("factory", "forge")

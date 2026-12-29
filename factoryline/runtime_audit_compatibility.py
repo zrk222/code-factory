@@ -446,7 +446,6 @@ def extract_file_prep_summary(rel_posix, raw_bytes, *, tree=None):
 
 _PREP_SCHEMA_VERSION = "cf.scan_prep.v1"
 _PREP_TIMEOUT = 0.25
-_PREP_COLUMNS = "rel_posix,mtime_ns,size,sha256,is_ascii,summary_json,checksum"
 
 
 PreparedRecord = namedtuple(
@@ -543,21 +542,27 @@ def _prep_record(row, engine):
     return PreparedRecord(relative, stamp, size, digest, bool(ascii_flag), summary)
 
 
-def _prep_meta(db):
+def _prep_meta(db: sqlite3.Connection):
     meta = dict(db.execute("SELECT key,value FROM prep_meta"))
     meta["_data_version"] = db.execute("PRAGMA data_version").fetchone()[0]
     return meta
 
 
-def _prep_selected_rows(db, paths):
-    query = "SELECT " + _PREP_COLUMNS + " FROM file_prep"
+def _prep_selected_rows(db: sqlite3.Connection, paths):
     if paths is None:
-        yield from db.execute(query)
+        yield from db.execute(
+            "SELECT rel_posix,mtime_ns,size,sha256,is_ascii,summary_json,checksum "
+            "FROM file_prep"
+        )
         return
     for start in range(0, len(paths), 500):
         batch = paths[start : start + 500]
         marks = ",".join("?" for _ in batch)
-        yield from db.execute(query + " WHERE rel_posix IN (" + marks + ")", batch)
+        yield from db.execute(
+            "SELECT rel_posix,mtime_ns,size,sha256,is_ascii,summary_json,checksum "
+            f"FROM file_prep WHERE rel_posix IN ({marks})",
+            batch,
+        )
 
 
 def _prep_current(meta, engine):
@@ -567,7 +572,7 @@ def _prep_current(meta, engine):
     )
 
 
-def _prep_snapshot(db, engine, paths):
+def _prep_snapshot(db: sqlite3.Connection, engine, paths):
     db.execute("BEGIN")
     meta = _prep_meta(db)
     if not _prep_current(meta, engine):
@@ -639,7 +644,7 @@ def _prep_changes(root, paths, old, captured, extract, engine):
     return counts, updates, {rel for rel, stamp in stamps.items() if stamp is not None}
 
 
-def _prep_commit(db, meta, engine, updates, stale):
+def _prep_commit(db: sqlite3.Connection, meta, engine, updates, stale):
     db.execute("BEGIN IMMEDIATE")
     if _prep_meta(db) != meta:
         raise ValueError("Concurrent preparation changed the database")
@@ -650,17 +655,16 @@ def _prep_commit(db, meta, engine, updates, stale):
         db.execute("DELETE FROM file_prep")
     db.executemany("DELETE FROM file_prep WHERE rel_posix=?", [(rel,) for rel in stale])
     db.executemany(
-        "INSERT OR REPLACE INTO file_prep(" + _PREP_COLUMNS + ") VALUES(?,?,?,?,?,?,?)",
+        "INSERT OR REPLACE INTO file_prep("
+        "rel_posix,mtime_ns,size,sha256,is_ascii,summary_json,checksum) VALUES(?,?,?,?,?,?,?)",
         updates,
     )
-    db.executemany(
-        "INSERT OR REPLACE INTO prep_meta(key,value) VALUES(?,?)",
-        [
-            ("schema_version", _PREP_SCHEMA_VERSION),
-            ("engine_fingerprint", engine),
-            ("generation", os.urandom(16).hex()),
-        ],
-    )
+    metadata = [
+        ("schema_version", _PREP_SCHEMA_VERSION),
+        ("engine_fingerprint", engine),
+        ("generation", os.urandom(16).hex()),
+    ]
+    db.executemany("INSERT OR REPLACE INTO prep_meta(key,value) VALUES(?,?)", metadata)
     db.execute("COMMIT")
     db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 

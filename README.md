@@ -9,7 +9,7 @@
 Stage an edit in a trusted Git project. Check it locally, then see whether
 a passing test would catch a deliberate change to your code.
 
-**Python 3.11 or newer is required for core 0.56.2.** Python 3.10 cannot
+**Python 3.11 or newer is required for core 0.56.4.** Python 3.10 cannot
 install this release. An unpinned install on 3.10 can select the older 0.54.0
 instead. Use the explicit Python version below and check `factory --version`.
 
@@ -19,14 +19,36 @@ factory check --staged
 factory first-proof --mine
 ```
 
-The last command runs project tests. For a self-contained example, run
-`factory first-proof`. Local checks are free and unlimited.
+The last command runs a project test in a temporary copy. In a new interactive
+workspace, `factory` asks before running a test. In CI, select the proof explicitly.
+Local checks are free and unlimited.
+
+**Keep your editor responsive during checks** (source preview). Code Factory
+limits parallel work when CPU, memory or container capacity is tight.
+Run `factory doctor --strict --json` and look for `machine_guidance` to see
+what’s limiting your scan. Set `FACTORY_SCAN_WORKERS=2` to cap scan workers
+at two while you code. Editor hooks recheck the Live connection and back off
+after repeated failures. They leave your editor settings and other apps alone.
+
+In this checkout, a missed break exits 1. The self-contained `factory first-proof`
+demo intentionally misses a break and exits 1. Use `--mine --strict` in CI for
+compatibility with older releases.
 
 [![First Proof demo. A broken checkout still passes a Boolean check. The free-shipping assertion catches the same break.](docs/assets/first-proof-live-demo.gif)](docs/OVERVIEW.md#run-the-demo-yourself)
 
 You can **audit a change**, [**assemble a feature**](https://github.com/zrk222/code-factory/blob/main/docs/ASSEMBLY_CONTINUE.md) or **do both**. Daily checks need no Assembly setup.
 
 [10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers) · [Choose a workflow](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md#choose-a-workflow)
+
+**Review high-stakes changes with evidence.** Run deterministic checks locally,
+challenge a passing test, and see which checks still need attention. Each
+receipt ties the verdict to the inputs your team reviewed.
+
+**Lower API costs with shorter reports.** On one Codex installation, 1,499 briefs
+contained **53,235,147 fewer tokens** than full reports. At $2 per million
+input tokens, that could save **$106.47** if every brief replaced a full report.
+[See the 30-day projection and pricing assumptions](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#api-cost-estimates).
+Subscription quotas vary and fixed fees may stay the same.
 
 <!-- cf-live-sample -->
 **Run the audit locally. Send your agent the brief.** Code Factory’s deterministic local checks use **zero model tokens**. The receipt records what ran, the inputs, the verdict and any gaps. Open the full report when you need the details.
@@ -133,7 +155,7 @@ Say you’re vibe coding a little online shop. Your AI assistant has built a car
 9. **Add the next feature without losing the first one.** When you add coupons, rerun the shipping examples. If a coupon takes a $55 order down to $45, check that the result matches the rule you chose.
 10. **Give a teammate a head start.** Share your prototype with its plan and test results. They can see what works and build on it without reading your entire AI chat.
 
-**How much can shorter reports save in daily use?** Over hundreds of reports on one development machine, the summaries contained [4,486,619 fewer tokens in Codex and 2,648,308 fewer in Claude Code](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#release-0561). Those are separate totals since installation. How much you save depends on what you would otherwise send to your assistant.
+**How much can shorter reports save in daily use?** Over 68½ hours of heavy testing, the difference grew by 34,188,844 tokens. At the same pace for 30 days, that would be 359.1 million fewer report tokens. [Calculate the cost for your API rate](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#api-cost-estimates).
 
 [Compare the same two reports in Codex, Claude Code and Antigravity](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint). The briefs used 3,116 tokens versus 5,247 for the full reports in a local adapter test.
 
@@ -179,6 +201,23 @@ included in the core. For offline installation, download and verify the [offline
 application bundle](docs/RELEASE_CHANNELS.md#install-the-six-local-bricks-offline)
 before copying it to the offline machine.
 
+### Bring an exported app to Codex or Claude Code
+
+In a trusted local copy of a Lovable, Replit or Base44 project, run
+`factory app handoff` to preview the checks. To start directly, pick one.
+
+```sh
+factory app handoff --open codex
+factory app handoff --open claude
+```
+
+The command checks the export locally before opening your installed client.
+Codex starts read-only and Claude Code starts in plan mode. Code Factory
+connects through MCP for that session. No global configuration changes.
+If files were skipped or private settings are present, review the export first.
+Use `factory app handoff --json` for a local summary. Hosted services and
+tests still need separate verification.
+
 ## The seven bricks
 
 Start with First Proof. For a full mission, SpecLine records intent, ForgeLine
@@ -190,9 +229,9 @@ bricks. Five Python distributions provide six local bricks: the core includes
 FactoryLine and AppForge, and `[factory]` installs four companion packages.
 The [public ProofLab fixture](docs/OVERVIEW.md#run-the-five-brick-workflow)
 exercises five of the seven bricks in 0.56.1.
-**Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.56.2 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.56.2"` and check `factory --version`. The full `[factory]` install requires Python 3.11+.
+**Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.56.4 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.56.4"` and check `factory --version`. The full `[factory]` install requires Python 3.11+.
 The [offline application bundle](docs/RELEASE_CHANNELS.md#install-the-six-local-bricks-offline)
-installs the core, AppForge and four separately distributed packages. Core 0.56.2
+installs the core, AppForge and four separately distributed packages. Core 0.56.4
 pins SpecLine 0.6.1, ForgeLine 0.10.10, HSF 0.6.1 and Prestige 0.9.1 in
 [`pyproject.toml`](pyproject.toml). Their source lives in the linked repositories.
 [Compare released and source-only changes](docs/OVERVIEW.md#release-and-source-status).

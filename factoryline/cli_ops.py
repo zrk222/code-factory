@@ -32,6 +32,7 @@ from .signed_receipts import (
     verify_janitor_release_guard as verify_janitor_release_guard,
 )
 from .the_janitor_core import (
+    LEAD_FAMILIES,
     SCHEMA_BASE as _JANITOR,
     _janitor_scope_binding as _janitor_scope_binding,
     _janitor_release_findings as _janitor_release_findings,
@@ -756,8 +757,6 @@ def _janitor_history_git_env() -> dict:
 
 
 def _janitor_safe_metadata(value: str) -> str:
-    from .the_janitor_core import LEAD_FAMILIES
-
     if any(re.search(pattern, value) for pattern, _ in LEAD_FAMILIES):
         return "[redacted]"
     return value
@@ -858,6 +857,30 @@ def _janitor_sandbox_git() -> dict:
         key: value for key, value in os.environ.items() if not key.startswith("GIT_")
     }
     return {**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def _db_stage_config(target):
+    from .context_efficiency import _database_configuration
+
+    gaps = []
+    data, _ = _database_configuration(target, lambda r, n: (r / n).read_bytes(), gaps)
+    if gaps:
+        raise ValueError("Invalid Git database configuration")
+    return data.get("migration_order") or []
+
+
+def _db_stage_copy(root, target, rows, budget):
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+    sizes = list(_janitor_capture_sizes(root, rows, env))
+    total = sum(size for _, _, size in sizes)
+    if total > budget or any(size > 1_000_000 for _, _, size in sizes):
+        raise ValueError("Database supporting inputs exceed the snapshot budget")
+    for name, raw in _janitor_capture_blobs(root, sizes, env):
+        path = _janitor_inside(target, Path(name), missing=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as stream:
+            stream.write(raw)
+    return total
 
 
 def _janitor_capture(
@@ -3221,7 +3244,7 @@ def janitor_workspace_summary(root: Path) -> dict:
     try:
         public = _janitor_trust(Path(configured))
         files = _janitor_recent_receipts(root)
-    except (OSError, ValueError, CodedRuntimeError):
+    except (OSError, ValueError, CodedRuntimeError, EnterpriseReceiptError):
         return {
             "state": "unavailable",
             "records": [],
@@ -3243,6 +3266,7 @@ def janitor_workspace_summary(root: Path) -> dict:
             KeyError,
             IndexError,
             CodedRuntimeError,
+            EnterpriseReceiptError,
         ):
             rejected += 1
     return {
@@ -3397,7 +3421,6 @@ def _save_python(root, names):
 
 
 def _save_scan(root, names, cache):
-    from hashlib import sha256
     from .live_activity import _scope
     from .security_sensors.core import save_sensor_identity
     from .security_sensors.fast_checks import (
@@ -3410,7 +3433,7 @@ def _save_scan(root, names, cache):
         raise ValueError("Save batch outside capture bounds")
     # Only digests and counts survive the batch. Bound transient bytes to 64 x 512 KiB.
     batch = {n: _audit_copy(root, n) for n in sorted(names)}
-    captured = {n: sha256(data).hexdigest() for n, data in batch.items()}
+    captured = {n: hashlib.sha256(data).hexdigest() for n, data in batch.items()}
     key = (root, _scope()[0], save_sensor_identity(), tuple(captured.items()))
     if key in cache:
         return (*cache[key], True)
@@ -3503,10 +3526,12 @@ def _audit_stamp(path):
 
 
 def _audit_git_paths(root):
-    from time import monotonic
-
     raw = repo_coordination._check_git(
-        root, monotonic() + 5, "rev-parse", "--absolute-git-dir", "--git-common-dir"
+        root,
+        time.monotonic() + 5,
+        "rev-parse",
+        "--absolute-git-dir",
+        "--git-common-dir",
     )
     git, common = (root / os.fsdecode(line) for line in raw.splitlines())
     return git, common
@@ -3597,7 +3622,6 @@ def _assembly_result(result):
 
 def _audit_handoff(root, directory, feature, report):
     """Dispatch at most one selected feature. Never replay a telemetry projection."""
-    from hashlib import sha256
     from .assembly_process import run_cli_detailed
     from .live_activity import write_live_record
 
@@ -3640,7 +3664,7 @@ def _audit_handoff(root, directory, feature, report):
         feature=feature,
         audit_sha256=report["receipt_sha256"],
         snapshot_sha256=compat_sha(snapshot),
-        output_sha256=sha256(result["stdout"]).hexdigest(),
+        output_sha256=hashlib.sha256(result["stdout"]).hexdigest(),
         assembly=state,
         release_approval=False,
     )
@@ -3682,7 +3706,7 @@ class AutoAudit:
         mode, self.paused = policy(root) if policy else ("auto_resolve_safe", False)
         self.manual = mode == "human_approval"
         self.queued = self.busy = False
-        self.prewarm = False
+        self.prewarm = self.warm_on_change = False
         self.prewarm_task = None
         self.prewarm_retries = 2
         self.prewarm_stamp = None
@@ -3873,7 +3897,11 @@ class AutoAudit:
     def _maybe_prewarm(self):
         """A save, staged check or shutdown takes priority over preparation."""
         self._resume_prewarm()
-        if not self.prewarm or time.monotonic() - self.last_activity < 5:
+        if (
+            self.prewarm_task
+            or not self.prewarm
+            or time.monotonic() - self.last_activity < 5
+        ):
             return
 
         stamp = self.last_activity
@@ -3895,7 +3923,14 @@ class AutoAudit:
                 prewarm_python, self.root, keep_running
             )
 
+    def _rearm_prewarm(self):
+        self._touch()
+        self.prewarm = True
+        self.prewarm_retries = 2
+
     def _process_event(self, names):
+        if self.warm_on_change and names:
+            self._rearm_prewarm()
         try:
             if not self._admit(names) and self.current["state"] != "STALE":
                 self.current = {"state": "STALE"}

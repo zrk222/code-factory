@@ -17,6 +17,7 @@ import tempfile
 import time
 from typing import Any, Iterable
 
+from .service_boundaries import _db_adapter_owners, _db_adapter_sources
 from .run_metrics import _atomic_json
 from .savings import record_savings_pair
 from . import sha256_hex as _sha_bytes
@@ -36,6 +37,72 @@ PLAN_SCHEMA = "factory.proof-plan.v1"
 READ_CHUNK_BYTES = 1_048_576
 PAIR_NONCE_MODULUS = 1_000_000_000
 SNAPSHOT_CACHE_ENTRY_LIMIT = 512
+
+
+def _safe_input(name):
+    return (
+        isinstance(name, str)
+        and name.isprintable()
+        and not any(part in {"", ".", ".."} for part in name.split("/"))
+        and ":" not in name
+        and "\\" not in name
+    )
+
+
+def _db_stage_paths(names):
+    folded = set(map(str.casefold, names))
+    if sum(map(len, names)) > 23_000 or len(folded) != len(names):
+        raise ValueError("Duplicate database migration path")
+    for name in names:
+        if not (
+            _safe_input(name)
+            and name.lower().endswith(".sql")
+            and all(
+                re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", p) and not p.endswith(".")
+                for p in name.split("/")
+            )
+            and not any(PureWindowsPath(part).is_reserved() for part in name.split("/"))
+        ):
+            raise ValueError("Unsafe database migration path")
+    return names
+
+
+def _db_adapter_support(paths):
+    """Return only reviewed provider paths required by these exact consumers."""
+    groups = _db_adapter_owners()
+    owners = {module: name for name, modules in groups.items() for module in modules}
+    owners.update(
+        {
+            "factoryline.meta_connector_api": "connector",
+            "tests.test_hosted_postgres": "hosted",
+            "tests.test_commercial_packaging": "billing",
+        }
+    )
+    consumers = {
+        module.replace(".", "/") + ".py": key for module, key in owners.items()
+    }
+    required = {
+        provider.replace(".", "/") + ".py"
+        for path in paths
+        if path in consumers
+        for provider in groups[consumers[path]]
+    }
+    return sorted(required.difference(paths))
+
+
+def _db_adapter_rows(root, commits, names, load_rows):
+    """Withhold off-diff providers if the same Git snapshot shadows a binding."""
+
+    providers = _db_adapter_support(names)
+    rows = load_rows(root, commits, providers)
+    if not rows:
+        return []
+    shadows = {"psycopg.py", "psycopg/__init__.py", "sqlite3.py", "sqlite3/__init__.py"}
+    for module in _db_adapter_sources():
+        base = module.replace(".", "/")
+        if base + ".py" in names or base + ".py" in providers:
+            shadows.add(base + "/__init__.py")
+    return [] if load_rows(root, commits, sorted(shadows - names)) else rows
 
 
 class ProofReuseError(CodedError):

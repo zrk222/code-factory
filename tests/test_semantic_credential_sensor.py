@@ -4701,6 +4701,65 @@ def test_literal_branch_reaching_definitions_keep_only_possible_source_writes(
     assert bool(selected) is expected
 
 
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("db.execute('SELECT ' + value)", False),
+        ("value = incoming\n    db.execute('SELECT ' + value)", True),
+        ("if flag: value = incoming\n    db.execute('SELECT ' + value)", True),
+        ("db.execute('SELECT ' + value + incoming)", True),
+        ("sqlite3.connect(value := incoming).execute('SELECT ' + value)", True),
+        (
+            "def change():\n        nonlocal value\n        value = incoming\n"
+            "    change()\n    db.execute('SELECT ' + value)",
+            True,
+        ),
+        (
+            "for item in (1, 2):\n        value = incoming\n"
+            "        if item == 2: value = '42'\n        db.execute('SELECT ' + value)",
+            True,
+        ),
+    ],
+)
+def test_sql_alias_requires_a_closed_local_literal_at_the_call(body, expected):
+    findings = _premise_scan(
+        "import sqlite3\ndef query(flag, incoming):\n"
+        "    db = sqlite3.connect(':memory:')\n    value = '42'\n    " + body + "\n"
+    )
+    assert any(row["code"] == "SECURITY_SQL_INJECTION" for row in findings) is expected
+
+
+@pytest.mark.parametrize("name", ["db", "session"])
+def test_generic_sql_receiver_preserves_unresolved_coverage(tmp_path, capsys, name):
+    import json
+    from factoryline.cli import main
+
+    (tmp_path / "query.py").write_text(
+        f"def read({name}, value):\n    handle = {name}\n"
+        "    return handle.execute(f'SELECT name FROM records WHERE id={value}')\n"
+    )
+    assert main(["scan", str(tmp_path), "--static-only", "--json"]) == 4
+    report = json.loads(capsys.readouterr().out)
+    [row] = report["static_security"]["findings"]
+    assert row["code"] == "SECURITY_SQL_RECEIVER_UNRESOLVED"
+    assert row["severity"] == "MEDIUM" and row["line"] == 3
+    assert row["facts"]["provenance"] == "heuristic"
+    assert "sql_injection" in report["gate"]["semantic_coverage"]["partial_lanes"]
+
+
+def test_sql_caller_proof_takes_precedence_over_generic_parameter():
+    rows = _premise_scan(
+        "import sqlite3\n"
+        "def read(db, value):\n"
+        "    return db.execute(f'SELECT name FROM records WHERE id={value}')\n"
+        "def caller(value):\n"
+        "    read(sqlite3.connect(':memory:'), value)\n"
+    )
+    [row] = [finding for finding in rows if finding["code"].startswith("SECURITY_SQL")]
+    assert row["code"] == "SECURITY_SQL_INJECTION" and row["severity"] == "HIGH"
+    assert row["facts"]["call"] == "sqlite3.execute"
+
+
 @pytest.mark.parametrize("guard", ["False", "True", "unknown", "check()"])
 def test_literal_branch_overwrite_keeps_possible_taint_until_proven_killed(guard):
     source = (

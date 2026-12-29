@@ -461,6 +461,19 @@ _APPFORGE_COMMANDS = frozenset(_APPFORGE_NAMES.values())
 
 
 def _add_appforge_evidence_commands(sub: Any) -> None:
+    cloud = sub.add_parser(
+        "appforge-cloud",
+        help="prepare or verify a Codex Cloud iOS or Android build handoff",
+    )
+    action = cloud.add_mutually_exclusive_group(required=True)
+    action.add_argument("--candidate", help="local AppForge release candidate")
+    action.add_argument(
+        "--verify", help="transferred handoff JSON in the cloud checkout"
+    )
+    cloud.add_argument("--out", help="new portable JSON file for the Codex task")
+    cloud.add_argument("--sha256", help="original handoff digest for verification")
+    cloud.add_argument("--root", default=".")
+    cloud.add_argument("--json", action="store_true")
     export = sub.add_parser(
         "appforge-ci-export", help="bind completed CI artifact files to a mobile export"
     )
@@ -1060,6 +1073,12 @@ def _command_evidence_kit(args: Any, root: Path) -> dict:
     return payload
 
 
+def _command_appforge_cloud(args: Any, root: Path) -> dict:
+    from .appforge_eas import codex_cloud_handoff
+
+    return codex_cloud_handoff(root, args)
+
+
 def _command_appforge_build(args: Any, root: Path) -> dict:
     from .appforge_evidence_kit import create_expo_starter, _local
 
@@ -1304,6 +1323,7 @@ _COMMANDS = {
     "appforge-physical-release-matrix": _command_appforge_physical_release_matrix,
     "evidence-kit": _command_evidence_kit,
     "appforge-build": _command_appforge_build,
+    "appforge-cloud": _command_appforge_cloud,
     "appforge-init": _command_appforge_init,
     "appforge-status": _command_appforge_status,
     "appforge-next": _command_appforge_next,
@@ -1323,6 +1343,17 @@ def _render_mobile_build(payload: dict) -> None:
 
 
 def _export_guidance(command, payload):
+    if command == "quality-audit" and (journey := payload.get("onboarding")):
+        count = journey["interactions"]
+        print(
+            f"First value in {journey['time_to_value_ms']} ms after {count} "
+            f"{'interaction' if count == 1 else 'interactions'} "
+            f"across {journey['milestones']} observed milestones."
+        )
+    if command == "appforge-cloud":
+        for target, tools in payload.get("missing", {}).items():
+            print(f"{target} needs {', '.join(tools)}")
+        print(payload["next_action"])
     if command == "appforge-ci-export":
         print(f"Add under provider_results[{payload['provider']}]:")
         print(json.dumps(payload["reference"], sort_keys=True))
@@ -1357,7 +1388,7 @@ def _render_text_command(command: str, payload: dict, root: Path | None = None) 
     print(f"authority   : {_AUTHORITY_LINE}")
     if (
         root is not None
-        and command not in {"appforge-status", "appforge-next"}
+        and command not in {"appforge-status", "appforge-next", "appforge-cloud"}
         and "targets" not in payload
     ):
         _print_appforge_next(command, root)

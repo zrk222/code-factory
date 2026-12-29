@@ -8,6 +8,7 @@ checkpoint never proves that a Code Factory transition is valid.
 from __future__ import annotations
 
 from . import canonical_json_bytes as _canonical_encode
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, TypedDict
 import importlib.util
@@ -15,6 +16,7 @@ import json
 import math
 import re
 import sqlite3
+import weakref
 
 from .failure_guidance import explain_failure
 from .migration import verify_repository_context
@@ -160,8 +162,7 @@ def _connect(path: Path) -> sqlite3.Connection:
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys=ON")
     connection.execute("PRAGMA journal_mode=WAL")
-    connection.executescript(
-        """
+    connection.execute("""
         CREATE TABLE IF NOT EXISTS graph_threads (
             thread_id TEXT PRIMARY KEY,
             schema_name TEXT NOT NULL,
@@ -182,6 +183,8 @@ def _connect(path: Path) -> sqlite3.Connection:
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
+        """)
+    connection.execute("""
         CREATE TABLE IF NOT EXISTS graph_events (
             thread_id TEXT NOT NULL,
             version INTEGER NOT NULL,
@@ -195,8 +198,7 @@ def _connect(path: Path) -> sqlite3.Connection:
             UNIQUE (thread_id, idempotency_key),
             FOREIGN KEY (thread_id) REFERENCES graph_threads(thread_id)
         );
-        """
-    )
+        """)
     return connection
 
 
@@ -331,26 +333,28 @@ def init_mission_graph(mission_path: Path, root: Path) -> dict:
             "wall_seconds": None,
             "evidence_class": "unknown",
         }
+        thread_values = (
+            mission["id"],
+            GRAPH_SCHEMA,
+            str(mission_path),
+            _sha_path(mission_path),
+            mission["mission_sha256"],
+            json.dumps(usage, sort_keys=True),
+            json.dumps(_milestones(mission), sort_keys=True),
+            timestamp,
+            timestamp,
+        )
         connection.execute(
             """INSERT INTO graph_threads
                (thread_id,schema_name,mission_path,mission_file_sha,mission_sha,state,version,attempts,
                 creator_id,verifier_id,paused_from,usage_json,milestones_json,plan_receipt_json,
                 context_receipt_json,event_tip,created_at,updated_at)
                VALUES (?,?,?,?,?,'planned',0,0,NULL,NULL,NULL,?,?,NULL,NULL,'',?,?)""",
-            (
-                mission["id"],
-                GRAPH_SCHEMA,
-                str(mission_path),
-                _sha_path(mission_path),
-                mission["mission_sha256"],
-                json.dumps(usage, sort_keys=True),
-                json.dumps(_milestones(mission), sort_keys=True),
-                timestamp,
-                timestamp,
-            ),
+            thread_values,
         )
         connection.commit()
-        row = _thread(connection, mission["id"])
+        mission_id = mission["id"]
+        row = _thread(connection, mission_id)
         result = _row_state(row, mission)
         return {
             **result,
@@ -724,7 +728,14 @@ def _guard_decision_candidate(
 
 
 def _verified_factory_candidate(
-    connection, root, mission, event, receipt, receipt_file, key, payload
+    connection: sqlite3.Connection,
+    root,
+    mission,
+    event,
+    receipt,
+    receipt_file,
+    key,
+    payload,
 ):
     if (
         event != "candidate_ready"
@@ -869,9 +880,8 @@ def _guard_retry_proof_delta(
             "MISSION_GRAPH_NO_EVIDENCE_GAIN",
             "retry is blocked because the repair packet adds no new hash-bound evidence",
         )
-    candidate_event, failure_event = _latest_correction_binding(
-        connection, row["thread_id"]
-    )
+    thread_id = row["thread_id"]
+    candidate_event, failure_event = _latest_correction_binding(connection, thread_id)
     _validate_retry_binding(proof_delta, candidate_event, failure_event)
 
 
@@ -1224,7 +1234,8 @@ def apply_mission_event(
     connection = _connect(database)
     try:
         connection.execute("BEGIN IMMEDIATE")
-        row = _thread(connection, mission["id"])
+        mission_id = mission["id"]
+        row = _thread(connection, mission_id)
         errors, _ = _verify_chain(connection, row, mission_path, mission)
         if errors:
             raise MissionGraphError("MISSION_GRAPH_DRIFT", "; ".join(errors))
@@ -1311,43 +1322,46 @@ def apply_mission_event(
             row, event, actor, target, receipt_file, receipt_sha, marker
         )
         marker = reduced["marker"]
+        event_values = (
+            mission["id"],
+            version,
+            idempotency_key,
+            intent_sha,
+            json.dumps(event_core, sort_keys=True),
+            event_sha,
+            str(receipt_file),
+            receipt_sha,
+        )
         connection.execute(
             """INSERT INTO graph_events
                (thread_id,version,idempotency_key,intent_sha,event_json,event_sha,receipt_path,receipt_sha)
                VALUES (?,?,?,?,?,?,?,?)""",
-            (
-                mission["id"],
-                version,
-                idempotency_key,
-                intent_sha,
-                json.dumps(event_core, sort_keys=True),
-                event_sha,
-                str(receipt_file),
-                receipt_sha,
-            ),
+            event_values,
+        )
+        state_values = (
+            target,
+            version,
+            reduced["attempts"],
+            reduced["creator_id"],
+            reduced["verifier_id"],
+            reduced["paused_from"],
+            json.dumps(usage, sort_keys=True),
+            json.dumps(milestones, sort_keys=True),
+            reduced["plan_json"],
+            reduced["context_json"],
+            event_sha,
+            _now(),
+            mission["id"],
         )
         connection.execute(
             """UPDATE graph_threads SET state=?,version=?,attempts=?,creator_id=?,verifier_id=?,
                paused_from=?,usage_json=?,milestones_json=?,plan_receipt_json=?,context_receipt_json=?,
                event_tip=?,updated_at=? WHERE thread_id=?""",
-            (
-                target,
-                version,
-                reduced["attempts"],
-                reduced["creator_id"],
-                reduced["verifier_id"],
-                reduced["paused_from"],
-                json.dumps(usage, sort_keys=True),
-                json.dumps(milestones, sort_keys=True),
-                reduced["plan_json"],
-                reduced["context_json"],
-                event_sha,
-                _now(),
-                mission["id"],
-            ),
+            state_values,
         )
         connection.commit()
-        current = _row_state(_thread(connection, mission["id"]), mission)
+        mission_id = mission["id"]
+        current = _row_state(_thread(connection, mission_id), mission)
         return {
             **current,
             "event": {**event_core, "event_sha256": event_sha},
@@ -1375,7 +1389,8 @@ def mission_graph_status(mission_path: Path, root: Path) -> dict:
     connection = _connect(database)
     try:
         connection.execute("BEGIN")
-        row = _thread(connection, mission["id"])
+        mission_id = mission["id"]
+        row = _thread(connection, mission_id)
         errors, _ = _verify_chain(connection, row, mission_path, mission)
         if errors:
             raise MissionGraphError("MISSION_GRAPH_DRIFT", "; ".join(errors))
@@ -1399,7 +1414,8 @@ def mission_graph_history(mission_path: Path, root: Path) -> dict:
     connection = _connect(database)
     try:
         connection.execute("BEGIN")
-        thread = _thread(connection, mission["id"])
+        mission_id = mission["id"]
+        thread = _thread(connection, mission_id)
         errors, events = _verify_chain(connection, thread, mission_path, mission)
         if errors:
             raise MissionGraphError("MISSION_GRAPH_DRIFT", "; ".join(errors))
@@ -1431,7 +1447,8 @@ def verify_mission_graph(mission_path: Path, root: Path) -> dict:
         connection = _connect(database)
         try:
             connection.execute("BEGIN")
-            row = _thread(connection, mission["id"])
+            mission_id = mission["id"]
+            row = _thread(connection, mission_id)
             errors, _ = _verify_chain(connection, row, mission_path, mission)
         finally:
             connection.close()
@@ -1649,20 +1666,8 @@ def build_langgraph_adapter(
     from langgraph.graph import END, START, StateGraph
 
     init_mission_graph(mission_path, root)
-    if checkpointer is None:
-        if not doctor["sqlite_checkpointer_available"]:
-            raise MissionGraphError("LANGGRAPH_SQLITE_NOT_INSTALLED", doctor["install"])
-        from langgraph.checkpoint.sqlite import SqliteSaver
-
-        checkpoint_path = _db_path(Path(root), Path(mission_path)).with_name(
-            "langgraph-checkpoints.sqlite3"
-        )
-        checkpoint_connection = sqlite3.connect(
-            checkpoint_path, check_same_thread=False
-        )
-        saver = SqliteSaver(checkpoint_connection)
-    else:
-        saver = checkpointer
+    if checkpointer is None and not doctor["sqlite_checkpointer_available"]:
+        raise MissionGraphError("LANGGRAPH_SQLITE_NOT_INSTALLED", doctor["install"])
     bound_mission = str(Path(mission_path).resolve())
     bound_root = str(Path(root).resolve())
 
@@ -1683,4 +1688,21 @@ def build_langgraph_adapter(
     builder.add_node("code_factory_transition", validate_transition)
     builder.add_edge(START, "code_factory_transition")
     builder.add_edge("code_factory_transition", END)
-    return builder.compile(checkpointer=saver)
+    if checkpointer is not None:
+        return builder.compile(checkpointer=checkpointer)
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    checkpoint_path = _db_path(Path(root), Path(mission_path)).with_name(
+        "langgraph-checkpoints.sqlite3"
+    )
+    # Copies of the compiled graph can share the saver. Keep the context open
+    # until its last user releases it, and close immediately if compilation fails.
+    stack = ExitStack()
+    try:
+        saver = stack.enter_context(SqliteSaver.from_conn_string(str(checkpoint_path)))
+        graph = builder.compile(checkpointer=saver)
+        weakref.finalize(saver, stack.close)
+        return graph
+    except BaseException:
+        stack.close()
+        raise

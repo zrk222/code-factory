@@ -7,7 +7,7 @@ on:
       factory-version:
         description: Exact factoryline-code-factory version to install.
         type: string
-        default: "0.55.0"
+        default: "0.56.4"
       python-version:
         description: Python used for Code Factory and for your tests.
         type: string
@@ -123,11 +123,11 @@ jobs:
           verdict = "CHECK_FAILED"
           if status == 0 and data.get("schema") == "factory.first-proof.skipped.v1":
               verdict = "NOTHING_TO_CHECK"
-          elif (status == 0 and "schema" not in data and isinstance(activation, dict)
+          elif (status in (0, 1) and "schema" not in data and isinstance(activation, dict)
                 and activation.get("schema") == "factory.first-proof.v1"
                 and activation.get("demo") is False and isinstance(proof, dict)):
               marker = activation.get("marker")
-              if marker == "TEST_CAUGHT_BREAK" and proof.get("ok") is True:
+              if status == 0 and marker == "TEST_CAUGHT_BREAK" and proof.get("ok") is True:
                   verdict = "CAUGHT"
               elif marker == "HOLLOW_TEST_DETECTED" and proof.get("ok") is False:
                   verdict = "MISSED"

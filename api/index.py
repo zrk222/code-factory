@@ -18,6 +18,7 @@ from factoryline.meta_connector_api import (
     ConnectorError,
     StorageUnavailable,
     audit_read_target,
+    checked_connection,
     get_meta_connector_app,
 )
 from factoryline.meta_connector_api import app as connector_app
@@ -161,14 +162,14 @@ def _provider():
 
 def _init_orders(core):
     with core._db() as db:
-        if core._postgres:
-            db.execute("SELECT pg_advisory_xact_lock(56392703)")
-        db.execute("""CREATE TABLE IF NOT EXISTS muse_orders (
+        if db.postgres:
+            checked_connection(db).execute("SELECT pg_advisory_xact_lock(56392703)")
+        checked_connection(db).execute("""CREATE TABLE IF NOT EXISTS muse_orders (
             id TEXT PRIMARY KEY, owner TEXT NOT NULL, slot TEXT UNIQUE, terms TEXT NOT NULL,
             session TEXT UNIQUE, subscription TEXT UNIQUE, payment TEXT UNIQUE,
             refund_pending INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'quoted',
             lease_until BIGINT NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,created BIGINT NOT NULL, opened INTEGER NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0)""")
-        db.execute(
+        checked_connection(db).execute(
             "CREATE INDEX IF NOT EXISTS muse_order_history ON muse_orders(owner,created)"
         )
 
@@ -238,11 +239,11 @@ def _reserve(core, owner, terms):
     slot = canonical_sha([*owner, terms.get("audit_id", "subscription")])
     now = int(time.time())
     with core._db() as db:
-        db.execute("BEGIN IMMEDIATE")
+        checked_connection(db).execute("BEGIN IMMEDIATE")
         account = core._account_row(db, *owner)
         if not account or account[0] is not None:
             _reject("ACCOUNT_REVOKED", "401 Unauthorized")
-        db.execute(
+        checked_connection(db).execute(
             "INSERT INTO muse_orders (id,owner,slot,terms,created) VALUES (?,?,?,?,?) ON CONFLICT(slot) DO NOTHING",
             (
                 uuid4().hex,
@@ -252,15 +253,19 @@ def _reserve(core, owner, terms):
                 now,
             ),
         )
-        order, raw, session = db.execute(
-            "SELECT id,terms,session FROM muse_orders WHERE slot=? AND owner=?",
-            (slot, canonical_sha(owner)),
-        ).fetchone()
+        order, raw, session = (
+            checked_connection(db)
+            .execute(
+                "SELECT id,terms,session FROM muse_orders WHERE slot=? AND owner=?",
+                (slot, canonical_sha(owner)),
+            )
+            .fetchone()
+        )
         prior = json.loads(raw)
         expires = prior.pop("expires")
         if not session and (expires <= now or prior != terms):
             order, expires = uuid4().hex, now + 900
-            db.execute(
+            checked_connection(db).execute(
                 "UPDATE muse_orders SET id=?,terms=? WHERE slot=?",
                 (order, json.dumps(dict(terms, expires=expires)), slot),
             )
@@ -272,10 +277,14 @@ def _reserve(core, owner, terms):
 
 def _read_order(core, order, owner=None):
     with core._db() as db:
-        row = db.execute(
-            "SELECT owner,terms,session,refund_pending,revision,state FROM muse_orders WHERE id=?",
-            (order,),
-        ).fetchone()
+        row = (
+            checked_connection(db)
+            .execute(
+                "SELECT owner,terms,session,refund_pending,revision,state FROM muse_orders WHERE id=?",
+                (order,),
+            )
+            .fetchone()
+        )
     if not row or (owner is not None and row[0] != canonical_sha(owner)):
         _reject("NOT_FOUND", "404 Not Found")
     return dict(json.loads(row[1]), order=order), row[2:]
@@ -366,18 +375,22 @@ def _start_checkout(core, provider, terms):
     # Reserve before outbound I/O. A timeout cannot free this slot or change price.
     now = int(time.time())
     with core._db() as db:
-        acquired = db.execute(
-            """UPDATE muse_orders SET session=?,lease_until=?
+        acquired = (
+            checked_connection(db)
+            .execute(
+                """UPDATE muse_orders SET session=?,lease_until=?
             WHERE id=? AND (session IS NULL OR session=?) AND lease_until<=?""",
-            ("opening_" + order, now + 20, order, "opening_" + order, now),
-        ).rowcount
+                ("opening_" + order, now + 20, order, "opening_" + order, now),
+            )
+            .rowcount
+        )
     if acquired != 1:
         return _await_checkout(core, order)
     try:
         return _finish_checkout(core, provider, params, order)
     except ProviderUnavailable:
         with core._db() as db:
-            db.execute(
+            checked_connection(db).execute(
                 "UPDATE muse_orders SET lease_until=0 WHERE id=? AND session=? AND lease_until=?",
                 (order, "opening_" + order, now + 20),
             )
@@ -391,9 +404,13 @@ def _await_checkout(core, order):
     delay = 0.025
     while True:
         with core._db() as db:
-            row = db.execute(
-                "SELECT session,lease_until FROM muse_orders WHERE id=?", (order,)
-            ).fetchone()
+            row = (
+                checked_connection(db)
+                .execute(
+                    "SELECT session,lease_until FROM muse_orders WHERE id=?", (order,)
+                )
+                .fetchone()
+            )
         if row is None:
             _reject("NOT_FOUND", "404 Not Found")
         session, lease_until = row
@@ -411,7 +428,7 @@ def _finish_checkout(core, provider, params, order):
     if not session.startswith("cs_test_"):
         _reject("WRONG_MODE")
     with core._db() as db:
-        db.execute(
+        checked_connection(db).execute(
             "UPDATE muse_orders SET session=?,state='pending',opened=1 WHERE id=? AND session=?",
             (session, order, "opening_" + order),
         )
@@ -514,7 +531,7 @@ def _persist(core, terms, row, data, payment, result):
     state = result["state"]
     release = state == "expired" or result.get("ended") is True
     with core._db() as db:
-        changed = db.execute(
+        changed = checked_connection(db).execute(
             """UPDATE muse_orders SET state=?,payment=?,subscription=?,
             slot=CASE WHEN ?=1 THEN NULL ELSE slot END,revision=revision+1,
             cancelled=CASE WHEN ?=1 THEN 1 ELSE cancelled END
@@ -556,11 +573,11 @@ def _receipt(terms, result):
 
 def _delivered(core, order, owner):
     with core._db() as db:
-        db.execute("BEGIN IMMEDIATE")
+        checked_connection(db).execute("BEGIN IMMEDIATE")
         account = core._account_row(db, *owner)
         if not account or account[0] is not None:
             _reject("ACCOUNT_REVOKED", "401 Unauthorized")
-        row = db.execute(
+        row = checked_connection(db).execute(
             "UPDATE muse_orders SET delivered=1 WHERE id=? AND owner=? AND state IN ('report_ready','subscription_active') AND refund_pending=0",
             (order, canonical_sha(owner)),
         )
@@ -609,7 +626,7 @@ def _manage(core, provider, owner, order, op, body):
 
 def _refund(core, provider, order, payment):
     with core._db() as db:
-        accepted = db.execute(
+        accepted = checked_connection(db).execute(
             "UPDATE muse_orders SET refund_pending=1, revision=revision+1 WHERE id=? AND state='report_ready' AND refund_pending=0",
             (order,),
         )
@@ -657,14 +674,18 @@ def _webhook(core, env):
     else:
         return {"received": True}
     with core._db() as db:
-        hit = db.execute(
-            {
-                "session": "SELECT id FROM muse_orders WHERE session=?",
-                "payment": "SELECT id FROM muse_orders WHERE payment=?",
-                "subscription": "SELECT id FROM muse_orders WHERE subscription=?",
-            }[column],
-            (ref,),
-        ).fetchone()
+        hit = (
+            checked_connection(db)
+            .execute(
+                {
+                    "session": "SELECT id FROM muse_orders WHERE session=?",
+                    "payment": "SELECT id FROM muse_orders WHERE payment=?",
+                    "subscription": "SELECT id FROM muse_orders WHERE subscription=?",
+                }[column],
+                (ref,),
+            )
+            .fetchone()
+        )
     if hit:
         _status(core, _provider(), *_read_order(core, hit[0]))
     elif kind.startswith("checkout.session.") and (obj.get("metadata") or {}).get(
@@ -681,10 +702,14 @@ def _audit_scope(core, env, owner):
 
 def _history(core, owner):
     with core._db() as db:
-        rows = db.execute(
-            "SELECT id,terms,state FROM muse_orders WHERE owner=? ORDER BY created DESC,id LIMIT 50",
-            (canonical_sha(owner),),
-        ).fetchall()
+        rows = (
+            checked_connection(db)
+            .execute(
+                "SELECT id,terms,state FROM muse_orders WHERE owner=? ORDER BY created DESC,id LIMIT 50",
+                (canonical_sha(owner),),
+            )
+            .fetchall()
+        )
     return {
         "orders": [
             dict(order=i, sku=json.loads(t)["sku"], last_observed=s) for i, t, s in rows
@@ -728,8 +753,12 @@ def _metrics(core, env):
         _reject("UNAUTHORIZED", "401 Unauthorized")
     _init_orders(core)
     with core._db() as db:
-        rows = db.execute("""SELECT state,COUNT(*),SUM(opened),SUM(delivered),SUM(cancelled)
-            FROM muse_orders GROUP BY state ORDER BY state""").fetchall()
+        rows = (
+            checked_connection(db)
+            .execute("""SELECT state,COUNT(*),SUM(opened),SUM(delivered),SUM(cancelled)
+            FROM muse_orders GROUP BY state ORDER BY state""")
+            .fetchall()
+        )
     return {
         "environment": "sandbox",
         "orders": sum(r[1] for r in rows),

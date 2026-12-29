@@ -628,9 +628,54 @@ def test_isotonic_calibration_is_monotone():
     assert probabilities == sorted(probabilities)
 
 
-def test_routing_caps_blocks_and_abstains_on_refutation():
+@pytest.fixture
+def synthetic_calibration(monkeypatch):
+    """In-memory contract examples only. No label files are accessed."""
+    import json
+    from pathlib import Path
+    from factoryline.runtime_audit_common import parse_json_bytes, sha256_bytes
+
+    path = Path.cwd() / "calibration_v1.json"
+    monkeypatch.setenv("FACTORY_CALIBRATION_FILE", str(path))
+
+    def install(data):
+        raw = json.dumps(data, sort_keys=True).encode()
+        digest = sha256_bytes(raw)
+        monkeypatch.setenv("FACTORY_CALIBRATION_SHA256", digest)
+        monkeypatch.setattr(
+            pm, "read_stable_json", lambda _: (parse_json_bytes(raw), digest)
+        )
+
+    examples = [
+        {
+            "item_id": f"{i:024x}",
+            "score": 0.9 if i % 2 else 0.1,
+            "label": "TP" if i % 2 else "FP",
+        }
+        for i in range(60)
+    ]
+    data = {
+        "schema": "factory.calibration.v1",
+        "label_source": "human",
+        "reviewed": True,
+        "reviewed_by": "synthetic-test-only",
+        "detector_version": "fixture-v1",
+        "fit": examples[:20],
+        "validation": examples[20:],
+    }
+    install(data)
+    return data, install
+
+
+def test_routing_caps_blocks_and_abstains_on_refutation(synthetic_calibration):
     rows = [
-        {"id": i, "calibrated_p": 0.99, "dual_blind_agreement": True} for i in range(5)
+        {
+            "id": i,
+            "score": 0.9,
+            "detector_version": "fixture-v1",
+            "dual_blind_agreement": True,
+        }
+        for i in range(5)
     ]
     rows += [
         {"id": "x", "execution_verified": True, "calibrated_p": 0.1},
@@ -649,6 +694,106 @@ def test_routing_caps_blocks_and_abstains_on_refutation():
     assert by_id["x"]["tier"] == "BLOCK" and by_id["z"]["tier"] == "ABSTAIN"
     assert by_id["n"]["tier"] == "NOTE" and by_id["a"]["tier"] == "ABSTAIN"
     assert sum(r.get("block_cap_overflow", False) for r in routed["findings"]) == 3
+
+
+def test_pava_requires_review_pin_and_disjoint_human_labels(
+    synthetic_calibration, monkeypatch
+):
+    from copy import deepcopy
+
+    data, install = synthetic_calibration
+    row = dict(
+        score=0.9,
+        detector_version="fixture-v1",
+        dual_blind_agreement=True,
+        calibrated_p=1,
+        calibration={"status": "PASS"},
+    )
+
+    def denied():
+        routed = pm.route_findings([row])
+        assert routed["counts"]["BLOCK"] == 0
+        assert routed["findings"][0]["calibration"]["applied"] is False
+
+    monkeypatch.delenv("FACTORY_CALIBRATION_SHA256")
+    denied()
+    monkeypatch.delenv("FACTORY_CALIBRATION_FILE")
+    denied()
+    for change in (
+        {"reviewed": False},
+        {"reviewed_by": ""},
+        {"label_source": "model"},
+        {"fit": data["fit"][1:]},
+        {"validation": data["validation"][1::2]},
+        {"detector_version": "different"},
+    ):
+        install({**data, **change})
+        denied()
+    for field, value in (
+        ("item_id", data["fit"][0]["item_id"]),
+        ("label", "unknown"),
+        ("score", True),
+    ):
+        altered = deepcopy(data)
+        altered["validation"][0][field] = value
+        install(altered)
+        denied()
+    install(data)
+    monkeypatch.setenv("FACTORY_CALIBRATION_SHA256", "0" * 64)
+    denied()
+
+
+@pytest.mark.parametrize("negatives", [1, 19])
+def test_pava_rejects_insufficient_validation_negatives(
+    synthetic_calibration, negatives
+):
+    data, install = synthetic_calibration
+    samples = data["fit"] + data["validation"]
+    split = len(samples) - 2 * negatives
+    install({**data, "fit": samples[:split], "validation": samples[split:]})
+    row = dict(score=0.9, detector_version="fixture-v1", dual_blind_agreement=True)
+    result = pm.route_findings([row])
+    assert result["calibration"]["validation_negatives"] == negatives
+    assert result["calibration"]["empirical_fpr"] == 0
+    assert result["calibration"]["status"] == "REJECTED"
+    assert not result["counts"]["BLOCK"]
+
+
+def test_pava_validation_fpr_boundary_and_agent_gate(synthetic_calibration):
+    from factoryline.platform_adapters import evaluate_agent_gate
+
+    data, install = synthetic_calibration
+    row = dict(
+        score=0.9,
+        detector_version="fixture-v1",
+        dual_blind_agreement=True,
+        calibrated_p=0.01,
+        severity="MEDIUM",
+    )
+    report = {"findings": [row], "audit_coverage": {"complete": True}}
+    data["validation"][0]["score"] = 0.9
+    install(data)
+    accepted = evaluate_agent_gate(report, root=".")
+    assert accepted == evaluate_agent_gate(report, root=".")
+    block = accepted["blocks"][0]
+    assert block["calibration"]["empirical_fpr"] == 0.05
+    assert block["calibration"]["validation_negatives"] == 20
+    assert block["calibrated_p"] == 1.0  # Fit excludes the validation error.
+    for change in ({"score": 0.1}, {"score": None}, {"dual_blind_agreement": 1}):
+        assert (
+            pm.route_findings([{**row, **change, "calibrated_p": 1}])["counts"]["BLOCK"]
+            == 0
+        )
+    data["validation"][2]["score"] = 0.9
+    install(data)
+    denied = pm.route_findings([row])
+    assert denied["calibration"]["empirical_fpr"] == 0.10
+    assert denied["calibration"]["status"] == "REJECTED"
+    assert evaluate_agent_gate(report, root=".")["blocks"] == []
+    assert (
+        pm.route_findings([{**row, "static_severity_block": True}])["counts"]["BLOCK"]
+        == 1
+    )
 
 
 # ---------------------------------------------------------------- EGM regression tests
@@ -847,9 +992,25 @@ def test_corrupt_vector_and_large_nul_query(tmp_path):
     huge = " ".join(f"tok{i}" for i in range(400)) + " \x00 alpha_beta"
     assert index.query(huge)
     db = sqlite3.connect(index.path)
-    db.execute("UPDATE index_chunks SET vector = ?", (b"short",))
-    db.commit()
-    db.close()
+    try:
+        if not {
+            "id",
+            "chunk_id",
+            "tier",
+            "rel_path",
+            "symbol",
+            "start_line",
+            "end_line",
+            "chunk_hash",
+            "ast_subtree_hash",
+            "header",
+            "vector",
+        } <= {row[1] for row in db.execute("PRAGMA table_info(index_chunks)")}:
+            raise AssertionError("Incomplete persisted index_chunks schema")
+        db.execute("UPDATE index_chunks SET vector = ?", (b"short",))
+        db.commit()
+    finally:
+        db.close()
     with pytest.raises(hr.HybridIndexError) as exc:
         index.query("alpha")
     assert exc.value.code == "E_VECTOR_CORRUPT"

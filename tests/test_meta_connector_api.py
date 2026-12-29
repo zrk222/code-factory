@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timezone
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from io import BytesIO
@@ -9,6 +10,7 @@ from pathlib import Path
 import sqlite3
 import time
 from threading import Thread
+from types import SimpleNamespace
 from urllib.request import urlopen
 from wsgiref.simple_server import make_server
 from uuid import uuid4
@@ -411,7 +413,12 @@ def test_relink_requires_fresh_oauth_grant(tmp_path):
         == "FRESH_LINK_REQUIRED"
     )
     with sqlite3.connect(tmp_path / "meta.sqlite") as db:
-        db.execute("UPDATE meta_accounts SET revoked_at=?", (int(time.time()) - 5,))
+        revoked_at = (int(time.time()) - 5,)
+        if not {"tenant", "subject", "revoked_at"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(meta_accounts)")
+        }:
+            raise AssertionError("meta_accounts is missing required columns")
+        db.execute("UPDATE meta_accounts SET revoked_at=?", revoked_at)
     fresh = _claims(scopes="cf.audit.link")
     fresh["auth_time"] = fresh["iat"]
     assert (
@@ -561,7 +568,15 @@ def test_onboarding_discloses_connector_availability_and_privacy_boundary(tmp_pa
     assert _call(app, "POST", "/v1/audits", _snapshot())[0] == "201 Created"
     assert _call(app, "DELETE", "/v1/account")[0] == "200 OK"
     with sqlite3.connect(tmp_path / "meta.sqlite") as db:
+        if not {"id", "tenant", "subject", "created", "payload"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(meta_audits)")
+        }:
+            raise AssertionError("meta_audits is missing required columns")
         assert db.execute("SELECT count(*) FROM meta_audits").fetchone() == (0,)
+        if not {"tenant", "subject", "revoked_at"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(meta_accounts)")
+        }:
+            raise AssertionError("meta_accounts is missing required columns")
         row = db.execute(
             "SELECT tenant, subject, revoked_at FROM meta_accounts"
         ).fetchone()
@@ -1055,12 +1070,24 @@ def test_retention_purges_expired_rows_without_new_upload(tmp_path):
     )
     now = int(time.time())
     with sqlite3.connect(database) as db:
-        db.executemany(
-            "INSERT INTO meta_audits(id,tenant,subject,created,payload) VALUES(?,?,?,?,?)",
-            [("old", "t", "s", now - 8 * 86400, "{}"), ("new", "t", "s", now, "{}")],
-        )
+        if not {"id", "tenant", "subject", "created", "payload"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(meta_audits)")
+        }:
+            raise AssertionError("meta_audits is missing required columns")
+        for row in [
+            ("old", "t", "s", now - 8 * 86400, "{}"),
+            ("new", "t", "s", now, "{}"),
+        ]:
+            db.execute(
+                "INSERT INTO meta_audits(id,tenant,subject,created,payload) VALUES(?,?,?,?,?)",
+                row,
+            )
     assert api.purge_expired() == 1
     with sqlite3.connect(database) as db:
+        if not {"id", "tenant", "subject", "created", "payload"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(meta_audits)")
+        }:
+            raise AssertionError("meta_audits is missing required columns")
         assert db.execute("SELECT id FROM meta_audits").fetchall() == [("new",)]
 
 
@@ -1110,36 +1137,87 @@ def test_openapi_uses_configured_public_base_url(tmp_path):
     ]
 
 
+def _postgres_fixture_ddl(db, statement, parameters):
+    if type(db) is not sqlite3.Connection:
+        raise TypeError("native SQLite fixture required")
+    accounts = "CREATE TABLE IF NOT EXISTS meta_accounts (tenant TEXT NOT NULL, subject TEXT NOT NULL, revoked_at INTEGER, PRIMARY KEY (tenant, subject))"
+    audits = "CREATE TABLE IF NOT EXISTS meta_audits (id TEXT PRIMARY KEY, tenant TEXT NOT NULL, subject TEXT NOT NULL, created INTEGER NOT NULL, payload TEXT NOT NULL)"
+    if statement == accounts:
+        return db.execute(accounts, parameters)
+    if statement == audits:
+        return db.execute(audits, parameters)
+    if not {"id", "tenant", "subject", "created", "payload"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(meta_audits)")
+    }:
+        raise AssertionError("missing audit schema")
+    owner = "CREATE INDEX IF NOT EXISTS meta_audits_owner ON meta_audits(tenant, subject, created)"
+    expiry = "CREATE INDEX IF NOT EXISTS meta_audits_expiry ON meta_audits(created)"
+    if statement == owner:
+        return db.execute(owner, parameters)
+    if statement == expiry:
+        return db.execute(expiry, parameters)
+    return None
+
+
+def _postgres_fixture_query(db, statement, parameters):
+    """Replay only the connector's expected PostgreSQL shapes on native SQLite."""
+    if type(db) is not sqlite3.Connection:
+        raise TypeError("native SQLite fixture required")
+    if not {"tenant", "subject", "revoked_at"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(meta_accounts)")
+    }:
+        raise AssertionError("missing account schema")
+    if not {"id", "tenant", "subject", "created", "payload"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(meta_audits)")
+    }:
+        raise AssertionError("missing audit schema")
+    lookup = "SELECT revoked_at FROM meta_accounts WHERE tenant=? AND subject=?"
+    pg_lookup = lookup.replace("?", "%s")
+    if statement in (pg_lookup, pg_lookup + " FOR UPDATE"):
+        return db.execute(lookup, parameters)
+    register = "INSERT INTO meta_accounts(tenant, subject) VALUES (?,?) ON CONFLICT(tenant,subject) DO NOTHING"
+    if statement == register.replace("?", "%s"):
+        return db.execute(register, parameters)
+    purge = "DELETE FROM meta_audits WHERE created<?"
+    if statement == purge.replace("?", "%s"):
+        return db.execute(purge, parameters)
+    count = "SELECT COUNT(*) FROM meta_audits WHERE tenant=? AND subject=?"
+    if statement == count.replace("?", "%s"):
+        return db.execute(count, parameters)
+    insert = "INSERT INTO meta_audits VALUES (?,?,?,?,?)"
+    if statement == insert.replace("?", "%s"):
+        return db.execute(insert, parameters)
+    listing = "SELECT id,payload FROM meta_audits WHERE tenant=? AND subject=? AND created>=? ORDER BY created DESC,id DESC LIMIT ? OFFSET ?"
+    if statement == listing.replace("?", "%s"):
+        return db.execute(listing, parameters)
+    raise AssertionError("unexpected SQL in PostgreSQL adapter fixture")
+
+
+@pytest.fixture
+def replay_db():
+    with closing(sqlite3.connect(":memory:")) as database:
+        yield database
+
+
 def test_postgres_adapter_keeps_audits_across_stateless_instances(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, replay_db
 ):
-    """Use a DB-API fake to exercise SQL translation without another service."""
+    """Replay translated statements offline without substituting a native driver."""
     database = tmp_path / "pg-dialect.sqlite"
     statements = []
 
-    class FakePsycopgConnection:
-        def __init__(self):
-            self.db = sqlite3.connect(database)
+    # Observe actual connector statements, exercise the PG translator separately.
+    # The native PostgreSQL integration runs with FACTORY_META_TEST_DATABASE.
+    original = meta_connector_api._ConnectorSession.execute
 
-        def execute(self, statement, parameters=()):
-            statements.append(statement)
-            translated = statement.replace("%s", "?").replace(" FOR UPDATE", "")
-            return self.db.execute(translated, parameters)
+    def observe(self, statement, parameters=()):
+        if statement != "BEGIN IMMEDIATE":
+            statements.append(
+                (meta_connector_api._postgres_statement(statement), parameters)
+            )
+        return original(self, statement, parameters)
 
-        def commit(self):
-            self.db.commit()
-
-        def rollback(self):
-            self.db.rollback()
-
-        def close(self):
-            self.db.close()
-
-    import psycopg
-
-    monkeypatch.setattr(
-        psycopg, "connect", lambda *_args, **_kwargs: FakePsycopgConnection()
-    )
+    monkeypatch.setattr(meta_connector_api._ConnectorSession, "execute", observe)
     now = int(time.time())
     claims = {
         "signature_verified": True,
@@ -1152,7 +1230,7 @@ def test_postgres_adapter_keeps_audits_across_stateless_instances(
 
     def create():
         return MetaConnectorAPI(
-            "postgresql://isolated.example/cf",
+            os.getenv("FACTORY_META_TEST_DATABASE") or str(database),
             lambda _token: claims,
             authorization_url="https://id.example/authorize",
             token_url="https://id.example/token",
@@ -1201,8 +1279,61 @@ def test_postgres_adapter_keeps_audits_across_stateless_instances(
     assert status == "201 Created", created
     status, listed = call(create(), "GET", "/v1/audits")
     assert status == "200 OK" and listed["items"][0]["id"] == created["id"]
-    assert any("FOR UPDATE" in statement for statement in statements)
-    assert any("%s" in statement for statement in statements)
+    if os.getenv("FACTORY_META_TEST_DATABASE"):
+        assert any("FOR UPDATE" in sql for sql, _ in statements)
+    assert any("%s" in sql for sql, _ in statements)
+    for sql, params in statements:
+        if _postgres_fixture_ddl(replay_db, sql, params) is None:
+            _postgres_fixture_query(replay_db, sql, params)
+    _postgres_fixture_query(
+        replay_db,
+        "SELECT revoked_at FROM meta_accounts WHERE tenant=%s AND subject=%s FOR UPDATE",
+        ("code-factory", "owner"),
+    )
+    for invalid in ("DELETE FROM meta_audits", "SELECT 1 FOR UPDATE"):
+        with pytest.raises(AssertionError, match="unexpected SQL"):
+            _postgres_fixture_query(replay_db, invalid, ())
+    with pytest.raises(TypeError, match="native SQLite"):
+        _postgres_fixture_query(object(), "SELECT 1", ())
+
+
+def test_connector_checked_connection_refuses_inactive_and_substituted_handles(
+    tmp_path, monkeypatch
+):
+    guard = meta_connector_api.checked_connection
+    session = meta_connector_api._connector_session
+    path = str(tmp_path / "isolation.db")
+    with pytest.raises(StorageUnavailable):
+        guard(object())
+    with session(path) as first:
+        assert guard(first) is first
+        with session(path) as other:
+            assert guard(other) is other
+            with pytest.raises(StorageUnavailable):
+                guard(first)
+        for value in ([], {"tenant": "x"}, (object(),), (), ("one", "two")):
+            with pytest.raises(StorageUnavailable):
+                meta_connector_api._check_parameters("SELECT ?", value)
+        first.connection.isolation_level = None
+        with pytest.raises(StorageUnavailable):
+            guard(first)
+    with pytest.raises(StorageUnavailable):
+        guard(first)
+    with monkeypatch.context() as context:
+        substitute = SimpleNamespace(
+            Connection=sqlite3.Connection,
+            connect=lambda *a, **kw: pytest.fail("unexpected dispatch"),
+        )
+        context.setattr(meta_connector_api, "sqlite3", substitute)
+        with pytest.raises(StorageUnavailable, match="SQLite adapter"), session(path):
+            pytest.fail("substituted connection must not be used")
+    import psycopg
+
+    called = []
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **kw: called.append(1))
+    with pytest.raises(StorageUnavailable):
+        PostgresConnection("postgresql://example.invalid/test")
+    assert not called
 
 
 def test_postgres_connection_errors_do_not_expose_dsn(monkeypatch):

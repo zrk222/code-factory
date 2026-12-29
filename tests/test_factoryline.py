@@ -2160,10 +2160,14 @@ def test_cli_version_has_machine_readable_provenance(capsys):
     assert payload["build_hash"]
 
 
-def test_doctor_requires_live_even_when_all_companions_pass(capsys, monkeypatch):
+def test_doctor_requires_live_even_when_all_companions_pass(
+    tmp_path, capsys, monkeypatch
+):
     import factoryline.cli as cli
     from factoryline import live_activity
 
+    # Isolate the viewer probe from local database health.
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "_doctor_checks", lambda **_: ([], []))
     assert cli.main(["doctor", "--strict", "--json"]) == 0
     ready = json.loads(capsys.readouterr().out)
@@ -2245,10 +2249,7 @@ def test_cli_no_args_returns_agent_home_with_definitive_empty_states(
     assert lines[0] == f"Code Factory: {tmp_path.name}"
     assert "next     : See whether one of your tests catches a real break" in lines
     assert any("factory first-proof --mine --root" in line for line in lines)
-    assert (
-        "proof    : 0 receipts, 0 traces, 0 challenges, 0 passports, 0 loop passports"
-        in lines
-    )
+    assert "proof    : 0 receipts" not in out and "0 of 4 installed" not in out
     assert any(line.startswith("run      : factory ") for line in lines)
     # Plain words for agents: no internal paths, raw state names or star request.
     assert "bin:" not in out and "NOT_REQUESTED" not in out and "star" not in out
@@ -3115,6 +3116,63 @@ def test_workspace_collection_policy_is_confined_to_disposable_offline_scans(tmp
     )
     assert "gc.set_threshold" not in proof
     assert gc.get_threshold() == before
+
+
+@pytest.mark.parametrize(
+    ("host", "flags", "inherit"),
+    (
+        ("nt", ("--static-only",), True),
+        ("posix", ("--static-only",), False),
+        ("nt", ("--static-only", "--check-deps"), False),
+        ("nt", ("--deep",), False),
+        ("nt", ("--staged",), False),
+        ("nt", ("--staged", "--commit-range", "base", "head"), False),
+    ),
+)
+def test_check_worker_inherits_only_offline_windows_deadline(
+    tmp_path, monkeypatch, host, flags, inherit
+):
+    import sys
+    from types import SimpleNamespace
+
+    from factoryline import assembly_process as process, cli_first_lap as lap
+    from factoryline import repo_coordination, worker_budget as budget
+    from factoryline.runtime_audit_stateful import _skip_scan_startup
+
+    # Reproduce the Windows rounding case at the binary exponent boundary.
+    start = 500.00000000000017
+    assert (start + 40.125) - start > 40.125
+    deadline = lap._check_deadline(start, 40.125)
+    clock = SimpleNamespace(monotonic=lambda: start)
+    monkeypatch.setattr(repo_coordination, "time", clock)
+
+    def capture(executable, argv, package, **limits):
+        assert 0 < limits["timeout"] <= 40.125
+        assert limits["timeout"] == deadline - start
+        assert argv[4] == "scan" and tuple(argv[8 : 8 + len(flags)]) == flags
+        assert "--time-budget" not in argv
+        return ["child", *argv[4:]]
+
+    def inspect(args):
+        with lap._scan_clock(args) as stats:
+            assert stats.get("_scan_deadline") == (deadline if inherit else None)
+            assert budget._SCAN_STATS.get() is stats
+            assert budget._scan_limit(args) is None
+            assert not _skip_scan_startup(stats, 100, False, lambda: deadline - 20)
+            assert (
+                _skip_scan_startup(stats, 100, False, lambda: deadline - 19) is inherit
+            )
+            return 17
+
+    parent = budget._SCAN_STATS.get()
+    monkeypatch.setattr(process, "os", SimpleNamespace(name=host))
+    argv = process._spawn_check_child(
+        tmp_path, deadline, "scan", flags, tmp_path, capture
+    )
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(lap, "_run_scan", inspect)
+    assert lap._offline_scan_child() == 17
+    assert budget._SCAN_STATS.get() is parent
 
 
 def test_staged_worker_lock_respects_deadline(tmp_path):

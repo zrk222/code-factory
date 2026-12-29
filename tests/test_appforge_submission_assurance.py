@@ -783,7 +783,8 @@ def test_submission_packet_replays_store_quality_privacy_and_matrix(
 ):
     from factoryline import appforge_device_reality, appforge_mobile_evidence
 
-    _quality(tmp_path)
+    _, _, audit = _journey_case(tmp_path)
+    assert audit()["ok"]
     _media(tmp_path)
     binaries = {"ios": "a" * 64, "android": "b" * 64}
     for name in ("media-contract.json", "media-evidence.json"):
@@ -902,6 +903,14 @@ def test_submission_packet_replays_store_quality_privacy_and_matrix(
         tmp_path, dossier_path, expected_root=dossier["root_sha256"]
     )
     assert replay["lanes"]["prestige"]["state"] == "ready"
+    trace_path = paths["quality_evidence"]
+    trace_bytes = trace_path.read_bytes()
+    changed = json.loads(trace_bytes)
+    changed["onboarding"][4]["interaction_count"] = 4
+    _write_appforge_submission_assurance(trace_path, changed)
+    with pytest.raises(RevenueForgeError):
+        assurance_module.appforge_submission_packet(tmp_path, out, expected_root=pin)
+    trace_path.write_bytes(trace_bytes)
     matrix_result["platforms"]["ios"]["artifact_sha256"] = "f" * 64
     with pytest.raises(RevenueForgeError, match="exact platform binaries"):
         assurance_module.appforge_submission_packet(tmp_path, out, expected_root=pin)
@@ -1902,6 +1911,232 @@ def test_store_media_hash_and_metadata_share_one_bounded_file_read(
     )
 
 
+def _journey_case(tmp_path):
+    _quality(tmp_path)
+    contract_path = tmp_path / "quality-contract.json"
+    evidence_path = tmp_path / "quality-evidence.json"
+    policy = json.loads(contract_path.read_bytes())
+    evidence = json.loads(evidence_path.read_bytes())
+    offer = dict(
+        sku="monthly", currency="USD", price_minor=899, trial_days=5, period="month"
+    )
+    steps = [
+        "install",
+        "OB1_hook_viewed",
+        "OB2_problem_selected",
+        "OB3_solution_experienced",
+        "first_true_action",
+        "signup_completed",
+        "OB4_socialproof_viewed",
+        "OB5_paywall_presented",
+        "free_trial_start",
+        "purchase",
+        "OB6_referral_prompted",
+    ]
+    policy["onboarding"] = dict(steps=steps, max_interactions=3, offer=offer)
+    events = [dict(event=name, at_ms=i * 800) for i, name in enumerate(steps)]
+    events[3]["completed_success"] = True
+    events[4]["interaction_count"] = 3
+    events[9]["at_ms"] = events[8]["at_ms"] + 5 * 86_400_000
+    events[10]["at_ms"] = events[9]["at_ms"] + 800
+    for i in (7, 8, 9):
+        events[i]["offer"] = offer.copy()
+    evidence["onboarding"] = events
+
+    def audit():
+        _write_appforge_submission_assurance(contract_path, policy)
+        _write_appforge_submission_assurance(evidence_path, evidence)
+        return verify_quality_audit(tmp_path, contract_path, evidence_path, None)
+
+    return policy, evidence, audit
+
+
+def test_onboarding_trace_binds_value_timing_and_offer(tmp_path):
+    policy, evidence, audit = _journey_case(tmp_path)
+    ready = audit()
+    assert ready["ok"] and ready["onboarding"]["time_to_value_ms"] == 3200
+    assert ready["onboarding"]["interactions"] == 3
+    assert ready["onboarding"]["milestones"] == 11
+    assert ready == audit()
+    evidence["onboarding"][4]["at_ms"] += 1
+    assert audit()["receipt_sha256"] != ready["receipt_sha256"]
+    policy["onboarding"]["steps"] = policy["onboarding"]["steps"][:5]
+    del policy["onboarding"]["offer"]
+    evidence["onboarding"] = evidence["onboarding"][:5]
+    assert audit()["ok"]
+    del evidence["onboarding"]
+    assert not audit()["ok"]
+    del policy["onboarding"]
+    legacy = audit()
+    assert legacy["ok"] and "onboarding" not in legacy
+
+
+@pytest.mark.parametrize(
+    "index,field,value",
+    [
+        (0, "at_ms", True),
+        (1, "at_ms", -1),
+        (1, "at_ms", 0),
+        (2, "event", "install"),
+        (3, "completed_success", 1),
+        (4, "interaction_count", 4),
+        (4, "interaction_count", False),
+        (4, "at_ms", 2000),
+        (5, "event", "purchase"),
+        (5, "email", "private@example.invalid"),
+        (7, "offer", None),
+        (8, "trial_days", 6),
+        (9, "at_ms", 6400 + 5 * 86_400_000 - 1),
+        (9, "price_minor", 899.0),
+        (9, "currency", "GBP"),
+        (9, "transaction_id", "private-transaction"),
+        (10, "event", []),
+    ],
+)
+def test_onboarding_invalid_events_block_without_disclosure(
+    tmp_path, index, field, value
+):
+    _, evidence, audit = _journey_case(tmp_path)
+    row = evidence["onboarding"][index]
+    if field in {"trial_days", "price_minor", "currency"}:
+        row = row["offer"]
+    row[field] = value
+    report = audit()
+    assert not report["ok"] and "onboarding" not in report
+    assert report["findings"][0]["code"] == "APPFORGE_ONBOARDING_INVALID"
+    assert "private-" not in json.dumps(report) and "private@" not in json.dumps(report)
+
+
+def test_onboarding_policy_cannot_authorize_bad_sequence_or_skip_purchase_proof(
+    tmp_path,
+):
+    policy, evidence, audit = _journey_case(tmp_path)
+    trace = evidence["onboarding"]
+    steps = policy["onboarding"]["steps"]
+    steps[4], steps[5] = steps[5], steps[4]
+    trace[4], trace[5] = trace[5], trace[4]
+    trace[4]["at_ms"], trace[5]["at_ms"] = 3200, 4000
+    assert not audit()["ok"]
+    policy, evidence, audit = _journey_case(tmp_path)
+    policy["conditional"]["purchase_and_restore"]["status"] = "not_applicable"
+    evidence["checks"] = [
+        x for x in evidence["checks"] if x["id"] != "purchase_and_restore"
+    ]
+    assert not audit()["ok"]
+    del policy["onboarding"]
+    assert not audit()["ok"]
+
+
+def test_onboarding_trial_and_purchase_require_observed_terms(tmp_path):
+    policy, evidence, audit = _journey_case(tmp_path)
+    del policy["onboarding"]["steps"][9:]
+    del evidence["onboarding"][9:]
+    receipt = audit()
+    assert receipt["ok"] and "purchase" not in receipt["onboarding"]["observed_steps"]
+    policy["onboarding"]["steps"].pop()
+    evidence["onboarding"].pop()
+    assert not audit()["ok"]
+    policy, evidence, audit = _journey_case(tmp_path)
+    del policy["onboarding"]["steps"][8]
+    del evidence["onboarding"][8]
+    assert not audit()["ok"]
+    policy["onboarding"]["offer"]["trial_days"] = 0
+    for event in evidence["onboarding"]:
+        if "offer" in event:
+            event["offer"]["trial_days"] = 0
+    assert audit()["ok"]
+
+
+def test_onboarding_checks_stay_bound_to_the_validated_bytes(tmp_path, monkeypatch):
+    from factoryline import appforge_quality_audit as quality
+
+    _, _, audit = _journey_case(tmp_path)
+    expected = audit()
+    original = quality._collect_check_evidence
+
+    def replace_after_read(*args):
+        for filename in ("quality-contract.json", "quality-evidence.json"):
+            (tmp_path / filename).write_bytes(b"{}")
+        return original(*args)
+
+    monkeypatch.setattr(quality, "_collect_check_evidence", replace_after_read)
+    assert audit() == expected
+    assert expected["evidence_sha256"] != hashlib.sha256(b"{}").hexdigest()
+
+
+def test_onboarding_trace_bound_before_row_validation(tmp_path, monkeypatch):
+    from factoryline import appforge_device_reality as device
+
+    _, evidence, audit = _journey_case(tmp_path)
+    evidence["onboarding"].append({"event": "purchase"})
+
+    def unexpected(*args):
+        pytest.fail("Oversized trace reached per-event validation")
+
+    monkeypatch.setattr(device, "_journey_step", unexpected)
+    assert not audit()["ok"]
+
+
+def test_onboarding_offline_replay_no_external_authority(tmp_path):
+    _, _, audit = _journey_case(tmp_path)
+    result = audit()
+    assert result["ok"] and all(flag is False for flag in result["authority"].values())
+    assert result["onboarding"]["observed_steps"][-1] == "OB6_referral_prompted"
+    assert "sku" not in json.dumps(result["onboarding"])
+
+
+def test_onboarding_cli_rejects_then_recovers_without_network(
+    tmp_path, capsys, monkeypatch
+):
+    import socket
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Unexpected outbound connection")
+
+    monkeypatch.setattr(socket.socket, "connect", unexpected)
+    policy, evidence, audit = _journey_case(tmp_path)
+    args = [
+        "appforge",
+        "quality-audit",
+        "--root",
+        str(tmp_path),
+        "--contract",
+        "quality-contract.json",
+        "--evidence",
+        "quality-evidence.json",
+        "--json",
+    ]
+    policy["onboarding"]["max_interactions"] = 2
+    assert not audit()["ok"]
+    assert main(args) == 1
+    failed = json.loads(capsys.readouterr().out)
+    assert failed["marker"] == "APPFORGE_QUALITY_AUDIT_BLOCKED"
+    evidence["onboarding"][4]["interaction_count"] = 2
+    assert audit()["ok"]
+    assert main(args) == 0
+    saved = json.loads(capsys.readouterr().out)
+    assert saved["onboarding"]["interactions"] == 2
+    assert saved["authority"]["app_review_submit"] is False
+    assert saved["receipt_sha256"] != failed["receipt_sha256"]
+    assert main(args[:-1]) == 0
+    assert "First value in 3200 ms after 2 interactions" in capsys.readouterr().out
+
+
+def test_onboarding_never_replaces_accessibility_or_build_checks(tmp_path):
+    _, evidence, audit = _journey_case(tmp_path)
+    original = evidence["candidate"]["build_number"]
+    evidence["candidate"]["build_number"] = "8888"
+    assert not audit()["ok"]
+    evidence["candidate"]["build_number"] = original
+    evidence["checks"] = [
+        check
+        for check in evidence["checks"]
+        if check["id"] != "accessibility_common_task_matrix"
+    ]
+    blocked = audit()
+    assert not blocked["ok"] and "onboarding" not in blocked
+
+
 def test_quality_audit_rejects_missing_user_design_confirmation_and_unbound_artifact(
     tmp_path: Path,
 ) -> None:
@@ -1934,10 +2169,18 @@ def test_quality_audit_rejects_missing_user_design_confirmation_and_unbound_arti
         == saved
     )
     assert receipt["marker"] == "APPFORGE_QUALITY_AUDIT_BLOCKED"
-    assert {item["code"] for item in receipt["findings"]} >= {
+    assert {item["code"] for item in receipt["findings"]} == {
         "APPFORGE_QUALITY_USER_DESIGN_UNCONFIRMED",
         "APPFORGE_QUALITY_ARTIFACT_HASH_MISMATCH",
     }
+    policy, journey, audit = _journey_case(tmp_path)
+    assert audit()["ok"]
+    del journey["onboarding"]
+    missing = audit()
+    assert not missing["ok"]
+    assert [f["code"] for f in missing["findings"]] == ["APPFORGE_ONBOARDING_INVALID"]
+    del policy["onboarding"]
+    assert audit()["ok"]
 
 
 def test_submission_projection_fails_closed_on_non_object_receipt(
@@ -4284,3 +4527,206 @@ def test_vscode_marketplace_token_is_passed_through_step_environment() -> None:
     assert "VSCE_PAT: ${{ secrets.VSCE_PAT }}" in authorize
     assert 'test -n "$VSCE_PAT"' in authorize
     assert 'test -n "${{ secrets.VSCE_PAT }}"' not in authorize
+
+
+def _mobile_cloud_project(root, platform="both", framework="native"):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", *args], cwd=root, text=True, timeout=10
+        ).strip()
+
+    git("init", "-q")
+    (root / ".gitignore").write_text(".factory/\n", encoding="utf8")
+    git("add", ".gitignore")
+    git(
+        "-c",
+        "user.name=AppForge",
+        "-c",
+        "user.email=cf@example.test",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "mobile",
+    )
+    candidate = _write(
+        root / ".factory/candidate.json",
+        {
+            "schema": "factory.appforge.release-candidate.v1",
+            "candidate": CANDIDATE | {"source_commit": git("rev-parse", "HEAD")},
+            "mobile_workflow": {"platform": platform, "framework": framework},
+            "notes": "private-device-label",
+        },
+    )
+    base = ["appforge", "cloud", "--root", str(root), "--json"]
+    packet = root / ".factory/appforge/cloud.json"
+    return candidate, packet, base
+
+
+@pytest.mark.parametrize(
+    ("platform", "framework", "targets"),
+    [
+        ("android", "native", ["android"]),
+        ("ios", "expo", ["ios"]),
+        ("both", "flutter", ["android", "ios"]),
+        ("both", "kmp", ["android", "ios"]),
+    ],
+)
+def test_mobile_cloud_handoff_round_trip(
+    tmp_path, capsys, monkeypatch, platform, framework, targets
+):
+    import socket
+
+    monkeypatch.setattr(
+        socket.socket, "connect", lambda *_: pytest.fail("outbound connection")
+    )
+    candidate, packet, base = _mobile_cloud_project(tmp_path, platform, framework)
+    args = base + ["--candidate", str(candidate), "--out", str(packet)]
+    assert main(args) == 0
+    prepared = json.loads(capsys.readouterr().out)
+    digest = prepared["handoff_sha256"]
+    raw = packet.read_text(encoding="utf8")
+    assert sorted(json.loads(raw)["tasks"]) == targets
+    assert digest in prepared["next_action"]
+    for private in (
+        "private-device-label",
+        str(tmp_path),
+        CANDIDATE["bundle_identifier"],
+    ):
+        assert private not in raw and private not in str(prepared)
+    assert main(args) == 2
+    capsys.readouterr()
+    assert packet.read_text(encoding="utf8") == raw
+    monkeypatch.setattr("shutil.which", lambda exe: "/tools/" + exe)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert main(base + ["--verify", str(packet), "--sha256", digest]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["marker"] == "APPFORGE_CLOUD_PREFLIGHT_OK"
+    assert result["ready"] == targets and not result["missing"]
+    assert not any(result["authority"].values())
+    assert not any(prepared["authority"].values())
+
+
+def test_mobile_cloud_blocks_drift_and_invalid_content(tmp_path, capsys):
+    from factoryline import compat_sha
+
+    candidate, packet, base = _mobile_cloud_project(tmp_path)
+    assert main(base + ["--candidate", str(candidate), "--out", str(packet)]) == 0
+    digest = json.loads(capsys.readouterr().out)["handoff_sha256"]
+    verify = base + ["--verify", str(packet), "--sha256"]
+    data = json.loads(packet.read_text(encoding="utf8"))
+    extra = data | {"instructions": "private-device-label"}
+    _write(packet, extra)
+    for supplied in (digest, compat_sha(extra)):
+        assert main(verify + [supplied]) == 2
+        assert "private-device-label" not in capsys.readouterr().err
+    _write(packet, data)
+    (tmp_path / "unsaved.py").write_text("pass\n")
+    assert main(verify + [digest]) == 2
+    assert "APPFORGE_CLOUD_DIRTY" in capsys.readouterr().err
+    (tmp_path / "unsaved.py").unlink()
+    _write(packet, data | {"source_commit": "0" * 40})
+    assert main(verify + [compat_sha(data | {"source_commit": "0" * 40})]) == 2
+    assert "APPFORGE_CLOUD_DRIFT" in capsys.readouterr().err
+
+
+def test_mobile_cloud_partial_runner_never_claims_build(tmp_path, capsys, monkeypatch):
+    candidate, packet, base = _mobile_cloud_project(tmp_path)
+    assert main(base + ["--candidate", str(candidate), "--out", str(packet)]) == 0
+    digest = json.loads(capsys.readouterr().out)["handoff_sha256"]
+    monkeypatch.setattr(
+        "shutil.which", lambda exe: exe if exe in {"java", "adb"} else None
+    )
+    monkeypatch.setattr(sys, "platform", "linux")
+    verify = base + ["--verify", str(packet), "--sha256", digest]
+    assert main(verify) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["ready"] == ["android"]
+    assert result["missing"] == {"ios": ["xcodebuild", "xcrun", "macOS"]}
+    assert result["authority"]["native_build"] is False
+    assert main([a for a in verify if a != "--json"]) == 1
+    assert "ios needs xcodebuild" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("platform", ["windows", "android\nrun other", ["ios"]])
+def test_mobile_cloud_rejects_untrusted_target(tmp_path, capsys, platform):
+    candidate, packet, base = _mobile_cloud_project(tmp_path, platform)
+    assert main(base + ["--candidate", str(candidate), "--out", str(packet)]) == 2
+    assert "APPFORGE_CLOUD_INVALID" in capsys.readouterr().err
+    assert not packet.exists()
+
+
+def test_mobile_cloud_accepts_only_exact_untracked_packet(
+    tmp_path, capsys, monkeypatch
+):
+    candidate, packet, base = _mobile_cloud_project(tmp_path, "android")
+    assert main(base + ["--candidate", str(candidate), "--out", str(packet)]) == 0
+    digest = json.loads(capsys.readouterr().out)["handoff_sha256"]
+    receiver = tmp_path / "runner"
+    receiver.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=receiver, check=True, timeout=10)
+    (receiver / ".factory").mkdir()
+    new_path = receiver / ".factory/cloud.json"
+    new_path.write_bytes(packet.read_bytes())
+    # Exercise the untracked input check without any allowlist in .gitignore.
+    (receiver / "readme").write_text("mobile")
+    subprocess.run(["git", "add", "readme"], cwd=receiver, check=True, timeout=10)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=CF",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "init",
+        ],
+        cwd=receiver,
+        check=True,
+        timeout=10,
+    )
+    verify = [
+        "appforge",
+        "cloud",
+        "--root",
+        str(receiver),
+        "--verify",
+        str(new_path),
+        "--sha256",
+        digest,
+        "--json",
+    ]
+    assert main(verify) == 2
+    assert "APPFORGE_CLOUD_DRIFT" in capsys.readouterr().err
+    (receiver / ".factory/other").write_text("untracked")
+    assert main(verify) == 2
+    assert "APPFORGE_CLOUD_DIRTY" in capsys.readouterr().err
+
+
+def test_onboarding_evidence_requires_independent_purchase_proof(tmp_path):
+    from factoryline.appforge_device_reality import onboarding_evidence
+
+    policy, evidence, _ = _journey_case(tmp_path)
+    findings = []
+    assert onboarding_evidence(policy, evidence, set(), findings) == {}
+    assert "purchase and restore" in findings[0]["detail"]
+    valid = onboarding_evidence(policy, evidence, {"purchase_and_restore"}, [])
+    assert valid["onboarding"]["milestones"] == len(evidence["onboarding"])
+
+
+@pytest.mark.parametrize("verify", [False, True])
+def test_codex_cloud_handoff_rejects_ambiguous_direction(tmp_path, verify):
+    from argparse import Namespace
+
+    from factoryline.appforge_eas import codex_cloud_handoff
+    from factoryline.appforge_evidence_kit import RevenueForgeError
+
+    packet = tmp_path / "handoff.json"
+    args = Namespace(verify=verify, out=packet, sha256="a" * 64)
+    with pytest.raises(RevenueForgeError) as error:
+        codex_cloud_handoff(tmp_path, args)
+    assert error.value.code == "APPFORGE_CLOUD_INVALID"
+    assert not packet.exists()

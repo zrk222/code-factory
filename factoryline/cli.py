@@ -26,9 +26,10 @@ from importlib import import_module
 from . import SCAN_LEGEND
 from .cli_foundations import (
     COMMON_PARSERS,
-    _doctor_report,
-    _doctor_failures,
+    CommandParser,
+    explicit_root,
     add_app_parser,
+    add_parser as add_foundation_parsers,
     add_deep_audit_parser,
     add_github_parser,
     add_integrations_parser,
@@ -37,9 +38,7 @@ from .cli_foundations import (
     emit_version as _emit_version,
     project_script_inventory as _project_typescript_inventory,
 )
-from .cli_foundations import _run_canary_batch
-from .cli_foundations import _run_doctor_checks, _print_doctor_module
-from .cli_foundations import add_launch_parser
+from .cli_foundations import _run_canary_batch, _run_doctor_checks, add_launch_parser
 from . import protocol
 from .protocol import cached_which
 
@@ -82,8 +81,7 @@ _FEATURE_CANARY_FIXTURES = {
 @lru_cache(maxsize=256)
 def _lazy_import(module: str, symbol: str):
     """Load command implementation symbols only when their command runs."""
-    relative = f".{module}" if module else "."
-    return getattr(import_module(relative, __package__), symbol)
+    return getattr(import_module(f".{module or ''}", __package__), symbol)
 
 
 def _canary_version(module) -> tuple[dict | None, dict | None]:
@@ -98,7 +96,10 @@ def _canary_version(module) -> tuple[dict | None, dict | None]:
     except (OSError, ValueError) as error:
         return None, {"ok": False, "reason": type(error).__name__}
     if not version["ok"]:
-        return None, {"ok": False, "reason": "version command failed"}
+        return None, {
+            "ok": False,
+            "reason": _lazy_import("runtime_audit_policy", "version_fault")(version),
+        }
     try:
         payload = json.loads(version["stdout"].decode("utf-8", errors="replace"))
     except json.JSONDecodeError:
@@ -397,12 +398,19 @@ def _doctor_module_check(
         else None
     )
     help_text, workflow = _doctor_probe_module(
-        module, binary, _probe_module_help, _workflow_canary, cache, cache_out
+        module,
+        binary,
+        _probe_module_help,
+        partial(_lazy_import("runtime_audit_policy", "retry_canary"), _workflow_canary),
+        cache,
+        cache_out,
     )
     return _build_doctor_check_result(module, binary, help_text, workflow)
 
 
-def _doctor_checks(*, no_cache: bool = False) -> tuple[list, list]:
+def _doctor_checks(*, no_cache: bool = False, inventory=False) -> tuple[list, list]:
+    if inventory:
+        return _lazy_import("cli_setup", "doctor_inventory")()
     return _run_doctor_checks(
         _lazy_import("assembly", "detect")(),
         _doctor_module_check,
@@ -417,6 +425,8 @@ _DEFAULT_RUN_FEATURE_CANARY = _run_feature_canary
 
 
 def _doctor_module_mark(module: Any, check: Any, workflow: dict) -> str:
+    if workflow.get("inventory") and check.ok:
+        return "compatible"
     if check.ok and workflow["ok"] and workflow.get("provenance_ok"):
         return "compatible"
     if check.ok and workflow["ok"]:
@@ -461,52 +471,12 @@ def doctor_install_hints(failed: list) -> list[str]:
     return doctor_fixes(failed, {"ok": True}, pinned=pinned)
 
 
-def _print_doctor_summary(failed: list) -> None:
-    if failed:
-        print("\nResolve incompatible bricks:")
-        for hint in doctor_install_hints(failed):
-            print(f"  {hint}")
-    else:
-        print(
-            "\nAll four companion bricks plus FactoryLine satisfy the five-brick factory protocol."
-        )
-
-
-def _doctor_text(
-    mods: list, checks: list, strict: bool, live: dict, elapsed: float
-) -> int:
-    print("factoryline doctor - Lego assembly compatibility\n" + "=" * 48)
-    if live["ok"]:
-        print("  [       ready]  Live imports and viewer files")
-    else:
-        print(f"  [ unavailable]  {live['reason']} {live['remediation']}")
-    for module, (check, workflow) in zip(mods, checks):
-        _print_doctor_module(
-            module, check, workflow, _doctor_module_mark(module, check, workflow)
-        )
-    failed = _doctor_failures(checks)
-    if failed or live["ok"]:
-        _print_doctor_summary(failed)
-    _lazy_import("mcp_setup", "print_doctor_notes")(elapsed)
-    return int(bool(failed) or (strict and not live["ok"]))
-
-
 def _doctor(
-    strict: bool = False, as_json: bool = False, *, no_cache: bool = False
+    strict: bool = False, as_json: bool = False, *, no_cache: bool = False, options=None
 ) -> int:
-    started = time.perf_counter()
-    mods, checks = _doctor_checks(no_cache=no_cache)
-    live = _lazy_import("cli_studio", "live_readiness")()
-    elapsed = time.perf_counter() - started
-    record = _live_brief(Path.cwd(), "doctor")
-    if as_json or record:
-        report = _doctor_report(checks, live, record)
-    if as_json:
-        report["fixes"] = doctor_fixes(_doctor_failures(checks), live)
-        report |= _lazy_import("mcp_setup", "doctor_notes")()
-        print(json.dumps(report, indent=2))
-        return int(bool(_doctor_failures(checks)) or (strict and not live["ok"]))
-    return _doctor_text(mods, checks, strict, live, elapsed)
+    return _lazy_import("cli_setup", "run_doctor")(
+        sys.modules[__name__], strict, as_json, no_cache, options
+    )
 
 
 def _plan() -> int:
@@ -541,10 +511,21 @@ def __getattr__(name: str):
 _ALWAYS_JSON = "accepted for compatibility; output is always JSON"
 
 
+class FactoryParser(CommandParser):
+    def render_error(self, message: str) -> str:
+        """Load command suggestions only when a parse error occurs."""
+        return _lazy_import("cli_first_lap", "friendly_parse_error")(self, message)
+
+
+def _root_from_argv(argv: list[str], fallback: Path) -> Path:
+    if argv[:1] == ["scan"]:
+        return _lazy_import("cli_first_lap", "_root_from_argv")(argv, fallback)
+    return explicit_root(argv, fallback)
+
+
 def _root_parser() -> argparse.ArgumentParser:
-    return _lazy_import("cli_first_lap", "FactoryParser")(
-        prog="factory",
-        description="Review code and collect evidence for changes.",
+    return FactoryParser(
+        prog="factory", description="Review code and collect evidence for changes."
     )
 
 
@@ -557,20 +538,12 @@ def _build_parser(
     for name in ("home", "doctor", "plan"):
         COMMON_PARSERS[name](sub)
     if common_only:
-        from .cli_first_lap import add_scan_parser
-        from .cli_foundations import _add_assemble_subparser
-
-        add_scan_parser(sub)
-        _add_assemble_subparser(sub)
+        _lazy_import("cli_first_lap", "add_scan_parser")(sub)
+        COMMON_PARSERS["assemble"](sub)
         return p
 
-    from .cli_foundations import add_parser as add_foundation_parsers
-
     add_foundation_parsers(sub)
-
-    from .cli_first_lap import add_parser as add_first_lap_parser
-
-    add_first_lap_parser(sub)
+    _lazy_import("cli_first_lap", "add_parser")(sub)
     if first_lap_only:
         return p
     _lazy_import("cli_setup", "add_parser")(sub)
@@ -750,9 +723,7 @@ def _build_parser(
     s = sub.add_parser("init", help="create the shared factory layout")
     s.add_argument("root", nargs="?", default=".")
 
-    from .cli_foundations import _add_assemble_subparser
-
-    _add_assemble_subparser(sub)
+    COMMON_PARSERS["assemble"](sub)
 
     s = sub.add_parser(
         "release-contract", help="create or verify a hash-bound local release policy"
@@ -1097,6 +1068,11 @@ def _build_parser(
         help="report signature presence or UNSIGNED without claiming verification",
     )
     receipt_status.add_argument("path")
+    receipt_status.add_argument(
+        "--compare",
+        metavar="PATH",
+        help="compare recorded scope and provenance offline without verifying signatures",
+    )
 
     s = sub.add_parser(
         "verify-receipts", help="challenge the offline Receipt v2 verification chain"
@@ -2215,6 +2191,10 @@ def _build_parser(
     return p
 
 
+class _PreflightRefusal(int):
+    """An operation rejected before execution cannot create workspace state."""
+
+
 _UNHANDLED = object()
 
 
@@ -2372,7 +2352,7 @@ def _dispatch_route_group_01(a, capture_command, p):
     if a.cmd == "doctor":
         if a.fix or a.apply or a.optimize_cpu:
             return _lazy_import("policy_compiler", "run_doctor_fix_args")(a)
-        return _doctor(a.strict, a.json, no_cache=getattr(a, "no_cache", False))
+        return _doctor(a.strict, a.json, no_cache=a.no_cache, options=a)
     return _UNHANDLED
 
 
@@ -3142,9 +3122,9 @@ def _dispatch_route_group_17(a, capture_command, p):
             return _lazy_import("continuation", "intent_readback")(a)
         try:
             preview = _continuation_preflight(a)
-        except ValueError:
+        except ValueError as exc:
             _lazy_import("cli_agent", "_note_not_run")()
-            raise
+            return _PreflightRefusal(_continuation_error(a, exc))
         usage = (
             json.loads(Path(a.usage_json).read_text(encoding="utf-8"))
             if a.usage_json
@@ -4203,41 +4183,9 @@ def _dispatch_route_group_35(a, capture_command, p):
         )
         return 0
     if a.cmd == "receipt":
-        from .signed_receipts import (
-            SignedReceiptError,
-            receipt_status,
-            sign_receipt,
-            verify_receipt,
-        )
+        from .cli_authority import run_receipt
 
-        try:
-            if a.receipt_cmd == "sign":
-                result = sign_receipt(
-                    Path(a.path), timeout=a.timeout, overwrite=a.overwrite
-                )
-            elif a.receipt_cmd == "verify":
-                result = verify_receipt(
-                    Path(a.path),
-                    cert_identity=a.cert_identity,
-                    cert_oidc_issuer=a.cert_oidc_issuer,
-                    timeout=a.timeout,
-                )
-            else:
-                result = receipt_status(Path(a.path))
-        except SignedReceiptError as exc:
-            print(
-                json.dumps(
-                    {
-                        "schema": "factory.sigstore.result.v1",
-                        "verdict": "ERROR",
-                        "error": {"code": exc.code, "message": exc.message},
-                    },
-                    indent=2,
-                )
-            )
-            return 1
-        print(json.dumps(result.to_dict(), indent=2))
-        return 0 if result.verdict != "UNSIGNED" else 1
+        return run_receipt(a)
     return _UNHANDLED
 
 
@@ -4702,7 +4650,7 @@ def group_parser(command: str) -> argparse.ArgumentParser:
     elif command == "telemetry":
         register = add_telemetry_parser
     elif command == "launch":
-        from .cli_foundations import add_launch_parser as register
+        register = add_launch_parser
     elif register is None:
         symbol = "add_commercial_parser" if command == "commercial" else "add_parser"
         register = getattr(import_module("." + module, __package__), symbol)
@@ -4766,11 +4714,12 @@ def _dispatch(argv=None) -> int:
 
 def main(argv=None) -> int:
     """Record one lifecycle receipt around the command dispatcher."""
-    from .cli_first_lap import _root_from_argv
     from .ops_telemetry import is_read_only_command
 
     started = time.monotonic()
     values = list(sys.argv[1:] if argv is None else argv)
+    if values[:3] == ["ops", "janitor", "doctor"]:
+        values = ["doctor", "--janitor", *values[3:]]
     if values == ["scan", "--explain"]:
         print(SCAN_LEGEND)
         return 0
@@ -4779,9 +4728,37 @@ def main(argv=None) -> int:
         # Setup owns its reversible receipt. A lifecycle log would dirty dry runs
         # and recreate the state directory immediately after --remove.
         return int(_dispatch(values))
-    read_only = is_read_only_command(values)
+    read_only = values[:1] == ["doctor"] or is_read_only_command(values)
+    run = partial(_run_recorded, values, root, started, read_only)
+    if values[:1] == ["first-proof"] and not root.is_dir():
+        print(
+            f"first-proof: {root} is not a folder; nothing was created.",
+            file=sys.stderr,
+        )
+        return 2
+    if _requires_preflight(values, read_only):
+        preflight = _lazy_import("cli_setup", "command_preflight")
+        options = values[: values.index("--")] if "--" in values else values
+        return preflight(root, values[0], run, as_json="--json" in options)
+    return run()
+
+
+def _requires_preflight(values, read_only):
+    options = values[: values.index("--")] if "--" in values else values
+    if not options or {"--help", "-h"} & set(options):
+        return False
+    if values[0] == "scan":
+        # Output contracts and generated hook examples never open the workspace.
+        return not read_only or "--" in values
+    return values[0] in {"first-proof", "check"}
+
+
+def _run_recorded(values, root, started, read_only):
     try:
-        code = int(_dispatch(values))
+        result = _dispatch(values)
+        if isinstance(result, _PreflightRefusal):
+            return int(result)
+        code = int(result)
     except BaseException as exc:
         # Help exits 0 before any command runs: nothing to record.
         if not (read_only or getattr(exc, "code", 1) in (0, None)):
@@ -4879,6 +4856,7 @@ def _interactive_update_check_allowed(
         return False
     if values[0] in {
         "check",
+        "doctor",
         "update",
         "update-check",
         "version",

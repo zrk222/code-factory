@@ -49,7 +49,7 @@ it, and what slipped through.
 
 | Input | Default | What it does |
 | --- | --- | --- |
-| `factory-version` | `0.55.0` | Exact `factoryline-code-factory` version to install. |
+| `factory-version` | `0.56.4` | Exact `factoryline-code-factory` version to install. |
 | `python-version` | `3.12` | Python for Code Factory and your tests. |
 | `install-command` | `python -m pip install --upgrade pytest` | Select a fixed pip install below. Empty skips this step. |
 | `comment` | `true` | Post or update the proof card comment. |

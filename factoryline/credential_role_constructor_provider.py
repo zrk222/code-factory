@@ -22,7 +22,7 @@ from types import FunctionType, MethodType, SimpleNamespace
 from contextlib import contextmanager
 from .finite_capture import finite_provider_mutation_index
 from .source_provenance import _ast_matches_source
-from .worker_budget import pack_scan_sources
+from .worker_budget import _SCAN_STATS, pack_scan_sources
 from .review_audits import _name, _resolved_ast_name
 from .review_integrity import bind_source_call
 from urllib.parse import urlsplit
@@ -494,19 +494,16 @@ _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
+_BINDING_NODES = _SCOPES + (
+    ast.Name,
+    ast.Import,
+    ast.ImportFrom,
+    ast.ExceptHandler,
+    ast.pattern,
+)
+
+
 def _binds(node, name):
-    nt = type(node)
-    if nt is ast.Name:
-        return node.id == name and (
-            type(node.ctx) in (ast.Store, ast.Del)
-            or isinstance(node.ctx, (ast.Store, ast.Del))
-        )
-    if nt in (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef):
-        return node.name == name
-    if nt is ast.Import:
-        return any((a.asname or a.name.split(".")[0]) == name for a in node.names)
-    if nt is ast.ImportFrom:
-        return any(a.name == "*" or (a.asname or a.name) == name for a in node.names)
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         return node.name == name
     if isinstance(node, ast.Name):
@@ -553,9 +550,10 @@ def _binding_occurrence_events(statements, name, *, per_pass_facts=None):
     found, pending = [], list(statement_nodes)
     while pending:
         node = pending.pop()
-        if events is not None:
+        candidate = isinstance(node, _BINDING_NODES)
+        if candidate and events is not None:
             events.append(node)
-        if _binds(node, name):
+        if candidate and _binds(node, name):
             found.append(node)
         match node:
             case ast.AST() if isinstance(node, _SCOPES):
@@ -5353,10 +5351,13 @@ def _spawn_sources(retained, workers, parent=False):
     if size <= _SPAWN_WIRE_BYTES:
         return workers, dict(retained)
     slots = workers * _SPAWN_WIRE_BYTES // size
-    if slots < (1 if parent else 2) or size > 32 * 1024 * 1024:
+    large = size > 32 * 1024 * 1024
+    if slots < (1 if parent else 2) or large:
+        (_SCAN_STATS.get() or {})["_spawn_miss"] = "decoded" if large else "slots"
         return 0, None
     bindings, packed = pack_scan_sources(retained, workers)
     if sum(map(len, packed.values())) > _SPAWN_WIRE_BYTES:
+        (_SCAN_STATS.get() or {})["_spawn_miss"] = "wire limit"
         return 0, None
     return slots, (bindings, packed)
 
@@ -5442,8 +5443,7 @@ def _spawn_scan_chunks(
     )
     if sources is None:
         return None
-    if replica_cap is not None:
-        replicas = min(replicas, replica_cap)
+    replicas = replicas if replica_cap is None else min(replicas, replica_cap)
     use_parent = parent and replicas < workers and len(jobs) >= 2 * (replicas + 1)
     workers = replicas + int(use_parent)
     cleaned = []
@@ -5453,7 +5453,7 @@ def _spawn_scan_chunks(
             return None
         cleaned.append((path, calls, bindings, kept))
     bucket_count = max(1, min(workers, len(cleaned)))
-    if len(cleaned) >= 64 and workers > 1:
+    if (resident or len(cleaned) >= 64) and workers > 1:
         bucket_count = max(bucket_count, min(len(cleaned) // 12, workers * 4, 32))
     buckets, loads = [[] for _ in range(bucket_count)], [0] * bucket_count
     ranked = sorted(cleaned, key=lambda item: -len(retained.get(item[0]) or b""))

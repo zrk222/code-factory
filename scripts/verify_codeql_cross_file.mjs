@@ -75,7 +75,7 @@ try {
   const isolation = ['run', '--rm', '--pull=never', '--network=none', '--read-only', '--user=1000:1000',
     '--cap-drop=ALL', '--security-opt=no-new-privileges=true', '--pids-limit=256', '--memory=3g', '--cpus=2',
     '--tmpfs', '/tmp:rw,nosuid,nodev,size=1024m,mode=1777', '--tmpfs', '/out:rw,nosuid,nodev,noexec,size=64m,mode=1777'];
-  const installed = JSON.parse(docker([...isolation, '--entrypoint', '/bin/cat', id, '/opt/factory/adapter-profile.json']));
+  const installed = JSON.parse(docker([...isolation, '--entrypoint', '/bin/cat', id, '/opt/factory/adapter-profile.json'], 120000));
   if (JSON.stringify(installed) !== JSON.stringify(profile)) throw new Error('Image profile differs from candidate');
   for (const positive of [true, false]) {
     const workspace = join(temp, positive ? 'vulnerable' : 'safe');
@@ -86,8 +86,8 @@ try {
     for (const [name, target] of Object.entries(stagedTargets)) {
       let content = readFileSync(`${fixtureRoot}/${name}`, 'utf8');
       if (variant === 'python' && name === 'python-service.fixture') {
-        const unsafe = `connection.execute("SELECT name FROM users WHERE name = '" + name + "'")`;
-        if (content.split(unsafe).length !== 2) throw new Error('Expected exactly one Python SQL control replacement');
+        const [unsafe, duplicate] = content.match(/connection\.execute\([^\n]*\)(?=\.fetchall\(\))/g) ?? [];
+        if (!unsafe || duplicate || content.split(unsafe).length !== 2 || hash(unsafe) !== 'adffab4daef15417f1e6a5a7aef7f77fd10966139327d706699993b77c959d0a') throw new Error('Expected exactly one Python SQL control replacement');
         if (!positive) content = content.replace(unsafe, 'connection.execute("SELECT name FROM users WHERE name = ?", (name,))');
       }
       if (name === 'service.fixture') {

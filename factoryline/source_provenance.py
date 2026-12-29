@@ -51,7 +51,13 @@ def exception_capture_call(statement: ast.stmt) -> ast.Call | None:
     return None
 
 
-@lru_cache(maxsize=512)
+# Keep small fixture peers warm without retaining a second workspace of large ASTs.
+@lru_cache(maxsize=64)
+def _small_reference_ast(raw: bytes):
+    return ast.parse(raw)
+
+
+@lru_cache(maxsize=2)
 def _reference_ast_for_bytes(raw: bytes):
     """Read-only reference AST parse cached strictly by immutable source bytes."""
     return ast.parse(raw)
@@ -131,8 +137,11 @@ def _fast_parent_map(nodes):
 def _ast_matches_source(raw, tree):
     """Compare the parsed snapshot without serializing either AST."""
     try:
+        reference = (
+            _small_reference_ast if len(raw) <= 8192 else _reference_ast_for_bytes
+        )
         parsed_root = (
-            _reference_ast_for_bytes(raw)
+            reference(raw)
             if isinstance(raw, bytes) and len(raw) <= 1_000_000
             else ast.parse(raw)
         )

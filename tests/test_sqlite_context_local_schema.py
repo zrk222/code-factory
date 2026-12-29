@@ -1,7 +1,6 @@
 """SQLite execute facts stay scoped to a proven connection and control-flow path."""
 
 import ast
-import sqlite3
 
 import pytest
 
@@ -16,14 +15,18 @@ def project(source):
 
 
 def test_sqlite_connect_callable_is_captured_before_path_conversion(monkeypatch):
+    import sqlite3
+
     class PathValue:
         def __str__(self):
             monkeypatch.setattr(sqlite3, "connect", lambda *_: "rebound")
             return ":memory:"
 
     db = sqlite3.connect(str(PathValue()))
+    if type(db) is not sqlite3.Connection:
+        raise AssertionError("path conversion replaced the captured SQLite constructor")
     try:
-        assert type(db) is sqlite3.Connection
+        assert sqlite3.connect(":memory:") == "rebound"
         assert db.execute("SELECT 1").fetchone() == (1,)
     finally:
         db.close()
@@ -1396,3 +1399,146 @@ with sqlite3.connect(':memory:') as first, sqlite3.connect(':memory:') as second
 """)
     assert result["status"] == "INCOMPLETE"
     assert "query_table_unresolved:things" in result["gaps"]
+
+
+def test_owned_sqlite_context_receiver_requires_exact_opener_and_scope():
+    src = """import sqlite3
+from contextlib import contextmanager
+class Store:
+    def _connect(self):
+        return sqlite3.connect(self.path)
+    @contextmanager
+    def session(self):
+        db = self._connect()
+        try:
+            yield db
+        finally:
+            db.close()
+    def read(self):
+        with self.session() as db:
+            return db.execute('SELECT id FROM records').fetchone()
+"""
+    for case in (src, src.replace("self.session()", "self._connect()")):
+        result = project(case)
+        assert "python_execute_receiver_unproven:main.py" not in result["gaps"]
+        assert "query_table_unresolved:records" in result["gaps"]
+    for altered in (
+        src.replace("yield db", "yield other"),
+        src.replace(
+            "with self.session() as db:", "db = self.session()\n        if db:"
+        ),
+        src.replace("return sqlite3.connect(self.path)", "return other"),
+        src.replace("return db.execute", "db = other\n            return db.execute"),
+        src.replace(
+            "            return db.execute",
+            "            pass\n        return db.execute",
+        ),
+        src.replace("    def read", "    session = other\n    def read"),
+        src.replace("class Store:", "class Store(Parent):"),
+    ):
+        assert "python_execute_receiver_unproven:main.py" in project(altered)["gaps"]
+
+
+def test_owned_sqlite_context_receiver_direct_init_or_reraising_open():
+    field = """import sqlite3 as sql
+class Store:
+    def __init__(self):
+        self.db = sql.connect(':memory:')
+    def read(self):
+        return self.db.execute('SELECT id FROM records').fetchone()
+"""
+    opened = """import sqlite3
+class Store:
+    def read(self):
+        try:
+            db = sqlite3.connect(self.path)
+        except sqlite3.Error:
+            raise
+        db.execute('SELECT id FROM records').fetchone()
+        return db
+"""
+    for src in (field, opened):
+        gaps = project(src)["gaps"]
+        assert "python_execute_receiver_unproven:main.py" not in gaps
+        assert "query_table_unresolved:records" in gaps
+    for src in (
+        field.replace("sql.connect(':memory:')", "other()"),
+        field.replace("    def read", "        self.db = other\n    def read"),
+        field.replace("        self.db =", "        sql = other\n        self.db ="),
+        opened.replace("            raise", "            pass"),
+        opened.replace("            raise", "            db = other"),
+    ):
+        assert "python_execute_receiver_unproven:main.py" in project(src)["gaps"]
+
+
+def test_owned_sqlite_context_receiver_row_factory():
+    src = """import sqlite3
+def connection(path):
+    db = sqlite3.connect(path)
+    db.row_factory = sqlite3.Row
+    return db
+def read(path):
+    with connection(path) as db:
+        return db.execute('SELECT id FROM records').fetchone()
+"""
+    assert "python_execute_receiver_unproven:main.py" not in project(src)["gaps"]
+    for altered in (
+        src.replace("sqlite3.Row", "other"),
+        src.replace("db.row_factory", "db.execute"),
+        src.replace("db.row_factory", "sqlite3 = other\n    db.row_factory"),
+        src.replace("connection(path):", "connection(path, sqlite3):"),
+    ):
+        assert "python_execute_receiver_unproven:main.py" in project(altered)["gaps"]
+
+
+def test_owned_sqlite_context_receiver_transaction_setup():
+    src = """import sqlite3
+from contextlib import contextmanager
+class Store:
+    def open(self):
+        return sqlite3.connect(self.path)
+    @contextmanager
+    def session(self):
+        db = self.open()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+        finally:
+            db.close()
+    def read(self):
+        with self.session() as db:
+            return db.execute('SELECT id FROM records').fetchone()
+"""
+    assert "python_execute_receiver_unproven:main.py" not in project(src)["gaps"]
+    for altered in (
+        src.replace('db.execute("BEGIN IMMEDIATE")', "db = other"),
+        src.replace('db.execute("BEGIN IMMEDIATE")', "configure(db)"),
+        src.replace("yield db", "yield other"),
+        src.replace("yield db", "yield db\n            yield other"),
+    ):
+        assert "python_execute_receiver_unproven:main.py" in project(altered)["gaps"]
+
+
+def test_sqlite_guard_accepts_only_builtin_row_for_direct_opener():
+    src = """import sqlite3
+def connection(path):
+    db = sqlite3.connect(path)
+    db.row_factory = sqlite3.Row
+    return db
+def read(path):
+    with connection(path) as db:
+        if not {"id"} <= {row[1] for row in db.execute("PRAGMA table_info(records)")}:
+            raise AssertionError
+        return db.execute("SELECT id FROM records").fetchone()
+"""
+    assert not project(src)["gaps"]
+    for altered in (
+        src.replace("sqlite3.Row", "forge"),
+        src.replace("db.row_factory", "db.text_factory"),
+        src.replace("db.row_factory =", "db.row_factory = forge\n    db.row_factory ="),
+        src.replace("connection(path):", "connection(path, sqlite3):"),
+        src.replace("sqlite3.connect(path)", "sqlite3.connect(path, factory=other)"),
+        src.replace("        if not", "        db.row_factory = forge\n        if not"),
+        src.replace("import sqlite3", "import sqlite3\nsqlite3 = other"),
+    ):
+        assert project(altered)["gaps"]

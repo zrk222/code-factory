@@ -831,6 +831,9 @@ def test_native_first_proof_manifest_routes_to_the_reviewed_runner(
 @pytest.mark.parametrize(
     "argv",
     [
+        ["doctor", "--strictt"],
+        ["appforge", "--help"],
+        ["status", "--help"],
         ["scan", "--bogus"],
         ["scan", "--max-files", "nope"],
         ["scan", "--wor", "workers.json"],
@@ -2242,6 +2245,45 @@ def _fresh_import_report(script):
     return json.loads(child.stdout)
 
 
+def test_common_help_and_workspace_resolution_defer_first_lap():
+    loaded = _fresh_import_report("""
+import contextlib, io, json, sys
+from pathlib import Path
+from factoryline import cli, cli_bootstrap
+with contextlib.redirect_stdout(io.StringIO()):
+    for command in ("doctor", "appforge", "status"):
+        argv = [command, "--help"]
+        cli_bootstrap._root_from_argv(argv, Path.cwd())
+        try:
+            cli._parse_command(argv)
+        except SystemExit as exc:
+            assert exc.code == 0
+        else:
+            raise AssertionError(command)
+print(json.dumps("factoryline.cli_first_lap" in sys.modules))
+""")
+    assert not loaded
+
+
+@pytest.mark.parametrize(
+    "argv, expected",
+    [
+        (
+            ["doctor", "--root", "first", "--root=last", "--", "--root", "ignored"],
+            "last",
+        ),
+        (["status", "--", "--root=ignored"], "."),
+        (["scan", "nested"], "nested"),
+        (["scan", "nested", "--root", "explicit"], "explicit"),
+    ],
+)
+def test_lifecycle_workspace_parity(argv, expected, tmp_path):
+    from factoryline import cli, cli_bootstrap, cli_first_lap
+
+    for module in (cli, cli_bootstrap, cli_first_lap):
+        assert module._root_from_argv(argv, tmp_path) == (tmp_path / expected).resolve()
+
+
 def test_lightweight_worker_and_pr_import_boundaries():
     report = _fresh_import_report("""
 import json, sys, factoryline
@@ -2831,6 +2873,7 @@ def test_scan_staged_text_uses_index_bytes_and_preserves_coverage_gaps(
 
     _git(tmp_path, "init", "-q")
     staged = {
+        "bad.sqlite.sql": b"SELECT 1;\n\xff",
         "bad.json": b'{"number": NaN}',
         "bad.toml": b"x = [",
         "bad.html": b"<p>\0</p>",
@@ -2846,6 +2889,7 @@ def test_scan_staged_text_uses_index_bytes_and_preserves_coverage_gaps(
     for name, content in staged.items():
         (tmp_path / name).write_bytes(content)
     _git(tmp_path, "add", ".")
+    (tmp_path / "bad.sqlite.sql").write_bytes(b"SELECT 1;\n")
     (tmp_path / "bad.json").write_bytes(staged["good.json"])
     (tmp_path / "good.html").write_bytes(staged["bad.html"])
     args = ["scan", "--staged", "--root", str(tmp_path), "--json"]
@@ -2859,8 +2903,10 @@ def test_scan_staged_text_uses_index_bytes_and_preserves_coverage_gaps(
     assert report["staged_scope"]["excluded"] == ["huge.json"]
     integrity = report["text_integrity"]
     assert integrity["unsupported_extensions"] == [".txt"]
+    assert integrity["coverage"]["sql"] == {"matched": 1, "checked": 1, "failed": 1}
     assert integrity["coverage"]["json"] == {"matched": 2, "checked": 2, "failed": 1}
     assert {row["path"] for row in integrity["findings"]} == {
+        "bad.sqlite.sql",
         "bad.json",
         "bad.toml",
         "bad.html",
@@ -2874,7 +2920,7 @@ def test_scan_staged_text_uses_index_bytes_and_preserves_coverage_gaps(
     )
     assert (
         len([r for r in sarif["results"] if r["ruleId"] == "STAGED_TEXT_INTEGRITY"])
-        == 5
+        == 6
     )
     assert main(["check", "--staged", "--root", str(tmp_path)]) == 2
     summary = capsys.readouterr().out
@@ -3221,6 +3267,75 @@ def test_the_runtime_does_not_repeat_an_agents_finished_check(
     assert runs() == 1
 
 
+@pytest.mark.parametrize(
+    "session",
+    [
+        "CLAUDE_CODE_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "T3CODE_THREAD_ID",
+        "FACTORY_LIVE_HOST",
+    ],
+)
+@pytest.mark.parametrize(
+    "action,option", [("check", "--budget"), ("scan", "--time-budget")]
+)
+def test_runtime_requires_repair_before_failed_retry(
+    tmp_path, monkeypatch, capsys, session, action, option
+):
+    from factoryline import cli_agent, cli_bootstrap, failure_guidance
+
+    repo = tmp_path / "work"
+    repo.mkdir()
+    _, git, _ = _daily_fixture(repo, monkeypatch)
+    git(
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-qm",
+        "base",
+    )
+    path = repo / "value.py"
+    path.write_bytes(b"value = 0\n")
+    git("add", "value.py")
+    ran, refused = [], []
+    monkeypatch.setattr(failure_guidance.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(cli_agent, "_open_failure", lambda *_: ("id", "open"))
+    monkeypatch.setattr(cli_agent, "_note_not_run", lambda: refused.append(True))
+    monkeypatch.setattr(cli_bootstrap, "_start_command", lambda v: ran.append(v) or 2)
+    monkeypatch.setenv(session, "test")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    command = [action, "--root", str(repo), "--staged"]
+    assert cli_bootstrap._run_command(command) == 2
+    path.write_bytes(b"value = 2\n")
+    assert cli_bootstrap._run_command(command + [option, "90", "--json"]) == 2
+    denied = json.loads(capsys.readouterr().out)
+    assert denied["verdict"] == "BLOCK" and denied["executed"] is False
+    assert ran == [command] and refused == [True]
+    git("add", "value.py")
+    assert cli_bootstrap._run_command(command) == 2
+    assert ran == [command, command]
+    path.write_bytes(b"value = 0\n")
+    git("add", "value.py")
+    assert cli_bootstrap._run_command(command) == 2
+    assert len(ran) == len(refused) == 2
+    monkeypatch.chdir(repo)
+    assert cli_bootstrap._run_command([action, "--staged", "--root=."]) == 2
+    assert len(ran) == 2 and len(refused) == 3
+    git(
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-qm",
+        "fixed",
+    )
+    assert cli_bootstrap._run_command(command) == 2
+    assert len(ran) == 3
+
+
 def test_daily_check_proof_trust_and_coverage(tmp_path, monkeypatch, capsys):
     daily, git, report = _daily_fixture(tmp_path, monkeypatch)
     (tmp_path / ".factory").mkdir()
@@ -3525,6 +3640,43 @@ def test_daily_check_explains_non_python_only_index(tmp_path, monkeypatch, capsy
     assert "No Python sources" in result["actions"][0]
     assert ".ts" in result["actions"][-1]
     assert result["lanes"][0]["pattern_files"] == 1
+
+
+def test_core_only_home_and_doctor_show_optional_setup(tmp_path, capsys):
+    from factoryline import cli_setup, mission_control_status
+
+    lines = mission_control_status._daily_action_lines(
+        {}, tmp_path, (0, 4), {"receipts": 0}
+    )
+    assert any("Core ready" in line for line in lines)
+    assert not any("0 of" in line or "0 receipts" in line for line in lines)
+    checks = [(SimpleNamespace(installed=False), {"inventory": True})]
+    assert cli_setup._doctor_text(None, [], checks, False, {"ok": True}, 0) == 0
+    assert capsys.readouterr().out.startswith("Core ready.")
+
+
+def test_daily_check_preserves_verified_missed_break(monkeypatch, tmp_path):
+    from factoryline import assembly_process, cli_first_lap, compat_sha
+    import time
+
+    activation = dict(
+        schema="factory.first-proof.v1", demo=False, marker="HOLLOW_TEST_DETECTED"
+    )
+    child = dict(reason=None, cleanup_confirmed=True, exit_code=1)
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", lambda *a, **kw: child)
+
+    def read_proof():
+        child["stdout"] = json.dumps({"activation": activation}).encode()
+        return cli_first_lap._check_child(tmp_path, time.monotonic() + 5, "first-proof")
+
+    activation["receipt_sha256"] = compat_sha(activation)
+    assert read_proof()["activation"] == activation
+    activation["receipt_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="digest mismatch"):
+        read_proof()
+    activation["demo"] = True
+    with pytest.raises(ValueError, match="first-proof failed"):
+        read_proof()
 
 
 def test_daily_check_offline_and_proof_error_guidance(monkeypatch, tmp_path):
@@ -4035,6 +4187,56 @@ def test_daily_check_autopilot_uses_explicit_feature_mission(
         tmp_path, capsys, "--autopilot", "write", "--since", "BASE", "--trust-tests"
     )
     assert report["verdict"] == "PASS" and report["task"] == "feature"
+
+
+def test_daily_check_restart_requires_single_trusted_mission(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import assembly
+
+    daily, _, _ = _daily_fixture(tmp_path, monkeypatch)
+    target = tmp_path / ".factory" / "prior.json"
+    target.parent.mkdir(exist_ok=True)
+    target.write_text("{}", encoding="utf8")
+    restart = ["--restart-failed", ".factory/prior.json"]
+    for flags in ([], ["--autopilot", "write"], ["--since", "BASE", "--trust-tests"]):
+        assert _daily_verdict(tmp_path, capsys, *restart, *flags)["verdict"] == "BLOCK"
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(autopilot="write", agent=False, restart_failed=restart[1])
+    assert daily._mission_flags(request, ["write"]) == [True, False, restart[1]]
+    with pytest.raises(ValueError):
+        daily._mission_flags(request, ["write", "other"])
+    monkeypatch.setattr(assembly, "_current_spec_gate", lambda *_: True)
+    calls = []
+
+    def build(root, name, **kw):
+        calls.append((root, name, kw))
+        return {}
+
+    monkeypatch.setattr(assembly, "assemble", build)
+    assert daily._prepare_mission(tmp_path, "write", restart[1])["state"] == "BLOCK"
+    assert calls == [
+        (
+            tmp_path,
+            "write",
+            dict(
+                restart_failed=target.resolve(),
+                release_contract_path=tmp_path
+                / ".factory/release-contracts/write.json",
+            ),
+        )
+    ]
+    for invalid in (
+        "",
+        "../prior.json",
+        str(target.resolve()),
+        "other/prior.json",
+        ".factory/../prior.json",
+    ):
+        with pytest.raises(ValueError):
+            assembly._mission_restart(tmp_path, "write", invalid)
+    assert len(calls) == 1
 
 
 def test_daily_check_routes_required_bricks_and_pins(tmp_path, monkeypatch, capsys):
@@ -6663,6 +6865,73 @@ def test_staged_mixed_language_checks_require_separate_current_results(
         assert "php" in evidence and ("javascript" in evidence) == (not change)
 
 
+@pytest.mark.parametrize(
+    "tool,suffix,other", [("NODE", "mjs", "cjs"), ("BASH", "sh", "bash")]
+)
+def test_staged_syntax_reuse_is_local_exact_and_fail_closed(
+    tmp_path, monkeypatch, tool, suffix, other
+):
+    import time
+    from factoryline import assembly_process as proc, first_lap, sha256_hex
+    from factoryline.repo_coordination import CheckDeadline
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    exe = tmp_path / tool
+    exe.write_bytes(b"tool")
+    pin = sha256_hex(b"tool")
+    monkeypatch.setenv(f"FACTORY_STAGED_{tool}", str(exe))
+    monkeypatch.setenv(f"FACTORY_STAGED_{tool}_SHA256", pin)
+    check = (
+        first_lap._check_staged_javascript
+        if tool == "NODE"
+        else proc._check_staged_bash
+    )
+    files = {
+        f"a.{suffix}": b"true",
+        f"b.{suffix}": b"true",
+        f"c.{other}": b"true",
+        f"d.{suffix}": b"true\n",
+    }
+    calls = []
+    fail = False
+
+    def run(cli, args, cwd, **options):
+        calls.append((args, options))
+        assert 0 < options["timeout"] <= 10
+        return dict(ok=not fail, cleanup_confirmed=True, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(proc, "run_cli_detailed", run)
+    deadline = time.monotonic() + 20
+    for count in (3, 6):
+        result = check(files, root, deadline)
+        assert len(calls) == count
+        assert proc.staged_lane_matches(list(files), files, result)
+        assert result["checked"] == 4 and result["worker_credit"] is False
+    fail = True
+    with pytest.raises(ValueError):
+        check(files, root, deadline)
+    fail = False
+    assert check(files, root, deadline) == result
+    assert len(calls) == 10
+    duplicate = dict(list(files.items())[:2])
+    with monkeypatch.context() as patch:
+        pins = iter((pin, pin, "0" * 64))
+        patch.setattr(proc, "_file_sha", lambda _: next(pins))
+        with pytest.raises(ValueError, match="checker changed"):
+            check(duplicate, root, deadline)
+    budget = iter((1, 0))
+
+    def remaining(_):
+        if next(budget):
+            return 1
+        raise CheckDeadline("expired")
+
+    monkeypatch.setattr(proc, "_remaining", remaining)
+    with pytest.raises(CheckDeadline):
+        check(duplicate, root, deadline)
+
+
 def test_staged_bash_rejects_untrusted_or_incomplete_checks(tmp_path, monkeypatch):
     import time
     from factoryline import assembly_process as proc, sha256_hex
@@ -8561,3 +8830,334 @@ def test_unchanged_check_accepts_only_canonical_prior_receipt_pointers(verdict):
     assert not unchanged_check(
         '{"schema":"factory.check-unchanged.v1"', _unchanged_message
     )
+
+
+def test_render_error_consistent_for_lazy_and_daily_parsers():
+    from factoryline import cli, cli_first_lap
+    from factoryline.cli_foundations import CommandParser
+
+    message = "argument cmd: invalid choice: 'chek' (choose from 'check', 'doctor')"
+    with pytest.raises(TypeError, match="render_error"):
+        CommandParser(prog="factory")
+    actual = cli.FactoryParser(prog="factory").render_error(message)
+    assert actual == cli_first_lap.FactoryParser(prog="factory").render_error(message)
+    assert "unknown command 'chek'" in actual and "factory check" in actual
+
+
+def test_explicit_root_preserves_last_choice_before_terminator(tmp_path):
+    from factoryline.cli_foundations import explicit_root
+
+    args = ["--root=a", "--root", "b", "--", "--root=c"]
+    assert explicit_root(args, tmp_path) == (tmp_path / "b").resolve()
+    assert explicit_root(["--root=a", "--root"], tmp_path) == (tmp_path / "a").resolve()
+    assert explicit_root(["--", "--root=c"], tmp_path) == tmp_path.resolve()
+
+
+def test_staged_request_schema_never_runs_or_waives_gates():
+    from factoryline.cli_scan_delta import _CORE_REQUEST, _proof_request_count
+
+    raw = (Path(__file__).resolve().parents[1] / _CORE_REQUEST).read_bytes()
+    request = json.loads(raw)
+    assert _proof_request_count(raw) == len(request["gates"]) > 0
+    gate = request["gates"][0]
+    schema = request["schema"]
+    for altered in (
+        dict(gate, command=["python", "-c", "pass"]),
+        dict(gate, command=[*gate["command"], "--override-ini"]),
+        dict(gate, command=[*gate["command"], "tests/../outside.py"]),
+        dict(gate, inputs=["../path"]),
+        dict(gate, inputs=["README.md"]),
+        dict(gate, absent_inputs=[gate["command"][5].split("::")[0] + "."]),
+        dict(gate, absent_inputs=["tests./test_publication_metadata.py"]),
+        dict(gate, absent_inputs=[gate["command"][5].split("::")[0].upper()]),
+        dict(gate, inputs=[*gate["inputs"], gate["inputs"][0].upper()]),
+        dict(gate, absent_inputs=gate["inputs"]),
+        dict(
+            gate,
+            command=[*gate["command"], "tests/test_missing.py::test_missing"],
+            absent_inputs=["tests/test_missing.py"],
+        ),
+        dict(gate, outputs=["other.xml"]),
+        dict(gate, read_only=1),
+        dict(gate, safe_to_skip=True),
+        dict(gate, approval=True),
+    ):
+        raw = json.dumps(dict(schema=schema, gates=[altered])).encode()
+        assert not _proof_request_count(raw)
+    assert not _proof_request_count(
+        json.dumps(dict(schema=schema, gates=[gate] * 2)).encode()
+    )
+    assert not _proof_request_count(b'{"schema":1,"schema":2,"gates":[]}')
+    assert not _proof_request_count(b'{"gates":')
+
+
+def test_staged_mixed_live_request_and_sqlite_are_index_bound(tmp_path, monkeypatch):
+    import shutil
+    import time
+    from factoryline import cli_first_lap as daily, cli_scan_delta as delta, sha256_hex
+    from factoryline.adoption import run_repo_scan
+    from factoryline.repo_coordination import _check_git, _INDEX_DIFF
+    from factoryline.security_sensors.fast_checks import (
+        check_staged_text,
+        run_fast_checks,
+    )
+
+    runner = shutil.which("node")
+    if not runner:
+        pytest.skip("Node unavailable")
+    node = Path(runner).resolve()
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(node))
+    monkeypatch.setenv("FACTORY_STAGED_NODE_SHA256", sha256_hex(node.read_bytes()))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "core.autocrlf", "false")
+    page = "factoryline/studio_live.html"
+    original = b'<script type="application/x-factory-live">let n=0;</script>'
+    (tmp_path / "factoryline").mkdir()
+    (tmp_path / page).write_bytes(original)
+    _commit(tmp_path, "base")
+    request = delta._CORE_REQUEST
+    config = "factory.database.json"
+    files = {
+        page: original.replace(b"let n=0;", b"throw new Error('do not run');"),
+        request: (Path(__file__).resolve().parents[1] / request).read_bytes(),
+        config: b'{"schema":"factory.database-context-config.v1","dialect":"sqlite"}',
+        "store.sqlite.sql": b"CREATE TABLE sample(id INTEGER PRIMARY KEY);",
+        "client.py": b"import sqlite3\ndb = sqlite3.connect('app.db')\ndb.execute('SELECT id FROM sample')\n",
+    }
+    (tmp_path / "evidence").mkdir()
+    for name, raw in files.items():
+        (tmp_path / name).write_bytes(raw)
+    _git(tmp_path, "add", ".")
+    deadline = time.monotonic() + 60
+    scan = run_repo_scan(tmp_path, deep=False)
+    scan["staged_scope"] = dict(
+        kind="git_index",
+        change_sha256=sha256_hex(_check_git(tmp_path, deadline, *_INDEX_DIFF)),
+        captured=[dict(path=p, sha256=sha256_hex(raw)) for p, raw in files.items()],
+    )
+    pins = {p: sha256_hex(raw) for p, raw in files.items()}
+    scan["fast_checks"] = run_fast_checks(tmp_path, captured=pins)
+    scan["text_integrity"] = check_staged_text(tmp_path, list(files), len(files))
+    row = daily._check_scan(scan, True)
+    (tmp_path / request).write_bytes(b"{}")
+    (tmp_path / page).write_bytes(original)
+
+    def check(*extra):
+        return daily._check_scan_actions(
+            row, scan, [*files, *extra], "warn", compiler=(tmp_path, deadline)
+        )
+
+    assert check() == [], (row["pattern_state"], row["file_policy"]["counts"])
+    proof = row["document_checks"]
+    assert proof["files"] == {p: sha256_hex(files[p]) for p in (page, request)}
+    assert proof["executed"] is proof["worker_credit"] is False
+    assert proof["proof_request"]["executed"] is False
+    assert proof["proof_request"]["gates"] == len(json.loads(files[request])["gates"])
+    assert set(row["database_checks"]["files"]) == {config, "store.sqlite.sql"}
+    remaining, evidence = delta.staged_proof_request(
+        [".html", ".json"], list(files), row, scan, (tmp_path, deadline), "warn"
+    )
+    assert remaining == [".html"] and evidence == proof["proof_request"]
+    combined = {"document_checks": {"files": {page: pins[page]}, "executed": False}}
+    delta.record_staged_request(combined, evidence)
+    assert combined["document_checks"]["files"] == proof["files"]
+    assert combined["document_checks"]["proof_request"]["worker_credit"] is False
+    assert any(".json" in reason for reason in check("other.json"))
+    assert "document_checks" not in row
+    with monkeypatch.context() as change:
+        change.delenv("FACTORY_STAGED_NODE_SHA256")
+        assert any(".html" in reason for reason in check())
+        assert set(row["document_checks"]["files"]) == {request}
+    with monkeypatch.context() as change:
+        change.setitem(
+            scan["static_security"]["database_context"], "status", "INCOMPLETE"
+        )
+        assert any(".json" in reason for reason in check())
+    _git(tmp_path, "add", request)
+    with pytest.raises(ValueError, match="snapshot changed"):
+        check()
+
+
+def _handoff(*args):
+    import argparse
+    from factoryline import cli_app
+
+    parser = argparse.ArgumentParser()
+    cli_app.add_parser(parser.add_subparsers(dest="command"))
+    return cli_app.run(parser.parse_args(["app", "handoff", *map(str, args)]))
+
+
+@pytest.mark.parametrize(
+    ("platform", "name", "content", "check"),
+    [
+        (
+            "Lovable",
+            "package.json",
+            '{"devDependencies":{"lovable-tagger":"1"}}',
+            "sign-in",
+        ),
+        ("Replit", ".replit", 'run = "never-execute"', "database"),
+        ("Base44", "package.json", '{"dependencies":{"@base44/sdk":"1"}}', "app ID"),
+        ("Base44", "base44/config.jsonc", "// example\n{}", "app ID"),
+    ],
+)
+def test_app_handoff_local_preview(tmp_path, capsys, platform, name, content, check):
+    from factoryline.app_builder import app_handoff
+
+    file = tmp_path / name
+    file.parent.mkdir(exist_ok=True)
+    file.write_text(content, encoding="utf8")
+    (tmp_path / "index.tsx").write_text("export default 1", encoding="utf8")
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    assert _handoff(tmp_path, "--json") == 0
+    report = json.loads(capsys.readouterr().out)
+    assert app_handoff(tmp_path) == report
+    assert report["builders"] == [platform]
+    assert check in " ".join(report["verify_separately"])
+    assert report["test_files"] == 0 and "test" in report["next_step"]
+    assert report["files_checked"] == 2
+    assert report["coverage"] == "OK" and report["release_approval"] is False
+    assert report["tests_run"] is False and report["hosted_verified"] is False
+    assert _handoff(tmp_path, "--json") == 0
+    assert report == json.loads(capsys.readouterr().out)
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+    (tmp_path / "index.tsx").write_text("export default 2", encoding="utf8")
+    assert _handoff(tmp_path, "--json") == 0
+    assert (
+        report["source_sha256"] != json.loads(capsys.readouterr().out)["source_sha256"]
+    )
+
+
+@pytest.mark.parametrize("name", [".env", ".ENV", ".env.local"])
+def test_app_handoff_stays_private_and_local(tmp_path, monkeypatch, capsys, name):
+    from factoryline import cli_app
+
+    monkeypatch.setattr(
+        cli_app, "_open_editor", lambda *_: pytest.fail("opened client")
+    )
+    hidden = "do-not-print-this-value"
+    if name == ".env.local":
+        (tmp_path / ".gitignore").write_text(".env.local\n", encoding="utf8")
+    (tmp_path / name).write_text("TOKEN=" + hidden, encoding="utf8")
+    (tmp_path / "index.jsx").write_text(
+        '<Route path="/' + hidden + '"/>', encoding="utf8"
+    )
+    assert _handoff(tmp_path, "--json") == 1
+    text = capsys.readouterr().out
+    assert hidden not in text and str(tmp_path.name) not in text
+    assert json.loads(text)["blockers"] >= 1
+    (tmp_path / name).write_text("TOKEN=changed", encoding="utf8")
+    assert _handoff(tmp_path, "--json") == 1
+    assert json.loads(capsys.readouterr().out) == json.loads(text)
+    assert _handoff(tmp_path, "--open", "codex") == 1
+    output = capsys.readouterr().out
+    assert "secret" in output.lower() and hidden not in output
+
+
+def test_app_handoff_mixed_case_routes_and_non_test_files(tmp_path, capsys):
+    for path, body in {
+        "src/Pages/Home.jsx": "export default 1",
+        "App/page.tsx": "export default 2",
+        "tests/README.md": "No automated checks yet.",
+        "src/main.js": 'const fixture = "eyJhbGciOiJub25lIn0.WzEsMiwzLDRd.aaaaaaaaaaaa"',
+    }.items():
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body, encoding="utf8")
+    assert _handoff(tmp_path, "--json") == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["routes"] == 2 and report["test_files"] == 0
+    assert "Add one test" in report["next_step"]
+
+
+def test_app_handoff_partial_capture(tmp_path, monkeypatch, capsys):
+    from factoryline import cli_app
+
+    monkeypatch.setattr(
+        cli_app, "_open_editor", lambda *_: pytest.fail("opened client")
+    )
+    assert _handoff(tmp_path, "--open", "claude") == 2
+    assert "folder" in capsys.readouterr().out
+    (tmp_path / "large.ts").write_bytes(b"x" * 262145)
+    (tmp_path / "small.ts").write_bytes(b"export const price=1")
+    assert _handoff(tmp_path, "--json") == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["skipped"] == 1 and report["coverage"] == "INCOMPLETE"
+    assert _handoff(tmp_path / "absent", "--json") == 2
+    assert json.loads(capsys.readouterr().out)["error"]
+
+
+def test_app_handoff_honest_summary(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    Path("package.json").write_text(
+        '{"description":"lovable @base44/sdk"}', encoding="utf8"
+    )
+    Path("app.js").write_text("export const value = 1", encoding="utf8")
+    Path("app.test.js").write_text("throw Error('never run me')", encoding="utf8")
+    assert _handoff() == 0
+    text = capsys.readouterr().out
+    assert "Lovable" not in text and "Base44" not in text
+    assert "1 test file" in text and "not run" in text
+    assert "--open codex" in text and "--open claude" in text
+
+
+@pytest.mark.parametrize("editor", ["codex", "claude"])
+def test_app_handoff_launch_is_session_scoped(tmp_path, monkeypatch, capsys, editor):
+    import subprocess
+    import sys
+    from factoryline import cli_app
+
+    root = tmp_path / "company & shop"
+    root.mkdir()
+    (root / ".replit").write_text('run="untrusted"', encoding="utf8")
+    (root / "index.ts").write_text("export default 1", encoding="utf8")
+    exe = tmp_path / (editor + ".exe")
+    exe.touch()
+    calls = []
+    monkeypatch.setattr(cli_app, "_editor_binary", lambda *_: exe)
+    monkeypatch.setattr(
+        subprocess, "call", lambda argv, **kw: calls.append((argv, kw)) or 0
+    )
+    assert _handoff(root, "--open", editor) == 0
+    argv, kwargs = calls.pop()
+    assert kwargs == dict(cwd=root.resolve(), shell=False)
+    assert argv[0] == str(exe)
+    assert not any("untrusted" in arg for arg in argv)
+    if editor == "claude":
+        server = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"][
+            "code-factory"
+        ]
+        assert "plan" in argv
+    else:
+        import tomllib
+
+        server = tomllib.loads(argv[argv.index("-c") + 1])["mcp_servers"][
+            "code-factory"
+        ]
+        assert "read-only" in argv
+    assert server["command"] == sys.executable
+    assert server["args"] == [
+        "-I",
+        "-m",
+        "factoryline.cli",
+        "mcp",
+        "serve",
+        "--root",
+        str(root.resolve()),
+    ]
+    assert not (root / ".mcp.json").exists() and not (root / ".codex").exists()
+
+
+def test_app_handoff_rejects_workspace_editor(tmp_path, monkeypatch, capsys):
+    import os
+    from factoryline import cli_app
+
+    tool = tmp_path / ("codex.exe" if os.name == "nt" else "codex")
+    tool.write_text("never execute", encoding="utf8")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(ValueError):
+        cli_app._editor_binary("codex", tmp_path)
+    (tmp_path / "app.js").write_text("export default 1", encoding="utf8")
+    assert _handoff(tmp_path, "--open", "codex") == 2
+    assert "PATH" in capsys.readouterr().err

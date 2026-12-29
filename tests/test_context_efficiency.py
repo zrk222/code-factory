@@ -10,6 +10,7 @@ import json
 import multiprocessing
 import sys
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -475,9 +476,7 @@ def test_second_build_reuses_exact_cache(tmp_path):
     assert json.loads(cached_path.read_text(encoding="utf-8")) == first
     assert second["cache"]["hit"] is True
     assert second["packet_sha256"] != first["packet_sha256"]
-    assert second["packet_sha256"] == __import__(
-        "factoryline.context_efficiency", fromlist=["_packet_digest"]
-    )._packet_digest(second)
+    assert second["packet_sha256"] == _context_refactor._packet_digest(second)
     assert (
         verify_context_packet(tmp_path, tmp_path / first["cache"]["path"])["valid"]
         is True
@@ -494,9 +493,7 @@ def test_hit_output_is_valid_and_cache_file_stays_immutable(tmp_path):
     hit = build_context_packet(tmp_path, _request(), out=out)
     assert cache_path.read_bytes() == original
     assert json.loads(out.read_text(encoding="utf-8")) == hit
-    assert hit["packet_sha256"] == __import__(
-        "factoryline.context_efficiency", fromlist=["_packet_digest"]
-    )._packet_digest(hit)
+    assert hit["packet_sha256"] == _context_refactor._packet_digest(hit)
     assert verify_context_packet(tmp_path, out)["valid"] is True
 
 
@@ -592,10 +589,19 @@ def test_cache_hit_counter_is_separate_and_bounded(tmp_path):
     import sqlite3
 
     with sqlite3.connect(tmp_path / ".factory/context-efficiency/usage.sqlite3") as db:
-        db.executemany(
-            "INSERT INTO cache_usage(cache_key, hits) VALUES (?, 1)",
-            ((f"capacity-seed-{index}",) for index in range(MAX_USAGE_ROWS - 2)),
-        )
+        if not {"cache_key", "hits"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(cache_usage)")
+        }:
+            raise AssertionError("Missing usage counters")
+        for index in range(MAX_USAGE_ROWS - 2):
+            db.execute(
+                "INSERT INTO cache_usage(cache_key, hits) VALUES (?, 1)",
+                (f"capacity-seed-{index}",),
+            )
+        if not {"cache_key", "hits"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(cache_usage)")
+        }:
+            raise AssertionError("Missing usage counters")
         assert (
             db.execute("SELECT COUNT(*) FROM cache_usage").fetchone()[0]
             == MAX_USAGE_ROWS - 1
@@ -605,6 +611,10 @@ def test_cache_hit_counter_is_separate_and_bounded(tmp_path):
     assert _record_cache_hit(tmp_path, cache_key) is True
     assert _cache_hit_count(tmp_path, cache_key) == 3
     with sqlite3.connect(tmp_path / ".factory/context-efficiency/usage.sqlite3") as db:
+        if not {"cache_key", "hits"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(cache_usage)")
+        }:
+            raise AssertionError("Missing usage counters")
         count = db.execute("SELECT COUNT(*) FROM cache_usage").fetchone()[0]
     assert count == MAX_USAGE_ROWS
 
@@ -620,7 +630,11 @@ def test_cache_hit_closes_sqlite_connections(tmp_path, monkeypatch):
         connections.append(connection)
         return connection
 
-    monkeypatch.setattr(sqlite3, "connect", capture_connect)
+    monkeypatch.setattr(
+        _context_refactor,
+        "sqlite3",
+        _Namespace_refactor(connect=capture_connect, Error=sqlite3.Error),
+    )
     (tmp_path / "README.md").write_bytes(b"stable")
     build_context_packet(tmp_path, _request())
     hit = build_context_packet(tmp_path, _request())
@@ -628,6 +642,8 @@ def test_cache_hit_closes_sqlite_connections(tmp_path, monkeypatch):
     assert hit["cache"]["usage_count"] == 1
     assert len(connections) == 2
     for connection in connections:
+        if type(connection) is not sqlite3.Connection:
+            raise AssertionError("Expected a native SQLite connection")
         with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
             connection.execute("SELECT 1")
 
@@ -6652,6 +6668,7 @@ def test_precision257_context_cache_round_trip_and_rejects_missing_fields(tmp_pa
 
 
 def test_precision257_context_profiles_and_fixture_binders_fail_closed():
+    import hashlib
     from factoryline.context_efficiency import (
         application_profile_configuration,
         bind_application_fixture_context,
@@ -6674,7 +6691,7 @@ def test_precision257_context_profiles_and_fixture_binders_fail_closed():
     assert rows == [
         {
             "path": "requirements.txt",
-            "sha256": __import__("hashlib").sha256(raw).hexdigest(),
+            "sha256": hashlib.sha256(raw).hexdigest(),
             "bytes": len(raw),
         }
     ]
@@ -8229,6 +8246,81 @@ def test_scan_workers_respects_pressure_even_with_explicit_cap(
     assert scan_pool.scan_workers(6) == 1
 
 
+@pytest.mark.parametrize(
+    "memory,busy,tasks,cap,expected,reasons",
+    [
+        (16384, 0, 100, 64, (16, 8), []),
+        (16384, 0, 5, 64, (2, 1), ["tasks"]),
+        (16384, 0, 0, 64, (1, 1), ["tasks"]),
+        (16384, 0, None, 3, (3, 3), []),
+        (16384, 96, None, 64, (1, 1), ["cpu"]),
+        (1024, 0, None, 64, (1, 1), ["memory"]),
+        (None, None, None, 64, (1, 1), ["memory"]),
+    ],
+)
+def test_machine_guidance_matches_fork_spawn_and_native_caps(
+    monkeypatch, tmp_path, memory, busy, tasks, cap, expected, reasons
+):
+    from factoryline import worker_budget as budget
+
+    _single_threaded(monkeypatch)
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", str(cap))
+    monkeypatch.setattr(budget, "_effective_cpu_count", lambda: (32, 16, True))
+    monkeypatch.setattr(budget, "_cgroup_free", {"pids": tasks}.__getitem__)
+    monkeypatch.setattr(budget, "_running_workers", 0)
+    samples = []
+    monkeypatch.setattr(
+        budget, "_pressure", lambda: samples.append(1) or (memory, busy)
+    )
+    disk = _Namespace_refactor(free=512 << 20)
+    monkeypatch.setattr(budget.shutil, "disk_usage", lambda root: disk)
+    advice = budget.machine_guidance(tmp_path)
+    assert samples == [1]
+    assert advice["reasons"] == reasons
+    assert advice["state"] == ("CONSTRAINED" if reasons else "READY")
+    assert len(advice["recommendations"]) == len(reasons)
+    assert (advice["process_pool"], advice["subprocess"]) == expected
+    assert advice["task_slots"] == tasks and advice["disk_free_mib"] == 512
+    assert str(tmp_path) not in json.dumps(advice)
+    monkeypatch.setattr(scan_pool, "_can_fork", lambda: True)
+    assert scan_pool.scan_workers(50) == expected[0]
+    monkeypatch.setattr(scan_pool, "_can_fork", lambda: False)
+    assert scan_pool.spawn_scan_workers(50, 2 << 20) == min(8, expected[0])
+    assert (
+        budget.optimal_worker_count("subprocess", env_var="FACTORY_SCAN_WORKERS")
+        == expected[1]
+    )
+
+
+def test_machine_guidance_cgroup_recovery_and_unavailable_disk(monkeypatch, tmp_path):
+    from factoryline import worker_budget as budget
+
+    monkeypatch.setattr(budget, "sys", _Namespace_refactor(platform="linux"))
+    monkeypatch.setattr(budget, "Path", lambda path: tmp_path / path.lstrip("/"))
+    monkeypatch.setattr(budget, "_effective_cpu_count", lambda: (16, 16, False))
+    monkeypatch.setattr(budget, "_pressure", lambda: (16384, 0))
+    monkeypatch.setenv("FACTORY_CPU_QUOTA", "4")
+    monkeypatch.setenv("FACTORY_WORKERS", "16")
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "8")
+    group = tmp_path / "sys/fs/cgroup"
+    group.mkdir(parents=True)
+    (group / "pids.current").write_text("21")
+    for limit, expected in [("20", 0), ("max", None), ("bad", None), ("45", 24)]:
+        (group / "pids.max").write_text(limit)
+        assert budget._cgroup_free("pids") == expected
+    disk = _Namespace_refactor(free=511 << 20)
+    monkeypatch.setattr(budget.shutil, "disk_usage", lambda root: disk)
+    assert budget.machine_guidance(tmp_path)["reasons"] == ["disk"]
+
+    def unavailable(root):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(budget.shutil, "disk_usage", unavailable)
+    report = budget.machine_guidance(tmp_path)
+    assert report["disk_free_mib"] is None and report["process_pool"] == 4
+    assert budget.os.environ["FACTORY_SCAN_WORKERS"] == "8"
+
+
 def _run_in_scan_process(check):
     with pytest.MonkeyPatch.context() as patches:
         _single_threaded(patches)
@@ -8825,6 +8917,92 @@ def test_spawned_scan_workers_match_serial_audit_digest_exactly(
     assert pooled["audit_sha256"] == serial["audit_sha256"]
     assert pooled["findings"] == serial["findings"]
     assert "scan_dispatch" not in pooled
+
+
+def test_low_memory_scan_preserves_cross_file_evidence(tmp_path, monkeypatch):
+    import os
+    from factoryline import review_audits as audit, worker_budget as budget
+
+    _spawn_chain_corpus(tmp_path)
+    monkeypatch.setattr(scan_pool, "scan_workers", lambda *_: 1)
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 1)
+    baseline = audit.security_scan(tmp_path, cache_enabled=False)
+    events = []
+    monkeypatch.setattr(budget, "_pressure", lambda: (2048, 0))
+    token = budget._SCAN_PROGRESS.set((os.getpid(), events.append))
+    try:
+        actual = audit.security_scan(tmp_path, cache_enabled=False)
+    finally:
+        budget._SCAN_PROGRESS.reset(token)
+    assert actual["findings"] == baseline["findings"]
+    assert actual["audit_sha256"] == baseline["audit_sha256"]
+    assert actual["audit_coverage"] == baseline["audit_coverage"]
+    assert len([e for e in events if "low-memory" in e.get("phase", "")]) == 3
+    assert len({e["file"] for e in events if "file" in e}) == 71
+
+
+@pytest.mark.parametrize("memory,chunks", [(None, 3), (1024, 3), (2048, 2), (2049, 0)])
+def test_pressure_scan_chunks_by_bytes_and_keeps_order(monkeypatch, memory, chunks):
+    import os
+    from factoryline import review_integrity, worker_budget as budget
+
+    monkeypatch.setattr(budget, "_pressure", lambda: (memory, 0))
+    retained = {i: b"x" * (size * 1024) for i, size in enumerate((600, 300, 400))}
+    events, visited = [], []
+
+    def scan(path):
+        visited.append(path)
+        return path, [], "audited"
+
+    token = budget._SCAN_PROGRESS.set((os.getpid(), events.append))
+    try:
+        result = review_integrity.pressure_scan_rows(
+            [(i,) for i in retained], retained, scan
+        )
+    finally:
+        budget._SCAN_PROGRESS.reset(token)
+    assert len([e for e in events if "low-memory" in e.get("phase", "")]) == chunks
+    if chunks:
+        assert visited == [1, 2, 0]
+        assert [path for path, row in result] == list(retained)
+    else:
+        assert result is None and not visited
+
+
+def test_pressure_scan_uses_daily_deadline_without_progress(monkeypatch):
+    from factoryline import review_integrity, worker_budget as budget
+
+    monkeypatch.setattr(budget, "_pressure", lambda: (1024, 0))
+    released, saved = [], []
+    monkeypatch.setattr(budget, "_release_scan_chunk", released.append)
+    stats = {
+        "_scan_deadline": budget.monotonic() + 10,
+        "keep_row": lambda p, _: saved.append(p),
+    }
+    token = budget._SCAN_STATS.set(stats)
+    progress = budget._SCAN_PROGRESS.set(None)
+    try:
+        rows = review_integrity.pressure_scan_rows(
+            [(1,), (2,)], {1: b"x" * 524288, 2: b"x"}, lambda p: (p, [], "audited")
+        )
+    finally:
+        budget._SCAN_PROGRESS.reset(progress)
+        budget._SCAN_STATS.reset(token)
+    assert len(released) == 2 and saved == [2, 1]
+    assert [path for path, row in rows] == [1, 2]
+
+
+def test_scan_worker_memory_guidance_is_provisional():
+    from factoryline import compat_sha, worker_budget as budget
+
+    stats = dict(phase="analysis", elapsed_ms=42, python_files_reused=0)
+    result = budget._ScanProgress(stats).worker_exit(
+        90, dict(exit_code=-9, reason=None, cleanup_confirmed=True)
+    )
+    report = budget.seal_deadline(result, stats, compat_sha)
+    assert "may have run out of memory" in report["message"]
+    assert "FACTORY_SCAN_WORKERS=1" in report["message"]
+    assert report["verdict"] == "INCOMPLETE"
 
 
 def test_spawned_scan_chain_across_chunks_matches_serial(
@@ -12072,8 +12250,15 @@ def test_scan_prep_cache_stat_sha_prune_and_readonly_workers(tmp_path):
     with ScanPrepReader(staged.db_path) as reader:
         assert set(reader.get_many(paths + paths)) == set(paths)
         assert reader.get("missing.py") is None
+        connection = reader._conn
+        if type(connection) is not sqlite3.Connection:
+            raise AssertionError("Expected a native SQLite connection")
+        if not {"rel_posix"} <= {
+            row[1] for row in connection.execute("PRAGMA table_info(file_prep)")
+        }:
+            raise AssertionError("Missing preparation table")
         with pytest.raises(sqlite3.OperationalError):
-            reader._conn.execute("DELETE FROM file_prep")
+            connection.execute("DELETE FROM file_prep")
 
     second.unlink()
     assert sync(paths, prune=True).pruned == 1
@@ -12123,7 +12308,6 @@ def test_load_all_summaries_captured_bytes_override_matching_metadata(
 
 def test_scan_prep_corruption_is_rejected_and_rebuilt(tmp_path):
     import sqlite3
-    from contextlib import closing
 
     from factoryline.runtime_audit_compatibility import ScanPrepReader, sync_scan_prep
 
@@ -12139,6 +12323,10 @@ def test_scan_prep_corruption_is_rejected_and_rebuilt(tmp_path):
 
     db = sync().db_path
     with closing(sqlite3.connect(db)) as connection, connection:
+        if not {"summary_json"} <= {
+            row[1] for row in connection.execute("PRAGMA table_info(file_prep)")
+        }:
+            raise AssertionError("Missing preparation data")
         connection.execute("UPDATE file_prep SET summary_json='{}'")
     with ScanPrepReader(db) as reader, pytest.raises(ValueError, match="Corrupt"):
         reader.get("a.py")
@@ -12146,6 +12334,10 @@ def test_scan_prep_corruption_is_rejected_and_rebuilt(tmp_path):
     with ScanPrepReader(db) as reader:
         assert reader.get("a.py").summary == {"bytes": 6}
     with closing(sqlite3.connect(db)) as connection, connection:
+        if not {"key", "value"} <= {
+            row[1] for row in connection.execute("PRAGMA table_info(prep_meta)")
+        }:
+            raise AssertionError("Missing preparation metadata")
         connection.execute(
             "UPDATE prep_meta SET value='obsolete' WHERE key='schema_version'"
         )
@@ -12807,6 +12999,121 @@ def test_warm_scan_workers_reuse_large_tail_until_deadline(monkeypatch):
         budget._SCAN_STATS.reset(token)
 
 
+def test_pack_scan_sources_compression_and_round_trip(tmp_path):
+    import zlib
+    from factoryline import worker_budget
+
+    data = "".join(
+        f"def parse_{n}(value):\n    if isinstance(value, dict):\n"
+        f"        return value.get('key_{n % 53}', {n % 37})\n    return None\n\n"
+        for n in range(1000)
+    ).encode()
+    path = tmp_path / "parsers.py"
+    payload = worker_budget.pack_scan_sources({path: data}, 3)
+    assert len(payload[1][path]) <= len(zlib.compress(data, 3))
+    assert scan_snapshot_provider._restore_scan_sources(payload) == {path: data}
+
+
+@pytest.mark.parametrize("slots", [3, 5])
+def test_inventory_prefetch_before_pressure_drop(tmp_path, monkeypatch, slots):
+    from concurrent.futures import Future
+    from factoryline import context_efficiency as context, review_audits as audit
+    from factoryline import review_integrity as ras
+    from factoryline import runtime_audit_stateful as state, worker_budget as budget
+
+    files = [tmp_path / f"m{i}.py" for i in range(64)]
+    for path in files:
+        path.write_bytes(b"x = 1\n" + b" " * 114)
+    pool = _Namespace_refactor(_max_workers=1)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", pool)
+    monkeypatch.setattr(budget, "_SPAWN_POOL_FAILURE", None)
+    monkeypatch.setattr(budget, "monotonic", lambda: 10)
+    monkeypatch.setattr(scan_pool, "scan_workers", lambda _: 1)
+    monkeypatch.setattr(scan_snapshot_provider, "_SPAWN_WIRE_BYTES", 2048)
+    calls = []
+    monkeypatch.setattr(
+        scan_pool, "spawn_scan_workers", lambda *_: 3 if "inventory" in calls else slots
+    )
+    collect = context.provider_source_inventory
+
+    def inventory(*args):
+        calls.append("inventory")
+        return collect(*args)
+
+    def warm(owner, stats, root, packed, paths, limit):
+        assert owner is pool and root == tmp_path and paths == tuple(files)
+        assert limit == 2048
+        assert scan_snapshot_provider._restore_scan_sources(packed) == {
+            path: path.read_bytes() for path in files
+        }
+        calls.append("prefetch")
+        task = Future()
+        task.set_result(True)
+        return task
+
+    monkeypatch.setattr(context, "provider_source_inventory", inventory)
+    monkeypatch.setattr(ras, "_submit_warmup", warm)
+    token = budget._SCAN_STATS.set({"_scan_deadline": 100})
+    try:
+        _, _, _, retained = audit._project_oracle_context(
+            tmp_path, files, cache_enabled=False
+        )
+        if slots == 5:
+            assert calls == ["prefetch", "inventory"]
+            assert state._resident_scan_wire(retained, 1)
+        else:
+            assert calls == ["inventory"]
+            assert state._resident_scan_wire(retained, 1) is None
+    finally:
+        budget._SCAN_STATS.reset(token)
+
+
+def test_pending_single_replica_survives_tighter_dispatch(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+    from factoryline import review_integrity as ras
+    from factoryline import runtime_audit_stateful as state, worker_budget as budget
+
+    files = [tmp_path / f"m{i}.py" for i in range(64)]
+    retained = dict.fromkeys(files, b"x = 1\n" + b" " * 114)
+    future = Future()
+    pool = _Namespace_refactor(_max_workers=1, submit=lambda *_: future)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", pool)
+    monkeypatch.setattr(budget, "_SPAWN_POOL_FAILURE", None)
+    monkeypatch.setattr(scan_pool, "scan_workers", lambda _: 1)
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 5)
+    monkeypatch.setattr(scan_snapshot_provider, "_SPAWN_WIRE_BYTES", 2048)
+    stats = {"_scan_deadline": 100}
+    monkeypatch.setattr(budget, "monotonic", lambda: 10)
+    token = budget._SCAN_STATS.set(stats)
+    try:
+        assert ras.prefetch_worker_model(tmp_path, files, retained, stats) is future
+        assert scan_snapshot_provider._spawn_sources(retained, 3, True) == (0, None)
+        assert stats["_spawn_miss"] == "slots"
+        waits = []
+        monkeypatch.setattr(pool._resident_ready, "wait", waits.append)
+        assert state._resident_scan_wire(retained, 1) is None
+        stats["_scan_deadline"] = 35
+        assert state._resident_scan_wire(retained, 1) is None
+        stats["_scan_deadline"] = 42
+        assert state._resident_scan_wire(retained, 2) is None
+        changed = {**retained, files[0]: b"pass"}
+        assert state._resident_scan_wire(changed, 1) is None
+        assert waits == [5]
+
+        def finish(seconds):
+            assert seconds == 2
+            future.set_result(True)
+
+        monkeypatch.setattr(pool._resident_ready, "wait", finish)
+        wire = state._resident_scan_wire(retained, 1)
+        assert wire and wire == stats["_resident_scan"][2]
+        assert state._resident_scan_wire(changed, 1) is None
+        monkeypatch.setattr(budget, "_SPAWN_POOL", None)
+        assert state._resident_scan_wire(retained, 1) is None
+    finally:
+        budget._SCAN_STATS.reset(token)
+
+
 def test_spawn_scan_reuses_smaller_warm_pool_without_repacking(tmp_path, monkeypatch):
     from factoryline import runtime_audit_stateful as state, worker_budget as budget
 
@@ -12999,3 +13306,415 @@ def test_reanchor_confirmed_findings_invalid_source_and_ambiguous_header():
             )
             == rows
         )
+
+
+def test_cached_oracle_prefetches_before_consumer_on_resume(tmp_path, monkeypatch):
+    from factoryline import review_audits as audit, review_integrity as integrity
+
+    path = tmp_path / "source.py"
+    path.write_bytes(b"x = 1\n")
+    files = [path]
+    warm = audit._project_oracle_context(tmp_path, files)
+    calls = []
+
+    def prefetch(root, paths, sources, stats, **extra):
+        assert root == tmp_path and paths == files
+        assert sources == warm[3] and sources[path] == b"x = 1\n"
+        assert not extra
+        calls.append("prefetch")
+
+    monkeypatch.setattr(integrity, "prefetch_worker_model", prefetch)
+    monkeypatch.setattr(
+        audit, "_oracle_context_cache_read", lambda _: warm[:1] + (warm[2],)
+    )
+    audit._project_oracle_context(tmp_path, files)
+    assert not calls
+    audit._project_oracle_context(
+        tmp_path, files, security_snapshot_consumer=lambda *_: calls.append("consume")
+    )
+    assert calls == ["prefetch", "consume"]
+
+
+def test_resident_tail_checkpoints_are_bounded_and_ordered(tmp_path):
+    retained = {tmp_path / f"{i}.py": b"x=1" for i in range(43)}
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    chunks = scan_snapshot_provider._spawn_scan_chunks(
+        jobs,
+        3,
+        tmp_path,
+        retained,
+        (),
+        True,
+        {},
+        tuple(retained),
+        parent=True,
+        resident="f" * 64,
+        replica_cap=1,
+    )
+    assert [len(chunk[6]) for chunk in chunks] == [15, 14, 14]
+    assert all(chunk[1] == "f" * 64 for chunk in chunks)
+    assert sorted(job[0] for chunk in chunks for job in chunk[6]) == sorted(retained)
+
+
+def test_sql_alias_resolver_only_visits_name_receivers():
+    from factoryline import intent_quality as iq
+
+    lookups = []
+
+    def scoped(*_):
+        lookups.append(1)
+        return {"db": "django.db.connection"}
+
+    def connection(expr):
+        return iq.scoped_sql_connection_driver(
+            ast.parse(expr, mode="eval").body,
+            {},
+            (),
+            scoped,
+            lambda *_: "sqlite3.connect",
+        )
+
+    def cursor(expr):
+        return iq.scoped_sql_driver(
+            ast.parse(expr, mode="eval").body,
+            {},
+            (),
+            (),
+            {},
+            scoped,
+            lambda *_: "sqlite3.connect",
+            lambda *_: None,
+            lambda n: n.func.attr,
+        )
+
+    assert connection("connect()") == "sqlite3"
+    assert connection("42") is None
+    assert cursor("connect().cursor()") == "sqlite3"
+    assert cursor("42") is None
+    assert cursor("logger.info()") is None
+    assert cursor("obj.fetch()") is None
+    assert lookups == []
+    assert connection("db") == "django"
+    assert cursor("db.cursor()") == "django"
+    assert lookups == [1, 1]
+
+
+def test_flow_binding_reuses_exact_projection_without_promoting_unproven_names(
+    monkeypatch,
+):
+    from factoryline import review_integrity as flow
+
+    calls = []
+    original = flow._security_structural_expression
+
+    def counted(expr, state, aliases):
+        calls.append(state)
+        return original(expr, state, aliases)
+
+    monkeypatch.setattr(flow, "_security_structural_expression", counted)
+    expression = ast.parse("origin", mode="eval").body
+    for proven, supported, expected in (
+        (True, True, 1),
+        (False, True, 2),
+        (True, False, 1),
+    ):
+        calls.clear()
+        requests = flow._SecurityFlowState(
+            {"origin"}, proven={"origin"} if proven else set(), path_supported=supported
+        )
+        state = [requests, set(), set()]
+        flow._security_bind_flow_targets(expression, {"target"}, state, {})
+        assert "target" in requests and "target" in state[2]
+        assert ("target" in requests.proven) == (supported and proven)
+        assert len(calls) == expected
+    state = [flow._SecurityFlowState(), set(), {"origin"}]
+    flow._security_bind_flow_targets(expression, {"target"}, state, {})
+    assert "target" not in state[0] and "target" in state[2]
+
+
+@pytest.mark.parametrize(
+    "cpus,busy,headroom,cap,expected",
+    [
+        (16, 0, 4096, 8, 8),
+        (8, 50, 4096, 8, 4),
+        (16, 95, 4096, 8, 0),
+        (16, 0, 768, 8, 4),
+        (16, 0, 767, 8, 3),
+        (16, 0, 4096, 1, 1),
+        (1, 0, 4096, 8, 0),
+    ],
+)
+def test_scan_local_process_budget(cpus, busy, headroom, cap, expected):
+    from factoryline.capability_evidence import _sensor_slots
+
+    profile = dict(
+        effective_cpus=cpus,
+        busy_percent=busy,
+        worker_budget_mib=4096 + headroom,
+        reserved_mib=2048,
+    )
+    assert _sensor_slots(profile, 426, 2048, cap) == expected
+    assert _sensor_slots(dict(profile, task_slots=4), 426, 2048, cap) == 0
+    assert _sensor_slots(dict(profile, override=1), 426, 2048, cap) <= 1
+
+
+def test_resident_dispatch_does_not_override_short_tails_or_repack(monkeypatch):
+    from factoryline import audit_action_refs as owner, worker_budget as budget
+    from factoryline import runtime_audit_integrity as admission
+
+    monkeypatch.setattr(owner, "spawn_scan_workers", lambda *_: 1)
+    monkeypatch.setattr(owner, "_can_fork", lambda: False)
+    monkeypatch.setattr(budget, "spawn_pool_running", lambda: True)
+    wire = "f" * 64
+    monkeypatch.setattr(admission, "ready_scan_capacity", lambda *_: wire)
+    choose = admission.scan_parallel_admission
+    for n in (1, 2, 3):
+        assert choose(owner, range(n), 1 << 20, {}) == (1, None)
+    assert choose(owner, range(4), owner._SPAWN_SCAN_WARM_BYTES - 1, {}) == (1, None)
+    assert choose(owner, range(4), 1 << 20, {}) == (2, wire)
+    monkeypatch.setattr(owner, "_can_fork", lambda: True)
+    assert choose(owner, range(4), 1 << 20, {}) == (1, None)
+
+
+def test_ready_scan_capacity_preserves_only_a_bound_resident(monkeypatch):
+    from factoryline.runtime_audit_integrity import ready_scan_capacity
+    from factoryline import worker_budget as budget
+
+    monkeypatch.setattr(budget, "_SPAWN_POOL", _Namespace_refactor(_max_workers=1))
+    monkeypatch.setattr(budget, "monotonic", lambda: 10)
+    monkeypatch.delenv("FACTORY_SCAN_WORKERS", raising=False)
+    profile = dict(
+        effective_cpus=16, worker_budget_mib=3517, reserved_mib=2048, busy_percent=34
+    )
+    monkeypatch.setattr(budget, "cpu_kernel_profile", lambda: profile)
+    stats = {"_scan_deadline": 40, "_resident_scan": ("bound",)}
+
+    def ready(match=True):
+        return ready_scan_capacity(budget, stats, {}, lambda _, n: match and n == 1)
+
+    assert ready() and not ready(False)
+    for key, value in (
+        ("override", 1),
+        ("effective_cpus", 1),
+        ("busy_percent", 85),
+        ("worker_budget_mib", 2815),
+    ):
+        with monkeypatch.context() as m:
+            m.setitem(profile, key, value)
+            assert not ready()
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "1")
+    assert not ready()
+    monkeypatch.delenv("FACTORY_SCAN_WORKERS")
+    stats["_scan_deadline"] = 39.9
+    assert not ready()
+
+
+def test_scan_local_sensor_result_parity_and_drift(tmp_path):
+    from factoryline import capability_evidence as lane, security_sensors as sensors
+
+    raw = b"import ctypes as ct\ndef copy(user_buf):\n    ct.memmove(0, user_buf, 1)\n"
+    name = "bridge.py"
+    path = tmp_path / name
+    result = lane._local_sensor_batch(
+        [(name, raw)],
+        sensors.scan_prompt_injection_and_bidi,
+        sensors.scan_python_ast_ffi,
+        sensors._cache_entry_digest,
+    )
+    expected = sensors.enterprise_security_findings(path, name, None, raw.decode())
+    assert expected
+    state = lane._SensorWindow(None, 2, 0, None)
+    state.retain(result)
+    token = lane._LOCAL_SENSORS.set(state)
+    try:
+        assert (
+            lane.local_sensor_findings(path, name, None, raw.decode(), sensors)
+            == expected
+        )
+        assert state.used == {result[0]}
+        state.retain(result)
+        assert lane.local_sensor_findings(path, name, None, "x = 1", sensors) == []
+        assert (
+            lane.local_sensor_findings(path, name, None, raw.decode(), sensors)
+            == expected
+        )
+        pid, tag, ((_, digest, _),) = result
+        state.used.clear()
+        for version, payload in (("old", b"[]"), (tag, b"[{}]"), (tag, b"?")):
+            state.retain((pid, version, [(name, digest, payload)]))
+            assert (
+                lane.local_sensor_findings(path, name, None, raw.decode(), sensors)
+                == expected
+            )
+            assert not state.used
+    finally:
+        lane._LOCAL_SENSORS.reset(token)
+
+
+def test_scan_sensor_batches_bounded(tmp_path):
+    from factoryline import capability_evidence as lane
+
+    files = {tmp_path / f"m{i}.py": b"a" * max(1, i * 4096) for i in range(40)}
+    batches = list(lane._sensor_batches(tmp_path, files))
+    assert len(batches) > 1
+    assert all(
+        len(b) <= 12 and sum(len(raw) for _, raw in b) <= 512 * 1024 for b in batches
+    )
+    assert {tmp_path / name: raw for b in batches for name, raw in b} == files
+
+
+def test_local_sensor_spawned_parity_and_early_retirement(tmp_path, monkeypatch):
+    import os
+    import threading
+    import time
+    from factoryline import capability_evidence as lane, review_integrity as owner
+    from factoryline import security_sensors as sensors, worker_budget as budget
+
+    retired = threading.Event()
+    profile = dict(effective_cpus=8, worker_budget_mib=8192, reserved_mib=2048)
+    monkeypatch.setattr(budget, "cpu_kernel_profile", lambda: profile)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", None)
+    monkeypatch.setattr(budget, "spawn_pool_failure", lambda: None)
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "2")
+    original = ProcessPoolExecutor.shutdown
+
+    def observe(pool, *args, **kwargs):
+        original(pool, *args, **kwargs)
+        retired.set()
+
+    monkeypatch.setattr(ProcessPoolExecutor, "shutdown", observe)
+    raw = b"import ctypes as ct\ndef copy(user_buf):\n    ct.memmove(0, user_buf, 1)\n#"
+    raw += b"x" * 16384
+    files = {tmp_path / f"b{i}.py": raw for i in range(64)}
+    stats = {"_scan_deadline": time.monotonic() + 60}
+    with owner.model_warmup_scope():
+        with monkeypatch.context() as drift:
+            drift.setattr(sensors, "_ENTERPRISE_RULESET_SHA256", "parent-only")
+            lane.prepare_local_sensors(tmp_path, files, stats, owner, sensors)
+            state = lane._LOCAL_SENSORS.get()
+            assert state.slots == stats["sensor_slots"] == 2
+            assert retired.wait(20), "workers must retire before the parent exits"
+            assert len(state.ready) == len(files)
+            assert lane._take_sensor_rows(state, "b0.py", raw.decode(), sensors) is None
+            assert not state.used
+        for path in files:
+            hits = sensors.enterprise_security_findings(
+                path, path.name, None, raw.decode()
+            )
+            assert (
+                hits
+                and lane.local_sensor_findings(
+                    path, path.name, None, raw.decode(), sensors
+                )
+                == hits
+            )
+        assert state.used and os.getpid() not in state.used
+    assert lane._LOCAL_SENSORS.get() is None
+    assert stats["sensor_processes"] == len(state.used)
+
+
+def test_local_sensor_delayed_workers_stop_only_owned_pool(monkeypatch):
+    import threading
+    import time
+    from factoryline import capability_evidence as lane, review_integrity as owner
+
+    spawned = threading.Event()
+    submitted, stopped = [], []
+    pool = ProcessPoolExecutor(2, mp_context=multiprocessing.get_context("spawn"))
+    submit = pool.submit
+
+    def delay(*args):
+        task = submit(time.sleep, 60)
+        submitted.append(task)
+        if len(submitted) == 2:
+            spawned.set()
+        return task
+
+    def stop(executor):
+        stopped.append(executor)
+        owner._ScanDrainTimeout().stop_workers(executor)
+
+    monkeypatch.setattr(pool, "submit", delay)
+    window = lane._SensorWindow(pool, 2, time.monotonic() + 60, stop)
+    batches = iter([[("test.py", b"x = 1")]] * 100)
+    thread = threading.Thread(target=window.run, args=(batches, ()), daemon=True)
+    token = lane._LOCAL_SENSORS.set(window)
+    try:
+        thread.start()
+        assert spawned.wait(10)
+        deadline = time.monotonic() + 5
+        while (
+            not any(job.running() for job in submitted) and time.monotonic() < deadline
+        ):
+            time.sleep(0.01)
+        assert any(job.running() for job in submitted)
+        start = time.monotonic()
+    finally:
+        lane._finish_sensors(window, thread, token, {})
+    assert time.monotonic() - start < 5
+    window.stop_once()
+    assert lane._LOCAL_SENSORS.get() is None and not window.ready
+    assert stopped == [pool] and len(submitted) == 2
+
+
+def test_local_sensor_budget_shared_with_model_workers(tmp_path, monkeypatch):
+    from factoryline import capability_evidence as lane, worker_budget as budget
+
+    files = {tmp_path / f"f{i}.py": b"x" * 8192 for i in range(128)}
+    profile = dict(effective_cpus=8, worker_budget_mib=8192, reserved_mib=2048)
+    monkeypatch.setattr(budget, "cpu_kernel_profile", lambda: profile)
+    monkeypatch.setattr(budget, "spawn_pool_failure", lambda: None)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", _Namespace_refactor(_max_workers=2))
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "8")
+    assert lane._local_sensor_slots(files, {}, budget) == 5
+    profile["override"] = 4
+    assert lane._local_sensor_slots(files, {}, budget) == 2
+    profile["busy_percent"] = 75
+    assert lane._local_sensor_slots(files, {}, budget) == 0
+    profile["busy_percent"] = 0
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "2")
+    assert lane._local_sensor_slots(files, {}, budget) == 0
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "8")
+    profile["worker_budget_mib"] = 2048 + 3 * 512 + 191
+    assert lane._local_sensor_slots(files, {}, budget) == 0
+    monkeypatch.setattr(budget, "spawn_pool_failure", lambda: "failed")
+    profile["worker_budget_mib"] = 8192
+    assert lane._local_sensor_slots(files, {}, budget) == 0
+
+
+def test_local_sensor_result_budget_and_failed_batch_keep_cold_path(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import Future
+    import time
+    from factoryline import capability_evidence as lane, security_sensors as sensors
+
+    name = "sample.py"
+    text = "# " + chr(0x202E) + "hidden"
+    batch = [(name, text.encode())]
+    checks = (
+        sensors.scan_prompt_injection_and_bidi,
+        sensors.scan_python_ast_ffi,
+        sensors._cache_entry_digest,
+    )
+    monkeypatch.setattr(lane, "_SENSOR_BATCH_BYTES", 80)
+    assert not lane._local_sensor_batch(batch, *checks)[2]
+    monkeypatch.setattr(lane, "_SENSOR_RESULT_BYTES", 80)
+    failed = Future()
+    failed.set_exception(RuntimeError("worker interrupted"))
+    retired = []
+    pool = _Namespace_refactor(
+        submit=lambda *args: failed, shutdown=lambda **kw: retired.append(kw)
+    )
+    window = lane._SensorWindow(pool, 2, time.monotonic() + 10, None)
+    window.run(iter([batch]), checks)
+    assert retired == [dict(wait=False, cancel_futures=True)]
+    rows = [(f"{letter}.py", b"x" * 32, b"[]") for letter in "abc"]
+    window.retain((5, "test", rows))
+    assert window.remaining == 0 and set(window.ready) == {"a.py", "b.py"}
+    token = lane._LOCAL_SENSORS.set(window)
+    try:
+        hits = lane.local_sensor_findings(tmp_path / name, name, None, text, sensors)
+        assert hits and hits[0]["code"] == "AI-BIDI-001" and not window.used
+    finally:
+        lane._LOCAL_SENSORS.reset(token)

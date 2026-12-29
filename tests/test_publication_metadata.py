@@ -81,6 +81,8 @@ def test_public_audit_condition_count_is_recomputed_from_source():
         "runtime_audit_performance.py"
     )
     assert result["lane_specific_rejection_conditions"] == 88
+    for codes in result["lane_condition_codes"].values():
+        assert {"BEGIN", "COMMIT", "ROLLBACK"}.isdisjoint(codes)
     from factoryline.audit_rule_search import _inventory
 
     advisory_metadata = {
@@ -88,6 +90,13 @@ def test_public_audit_condition_count_is_recomputed_from_source():
         "CLEAN",
         "NO_SOURCES",
         "QUALITY_PRODUCTION_MOCK",
+        "COMPLETE",
+        "NOT_APPLICABLE",
+        "CONSTANT",
+        "HIGH",
+        "SQLI_SQLALCHEMY_TEXT",
+        "SQLI_DYNAMIC_EXECUTE",
+        "SECURITY_SQL_INJECTION",
         "MEDIUM",
         "UNKNOWN_REVIEW_REQUIRED",
     }
@@ -142,8 +151,9 @@ def test_public_audit_condition_count_is_recomputed_from_source():
         "E_PROOF_RECEIPT_DRIFT",
         "E_PROOF_SCOPE",
     } <= set(result["crosscutting_condition_codes"])
-    assert result["crosscutting_rejection_conditions"] == 111
-    assert result["total_coded_rejection_conditions"] == 199
+    assert "E_DOCTOR_PREFLIGHT" in result["crosscutting_condition_codes"]
+    assert result["crosscutting_rejection_conditions"] == 112
+    assert result["total_coded_rejection_conditions"] == 200
     claim = module.public_claim(result)
     breakdown = module.public_breakdown(result)
     for relative in ("docs/LLM_PRODUCT_CARD.md", "docs/AUDIT_CONDITION_INVENTORY.md"):
@@ -1366,21 +1376,138 @@ def test_hosted_release_and_editor_versions_are_declared():
 def test_postgres_retry_keeps_one_pinned_image_and_the_real_integration():
     import yaml
 
-    workflow = ROOT / ".github/workflows/hosted-adapter.yml"
-    job = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"][
-        "postgres-integration"
-    ]
-    image = job["services"]["postgres"]["image"]
-    registry, digest = image.split("/library/postgres:17@sha256:")
-    assert (
-        registry
-        == "${{ github.run_attempt == '1' && 'public.ecr.aws/docker' || 'mirror.gcr.io' }}"
+    for workflow, name, database in (
+        ("hosted-adapter", "postgres-integration", "factory"),
+        ("tenant-isolation", "local-evidence", "cf_isolation_test"),
+    ):
+        path = ROOT / f".github/workflows/{workflow}.yml"
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert config["permissions"] == {"contents": "read"}
+        job = config["jobs"][name]
+        assert not job.get("continue-on-error") and "services" not in job
+        steps = job["steps"]
+        assert steps[0]["with"]["persist-credentials"] is False
+        assert steps[1]["id"] == "postgres"
+        assert steps[1]["run"] == f"bash scripts/ci_postgres.sh {database}"
+        assert steps[1]["timeout-minutes"] == 5
+        assert not any(step.get("continue-on-error") for step in steps)
+        assert (
+            steps[-1]["if"] == "${{ always() && steps.postgres.outcome == 'success' }}"
+        )
+        assert steps[-1]["run"] == "docker rm -fv cf-ci-postgres"
+        consumer = next(step for step in steps if "TEST_PORT" in step.get("env", {}))
+        assert consumer["env"]["TEST_PORT"] == "${{ steps.postgres.outputs.port }}"
+        assert "${TEST_PORT:?}" in consumer["run"]
+        if name == "postgres-integration":
+            assert "tests/test_hosted_postgres.py" in consumer["run"]
+            assert "FACTORY_META_TEST_DATABASE" in consumer["run"]
+            assert "FACTORY_TEST_POSTGRES_DSN" in consumer["run"]
+        else:
+            assert "tenant-isolation-audit --postgres-test-port" in consumer["run"]
+            assert steps[-2]["with"]["if-no-files-found"] == "error"
+
+
+def _run_postgres_stub(tmp_path, script, failed, health, address):
+    stub = """
+    timeout() {
+      [[ "$1 $2 $3 $4 $5" == "-k 5s 45s docker pull" ]] || exit 2
+      shift 3
+      "$@"
+    }
+    sleep() { :; }
+    docker() {
+      echo "$*" >> calls
+      case "$1" in
+        pull) pulls=$((pulls + 1)); (( pulls > failed )) ;;
+        run) [[ $POSTGRES_DB == factory && $POSTGRES_USER == postgres && $health != launch-error ]] ;;
+        inspect) echo "$health" ;;
+        port) echo "$address" ;;
+        rm) : ;;
+        *) exit 2 ;;
+      esac
+    }
+    pulls=0
+    set -- factory
+    """
+    return subprocess.run(
+        [_workflow_bash(), "--noprofile", "--norc", "-s"],
+        cwd=tmp_path,
+        input=(stub + script).encode(),
+        env={
+            **os.environ,
+            "failed": str(failed),
+            "health": health,
+            "address": address,
+            "GITHUB_OUTPUT": "output",
+            "selected": "untrusted",
+        },
+        capture_output=True,
+        timeout=15,
     )
-    assert re.fullmatch(r"[0-9a-f]{64}", digest)
-    assert not job.get("continue-on-error")
-    assert any(
-        "tests/test_hosted_postgres.py" in step.get("run", "") for step in job["steps"]
-    )
+
+
+@pytest.mark.parametrize(
+    ("failed", "health", "address", "success"),
+    [
+        (0, "healthy", "127.0.0.1:41827", True),
+        (0, "healthy", "127.0.0.1:65535", True),
+        (2, "healthy", "127.0.0.1:41827", True),
+        (3, "healthy", "127.0.0.1:41827", False),
+        (1, "launch-error", "127.0.0.1:41827", False),
+        (1, "unhealthy", "127.0.0.1:41827", False),
+        (1, "starting", "127.0.0.1:41827", False),
+        (1, "healthy", "0.0.0.0:41827", False),
+        (1, "healthy", "127.0.0.1:65536", False),
+    ],
+)
+def test_postgres_registry_fallback_and_cleanup(
+    tmp_path, failed, health, address, success
+):
+    script = (ROOT / "scripts/ci_postgres.sh").read_text(encoding="utf-8")
+    result = _run_postgres_stub(tmp_path, script, failed, health, address)
+    assert (result.returncode == 0) == success, result.stderr
+    calls = (tmp_path / "calls").read_text().splitlines()
+    image = "library/postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49"
+    registries = ["mirror.gcr.io", "public.ecr.aws/docker", "docker.io"]
+    pulls = [f"pull {registry}/{image}" for registry in registries[: failed + 1]]
+    assert calls[: len(pulls)] == pulls
+    output = tmp_path / "output"
+    if failed == 3:
+        assert calls == pulls
+    else:
+        run = calls[len(pulls)]
+        assert run.startswith("run --pull=never -d --name cf-ci-postgres ")
+        assert run.endswith(pulls[-1].removeprefix("pull "))
+        assert "-p 127.0.0.1::5432" in run
+        assert "pg_isready -h 127.0.0.1 -U postgres -d factory" in run
+        assert "--health-interval 5s --health-timeout 5s --health-retries 12" in run
+        assert (calls[-1] == "rm -fv cf-ci-postgres") is not success
+        if health == "starting":
+            assert sum(call.startswith("inspect ") for call in calls) == 45
+    if success:
+        assert output.read_text() == f"port={address.rsplit(':', 1)[1]}\n"
+    else:
+        assert not output.exists()
+
+
+@pytest.mark.parametrize("address", ["0.0.0.0:5432", "127.0.0.1:0", "127.0.0.1:65536"])
+def test_postgres_rejects_bad_endpoints_without_implicit_errexit(tmp_path, address):
+    # A conditional function call makes Bash ignore errexit, exposing implicit
+    # arithmetic guards that older shells also let through.
+    script = (ROOT / "scripts/ci_postgres.sh").read_text(encoding="utf-8")
+    guarded = "start() {\n" + script + "\n}\nstart factory || exit $?\n"
+    result = _run_postgres_stub(tmp_path, guarded, 0, "healthy", address)
+    assert result.returncode == 1, result.stderr
+    assert (tmp_path / "calls").read_text().endswith("rm -fv cf-ci-postgres\n")
+    assert not (tmp_path / "output").exists()
+
+
+def test_postgres_rejects_missing_image_pin_before_registry_access(tmp_path):
+    script = (ROOT / "scripts/ci_postgres.sh").read_text(encoding="utf-8")
+    unpinned = script.replace("@sha256:", "@", 1)
+    result = _run_postgres_stub(tmp_path, unpinned, 0, "healthy", "127.0.0.1:5432")
+    assert result.returncode == 2, result.stderr
+    assert not (tmp_path / "calls").exists()
 
 
 def test_wheel_resources_are_specific_and_generated_bytecode_is_excluded():
@@ -1849,6 +1976,56 @@ def test_muse_prestige_input_matches_the_public_page():
     assert snapshot.read_bytes() == page.read_bytes(), (
         "Refresh the Prestige snapshot from public/meta-connector/index.html"
     )
+
+
+def test_api_cost_examples_use_observed_deltas_and_separate_billing_modes():
+    from datetime import datetime
+
+    baseline = json.loads((ROOT / "docs/CF_EDITOR_CHECKPOINT.json").read_bytes())
+    before = baseline["editors"]["codex"]["install"]
+    page = (ROOT / "docs/SAVINGS_TRACKER.md").read_text(encoding="utf8")
+    section = page.split("## API cost estimates\n", 1)[1].split("\n## ", 1)[0]
+    stamp = "2026-12-29T08:37:36+00:00"
+    elapsed = (
+        datetime.fromisoformat(stamp) - datetime.fromisoformat(baseline["utc"])
+    ).total_seconds()
+    assert elapsed == 246772 and before[1] - before[2] == before[3]
+    count, full, brief = 1499, 53662317, 427170
+    fewer = full - brief
+    growth = fewer - before[3]
+    monthly = growth * 30 * 86400 / elapsed
+    assert (
+        f"| Dec 29, 2026 at 08:37:36 | {count:,} | {full:,} | {brief:,} | {fewer:,} |"
+        in section
+    )
+    assert f"{count - before[0]} distinct reports" in section
+    assert f"{growth:,}" in section and f"{monthly / 1e6:.1f} million" in section
+    assert f"{fewer / full:.2%} shorter" in section
+    for rate, mode in [
+        (2, "Sol, short input"),
+        (8, "Astra, short input"),
+        (16, "Astra, long input"),
+        (40, "Astra, long input written to a 12-hour cache"),
+    ]:
+        prices = " | ".join(f"${n * rate / 1e6:,.2f}" for n in (fewer, growth, monthly))
+        assert f"{mode} | ${rate} | {prices} |" in section
+    assert "https://developers.openai.com/api/docs/pricing" in section
+    assert "qualifying long-context cache writes" in section
+    assert "Subscription quotas and reset periods vary" in section
+    assert "does not read invoices" in section
+    for name in (
+        "README.md",
+        "docs/PREVIEW.md",
+        "docs/OVERVIEW.md",
+        "editors/vscode/README.md",
+        "editors/intellij/README.md",
+        "deploy/huggingface/README.md",
+    ):
+        text = (ROOT / name).read_text(encoding="utf8")
+        assert f"{fewer:,} fewer tokens" in text
+        assert f"could save **${fewer * 2 / 1e6:.2f}**" in text
+        assert "Subscription quotas vary" in text
+        assert "SAVINGS_TRACKER.md#api-cost-estimates" in text
 
 
 def test_editor_brief_sample_reconciles_shared_reports_and_public_copy():

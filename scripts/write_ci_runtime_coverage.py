@@ -17,6 +17,8 @@ from factoryline.runtime_coverage import (
     CI_COVERAGE_COMMAND,
     CI_SHARDED_COVERAGE_COMMAND,
     MAX_REPORT_BYTES,
+    MAX_RECEIPT_BYTES,
+    _JUNIT_MAX_REPORT_BYTES,
     _unique_json_object,
     _validate_junit_content,
     digest_test_sources,
@@ -32,6 +34,20 @@ ARTIFACTS = {
     "coverage_json": ".factory/test-reports/coverage.json",
     "coverage_xml": ".factory/test-reports/coverage.xml",
 }
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Export the successful xdist controller's selected count for CI validation."""
+    config = session.config
+    env_file = os.environ.get("GITHUB_ENV")
+    if (
+        env_file
+        and exitstatus == 0
+        and not hasattr(config, "workerinput")
+        and config.getoption("--factory-ci-shard")
+    ):
+        with open(env_file, "a", encoding="utf-8") as stream:
+            stream.write(f"FACTORY_SHARD_COLLECTED={session.testscollected}\n")
 
 
 def _git(root: Path, *arguments: str) -> str:
@@ -53,9 +69,26 @@ def _artifact_hashes(root: Path) -> dict[str, dict[str, str]]:
             raise FileNotFoundError(f"required CI artifact is missing: {relative}")
         result[name] = {
             "path": relative,
-            "sha256": sha256(path.read_bytes()).hexdigest(),
+            "sha256": file_sha256(path),
         }
     return result
+
+
+def _bounded_bytes(path: Path, limit: int) -> bytes:
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{path.name} exceeds the reader limit")
+    return data
+
+
+def _metadata(path: Path) -> dict:
+    data = json.loads(
+        _bounded_bytes(path, MAX_RECEIPT_BYTES), object_pairs_hook=_unique_json_object
+    )
+    if not isinstance(data, dict):
+        raise ValueError("invalid coverage metadata")
+    return data
 
 
 def _start(root: Path = ROOT) -> int:
@@ -69,6 +102,8 @@ def _start(root: Path = ROOT) -> int:
     payload = {
         "commit": head,
         "dirty_tree": False,
+        "run_id": os.environ.get("GITHUB_RUN_ID"),
+        "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
         "started_at": datetime.now(timezone.utc).isoformat(),
         "source_code_sha256_before": source_code_digest(root),
         "test_code_sha256_before": digest_test_sources(root),
@@ -83,7 +118,7 @@ def _start(root: Path = ROOT) -> int:
 def _finish(root: Path = ROOT, command: str = CI_COVERAGE_COMMAND) -> int:
     start_path = root / ".factory" / "test-reports" / "coverage.start.json"
     receipt_path = root / ".factory" / "test-reports" / "coverage.run.json"
-    start = json.loads(start_path.read_text(encoding="utf-8"))
+    start = _metadata(start_path)
     finished = datetime.now(timezone.utc)
     head = _git(root, "rev-parse", "HEAD")
     dirty = bool(_git(root, "status", "--porcelain"))
@@ -117,6 +152,8 @@ def _finish(root: Path = ROOT, command: str = CI_COVERAGE_COMMAND) -> int:
             artifact_error is None,
         )
     )
+    if "shard_attempts" in start:
+        github["shard_attempts"] = start["shard_attempts"]
     receipt = {
         "schema": "factory.runtime-coverage-run.v1",
         "runner": "github-actions",
@@ -165,7 +202,7 @@ def _shard_binding(root: Path) -> dict[str, object]:
     }
 
 
-def _shard_hashes(directory: Path) -> dict[str, str]:
+def _shard_hashes(directory: Path, content: bytes) -> dict[str, str]:
     from coverage import CoverageData
     from coverage.exceptions import CoverageException
 
@@ -176,59 +213,105 @@ def _shard_hashes(directory: Path) -> dict[str, str]:
             raise ValueError("coverage shard has no measured branch data")
     except CoverageException as exc:
         raise ValueError("coverage shard database is unreadable") from exc
-    return {name: file_sha256(directory / name) for name in (".coverage", "pytest.xml")}
+    return {
+        ".coverage": file_sha256(directory / ".coverage"),
+        "pytest.xml": sha256(content).hexdigest(),
+    }
 
 
 def _seal_shard(root: Path, shard: int) -> int:
     """Record a passing partition and the bytes needed for combination."""
     directory = root / REPORTS
-    start = json.loads((directory / "coverage.start.json").read_text(encoding="utf-8"))
+    start = _metadata(directory / "coverage.start.json")
     binding = _shard_binding(root)
-    checkout = {key: value for key, value in binding.items() if key != "run_id"}
+    _validate_start(start, binding, os.environ["GITHUB_RUN_ATTEMPT"])
     if (
         shard not in SHARDS
         or os.environ.get("TEST_OUTCOME") != "success"
         or binding["dirty_tree"]
         or binding["commit"] != os.environ.get("GITHUB_SHA")
-        or any(start.get(key) != value for key, value in checkout.items())
     ):
         raise ValueError("coverage shard failed or did not test the expected checkout")
+    content = _bounded_bytes(directory / "pytest.xml", _JUNIT_MAX_REPORT_BYTES)
+    collected = int(os.environ["FACTORY_SHARD_COLLECTED"])
+    _junit(content, set(), collected)
     _write(
         directory / "coverage.shard.json",
         {
             "shard": shard,
+            "collected": collected,
+            "run_attempt": start["run_attempt"],
             "start": start,
             "binding": binding,
-            "sha256": _shard_hashes(directory),
+            "sha256": _shard_hashes(directory, content),
         },
     )
     return 0
 
 
-def _read_shard(directory: Path, shard: int, binding: dict) -> tuple[dict, list]:
+def _validate_start(start: dict, binding: dict, attempt: str) -> None:
+    if (
+        not isinstance(start, dict)
+        or any(start.get(key) != value for key, value in binding.items())
+        or start.get("dirty_tree") is not False
+        or not isinstance(attempt, str)
+        or not attempt.isdecimal()
+        or not 1 <= int(attempt) <= int(os.environ["GITHUB_RUN_ATTEMPT"])
+        or start.get("run_attempt") != attempt
+        or not isinstance(start.get("started_at"), str)
+    ):
+        raise ValueError("coverage shard start does not match its run")
+    timestamp = datetime.fromisoformat(start["started_at"])
+    if timestamp.tzinfo is None or timestamp > datetime.now(timezone.utc):
+        raise ValueError("invalid coverage shard start time")
+
+
+def _junit(content: bytes, seen: set, collected: int) -> list:
+    previous = len(seen)
+    if not _validate_junit_content(content, {}):
+        raise ValueError("unreadable JUnit report")
+    report = ElementTree.fromstring(content)
+    suites = list(report) if report.tag == "testsuites" else [report]
+    if not suites or any(s.tag != "testsuite" for s in suites):
+        raise ValueError("invalid JUnit suites")
+    for suite in suites:
+        cases = suite.findall("testcase")
+        skipped = len(suite.findall("testcase/skipped"))
+        if (
+            len(cases) <= skipped
+            or len(cases) != int(suite.attrib["tests"])
+            or skipped != int(suite.attrib["skipped"])
+            or int(suite.attrib["failures"])
+            or int(suite.attrib["errors"])
+            or suite.findall(".//failure")
+            or suite.findall(".//error")
+            or cases != suite.findall(".//testcase")
+        ):
+            raise ValueError("incomplete or failed JUnit suite")
+        for case in cases:
+            identity = (case.get("classname"), case.get("name"))
+            if not all(identity) or identity in seen:
+                raise ValueError("missing or duplicate JUnit test identity")
+            seen.add(identity)
+    if type(collected) is not int or len(seen) - previous != collected:
+        raise ValueError("JUnit case count does not match the shard collection")
+    return suites
+
+
+def _read_shard(
+    directory: Path, shard: int, binding: dict, seen: set
+) -> tuple[dict, list]:
     """Read only the expected partition and verify its artifact hashes."""
-    manifest = json.loads(
-        (directory / "coverage.shard.json").read_text(encoding="utf-8")
-    )
+    manifest = _metadata(directory / "coverage.shard.json")
+    _validate_start(manifest["start"], binding, manifest["run_attempt"])
+    content = _bounded_bytes(directory / "pytest.xml", _JUNIT_MAX_REPORT_BYTES)
     if (
         manifest["shard"] != shard
         or manifest["binding"] != binding
-        or manifest["sha256"] != _shard_hashes(directory)
+        or manifest["sha256"] != _shard_hashes(directory, content)
     ):
         raise ValueError(f"coverage shard {shard} has missing or mismatched evidence")
-    content = (directory / "pytest.xml").read_bytes()
-    if len(content) > 8 * 1024 * 1024 or not _validate_junit_content(content, {}):
-        raise ValueError(f"coverage shard {shard} has unreadable test results")
-    report = ElementTree.fromstring(content)
-    suites = [report] if report.tag == "testsuite" else report.findall("testsuite")
-    if not suites or any(
-        int(suite.attrib["tests"]) < 1
-        or int(suite.attrib["failures"])
-        or int(suite.attrib["errors"])
-        for suite in suites
-    ):
-        raise ValueError(f"coverage shard {shard} did not pass its tests")
-    return manifest["start"], suites
+    return manifest["start"], _junit(content, seen, manifest["collected"])
 
 
 def _prepare_coverage_json(path: Path) -> None:
@@ -252,16 +335,20 @@ def _combine(root: Path = ROOT) -> int:
     report = ElementTree.Element("testsuites")
     starts = []
     databases = []
+    seen = set()
     for shard in SHARDS:
         directory = reports / "shards" / f"runtime-coverage-shard-{shard}"
-        start, suites = _read_shard(directory, shard, binding)
+        start, suites = _read_shard(directory, shard, binding, seen)
         starts.append(start)
         report.extend(suites)
         databases.append(str(directory / ".coverage"))
     ElementTree.ElementTree(report).write(
         reports / "pytest.xml", encoding="utf-8", xml_declaration=True
     )
-    start = min(starts, key=lambda row: row["started_at"])
+    if (reports / "pytest.xml").stat().st_size > _JUNIT_MAX_REPORT_BYTES:
+        raise ValueError("combined JUnit report exceeds the reader limit")
+    start = min(starts, key=lambda row: datetime.fromisoformat(row["started_at"]))
+    start["shard_attempts"] = [row["run_attempt"] for row in starts]
     _write(reports / "coverage.start.json", start)
     env = {**os.environ, "COVERAGE_FILE": str(reports / ".coverage")}
     for args in (
@@ -279,6 +366,13 @@ def _combine(root: Path = ROOT) -> int:
 def main() -> int:
     try:
         args = sys.argv[1:]
+        if len(args) == 2 and args[0] == "validate-junit":
+            _junit(
+                _bounded_bytes(Path(args[1]), _JUNIT_MAX_REPORT_BYTES),
+                set(),
+                int(os.environ["FACTORY_SHARD_COLLECTED"]),
+            )
+            return 0
         if args == ["start"]:
             return _start()
         if args == ["finish"]:
@@ -288,7 +382,7 @@ def main() -> int:
         if len(args) == 2 and args[0] == "seal-shard":
             return _seal_shard(ROOT, int(args[1]))
         print(
-            "usage: write-ci-runtime-coverage.py start|finish|combine|seal-shard N",
+            "usage: write-ci-runtime-coverage.py start|finish|combine|seal-shard N|validate-junit PATH",
             file=sys.stderr,
         )
         return 2

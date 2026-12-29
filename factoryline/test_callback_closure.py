@@ -1,4 +1,4 @@
-"""Conservative local proof that a Click callback or pytest hook stays inert."""
+"""Local AST proofs for callback isolation and database handle lifetimes."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import ast
 from contextlib import contextmanager
 from contextvars import ContextVar
 from hashlib import sha256
+from pathlib import Path
+from . import _bind_source_call as bind_source_call
 import re
 
 
@@ -602,4 +604,396 @@ def _append_oracle_statement(statement, scope, skip, nodes, parents) -> bool:
             elif isinstance(value, list):
                 return False
     nodes.extend(reversed(reversed_nodes))
+    return True
+
+
+def _db_sqlite_borrowed(call, escaped, claims, depth=0):
+    """Follow a borrowed connection into closed, nonescaping local operations."""
+    if (
+        not claims
+        or depth >= 8
+        or len(escaped) != 1
+        or not isinstance(call.func, ast.Name)
+    ):
+        return False
+    functions, parents, managers = claims["local"]
+    fn = functions.get(call.func.id)
+    if not fn:
+        return False
+    name = _db_sqlite_borrowed_parameter(fn, call, escaped)
+    if not name or _db_sqlite_deferred_borrow(fn, name):
+        return False
+    tx = bool(fn.decorator_list)
+    if tx:
+        match fn.decorator_list, parents.get(call):
+            case [ast.Name(key)], ast.withitem(_, None) if key in managers:
+                pass
+            case _:
+                return False
+    memo = claims.setdefault("closed_borrows", {})
+    key = fn, name, depth
+    if key not in memo:
+        uses = [n for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id == name]
+        memo[key] = bool(uses) and all(
+            _db_sqlite_closed_use(n, claims, tx, depth) for n in uses
+        )
+    return memo[key]
+
+
+def _db_sqlite_deferred_borrow(fn, name):
+    deferred = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+    for node in ast.walk(fn):
+        if node is not fn and isinstance(node, deferred):
+            return True
+        if isinstance(node, ast.GeneratorExp) and any(
+            isinstance(n, ast.Name) and n.id == name for n in ast.walk(node)
+        ):
+            return True
+        if isinstance(node, (ast.Yield, ast.YieldFrom)) and not fn.decorator_list:
+            return True
+    return False
+
+
+def _db_sqlite_borrowed_parameter(fn, call, escaped):
+    try:
+        bound = bind_source_call(call, fn, apply_defaults=False)
+    except (TypeError, ValueError):
+        return None
+    if any(not isinstance(value, (ast.Name, ast.Constant)) for value in bound.values()):
+        return None
+    names = [
+        key
+        for key, value in bound.items()
+        if isinstance(value, ast.Name) and value.id in escaped
+    ]
+    return names[0] if len(names) == 1 else None
+
+
+def _db_sqlite_closed_use(node, claims, tx, depth):
+    parents = claims["local"][1]
+    parent = parents[node]
+    if isinstance(parent, ast.keyword):
+        parent = parents[parent]
+    if tx and (
+        isinstance(parent, ast.Yield)
+        or getattr(parent, "attr", None) == "in_transaction"
+    ):
+        return True
+    if isinstance(parent, ast.Call):
+        return _db_sqlite_borrowed(parent, {node.id}, claims, depth + 1)
+    stmt = parents.get(parent)
+    match stmt:
+        case ast.Call(
+            ast.Attribute(_, "execute"), [ast.Constant(str() as sql), *params], []
+        ) if stmt in claims["receivers"] and (
+            not params or claims["statements"].get(stmt)
+        ):
+            return _db_sqlite_consumed(stmt, sql, parents, tx)
+    return False
+
+
+def _db_sqlite_consumed(stmt, sql, parents, tx):
+    result = parents.get(stmt)
+    if tx:
+        return isinstance(result, ast.Expr) and sql in {
+            "BEGIN IMMEDIATE",
+            "COMMIT",
+            "ROLLBACK",
+        }
+    if isinstance(result, ast.Expr) and ";" not in sql:
+        return sql == "PRAGMA journal_mode=WAL" or sql.lstrip().startswith(
+            ("UPDATE ", "INSERT ", "DELETE ")
+        )
+    if not (
+        sql.lstrip().startswith("SELECT ")
+        or sql in {"PRAGMA journal_mode", "PRAGMA journal_mode=WAL"}
+    ):
+        return False
+    match parents.get(result):
+        case ast.Call(ast.Attribute(_, "fetchone" | "fetchall") as fetch, [], []):
+            return result is fetch
+    return False
+
+
+def _db_plain_sqlite_table(stmt, exp):
+    return (
+        isinstance(stmt, exp.Create)
+        and stmt.kind == "TABLE"
+        and not any(
+            value for key, value in stmt.args.items() if key not in {"kind", "this"}
+        )
+        and isinstance(stmt.this, exp.Schema)
+        and isinstance(stmt.this.this, exp.Table)
+        and isinstance(stmt.this.this.this, exp.Identifier)
+        and len(stmt.this.this.parts) == 1
+        and bool(stmt.this.expressions)
+        and all(
+            isinstance(column, exp.ColumnDef) and not column.constraints
+            for column in stmt.this.expressions
+        )
+    )
+
+
+def _db_sqlite_control(text, path, digest, line, queries):
+    """Account for literal SQLite integrity and index reads without executing them."""
+    if probe := re.fullmatch(
+        r"\s*PRAGMA\s+(quick_check\s*\(\s*1\s*\)|integrity_check|"
+        r"wal_checkpoint\s*\(\s*TRUNCATE\s*\)|index_info\s*\(\s*[A-Za-z_][A-Za-z_0-9]*\s*\))\s*;?\s*",
+        text,
+        re.I,
+    ):
+        source = dict(
+            kind="sqlite_execute", path=path, sha256=digest, line=line, statement=1
+        )
+        op = probe[1].split("(")[0].strip().lower()
+        queries.append(dict(operation=op, tables=[], columns=[], source=source))
+        return True
+    return re.fullmatch(
+        r"\s*(?:PRAGMA\s+(?:foreign_keys\s*=\s*ON|journal_mode(?:\s*=\s*WAL)?|"
+        r"mmap_size\s*=\s*[0-9]{1,9}|optimize|database_list|data_version|user_version(?:\s*=\s*[0-9]{1,10})?|synchronous\s*=\s*(?:NORMAL|FULL)|"
+        r"trusted_schema\s*=\s*OFF|query_only\s*=\s*ON|temp_store\s*=\s*MEMORY|max_page_count\s*=\s*[1-9][0-9]{0,8}|"
+        r"busy_timeout\s*=\s*[0-9]{1,10}|table_info\s*\(\s*[A-Za-z_][A-Za-z_0-9]*\s*\))|"
+        r"BEGIN(?:\s+IMMEDIATE)?)\s*;?\s*",
+        text,
+        re.IGNORECASE,
+    )
+
+
+def _db_python_module_name(path):
+    parts = Path(path).with_suffix("").parts
+    return ".".join(parts[:-1] if parts and parts[-1] == "__init__" else parts)
+
+
+def _db_python_import_module(current, node):
+    if node.level:
+        base = current.split(".")[: -node.level]
+        suffix = node.module.split(".") if node.module else []
+        return ".".join(base + suffix)
+    return node.module or ""
+
+
+def _db_sqlite_mutated(parents):
+    mutated = {}
+    for node in parents:
+        match node:
+            case ast.Attribute(_, name, ast.Store() | ast.Del()):
+                mutated[name] = None if name in mutated else node
+            case ast.Call(ast.Name("setattr" | "delattr"), [_, ast.Constant(attr), *_]):
+                mutated[attr] = None
+            case ast.Call(ast.Name("setattr" | "delattr"), [ast.Name("self"), *_]):
+                scope = node
+                while scope in parents and not isinstance(scope, ast.ClassDef):
+                    scope = parents[scope]
+                mutated[getattr(scope, "name", None)] = None
+            case ast.Call(ast.Name("setattr" | "delattr")):
+                mutated[None] = None
+    return mutated
+
+
+def _db_sqlite_fts5(text, error):
+    """Project only plain FTS5 fields plus SQLite's addressable hidden columns."""
+    match = re.fullmatch(
+        r"\s*CREATE\s+VIRTUAL\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?([a-z_]\w*)"
+        r"\s+USING\s+fts5\s*\(\s*((?:[a-z_]\w*\s*,\s*)+)"
+        r"tokenize\s*=\s*'(unicode61|trigram)'\s*\)\s*;?\s*",
+        text,
+        re.I | re.ASCII,
+    )
+    if not match:
+        raise error("unsupported SQLite virtual table")
+    guard, name, fields, _ = match.groups()
+    names = [item.strip() for item in fields.split(",")[:-1]]
+    unique = {item.lower() for item in [*names, name, "rowid", "rank"]}
+    if len(unique) != len(names) + 3 or name.lower().startswith("sqlite_"):
+        raise error("invalid SQLite virtual table")
+    columns = ", ".join(f"{item} TEXT" for item in names)
+    return f"CREATE TABLE {guard or ''}{name} ({columns}, rowid INTEGER, {name} TEXT, rank REAL)"
+
+
+def _db_sqlite_dsn_fallback(fn, methods, symbols, shadowed, api):
+    """A URL-only branch may dispatch to a different engine before the file opener."""
+    match fn.body[-2:]:
+        case [
+            ast.If(ast.Call(ast.Name(test), [ast.Name(arg)], []), [ast.Return()], []),
+            ast.Return(ast.Call(_, [ast.Name(path)], _) as call),
+        ] if path == arg:
+            guard = methods.get(("", test))
+            if (
+                not guard
+                or guard.decorator_list
+                or not api._db_python_sqlite_connect(call, symbols, shadowed)
+            ):
+                return False
+            match guard.body[-1]:
+                case ast.Return(
+                    ast.Call(
+                        ast.Attribute(ast.Name(name), "startswith"),
+                        [ast.Tuple(values)],
+                        [],
+                    )
+                ):
+                    return (
+                        len(guard.args.args) == 1
+                        and guard.args.args[0].arg == name
+                        and all(
+                            isinstance(n, ast.Constant) and str(n.value).endswith("://")
+                            for n in values
+                        )
+                    )
+    return False
+
+
+def _db_ddl_factory(call, owner, ctx, depth=0):
+    """Follow only explicit local factories to a SQLite connection."""
+    symbols, shadowed, methods, provider, api = ctx
+    if api._db_python_sqlite_connect(call, symbols, shadowed):
+        return True
+    if depth >= 3 or not isinstance(call, ast.Call):
+        return False
+    match call:
+        case ast.Call(ast.Name(name)):
+            owner = ""
+        case ast.Call(ast.Attribute(ast.Name("self"), name)) if owner:
+            pass
+        case _:
+            return False
+    fn = methods.get((owner, name))
+    if fn is None or not provider._db_sqlite_callable(fn, symbols, shadowed):
+        return False
+    nodes, assignments, _, names = provider._db_sqlite_scope(api, fn)
+    if names.intersection(symbols):
+        return False
+    exits = [n.value for n in nodes if isinstance(n, (ast.Return, ast.Yield))]
+    if len(exits) != 1:
+        return _db_sqlite_dsn_fallback(fn, methods, symbols, shadowed, api)
+    origin = exits[0]
+    if isinstance(origin, ast.Name) and origin.id in assignments:
+        origin = assignments[origin.id].value
+    return _db_ddl_factory(origin, owner, ctx, depth + 1)
+
+
+def _db_ddl_receiver(call, assignments, parents):
+    match call.func.value:
+        case ast.Call() as opener:
+            return opener
+        case ast.Name(name):
+            if stmt := assignments.get(name):
+                return stmt.value if stmt.lineno < call.lineno else None
+            block = parents[call]
+            while block in parents and not isinstance(block, ast.FunctionDef):
+                if isinstance(block, ast.With):
+                    for item in block.items:
+                        if getattr(item.optional_vars, "id", None) == name:
+                            return item.context_expr
+                block = parents[block]
+    return None
+
+
+def _db_ddl_statements(
+    nodes, owner, assignments, names, parents, constants, ctx, unsafe
+):
+    provider = ctx[3]
+    for call in nodes:
+        match call:
+            case ast.Call(ast.Attribute(_, "execute" | "executescript"), [arg], []):
+                if getattr(
+                    call.func.value, "id", None
+                ) in unsafe or not provider._db_sqlite_declaration_path(call, parents):
+                    continue
+                opener = _db_ddl_receiver(call, assignments, parents)
+                if not opener or not _db_ddl_factory(opener, owner, ctx):
+                    continue
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    yield arg.value
+                elif isinstance(arg, ast.Name):
+                    yield from (
+                        provider._db_sqlite_loop(call, names, constants, parents) or ()
+                    )
+
+
+def _db_selected_ddl(tree, iq, api, provider):
+    """Only file-backed SQLite declarations in the captured provider can be shared."""
+    symbols, shadowed = iq._db_python_symbols(tree)
+    if any(api._db_python_sqlite_module_safety(tree)[:2]):
+        return []
+    parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+    if not _db_shareable_targets(parents):
+        return []
+    assignments = provider._db_sqlite_assignments(api, parents, set())
+    constants = provider._db_sqlite_constants(tree, assignments)
+    methods = {(o, f.name): f for o, f in provider._db_sqlite_methods(api, tree)}
+    ctx = symbols, shadowed, methods, provider, api
+    sql = []
+    for (owner, _), fn in methods.items():
+        nodes, assigned, _, names = provider._db_sqlite_scope(api, fn)
+        if names.intersection(symbols) or not provider._db_sqlite_callable(
+            fn, symbols, shadowed
+        ):
+            continue
+        writes, unsafe = set(), set()
+        for node in nodes:
+            if isinstance(node, ast.Name) and isinstance(
+                node.ctx, (ast.Store, ast.Del)
+            ):
+                (unsafe if node.id in writes else writes).add(node.id)
+        texts = _db_ddl_statements(
+            nodes, owner, assigned, names, parents, constants, ctx, unsafe
+        )
+        sql.extend(
+            s for s in texts if re.match(r"(?i)^\s*CREATE\s+(?:VIRTUAL\s+)?TABLE\b", s)
+        )
+    return sql
+
+
+def _db_shareable_targets(nodes):
+    for value in (n.value for n in nodes if isinstance(n, ast.Constant)):
+        text = value.decode(errors="ignore") if isinstance(value, bytes) else value
+        if isinstance(text, str) and text.startswith((":memory:", "file:")):
+            return False
+    return True
+
+
+def _db_target(raw, iq, cache):
+    """Never pair a literal file with a dynamic, different, or mixed target."""
+    key = ("sqlite_target", raw)
+    if key not in cache:
+        try:
+            cache[key] = iq.database_context_audit._db_sqlite_file(ast.parse(raw), iq)
+        except (SyntaxError, ValueError):
+            return False
+    return cache[key]
+
+
+def _db_captured_ddl_modules(seed, selected, iq):
+    """Bind only local or directly imported captured declarations, never disk substitutes."""
+    imports = iq._static_imports(selected.__contains__, seed, selected[seed], None)
+    return {
+        path: (raw, sha256(raw).hexdigest())
+        for path in (seed, *imports)
+        if isinstance(raw := selected[path], bytes)
+        and len(raw) <= iq._MAX_SINGLE_BYTES
+        and re.search(rb"(?i)\bCREATE\s+(?:VIRTUAL\s+)?TABLE\b", raw)
+    }
+
+
+def _db_sqlite_guard_safe(tree, tree_meta, nodes, verified=None):
+    """Reject shadowed type checks and customized SQLite result rows."""
+    if "text_factory" in tree_meta(tree)[5]:
+        return False
+    for node in nodes(tree):
+        match node:
+            case ast.Attribute(_, "row_factory", ast.Store() | ast.Del()) if (
+                node is not verified
+            ):
+                return False
+            case ast.Name("__builtins__") | ast.Name("type", ast.Store() | ast.Del()):
+                return False
+            case (
+                ast.arg("type")
+                | ast.alias("type" | "builtins" | "*")
+                | ast.alias(_, "type")
+            ):
+                return False
+            case ast.MatchMapping(rest="type") | ast.AST(name="type"):
+                return False
     return True

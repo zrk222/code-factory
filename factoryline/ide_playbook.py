@@ -819,14 +819,15 @@ def _first_open(live: Any, root: Path, own="") -> tuple[str, str] | None:
         rows = [
             {"heartbeat_at": None, **row}
             for row in events
-            if allowed.isdisjoint((row["action"], live._retry_key(row)))
-            and row["status"] != "running"
+            if row["status"] != "running"
         ]
         live._command_activity(rows)
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
         reason = f"Live record cannot be read ({type(exc).__name__})"
         return f"{root}:unreadable", f"in {root}, {reason}"
     for row in rows:
+        if not allowed.isdisjoint((row["action"], live._retry_key(row))):
+            continue
         if live._needs_review(row) and not (
             row.get("resolved") or row.get("history_only")
         ):
@@ -844,11 +845,7 @@ def _open_failure(
     """This session's first open failure in any worktree of the repository."""
     live = _live_module()
 
-    label = live.client_app(host)
-    explicit = live.live_app() or os.environ.get("T3CODE_THREAD_ID")
-    if session and host in ("claude", "codex") and not explicit:
-        label = f"{host}-{hashlib.sha256(session.encode()).hexdigest()[:12]}"
-    with live.app_scope(label):
+    with live.app_scope(live.client_app(host, session)):
         here = _repo_root(folder) or folder
         if found := _first_open(live, here, own):
             return found
@@ -896,7 +893,9 @@ def _failure_stop(
 
 
 def _p0_decision(raw, host, folder):
-    return _guard_operation(raw, host, folder, _open_failure, _repo_root)
+    return _guard_operation(
+        raw, host, folder, _open_failure, _repo_root, _live_module().client_app
+    )
 
 
 def _open_failure_stop(

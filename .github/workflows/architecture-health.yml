@@ -127,11 +127,12 @@ jobs:
           fi
           python -m factoryline.cli architecture health --root . --json
       - name: Detect historical evidence rewrites and release-review conflicts
+        id: governance
         env:
           REVIEW_BASE: ${{ github.event.pull_request.base.sha || 'HEAD^' }}
         run: python -m factoryline.cli audit governance --root . --base "$REVIEW_BASE" --json
       - name: Diagnose reassessment mismatch without changing the receipt
-        if: failure()
+        if: ${{ failure() && steps.governance.outcome == 'failure' }}
         shell: bash
         run: |
           python - <<'PY'

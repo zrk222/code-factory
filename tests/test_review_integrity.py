@@ -1413,6 +1413,75 @@ def test_exhausted_request_alias_budget_skips_string_encoding(monkeypatch, limit
     assert memo["values"] == {} and memo["pairs"] == memo["bytes"] == 0
 
 
+def test_request_alias_byte_budget_counts_shared_unicode_inputs_again(monkeypatch):
+    from factoryline import semantic_credential_sensor as sensor
+
+    memo = intent_quality_module._new_security_request_alias_memo(ast.parse("pass"))
+    items = (("café", "requests"),)
+    width = len("caférequests".encode())
+    monkeypatch.setattr(
+        intent_quality_module, "_SECURITY_REQUEST_ALIAS_MAX_BYTES", width * 2
+    )
+    for key in ("first", "second", "overflow"):
+        sensor._security_store_request_alias_bindings(memo, key, items, {})
+    assert set(memo["values"]) == {"first", "second"}
+    assert memo["bytes"] == width * 2
+
+
+@pytest.mark.parametrize("proven", [False, True])
+def test_loop_target_projection_preserves_proof_and_parameter_states(
+    monkeypatch, proven
+):
+    from factoryline import review_integrity as flow
+
+    requested = flow._SecurityFlowState({"data"}, proven={"data"} if proven else set())
+    state = (requested, set(), {"param"}, set(), set())
+    project = flow._security_structural_expression
+    seen = []
+
+    def counted(expr, view, aliases):
+        seen.append(view)
+        return project(expr, view, aliases)
+
+    monkeypatch.setattr(flow, "_security_structural_expression", counted)
+    flow._security_bind_flow_targets(ast.Name(id="data"), {"item"}, state, {})
+    assert "item" in requested
+    assert ("item" in requested.proven) is proven
+    assert len(seen) == (1 if proven else 2)
+    flow._security_bind_flow_targets(ast.Name(id="param"), {"item"}, state, {})
+    assert "item" not in requested and "item" not in requested.proven
+    assert "item" in state[2]
+
+
+def test_flow_scope_rechecks_in_place_alias_rebinding(monkeypatch):
+    from factoryline import review_integrity as flow
+
+    scope = ast.parse("pass")
+    aliases = {"api": "first"}
+    monkeypatch.setattr(flow, "_security_flow_snapshots", lambda _, a: dict(a))
+    initial = flow._security_flow_scope_snapshots(scope, aliases)
+    assert flow._security_flow_scope_snapshots(scope, dict(aliases)) is initial
+    aliases["api"] = "second"
+    assert flow._security_flow_scope_snapshots(scope, aliases) == {"api": "second"}
+    assert initial == {"api": "first"}
+
+
+def test_flow_taints_shares_only_parameter_independent_projections():
+    from factoryline.security_effect_audit import flow_taints
+
+    seen = []
+
+    def project(expr, requests, parameters, aliases, fact, reader):
+        seen.append(parameters)
+        return expr.id in parameters
+
+    args = project, ast.Name(id="p"), set()
+    assert flow_taints(*args, set(), {}, None, None) == (False, False)
+    assert seen == [set()]
+    assert flow_taints(*args, {"p"}, {}, None, None) == (False, True)
+    assert seen == [set(), set(), {"p"}]
+
+
 def test_request_alias_memo_is_tree_scoped_and_exception_safe(monkeypatch):
     from factoryline import review_integrity
 

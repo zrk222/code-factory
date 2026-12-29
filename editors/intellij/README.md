@@ -2,6 +2,12 @@
 
 New to the project? Follow a finding from the active file to its next check. Reviewing a busy branch? Scope Junie to a Change List and compare results in Live. The companion CLI runs Assembly.
 
+**Lower API costs with shorter reports.** On one Codex installation, 1,499 briefs
+contained **53,235,147 fewer tokens** than full reports. At $2 per million
+input tokens, that could save **$106.47** if every brief replaced a full report.
+[See the 30-day projection and pricing assumptions](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#api-cost-estimates).
+Subscription quotas vary and fixed fees may stay the same.
+
 [10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
 
 Share the verdict with Junie and open the full report for details. In a three-report CLI sample, CF briefs used [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (36,124 to 871) and kept every verdict.

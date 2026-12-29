@@ -108,16 +108,16 @@ def _local(root: Path, path: Path, *, exists: bool = True) -> Path:
     return _artifact_local(root, path, "APPFORGE_QUALITY", exists)
 
 
-def _read_json(root: Path, path: Path, schema: str) -> tuple[dict[str, Any], Path]:
+def _read_json(root: Path, path: Path, schema: str) -> tuple[dict[str, Any], str]:
     source = _local(root, path)
-    value = _artifact_json(
+    return _artifact_json(
         source,
         "APPFORGE_QUALITY",
         MAX_BYTES,
         schema=schema,
         large_message="input exceeds 1 MiB",
+        include_digest=True,
     )
-    return value, source
 
 
 def _atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -354,8 +354,8 @@ def _missing_check_findings(
 def _quality_receipt_core(
     expected: dict[str, str],
     intent: str,
-    contract_source: Path,
-    evidence_source: Path,
+    contract_digest: str,
+    evidence_digest: str,
     review_summary: dict[str, Any] | None,
     passed: list[dict[str, str]],
     skipped: list[dict[str, str]],
@@ -370,8 +370,8 @@ def _quality_receipt_core(
         "action_summary": "Verify exact-candidate user-design review, strict iOS experience/accessibility checks, and full-stack release evidence; never infer a visual result, run a device, upload, submit, or claim Apple approval.",
         "candidate": expected,
         "user_design_input_sha256": intent,
-        "contract_sha256": hashlib.sha256(contract_source.read_bytes()).hexdigest(),
-        "evidence_sha256": hashlib.sha256(evidence_source.read_bytes()).hexdigest(),
+        "contract_sha256": contract_digest,
+        "evidence_sha256": evidence_digest,
         "design_review": review_summary,
         "checks_passed": sorted(passed, key=lambda item: item["id"]),
         "not_applicable": skipped,
@@ -392,8 +392,8 @@ def verify_quality_audit(
 ) -> dict[str, Any]:
     """Verify strict candidate-bound design, accessibility, and full-stack evidence."""
     workspace = Path(root).resolve()
-    contract, contract_source = _read_json(workspace, contract_path, CONTRACT_SCHEMA)
-    evidence, evidence_source = _read_json(workspace, evidence_path, EVIDENCE_SCHEMA)
+    contract, contract_digest = _read_json(workspace, contract_path, CONTRACT_SCHEMA)
+    evidence, evidence_digest = _read_json(workspace, evidence_path, EVIDENCE_SCHEMA)
     expected = _candidate(contract.get("candidate"), "contract.candidate")
     observed = _candidate(evidence.get("candidate"), "evidence.candidate")
     intent = _digest(
@@ -407,16 +407,23 @@ def verify_quality_audit(
         workspace, evidence.get("checks"), required, findings
     )
     _missing_check_findings(required, seen, findings)
+    journey = {}
+    if "onboarding" in contract or "onboarding" in evidence:
+        from .appforge_device_reality import onboarding_evidence
+
+        journey = onboarding_evidence(contract, evidence, required, findings)
     core = _quality_receipt_core(
         expected,
         intent,
-        contract_source,
-        evidence_source,
+        contract_digest,
+        evidence_digest,
         review_summary,
         passed,
         skipped,
         findings,
     )
+    if core["ok"]:
+        core.update(journey)
     core["receipt_sha256"] = _sha(core)
     if out_path is None:
         return core
@@ -565,7 +572,7 @@ def _jwt_role(token: str) -> str | None:
         data = json.loads(
             base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
         )
-        role = data.get("role")
+        role = data.get("role") if isinstance(data, dict) else None
         return str(role) if isinstance(role, str) else None
     except (ValueError, UnicodeDecodeError, json.JSONDecodeError, IndexError):
         return None

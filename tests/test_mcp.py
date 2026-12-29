@@ -2920,6 +2920,48 @@ def test_lease_schema_upgrade_and_future_refusal(tmp_path):
         assert _lease_snapshot(tuple(conn.iterdump())) == before
 
 
+@pytest.mark.parametrize("suffix", ["-shm", "-wal", "-journal"])
+@pytest.mark.parametrize(
+    "replacement", ["gone", "regular", "hardlink", "symlink", "zero"]
+)
+def test_telemetry_sidecar_unlink_race(tmp_path, monkeypatch, suffix, replacement):
+    from types import SimpleNamespace
+    from factoryline import ops_telemetry as ops
+
+    db = ops._telemetry_db_path(tmp_path)
+    sidecar = db.with_name(db.name + suffix)
+    sidecar.touch()
+    original = Path.lstat
+    reads = 0
+
+    def lstat(path):
+        nonlocal reads
+        if path != sidecar:
+            return original(path)
+        reads += 1
+        if reads == 1:
+            path.unlink()
+            if replacement == "regular":
+                path.touch()
+            elif replacement == "hardlink":
+                target = tmp_path / "outside"
+                target.touch()
+                path.hardlink_to(target)
+        if reads == 1 or replacement == "zero":
+            return SimpleNamespace(st_mode=0o100600, st_nlink=0)
+        if replacement == "symlink":
+            return SimpleNamespace(st_mode=0o120777, st_nlink=1)
+        return original(path)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    if replacement in ("gone", "regular"):
+        assert ops._telemetry_db_path(tmp_path) == db
+    else:
+        with pytest.raises(ValueError, match="Linked telemetry file"):
+            ops._telemetry_db_path(tmp_path)
+    assert reads == 2
+
+
 @pytest.mark.parametrize("journal", ["wal", "delete"])
 def test_lease_simultaneous_writers_have_one_winner(tmp_path, monkeypatch, journal):
     from concurrent.futures import ThreadPoolExecutor

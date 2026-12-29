@@ -1758,7 +1758,9 @@ def test_local_store_schema_matches_live_databases(tmp_path):
     from factoryline.cli_scan_scope import _VerdictConnection
 
     contract = Path(__file__).parent / "fixtures/local_stores.sqlite.sql"
-    declared = contract.read_text(encoding="utf8").splitlines()
+    # The final read-only host contract is verified by the Codex meter test.
+    *declared, host = contract.read_text(encoding="utf8").splitlines()
+    assert host.startswith("CREATE TABLE threads(")
     with closing(sqlite3.connect(workflow_store(tmp_path).path)) as workflow:
         rows = set(workflow.iterdump())
     with closing(_VerdictConnection(":memory:")) as cache:
@@ -2113,6 +2115,10 @@ def test_runtime_stored_hash_drift_is_rejected(tmp_path, workflow_source):
     store = workflow_store(tmp_path)
     key = store.intake("delivery-one", workflow_source)["item"]["source_key"]
     with sqlite3.connect(store.path) as db:
+        if not {"key", "payload", "sha"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(items)")
+        }:
+            raise AssertionError("Incomplete workflow items schema")
         db.execute("UPDATE items SET sha=? WHERE key=?", ("0" * 64, key))
     with pytest.raises(AgenticControlError) as error:
         store.get(key)
@@ -2166,8 +2172,20 @@ def test_runtime_interrupted_event_write_rolls_back_atomically(
     with pytest.raises(RuntimeError, match="simulated interruption"):
         store.intake("delivery-one", workflow_source)
     with sqlite3.connect(store.path) as db:
+        if not {"key", "payload", "sha"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(items)")
+        }:
+            raise AssertionError("Incomplete workflow items schema")
         assert db.execute("SELECT count(*) FROM items").fetchone()[0] == 0
+        if not {"id", "sha", "source_key", "outcome"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(ingress)")
+        }:
+            raise AssertionError("Incomplete workflow ingress schema")
         assert db.execute("SELECT count(*) FROM ingress").fetchone()[0] == 0
+        if not {"seq", "source_key", "action", "payload", "sha"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(journal)")
+        }:
+            raise AssertionError("Incomplete workflow journal schema")
         assert db.execute("SELECT count(*) FROM journal").fetchone()[0] == 0
     monkeypatch.setattr(store, "_write", original)
     assert store.intake("delivery-one", workflow_source)["status"] == "created"
@@ -3263,6 +3281,10 @@ def test_runtime_history_rejects_corrupt_snapshot(tmp_path, workflow_source, pay
     store = workflow_store(tmp_path)
     key = store.intake("first", workflow_source)["item"]["source_key"]
     with sqlite3.connect(store.path) as db:
+        if not {"seq", "source_key", "action", "payload", "sha"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(journal)")
+        }:
+            raise AssertionError("Incomplete workflow journal schema")
         db.execute("UPDATE journal SET payload=?", (payload,))
     with pytest.raises(AgenticControlError) as caught:
         store.history(key)
@@ -3285,6 +3307,10 @@ def test_runtime_history_rejects_corrupt_current_item(
     store = workflow_store(tmp_path)
     key = store.intake("first", workflow_source)["item"]["source_key"]
     with sqlite3.connect(store.path) as db:
+        if not {"key", "payload", "sha"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(items)")
+        }:
+            raise AssertionError("Incomplete workflow items schema")
         db.execute("UPDATE items SET payload=?", (payload,))
     with pytest.raises(AgenticControlError) as caught:
         store.history(key)
@@ -3957,7 +3983,11 @@ def test_claude_pre_tool_runs_doctor_once_per_repo_before_the_first_code_edit(
 ) -> None:
     import tempfile
 
-    from factoryline import cli_agent
+    from factoryline import cli_agent, update_check
+
+    monkeypatch.setattr(
+        update_check, "user_cache_path", lambda: tmp_path / "cache.json"
+    )
 
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
     repo = tmp_path / "repo"
@@ -4422,14 +4452,12 @@ def test_repo_root_walks_up_to_the_nearest_git_folder(tmp_path) -> None:
 def test_doctor_marker_is_shared_by_sessions_and_follows_version_and_config(
     tmp_path, monkeypatch
 ) -> None:
-    import tempfile
-
-    from factoryline import cli_agent
+    from factoryline import cli_agent, update_check
 
     repo = tmp_path / "repo"
     repo.mkdir()
     marker = _doctor_marker(repo)
-    assert marker.parent == Path(tempfile.gettempdir()) / "factoryline-claude"
+    assert marker.parent == update_check.user_cache_path().parent
     assert _doctor_marker(repo) == marker
     assert _doctor_marker(tmp_path / "other") != marker
     (repo / "factory.toml").write_text("[check]\n", encoding="utf-8")
@@ -6689,7 +6717,8 @@ def test_run_cf_doctor_reads_live_url_and_failed_checks(tmp_path, monkeypatch) -
     url = "http://127.0.0.1:7/activity"
     monkeypatch.setattr(sp, "run", fake('{"ok": true, "live": {}}\n', url + "\n", 0))
     assert cli_agent._run_cf_doctor(tmp_path) == {"ok": True, "url": url, "detail": ""}
-    assert seen[0][3:] == [
+    assert seen[0][1:3] == ["-I", "-c"]
+    assert seen[0][4:] == [
         "--root",
         str(tmp_path),
         "--host",
@@ -7115,7 +7144,9 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
     assert hooks["Stop"][1]["hooks"][0]["command"] == (
         "factory agent host-hook --host codex --event stop"
     )
-    assert hooks["PostToolUse"][0]["matcher"] == "apply_patch|Edit|Write|MultiEdit|Bash"
+    assert set(hooks["PostToolUse"][0]["matcher"].split("|")) == set(
+        "apply_patch Edit Write MultiEdit Bash exec_command shell powershell terminal".split()
+    )
     assert install("codex")["updated"] is False
     skill = project / ".agents/skills/cf-plan-intake/SKILL.md"
     assert first["plan_skill"] == {"path": str(skill), "updated": True}
@@ -7558,6 +7589,93 @@ def test_p0_before_tool_prevents_unrelated_work_until_exact_recovery(
     captured.record()
     assert denied(before("Edit", change))
     assert live.live_app() == label
+
+
+@pytest.mark.parametrize("host", ["claude", "codex", "cursor"])
+def test_p0_post_alert_survives_optional_hooks_off(captured, monkeypatch, host):
+    from factoryline import live_activity as live
+
+    monkeypatch.setenv("FACTORY_CLAUDE_HOOKS", "off")
+    monkeypatch.setenv("FACTORY_AGENT_HOOKS", "off")
+    monkeypatch.setenv("FACTORY_LIVE_APP", live.client_app("claude", "s1"))
+    event = dict(
+        cwd=str(captured.repo),
+        session_id="s1",
+        hook_event_name="PostToolUse",
+        tool_name="Read",
+        tool_input={"file_path": "fix.py"},
+    )
+
+    def post():
+        if host == "claude":
+            return _claude_post_tool(event)
+        return _host(host, "post-tool", event)
+
+    assert post() == {}
+    captured.record()
+    alert = json.dumps(post())
+    assert "[P0]" in alert and "factory agent repair" in alert
+    captured.record(exit_code=0)
+    assert post() == {}
+
+
+def test_first_open_recovery_precedes_exact_retry_exemption(captured, monkeypatch):
+    from factoryline import live_activity as live
+    from factoryline.ide_playbook import _first_open
+
+    root = captured.repo
+    monkeypatch.setattr(live, "live_directory", lambda _: root)
+
+    def result(second, pin, passed=False):
+        return dict(
+            brick="factory",
+            action="check",
+            target_sha256=pin * 64,
+            status="finished",
+            started_at=f"2026-01-01T00:00:{second:02d}+00:00",
+            heartbeat_at=f"2026-01-01T00:00:{second + 1:02d}+00:00",
+            exit_code=0 if passed else 2,
+            verdict="PASS" if passed else "BLOCK",
+            observations=[],
+        )
+
+    recent, passed, old = result(6, "b"), result(4, "a", True), result(1, "a")
+    rows = [recent, passed, old]
+    monkeypatch.setattr(live, "_workspace_operations", lambda *a, **kw: (rows, []))
+    assert _first_open(live, root)[0] == f"{root}:{recent['started_at']}"
+    assert _first_open(live, root, live._retry_key(passed))[0] == (
+        f"{root}:{recent['started_at']}"
+    )
+    assert _first_open(live, root, live._retry_key(recent)) is None
+    passed["started_at"] = old["started_at"]
+    assert _first_open(live, root, live._retry_key(recent))[0] == (
+        f"{root}:{old['started_at']}"
+    )
+
+
+@pytest.mark.parametrize(
+    "host,variable",
+    [("claude", "CLAUDE_CODE_SESSION_ID"), ("codex", "CODEX_THREAD_ID")],
+)
+def test_client_app_session_scope_and_overrides(monkeypatch, host, variable):
+    from factoryline import live_activity as live
+
+    for key in ("T3CODE_THREAD_ID", "FACTORY_LIVE_APP", variable):
+        monkeypatch.delenv(key, raising=False)
+    assert live.client_app(host, "") == host
+    session = live.client_app(host, "s1")
+    assert session == f"{host}-{hashlib.sha256(b's1').hexdigest()[:12]}"
+    assert live.client_app(host, "s2") != session
+    monkeypatch.setenv(variable, "s2")
+    assert live.client_app(host, "") == live.client_app(host, "s2")
+    assert live.client_app(host, "s1") == session
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread")
+    assert live.client_app(host, "s1") == ""
+    monkeypatch.setenv("FACTORY_LIVE_APP", "explicit")
+    assert live.client_app(host, "s1") == "explicit"
+    with live.app_scope("local"):
+        assert live.client_app(host, "s2") == "local"
+    assert live.client_app(host, "s2") == "explicit"
 
 
 def test_p0_parent_session_sees_its_registered_checkout(captured, monkeypatch):
@@ -8202,7 +8320,7 @@ def test_run_governor_shadow_hook_records_certificate_without_blocking(
     from factoryline.cli_agent import _run_governor_shadow_hook
     from factoryline.platform_adapters import ShadowLedger
 
-    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.setenv("CF_GOVERNOR_MODE", "shadow")
     monkeypatch.delenv("CF_GOVERNOR_DISABLE", raising=False)
     (tmp_path / ".github").mkdir()
     (tmp_path / ".github" / "CODEOWNERS").write_text("* @core\n", encoding="utf-8")
@@ -8236,7 +8354,7 @@ def test_governor_shadow_persists_loop_guard_across_subprocess_turns(
 ) -> None:
     from factoryline.cli_agent import _run_governor_shadow_hook
 
-    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.setenv("CF_GOVERNOR_MODE", "shadow")
     monkeypatch.delenv("CF_GOVERNOR_DISABLE", raising=False)
     (tmp_path / ".factory").mkdir()
     (tmp_path / ".factory" / "settings.json").write_text(
@@ -8269,12 +8387,15 @@ def test_governor_shadow_persists_loop_guard_across_subprocess_turns(
     assert second["enforced"] is False
 
 
-def test_governor_enforce_opt_in_blocks_only_when_explicitly_enabled(
-    tmp_path: Path, monkeypatch
+@pytest.mark.parametrize("mode", [None, "enforce", "invalid"])
+def test_governor_defaults_to_enforcement_even_with_disable_flag(
+    tmp_path: Path, monkeypatch, mode
 ) -> None:
     from factoryline.cli_agent import _run_governor_shadow_hook
 
-    monkeypatch.setenv("CF_GOVERNOR_MODE", "enforce")
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    if mode:
+        monkeypatch.setenv("CF_GOVERNOR_MODE", mode)
     monkeypatch.setenv("CF_GOVERNOR_DISABLE", "1")
     (tmp_path / ".github").mkdir()
     (tmp_path / ".github" / "CODEOWNERS").write_text("* @core\n", encoding="utf-8")
@@ -8290,6 +8411,119 @@ def test_governor_enforce_opt_in_blocks_only_when_explicitly_enabled(
     )
     assert out["stage"] == "ENFORCE"
     assert out["enforced"] is True
+
+
+@pytest.mark.parametrize("host", ["codex", "cursor", "copilot", "junie"])
+def test_governor_native_host_checks_nested_patch_destinations(
+    tmp_path, monkeypatch, host
+):
+    from factoryline import cli_agent
+
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.delenv("FACTORY_AGENT_HOOKS", raising=False)
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "CODEOWNERS").write_text("* @owner\n")
+    folder = tmp_path / "src"
+    folder.mkdir()
+    args = SimpleNamespace(host=host, event="pre-tool")
+    event = dict(
+        cwd=str(folder),
+        sessionId="session",
+        toolName="apply_patch",
+        toolArgs={"patchText": "*** Update File: app.py\n"},
+    )
+    assert not cli_agent._host_hook(args, event)
+    target = tmp_path / ".factory" / "ontology.sqlite3"
+    event["toolArgs"]["patchText"] += f"*** Move to: {target}\n"
+    denied = cli_agent._host_hook(args, event)
+    assert "deny" in json.dumps(denied) and "Governor" in str(denied)
+    assert str(target) not in str(denied)
+    read = dict(event, toolName="read_file", toolArgs={"file_path": str(target)})
+    assert not cli_agent._host_hook(args, read)
+    read["toolArgs"]["command"] = "write"
+    assert "deny" in json.dumps(cli_agent._host_hook(args, read))
+
+
+def test_governor_only_counts_failed_operations_and_keeps_repairs_open(
+    tmp_path, monkeypatch
+):
+    from factoryline import cli_agent
+
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    (tmp_path / ".factory").mkdir()
+    event = dict(cwd=str(tmp_path), session_id="current", tool_name="Bash")
+
+    def call(command, phase="pre_tool_use", failure=""):
+        raw = dict(event, tool_input={"command": command})
+        return cli_agent._governor_hook(raw, phase, failure_sig=failure)
+
+    for _ in range(14):
+        assert call("git status")["advisory_verdict"] == "ALLOW"
+        assert call("git status", "post_tool_use")["advisory_verdict"] == "ALLOW"
+    for _ in range(2):
+        verdict = call("build confidential", "post_tool_use", "private failure")
+    assert verdict["advisory_verdict"] == "HALT" and verdict["enforced"]
+    assert call("build confidential")["enforced"]
+    assert not call("git status")["enforced"]
+    assert not call("factory-live --root . --host claude -- factory doctor --strict")[
+        "enforced"
+    ]
+    state = next((tmp_path / ".factory/governor_state").glob("*.json")).read_text()
+    assert "private failure" not in state and "confidential" not in state
+    edit = dict(event, tool_name="Edit", tool_input={"file_path": "src.py"})
+    for _ in range(2):
+        assert not cli_agent._governor_hook(edit, "pre_tool_use")["enforced"]
+    assert not cli_agent._governor_hook(event, "stop_gate")["enforced"]
+    check = "factory-live --root . --host claude -- factory check --staged"
+    for _ in range(2):
+        verdict = call(check, "post_tool_use", "test failed")
+    assert verdict["enforced"]
+    assert not call(check)["enforced"]
+    assert not call(check, "post_tool_use")["enforced"]
+
+
+def test_governor_cannot_overrule_p0_or_accept_a_shadow_allow(tmp_path, monkeypatch):
+    from factoryline import cli_agent
+
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.delenv("FACTORY_AGENT_HOOKS", raising=False)
+    (tmp_path / ".factory").mkdir()
+    args = SimpleNamespace(host="codex", event="pre-tool")
+    edit = dict(cwd=str(tmp_path), tool_name="Edit", tool_input={"file_path": "a.py"})
+    with monkeypatch.context() as p0:
+        p0.setattr(cli_agent, "_p0_decision", lambda *_: {"decision": "deny"})
+        p0.setattr(cli_agent, "_governor_hook", lambda *_: pytest.fail("P0 bypass"))
+        assert cli_agent._host_hook(args, edit) == {"decision": "deny"}
+    monkeypatch.setattr(
+        cli_agent,
+        "_run_governor_shadow_hook",
+        lambda **_: dict(stage="SHADOW", advisory_verdict="ALLOW", enforced=False),
+    )
+    reply = cli_agent._host_hook(args, edit)
+    assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_governor_active_stop_preserves_human_merge_and_repeated_stop(
+    tmp_path, monkeypatch
+):
+    from factoryline import cli_agent
+
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.delenv("FACTORY_STOP_GATE", raising=False)
+    (tmp_path / ".factory").mkdir()
+    event = dict(cwd=str(tmp_path), session_id="active")
+    result = cli_agent._governor_hook(event, "stop_gate", record_certificate=True)
+    assert result["stage"] == "ENFORCE" and not result["enforced"]
+    assert "human_merge=REQUIRED" in result["evidence_card"]
+    monkeypatch.setattr(cli_agent, "_read_session", lambda *_: [])
+    monkeypatch.setattr(cli_agent, "_open_failure_stop", lambda *_: {})
+    monkeypatch.setattr(cli_agent, "_run_governor_shadow_hook", lambda **_: {})
+    first = cli_agent._stop_gate_decision(event, strict=True)
+    assert first["decision"] == "block"
+    again = cli_agent._stop_gate_decision(
+        dict(event, stop_hook_active=True), strict=True
+    )
+    assert "systemMessage" in again and "CF VERIFIED" not in str(again)
 
 
 def test_governor_busy_ledger_does_not_stall_the_host(tmp_path, monkeypatch):
@@ -8329,7 +8563,7 @@ def test_governor_shadow_repair_visible_even_after_passing_command(
     from factoryline import cli_agent as host
 
     (tmp_path / ".factory").mkdir()
-    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.setenv("CF_GOVERNOR_MODE", "shadow")
     monkeypatch.delenv("CF_GOVERNOR_DISABLE", raising=False)
     monkeypatch.setattr(host, "_open_failure_stop", lambda *args, **kwargs: {})
     monkeypatch.setattr(host, "_p0_decision", lambda *args: {})
@@ -8383,13 +8617,13 @@ def test_governor_shadow_hook_fails_open_on_error_and_enforce_fails_closed(
     monkeypatch.setattr(cli_agent, "_run_governor_shadow_hook", boom)
     event = {"cwd": str(tmp_path), "tool_name": "Edit"}
 
-    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.setenv("CF_GOVERNOR_MODE", "shadow")
     sh = cli_agent._governor_hook(event, "pre_tool_use")
     assert sh["stage"] == "SHADOW" and sh["enforced"] is False
     assert "OperationalError" in sh["error"]
     assert "cf-governor shadow warning" in capsys.readouterr().err
 
-    monkeypatch.setenv("CF_GOVERNOR_MODE", "enforce")
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
     enf = cli_agent._governor_hook(event, "pre_tool_use")
     assert enf["stage"] == "ENFORCE" and enf["enforced"] is True
     assert enf["advisory_verdict"] == "DENY"

@@ -444,20 +444,21 @@ class ContinuityStore:
         ).fetchone()
         previous_hash = previous["event_hash"] if previous else ""
         created_at = _now()
+        event_values = (
+            tenant_id,
+            action,
+            actor,
+            record_id,
+            _canonical(payload).decode("utf-8"),
+            previous_hash,
+            "pending",
+            created_at,
+        )
         db.execute(
             """INSERT INTO continuity_audit_events
                (tenant_id, action, actor, record_id, payload_json, previous_hash, event_hash, created_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                tenant_id,
-                action,
-                actor,
-                record_id,
-                _canonical(payload).decode("utf-8"),
-                previous_hash,
-                "pending",
-                created_at,
-            ),
+            event_values,
         )
         sequence = int(db.execute("SELECT last_insert_rowid()").fetchone()[0])
         event = {
@@ -471,9 +472,10 @@ class ContinuityStore:
             "previous_hash": previous_hash,
             "created_at": created_at,
         }
+        hash_values = (_sha(event), sequence)
         db.execute(
             "UPDATE continuity_audit_events SET event_hash = ? WHERE sequence = ?",
-            (_sha(event), sequence),
+            hash_values,
         )
 
     def record(
@@ -508,9 +510,10 @@ class ContinuityStore:
         # record instead of looking like a conflicting second request.
         record_sha256 = _sha({**normalized, "idempotency_key": idempotency_key.strip()})
         with self._session() as db:
+            lookup_key = (normalized["tenant_id"], idempotency_key.strip())
             existing = db.execute(
                 "SELECT * FROM continuity_records WHERE tenant_id = ? AND idempotency_key = ?",
-                (normalized["tenant_id"], idempotency_key.strip()),
+                lookup_key,
             ).fetchone()
             if existing:
                 if existing["record_sha256"] != record_sha256:
@@ -520,29 +523,30 @@ class ContinuityStore:
                     )
                 return self._row(existing)
             try:
+                record_values = (
+                    record_id,
+                    normalized["tenant_id"],
+                    normalized["record_type"],
+                    normalized["memory_ref"],
+                    normalized["memory_ref_sha256"],
+                    normalized["purpose_ref"],
+                    normalized["scope_ref"],
+                    normalized["scope_ref_sha256"],
+                    _canonical(normalized["evidence_refs"]).decode("utf-8"),
+                    normalized["evidence_sha256"],
+                    normalized["summary"],
+                    normalized["expires_at"],
+                    created_at,
+                    principal.subject,
+                    idempotency_key.strip(),
+                    record_sha256,
+                )
                 db.execute(
                     """INSERT INTO continuity_records
                     (record_id, tenant_id, record_type, memory_ref, memory_ref_sha256, purpose_ref, scope_ref, scope_ref_sha256,
                      evidence_json, evidence_sha256, summary, status, expires_at, created_at, created_by, idempotency_key, record_sha256)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)""",
-                    (
-                        record_id,
-                        normalized["tenant_id"],
-                        normalized["record_type"],
-                        normalized["memory_ref"],
-                        normalized["memory_ref_sha256"],
-                        normalized["purpose_ref"],
-                        normalized["scope_ref"],
-                        normalized["scope_ref_sha256"],
-                        _canonical(normalized["evidence_refs"]).decode("utf-8"),
-                        normalized["evidence_sha256"],
-                        normalized["summary"],
-                        normalized["expires_at"],
-                        created_at,
-                        principal.subject,
-                        idempotency_key.strip(),
-                        record_sha256,
-                    ),
+                    record_values,
                 )
             except sqlite3.IntegrityError as exc:
                 raise ContinuityError(
@@ -612,10 +616,17 @@ class ContinuityStore:
                     "a promoted record requires evidence references",
                 )
             promoted_at = _now()
+            promotion_values = (
+                promoted_at,
+                principal.subject,
+                reason.strip(),
+                record_id,
+                tenant_id,
+            )
             db.execute(
                 """UPDATE continuity_records SET status = 'verified', promoted_at = ?, promoted_by = ?, promotion_reason = ?
                    WHERE record_id = ? AND tenant_id = ? AND status = 'draft'""",
-                (promoted_at, principal.subject, reason.strip(), record_id, tenant_id),
+                promotion_values,
             )
             self._audit(
                 db,
@@ -690,7 +701,7 @@ class ContinuityStore:
             return {"record_id": record_id, "status": status, "authority": "none"}
 
     @staticmethod
-    def _validate_replacement(db, row, status, replacement_id):
+    def _validate_replacement(db: sqlite3.Connection, row, status, replacement_id):
         if status != "superseded":
             if replacement_id is not None:
                 raise ContinuityError(

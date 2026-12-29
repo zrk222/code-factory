@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 import hashlib
 import io
@@ -33,10 +32,12 @@ import subprocess
 import sys
 import tempfile
 import tokenize
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 
-from . import CodedRuntimeError
+from . import CodedRuntimeError, is_sha256_hex
+from .runtime_audit_common import read_stable_json
+from . import file_role as file_role
 from .continuity import (
     CONTINUITY_RECORD_SCHEMA,
     ContinuityError,
@@ -730,38 +731,6 @@ def healthy_repo_fp_rates(false_positives: int, pull_requests: int, lines_of_cod
 # --------------------------------------------------------------------------
 
 
-def _is_test_path(directories: set[str], name: str) -> bool:
-    return bool(
-        directories & {"test", "tests", "__tests__"}
-        or (
-            name == "conftest.py"
-            or name.startswith("test_")
-            or name.endswith("_test.py")
-            or re.search(r"\.(?:test|spec)\.[cm]?[jt]sx?\Z", name)
-        )
-    )
-
-
-@lru_cache(maxsize=4096)
-def file_role(relative: str) -> str:
-    """Classify repository paths conservatively for finding review and display."""
-    path = PurePosixPath(relative.replace("\\", "/"))
-    if path.is_absolute() or ".." in path.parts or ":" in relative:
-        return "product"
-    directories = set(path.parts[:-1])
-    if directories & {"fixture", "fixtures", "__fixtures__"}:
-        return "fixture"
-    if _is_test_path(directories, path.name):
-        return "test"
-    if directories & {"doc", "docs"} or path.suffix in {".md", ".rst"}:
-        return "docs"
-    if "generated" in directories or path.name.endswith(
-        (".generated.py", ".generated.js")
-    ):
-        return "generated"
-    return "product"
-
-
 def _signature(rel_path: str, node: ast.AST) -> str:
     keyword = "class" if isinstance(node, ast.ClassDef) else "def"
     args = "" if isinstance(node, ast.ClassDef) else ast.unparse(node.args)
@@ -1225,26 +1194,272 @@ def isotonic_predict(model: Sequence[tuple[float, float]], score: float) -> floa
     return model[-1][1]
 
 
-def _tier(row: dict[str, Any]) -> tuple[str, str]:
+def _probability(value):
+    return type(value) in (float, int) and 0 <= value <= 1
+
+
+def _human_cohort(rows, seen):
+    """Accept only distinct blind-packet identities, including across splits."""
+    if not isinstance(rows, list):
+        raise ValueError("missing cohort")
+    scores, labels = [], []
+    for item in rows:
+        if not isinstance(item, dict) or set(item) != {"item_id", "score", "label"}:
+            raise ValueError("invalid calibration item")
+        key, score, label = item["item_id"], item["score"], item["label"]
+        if (
+            not isinstance(key, str)
+            or not re.fullmatch("[0-9a-f]{24}", key)
+            or key in seen
+            or not _probability(score)
+            or label not in ("TP", "FP")
+        ):
+            raise ValueError("invalid or repeated calibration item")
+        seen.add(key)
+        scores.append(score)
+        labels.append(int(label == "TP"))
+    if set(labels) != {0, 1}:
+        raise ValueError("each cohort requires both classes")
+    return scores, labels
+
+
+def _reviewed_calibration():
+    """Operator pins exact calibration_v1.json bytes outside the finding report."""
+    path = os.environ.get("FACTORY_CALIBRATION_FILE")
+    pin = os.environ.get("FACTORY_CALIBRATION_SHA256")
+    if not path and not pin:
+        return None, {"status": "MISSING"}
+    try:
+        if not is_sha256_hex(pin) or not path or not Path(path).is_absolute():
+            raise ValueError("missing external calibration pin or absolute path")
+        data, digest = read_stable_json(Path(path))
+        if (
+            digest != pin
+            or data.get("schema") != "factory.calibration.v1"
+            or data.get("label_source") != "human"
+            or data.get("reviewed") is not True
+            or not all(
+                isinstance(data.get(k), str) and data[k].strip()
+                for k in ("reviewed_by", "detector_version")
+            )
+        ):
+            raise ValueError("unreviewed or mismatched calibration")
+        seen = set()
+        fit = _human_cohort(data.get("fit"), seen)
+        scores, labels = _human_cohort(data.get("validation"), seen)
+        if len(seen) < 60:
+            raise ValueError("insufficient human labels")
+    except (OSError, ValueError):
+        return None, {"status": "INVALID"}
+    model = isotonic_fit(*fit)
+    # Count all threshold crossings, even before dual agreement or the PR cap.
+    hits = Counter(
+        label
+        for score, label in zip(scores, labels)
+        if isotonic_predict(model, score) >= BLOCK_THRESHOLD
+    )
+    negatives = labels.count(0)
+    accepted = negatives >= 20 and hits[1] > 0 and hits[0] * 20 <= negatives
+    evidence = {
+        "status": "PASS" if accepted else "REJECTED",
+        "sha256": digest,
+        "detector_version": data["detector_version"],
+        "fit_count": len(fit[0]),
+        "validation_count": len(labels),
+        "validation_negatives": negatives,
+        "false_positives": hits[0],
+        "true_positives": hits[1],
+        "empirical_fpr": hits[0] / negatives,
+        "threshold": BLOCK_THRESHOLD,
+    }
+    return model if accepted else None, evidence
+
+
+def _independent_manifest(report):
+    """Validate the native source manifest without consulting its verdict."""
+    from .primitive_observation_binding import _trusted_core_source_binding
+
+    core = report if "findings" in report else report.get("static_security", {})
+    if not isinstance(core, Mapping):
+        return None
+    sources = core.get("sources")
+    digest = core.get("source_manifest_sha256")
+    if not isinstance(sources, list) or not 1 <= len(sources) <= 1024:
+        return None
+    if not isinstance(digest, str) or not is_sha256_hex(digest):
+        return None
+    keys = ("sources", "oracle_context", "database_context")
+    if any(key not in core for key in keys):
+        return None
+    manifest = {key: core[key] for key in keys}
+    if core.get("provider_analysis_profile") is not None:
+        manifest["provider_analysis_profile"] = core["provider_analysis_profile"]
+    if _sha(manifest) != digest:
+        return None
+    bindings = {}
+    for item in sources:
+        binding = _trusted_core_source_binding(item)
+        if binding is None or binding[0] in bindings:
+            return None
+        bindings[binding[0]] = item
+    return digest, bindings
+
+
+def _dynamic_call_at(tree, span):
+    """Resolve the exact call from fresh syntax, rejecting ambiguous bindings."""
+    from . import review_integrity as integrity
+
+    matches = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (node.lineno, node.col_offset, node.end_lineno, node.end_col_offset) == span
+    ]
+    if len(matches) != 1:
+        return None
+    call = matches[0]
+    if not isinstance(call.func, ast.Name) or call.func.id not in {"eval", "exec"}:
+        return None
+    name = call.func.id
+    if not call.args or not isinstance(
+        call.args[0], (ast.Name, ast.Attribute, ast.Subscript)
+    ):
+        return None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.arg) and node.arg == name:
+            return None
+        if (
+            isinstance(
+                node,
+                (
+                    ast.FunctionDef,
+                    ast.AsyncFunctionDef,
+                    ast.ClassDef,
+                    ast.ExceptHandler,
+                    ast.MatchAs,
+                    ast.MatchStar,
+                ),
+            )
+            and node.name == name
+        ):
+            return None
+        if (
+            isinstance(node, ast.alias)
+            and (node.asname or node.name.split(".")[0]) == name
+        ):
+            return None
+        if isinstance(node, ast.MatchMapping) and node.rest == name:
+            return None
+    return name if integrity._fixed_program_builtin_identity(call, tree, name) else None
+
+
+def _check_dynamic_execution(root, manifest, row, files, cache):
+    from .protocol import source_matches
+
+    path = row.get("path")
+    if not isinstance(path, str) or _normalize_rel_path(path) != path:
+        return {"reason": "invalid_path"}
+    if manifest is None or path not in manifest[1]:
+        return {"reason": "missing_or_invalid_manifest"}
+    digest, bindings = manifest
+    binding = bindings[path]
+    span = tuple(row.get(k) for k in ("line", "column", "end_line", "end_column"))
+    if not all(_is_int(v) for v in span):
+        return {"reason": "missing_or_invalid_span"}
+    source = _read_source(root, path)
+    if source is None:
+        return {"reason": "source_unavailable"}
+    raw = source.encode("utf-8")
+    actual = hashlib.sha256(raw).hexdigest()
+    if not source_matches(binding, {"bytes": len(raw), "sha256": actual}):
+        return {"reason": "source_mismatch"}
+    if files is not None and files.get(path) != source:
+        return {"reason": "capture_mismatch"}
+    key = (path, digest, actual)
+    if key not in cache:
+        cache[key] = ast.parse(source, filename=path)
+    name = _dynamic_call_at(cache[key], span)
+    if name is None:
+        return {"reason": "unsupported_or_ambiguous_call"}
+    facts = row.get("facts")
+    if not isinstance(facts, Mapping) or facts.get("call") != name:
+        return {"reason": "call_mismatch"}
+    return {
+        "status": "CONFIRMED",
+        "source_manifest_sha256": digest,
+        "source_sha256": actual,
+        "path": path,
+        "span": list(span),
+        "call": name,
+    }
+
+
+def verify_dynamic_execution(root, report, rows, files):
+    """Record a bounded second observation. Never promote it into a waiver."""
+    cache = {}
+    manifest = None
+    checked = 0
+    for row in rows:
+        row.pop("independent_detection", None)
+        if row.get("code") != "SECURITY_DYNAMIC_EXECUTION" or not row.get(
+            "static_severity_block"
+        ):
+            continue
+        evidence = {
+            "schema": "factory.independent-detection.v1",
+            "status": "UNVERIFIED",
+        }
+        if checked >= BLOCK_CAP:
+            evidence["reason"] = "verification_budget"
+        else:
+            try:
+                if checked == 0:
+                    manifest = _independent_manifest(report)
+                evidence.update(
+                    _check_dynamic_execution(
+                        Path(root).resolve(), manifest, row, files, cache
+                    )
+                )
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                SyntaxError,
+                RecursionError,
+                OverflowError,
+            ):
+                evidence["reason"] = "invalid_evidence"
+            checked += 1
+        evidence["evidence_sha256"] = _sha(evidence)
+        row["independent_detection"] = evidence
+
+
+def _tier(row: dict[str, Any], calibrated: bool) -> tuple[str, str]:
     if row.get("waived") or (row.get("z3") or {}).get("verdict") == "UNSAT":
         return "ABSTAIN", "refuted_or_waived"
+    if row.get("independent_detection") and row.get("static_severity_block"):
+        return "BLOCK", "static_severity"
     if not row.get("product_consumer") and file_role(row.get("path") or "") in {
         "test",
         "fixture",
     }:
         return "NOTE", "test_harness"
     raw_p = row.get("calibrated_p")
-    probability = float(raw_p) if raw_p is not None else 0.0
-    if row.get("execution_verified"):
+    probability = raw_p if _probability(raw_p) else 0.0
+    if row.get("execution_verified") is True:
         return "BLOCK", "execution_verified"
     if row.get("static_severity_block") is True:
         return "BLOCK", "static_severity"
-    if probability >= BLOCK_THRESHOLD and row.get("dual_blind_agreement"):
+    if (
+        calibrated
+        and probability >= BLOCK_THRESHOLD
+        and row.get("dual_blind_agreement") is True
+    ):
         return "BLOCK", "calibrated_dual_agreement"
     if row.get("verifier_wants_dismiss") is True:
         return "NOTE", "E_UNWITNESSED_DISMISSAL"
     if probability >= NOTE_THRESHOLD:
-        return "NOTE", "calibrated"
+        return "NOTE", "calibrated" if calibrated else "unverified_probability"
     return "ABSTAIN", "below_note_threshold"
 
 
@@ -1252,16 +1467,28 @@ def route_findings(rows: Sequence[dict[str, Any]], *, block_cap: int = BLOCK_CAP
     """Three-tier routing with a hard per-PR BLOCK cap; overflow is kept as NOTE."""
     if not _is_int(block_cap) or not 1 <= block_cap <= BLOCK_CAP:
         raise PrecisionMemoryError("E_CAP_INVALID", "block_cap must be in [1, 3]")
-    routed = [
-        {**row, "tier": tier, "tier_reason": reason}
-        for row in rows
-        for tier, reason in [_tier(row)]
-    ]
+    model, evidence = _reviewed_calibration()
+    routed = []
+    for source in rows:
+        row = dict(source)
+        row.pop("calibration", None)
+        calibrated = (
+            model is not None
+            and row.get("detector_version") == evidence["detector_version"]
+            and _probability(row.get("score"))
+        )
+        if calibrated:
+            row["calibrated_p"] = isotonic_predict(model, row["score"])
+        if row.get("dual_blind_agreement") is True:
+            row["calibration"] = {**evidence, "applied": calibrated}
+        row["tier"], row["tier_reason"] = _tier(row, calibrated)
+        routed.append(row)
     blocks = sorted(
         (r for r in routed if r["tier"] == "BLOCK"),
         key=lambda r: (
-            not r.get("execution_verified"),
-            -(float(r["calibrated_p"]) if r.get("calibrated_p") is not None else 0.0),
+            r["tier_reason"] != "execution_verified",
+            r["tier_reason"] == "calibrated_dual_agreement",
+            -r["calibrated_p"] if _probability(r.get("calibrated_p")) else 0.0,
         ),
     )
     for row in blocks[block_cap:]:
@@ -1269,6 +1496,7 @@ def route_findings(rows: Sequence[dict[str, Any]], *, block_cap: int = BLOCK_CAP
     counts = Counter(r["tier"] for r in routed)
     return {
         "schema": "factory.precision-routing.v1",
+        "calibration": evidence,
         "findings": routed,
         "counts": {t: counts.get(t, 0) for t in ("BLOCK", "NOTE", "ABSTAIN")},
     }

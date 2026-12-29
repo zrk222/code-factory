@@ -273,9 +273,10 @@ class EvidenceStore:
             "previous_hash": previous_hash,
             "created_at": created_at,
         }
+        hash_values = (sha256(canonical_json(event)), sequence)
         db.execute(
             "UPDATE audit_events SET event_hash = ? WHERE sequence = ?",
-            (sha256(canonical_json(event)), sequence),
+            hash_values,
         )
 
     def put(
@@ -315,20 +316,21 @@ class EvidenceStore:
                         "evidence id is already bound to different content",
                     )
                 return self._row_payload(existing)
+            evidence_values = (
+                evidence_id,
+                tenant_id,
+                payload_bytes.decode("utf-8"),
+                digest,
+                schema,
+                payload.get("subject_digest"),
+                payload.get("policy_sha256", payload.get("policy_digest")),
+                verdict,
+                created_at,
+                principal.subject,
+            )
             db.execute(
                 "INSERT INTO evidence (evidence_id, tenant_id, payload_json, payload_sha256, schema, subject_digest, policy_digest, verdict, created_at, inserted_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    evidence_id,
-                    tenant_id,
-                    payload_bytes.decode("utf-8"),
-                    digest,
-                    schema,
-                    payload.get("subject_digest"),
-                    payload.get("policy_sha256", payload.get("policy_digest")),
-                    verdict,
-                    created_at,
-                    principal.subject,
-                ),
+                evidence_values,
             )
             self._audit(
                 db,
@@ -384,16 +386,17 @@ class EvidenceStore:
             ).fetchone():
                 raise ControlPlaneError("E_NOT_FOUND", "evidence not found")
             approval_id, requested_at = uuid.uuid4().hex, _now()
+            request_values = (
+                approval_id,
+                tenant_id,
+                evidence_id,
+                principal.subject,
+                reason.strip(),
+                requested_at,
+            )
             db.execute(
                 "INSERT INTO approvals (approval_id, tenant_id, evidence_id, requester, reason, status, requested_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)",
-                (
-                    approval_id,
-                    tenant_id,
-                    evidence_id,
-                    principal.subject,
-                    reason.strip(),
-                    requested_at,
-                ),
+                request_values,
             )
             self._audit(
                 db,
@@ -460,16 +463,17 @@ class EvidenceStore:
                 raise ControlPlaneError(
                     "E_SELF_APPROVAL", "requester cannot approve its own request"
                 )
+            decision_values = (
+                decision,
+                _now(),
+                principal.subject,
+                reason.strip(),
+                approval_id,
+                tenant_id,
+            )
             db.execute(
                 "UPDATE approvals SET status = ?, decided_at = ?, approver = ?, decision_reason = ? WHERE approval_id = ? AND tenant_id = ? AND status = 'pending'",
-                (
-                    decision,
-                    _now(),
-                    principal.subject,
-                    reason.strip(),
-                    approval_id,
-                    tenant_id,
-                ),
+                decision_values,
             )
             self._audit(
                 db,
@@ -547,9 +551,10 @@ class EvidenceStore:
                         "E_APPROVAL_REPLAY", "approval is bound to another action"
                     )
                 return dict(expected)
+            use_values = (approval["approval_id"], tenant_id, fingerprint, _now())
             db.execute(
                 "INSERT INTO workflow_approval_uses VALUES (?,?,?,?)",
-                (approval["approval_id"], tenant_id, fingerprint, _now()),
+                use_values,
             )
             self._audit(
                 db,

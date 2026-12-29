@@ -18,6 +18,7 @@ from typing import Any
 from .meter import (
     _counter_path,
     _usage_time,
+    newest_local_brief,
     codex_output_rate,
     observe_output_rate,
 )
@@ -736,11 +737,15 @@ def _cached_context(directory, started, read, window):
 
 def _context_totals(directory, started, read):
     groups = {unit: LivePairs(started) for unit in ("tokens", "bytes")}
+    latest = None
     try:
         paths = _context_directory(directory).glob("*.json")
         for path in islice(paths, MAX_PAIRS):
             row = read(path)
+            if not re.fullmatch("[0-9a-f]{64}", path.stem) or not isinstance(row, dict):
+                continue
             if _context_values(row, path.stem):
+                latest = newest_local_brief(latest, row, groups["tokens"].now)
                 groups[row["unit"]].add(
                     (row["full"], row["brief"]), row.get("created_at")
                 )
@@ -752,6 +757,7 @@ def _context_totals(directory, started, read):
         if group._all[0]:
             return dict(
                 unit=unit,
+                workspace_latest=latest,
                 lifetime=_context_period(group._all),
                 session=_context_period(group._session),
             )
@@ -829,7 +835,14 @@ def _codex_total(root, home, session, identity):
             ).fetchone()
             if _counter_path(cwd) not in (root, root.parent):
                 raise ValueError("Different workspace")
-            identity.update(codex_output_rate(db, home, session, time.time()))
+            try:
+                row = db.execute(
+                    "SELECT rollout_path FROM threads WHERE id=? LIMIT 1", (session,)
+                ).fetchone()
+            except sqlite3.Error:
+                row = None  # Older hosts expose totals without the rollout column.
+            if row:
+                identity.update(codex_output_rate(row[0], home, session, time.time()))
         finally:
             db.close()
     except sqlite3.Error as exc:

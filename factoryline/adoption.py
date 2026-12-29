@@ -22,6 +22,12 @@ import os
 from pathlib import Path
 import re
 import sys
+import stat
+import io
+import zipfile
+from . import appforge_store_media as media
+import zlib
+from .runtime_audit_common import _stable_read_identity
 from typing import Any
 from .e2e_proof import (
     FIRST_PROOF_MAX_COPY_BYTES,
@@ -1243,6 +1249,272 @@ def _bind_scan_scope(result, workspace, scan_scope, bind_static_scope):
         result["static_scope_sha256"] = _sha(["static-only", str(workspace)])
 
 
+def _jar_container(data, limit):
+    """Validate a single bounded Java archive without extraction or class loading."""
+    if (
+        not data.startswith(b"PK\x03\x04")
+        or data[-22:-18] != b"PK\x05\x06"
+        or data[-2:] != bytes(2)
+    ):
+        return False
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        entries = archive.infolist()
+        if len(entries) > 256 or sum(e.file_size for e in entries) > limit:
+            return False
+        names = set()
+        for e in entries:
+            name = e.filename
+            if (
+                e.flag_bits & 1
+                or e.compress_type not in (0, 8)
+                or e.orig_filename != name
+                or name in names
+                or not re.fullmatch(r"[\w$.-]+(?:/[\w$.-]+)*", name)
+                or ".." in name.split("/")
+                or stat.S_ISLNK(e.external_attr >> 16)
+            ):
+                return False
+            names.add(name)
+            with archive.open(e) as stream:
+                raw = stream.read(e.file_size + 1)
+            if len(raw) != e.file_size:
+                return False
+            if name == "META-INF/MANIFEST.MF":
+                if not raw.startswith(b"Manifest-Version: "):
+                    return False
+            elif name == "META-INF/LICENSE":
+                raw.decode("utf-8")
+            elif (
+                not name.endswith(".class")
+                or len(raw) < 10
+                or raw[:4] != b"\xca\xfe\xba\xbe"
+            ):
+                return False
+        return "META-INF/MANIFEST.MF" in names and any(
+            n.endswith(".class") for n in names
+        )
+
+
+def _small_container(path, raw, limit, checks):
+    suffix = path.suffix.lower()
+    if suffix == ".jar":
+        return _jar_container(raw, limit)
+    if suffix == ".gz" and path.stem.endswith(".json"):
+        decoder = zlib.decompressobj(31)
+        data = decoder.decompress(raw, limit + 1)
+        if len(data) > limit or not decoder.eof or decoder.unused_data:
+            return False
+        parsed, _, _ = checks._policy_format_cached(data, path.stem, None)
+        return (
+            parsed.get("kind") == "json"
+            and not parsed.get("error")
+            and not parsed.get("signals")
+        )
+    parser = {
+        ".gif": media._gif_container,
+        ".mp3": media._mp3_container,
+        ".jpg": media._jpeg_container,
+        ".pdf": media._pdf_container,
+    }.get(suffix)
+    return parser and parser(raw)
+
+
+def _media_digest(root, row, limits, checks):
+    path = _janitor_inside(root, Path(row["path"]))
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_size != row["bytes"]:
+        return None
+    digest = sha256()
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        opened = os.fstat(stream.fileno())
+
+        def read(n):
+            if n > before.st_size - stream.tell():
+                raise ValueError("truncated media")
+            data = b"".join(stream.read(min(n - i, 65536)) for i in range(0, n, 65536))
+            if len(data) != n:
+                raise ValueError("short media read")
+            digest.update(data)
+            return data
+
+        suffix = path.suffix.lower()
+        if suffix == ".png":
+            valid = media._png_stream(read, limits["total_bytes"])
+        elif suffix == ".mp4":
+            valid = media._mp4_stream(read, before.st_size, limits["bytes_per_file"])
+        elif before.st_size <= limits["bytes_per_file"]:
+            valid = _small_container(
+                path, read(before.st_size), limits["bytes_per_file"], checks
+            )
+        else:
+            return None
+        if not valid or stream.tell() != before.st_size:
+            return None
+        after = os.fstat(stream.fileno())
+    current = _janitor_inside(root, path).lstat()
+    if _stable_read_identity(before, opened, after, current, windows=os.name == "nt"):
+        return digest.hexdigest()
+
+
+def _ignored_outputs(root, rows, groups, checks):
+    excluded = set()
+    if groups and len(groups) <= 64:
+        paths = {p for pair in groups for group in pair for p in group}
+        try:
+            tracked = checks._tracked_names(root)
+            if tracked is not None:
+                ignored = checks.git_inventory_names(
+                    root, False, ignored=True, pathspecs=tuple(sorted(paths))
+                )
+                for outputs, peers in groups:
+                    if not all(
+                        p in ignored
+                        and p in rows
+                        and not checks._is_tracked(p, tracked)
+                        for p in outputs + peers
+                    ):
+                        continue
+                    if not all(rows[p].get("bytes") for p in peers):
+                        continue
+                    for p in outputs + peers:
+                        info = _janitor_inside(root, Path(p)).lstat()
+                        if (
+                            not stat.S_ISREG(info.st_mode)
+                            or info.st_nlink != 1
+                            or info.st_size != rows[p]["bytes"]
+                        ):
+                            break
+                    else:
+                        excluded.update(outputs)
+        except (OSError, ValueError):
+            excluded.clear()
+    return excluded
+
+
+def _tool_output_rows(root, inputs, checks, static):
+    """Inventory only. Never read local signing keys or claim signature verification."""
+    key = "registry_store/.signing.key"
+    rows = {r["path"]: r for r in inputs if not r.get("reason_code")}
+    groups = []
+    selected = {n for n in rows if Path(n).name.lower() == ".signing.key"}
+    if not selected and not any(n.endswith("/store.lock") for n in rows):
+        return {}
+    sources = static.get("python_ast_security", static).get("sources", [])
+    hashes = {
+        s["path"]: s.get("sha256")
+        for s in sources
+        if isinstance(s, dict) and "path" in s
+    }
+    for name, row in rows.items():
+        if re.fullmatch(r"\.forge/[\w-]+/store\.lock", name) and row.get("bytes") == 0:
+            folder = name[:-10]
+            groups.append(([name], [folder + "state.json", folder + "receipts.jsonl"]))
+        match = re.fullmatch(
+            r"registry_store/[A-Za-z0-9][A-Za-z0-9_-]*-([a-f0-9]{12})\.py\.sig", name
+        )
+        if (
+            match
+            and row.get("bytes") == 64
+            and rows.get(key, {}).get("bytes") == 32
+            and (hashes.get(name[:-4]) or "")[:12] == match[1]
+        ):
+            groups.append(([name, key], [name[:-4]]))
+    excluded = _ignored_outputs(root, rows, groups, checks)
+    selected.update(excluded)
+    return {
+        n: dict(
+            path=n,
+            bytes=rows[n]["bytes"],
+            handling="excluded" if n in excluded else "sensitive",
+            reason_code="ignored_tool_output" if n in excluded else "sensitive",
+            reason="Ignored local tool output. Contents not inspected."
+            if n in excluded
+            else "Signing key requires separate review. Contents not inspected.",
+        )
+        for n in selected
+    }
+
+
+def _inventory_policy(root, inputs, count, checks, options):
+    extra = _tool_output_rows(root, inputs, checks, options["static"])
+    selected = [r for r in inputs if r["path"] not in extra] if extra else inputs
+    report = checks.check_file_policy(root, selected, count, **options)
+    if not extra:
+        return report
+    files = sorted([*report["files"], *extra.values()], key=lambda r: r["path"])
+    return checks.policy_receipt(files, report["leads"])
+
+
+def _finish_file_policy(root, report, count, checks, disable):
+    """Continue default file batches within the shared byte and lead budgets."""
+    files, limits = report["files"], report["limits"]
+    pending = [r for r in files if r.get("reason_code") == "budget"]
+    if pending:
+        files = [r for r in files if r.get("reason_code") != "budget"]
+        available = limits["total_bytes"] - sum(
+            r.get("bytes", 0)
+            for r in files
+            if r["handling"] not in {"oversize", "excluded", "byte_budget"}
+            and not r["path"].lower().endswith(".py")
+        )
+        leads = report["leads"]
+        for start in range(0, len(pending), count):
+            batch = [
+                dict(path=r["path"], bytes=r["bytes"])
+                for r in pending[start : start + count]
+            ]
+            extra = checks._policy_rows(
+                root, batch, count, available, [], leads, disable_rule=disable
+            )
+            files.extend(extra["files"])
+            available -= sum(
+                r["bytes"]
+                for r in extra["files"]
+                if r.get("reason_code") != "byte_budget"
+            )
+    # Container evidence has an independent streaming allowance, never source credit.
+    remaining = limits["total_bytes"]
+    for row in files:
+        suffix = Path(row["path"]).suffix.lower()
+        if (
+            row.get("reason_code") not in {"oversize", "binary", "archive"}
+            or suffix
+            not in {".png", ".mp4", ".jpg", ".mp3", ".gif", ".gz", ".jar", ".pdf"}
+            or row["bytes"] > remaining
+        ):
+            continue
+        remaining -= row["bytes"]
+        try:
+            digest = _media_digest(root, row, limits, checks)
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            zlib.error,
+            zipfile.BadZipFile,
+            NotImplementedError,
+            EOFError,
+            RecursionError,
+        ):
+            continue
+        if digest and row.get("sha256", digest) == digest:
+            row.pop("reason")
+            row.pop("reason_code")
+            row.update(
+                handling=suffix[1:] + "_container",
+                language="media"
+                if suffix not in {".pdf", ".gz", ".jar"}
+                else "container",
+                sha256=digest,
+                media_scope="container_structure",
+                stream_budget_bytes=limits["total_bytes"],
+            )
+    return checks.policy_receipt(
+        sorted(files, key=lambda r: r["path"]), report["leads"]
+    )
+
+
 def run_repo_scan(
     root: Path,
     *,
@@ -1266,6 +1538,7 @@ def run_repo_scan(
     )
     from .review_audits import _validate_source_file_limit
 
+    finish = _finish_file_policy if max_files is None else None
     max_files = _validate_source_file_limit(max_files)
     workspace = Path(root).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
@@ -1324,7 +1597,15 @@ def run_repo_scan(
         scan_scope,
         bind_static_scope and not deep and not source_partition,
     )
-    _bind_file_policy(workspace, result, file_inputs, max_files, source_partition)
+    _bind_file_policy(
+        workspace,
+        result,
+        file_inputs,
+        max_files,
+        source_partition,
+        finish,
+        _inventory_policy,
+    )
     security_error = _finish_polyglot(
         workspace, result, file_inputs, preview, supporting, security_error
     )

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
@@ -1909,7 +1910,6 @@ def test_evidence_tamper_is_detected(tmp_path: Path):
         {"schema": "factory.test.v1", "tenant_id": "acme", "verdict": "PASS"},
     )
     db = root / ".factory" / "ops" / "evidence.db"
-    import sqlite3
 
     with sqlite3.connect(db) as connection:
         connection.execute(
@@ -4815,6 +4815,14 @@ def test_gauntlet_proposal_fails_closed_when_declared_e2e_bytes_drift(
     )
 
 
+def _expire_approved_context(db: sqlite3.Connection) -> None:
+    assert type(db) is sqlite3.Connection
+    db.execute(
+        "UPDATE continuity_records SET expires_at = ? WHERE record_id = ?",
+        ("2020-01-01T00:00:00Z", "approved-context"),
+    )
+
+
 def test_gauntlet_optionally_binds_only_verified_redacted_continuity_metadata(
     tmp_path: Path,
 ) -> None:
@@ -4841,10 +4849,7 @@ def test_gauntlet_optionally_binds_only_verified_redacted_continuity_metadata(
     with (
         store._session() as db
     ):  # Test only: force stale metadata after a sealed proposal.
-        db.execute(
-            "UPDATE continuity_records SET expires_at = ? WHERE record_id = ?",
-            ("2020-01-01T00:00:00Z", "approved-context"),
-        )
+        _expire_approved_context(db)
     stale = verify_gauntlet_proposal(tmp_path, proposal_path)
     assert (stale["ok"], stale["reason"]) == (False, "GAUNTLET_CONTINUITY_STALE")
 

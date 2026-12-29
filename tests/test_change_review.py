@@ -1779,6 +1779,40 @@ def test_write_provenance_round_trips_source_identity(tmp_path, monkeypatch, com
     assert ast.literal_eval(tree.body[-1].value) == commit
 
 
+def test_sdist_keeps_payload_and_omits_host_metadata(tmp_path, monkeypatch):
+    import os
+    import runpy
+    import tarfile
+    import setuptools
+
+    monkeypatch.setattr(setuptools, "setup", lambda **kwargs: None)
+    module = runpy.run_path(str(Path(__file__).resolve().parents[1] / "setup.py"))
+    monkeypatch.chdir(tmp_path)
+    command = module["sdist"](setuptools.Distribution())
+    folder = Path("example-1.0")
+    source = folder / ("a" * 60) / ("b" * 60 + ".py")
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"answer = 42\n")
+
+    def build():
+        return Path(
+            command.make_archive("dist/example-1.0", "gztar", base_dir=str(folder))
+        )
+
+    archive = build()
+    before = archive.read_bytes()
+    os.utime(source, (1700000000.125, 1700000000.125))
+    assert build().read_bytes() == before
+    assert before[4:8] == bytes(4)
+    with tarfile.open(archive) as tar:
+        member = tar.getmember(source.as_posix())
+        assert member.size == source.stat().st_size
+        assert tar.extractfile(member).read() == source.read_bytes()
+        assert (member.uid, member.gid, member.mtime) == (0, 0, 0)
+        assert member.uname == member.gname == ""
+        assert "mtime" not in member.pax_headers
+
+
 def test_make_release_tree_stamps_distribution_not_checkout(tmp_path, monkeypatch):
     import runpy
     import setuptools
@@ -8467,3 +8501,28 @@ Scenario: Preserve proof
     assert result["marker"] == "GRAPH_LINEAGE_MISSION_LEDGER_EXPORTED"
     assert result["mission_id"] == mission["id"]
     assert verify_graph_lineage(out)["valid"] is True
+
+
+@pytest.mark.parametrize(
+    "cpus,capacity,expected", [(16, 8, 2), (32, 8, 3), (8, 8, 1), (16, 1, 1)]
+)
+def test_native_machine_budget(monkeypatch, cpus, capacity, expected):
+    from factoryline import deep_audit_attestation as att, worker_budget
+
+    options = ("--jobs", "6", "--timeout", "30", "--time")
+    guide = dict(effective_cpus=cpus, subprocess=capacity)
+    monkeypatch.setattr(worker_budget, "machine_guidance", lambda root: guide)
+    width = att._native_batch_width(options, ".")
+    assert width == expected
+    seen = []
+
+    def observe(index, barrier):
+        seen.append(barrier.parties)
+        barrier.wait(timeout=5)
+        return index
+
+    assert att._ordered_rule_runs(
+        list(range(7)), observe, True, None, width=width
+    ) == list(range(7))
+    assert max(seen) == expected and len(seen) == 7
+    assert options[1] == "6"

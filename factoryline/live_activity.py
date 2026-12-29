@@ -42,8 +42,8 @@ from .proof_delta_telemetry import (
     activation_binding,
     build_explain_help_recheck,
 )
-from .telemetry import live_deadline, project_usage
-from .telemetry import _audit_history, _daily_policy_counts, _language_summary
+from .telemetry import _language_summary, project_usage
+from .meter import _audit_history, _daily_policy_counts, live_deadline
 from .telemetry import reviewed_finding_count, live_ram_percent as live_ram_percent
 from .first_lap import _static_findings, _utc_today
 import stat
@@ -92,7 +92,7 @@ def app_scope(name):
 _DIRECT = ContextVar("live_direct", default=None)
 
 
-def client_app(host: str) -> str:
+def client_app(host: str, session: str = "") -> str:
     """Use only host-supplied identifiers, projecting an opaque short label."""
     if live_app() or os.environ.get("T3CODE_THREAD_ID"):
         return live_app()
@@ -102,7 +102,7 @@ def client_app(host: str) -> str:
     }
     if host == "terminal":
         host = _recording_host(ids)
-    if value := ids.get(host):
+    if host in ids and (value := session or ids[host]):
         return host + "-" + sha256(value.encode()).hexdigest()[:12]
     return host if host in HOSTS and host != "terminal" else ""
 
@@ -645,7 +645,7 @@ def wait_for_live_change(since_gen: int, timeout: float = 15.0) -> int:
 def write_live_record(path: Path, payload: dict) -> None:
     """Replace a telemetry record atomically so readers never see partial JSON."""
     data = json.dumps(payload, separators=(",", ":")).encode()
-    fd, name = tempfile.mkstemp(dir=path.parent)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".cf-live-", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
@@ -2178,8 +2178,9 @@ def _static_receipt_current(result):
     core = dict(result)
     if "staged_scope" not in core:
         core.pop("gate", None)  # only staged scans reseal the gate
+        core.pop("fast_checks", None)
     pin = core.pop("run_receipt_sha256", None)
-    fast = core.pop("fast_checks", None)
+    fast = result.get("fast_checks")
     if fast is not None and (
         fast.get("findings") != []
         or fast.get("patterns", {}).get("state") != "OK"
@@ -2188,15 +2189,15 @@ def _static_receipt_current(result):
         or fast.get("launch", {}).get("omitted_count")
     ):
         return False
-    if "staged_scope" in core and fast is not None:
-        core["fast_checks"] = fast
     return pin == compat_sha(core)
 
 
-def _scan_scope_verdict(path, result, static_only, valid):
+def _scan_scope_verdict(path, result, static_only, valid, staged=None):
     state = result.get("state")
     if valid and state == result.get("verdict") == "PASS":
         return "PASS"
+    if static_only and valid and "staged_scope" in result:
+        return "STATIC_CLEAN" if staged and staged(path, result) else "INCOMPLETE"
     scope = static_only and valid and result.get("static_scope_sha256")
     pinned = scope and live_record(path.with_suffix(".json")).get("static_scope_sha256")
     if scope and scope == pinned and _static_scope_clean(result):
@@ -2207,7 +2208,7 @@ def _scan_scope_verdict(path, result, static_only, valid):
     return "BLOCK" if state == "BLOCKED" else "INCOMPLETE"
 
 
-def record_scan_result(result: dict, *, static_only: bool = False) -> None:
+def record_scan_result(result: dict, *, static_only=False, staged=None) -> None:
     """Project only a normalized verdict, receipt digest and counts from the CLI."""
     try:
         path = _result_path(Path.cwd(), "scan")
@@ -2215,7 +2216,7 @@ def record_scan_result(result: dict, *, static_only: bool = False) -> None:
             return
         pin = result.get("run_receipt_sha256")
         valid = re.fullmatch("[0-9a-f]{64}", str(pin))
-        verdict = _scan_scope_verdict(path, result, static_only, valid)
+        verdict = _scan_scope_verdict(path, result, static_only, valid, staged)
         findings = result.get("static_security", {}).get("findings", [])
         view = dict(
             verdict=verdict,
@@ -2373,12 +2374,17 @@ def record_daily_check(
                 view["snapshot_sha256"] = weekly["snapshot"]
                 view["base_commit"] = report["snapshot"].get("base")
                 view["summary_sha256"] = compat_sha(view)
-        write_live_record(path, view)
-        from .savings import record_context
-
-        record_context(path.parent, report, view)
+        _write_check_brief(path, report, view)
     except (OSError, ValueError, TypeError, KeyError):
         return
+
+
+def _write_check_brief(path, report, view):
+    from .savings import record_context
+
+    write_live_record(path, view)
+    if path.suffix == ".daily" and not _nothing_checked(report):
+        record_context(path.parent, report, view)
 
 
 def _valid_daily_record(data):
@@ -3421,8 +3427,7 @@ def _superseded_attempt(row, newer):
         return False
     ended = _parse_time(row["heartbeat_at"])
     if newer and ended and newer >= ended:
-        row["history_only"] = True
-        row["resolved"] = False
+        row.update(history_only=True, superseded=True, resolved=False)
         return True
     return False
 
@@ -3535,7 +3540,7 @@ def _lost_contact(row):
     return (
         row["status"] in ("stale", "interrupted")
         and row.get("exit_code") in (None, 0)
-        and row.get("verdict") not in ("INCOMPLETE", "BLOCK")
+        and row.get("verdict") not in ("INCOMPLETE", "BLOCK", "FAIL", "INVALID")
     )
 
 
@@ -3543,7 +3548,7 @@ def _needs_review(row: dict) -> bool:
     return not _not_run(row) and (
         row["status"] != "finished"
         or row["exit_code"] != 0
-        or row.get("verdict") in ("INCOMPLETE", "BLOCK")
+        or row.get("verdict") in ("INCOMPLETE", "BLOCK", "FAIL", "INVALID")
     )
 
 

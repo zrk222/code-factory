@@ -2141,47 +2141,27 @@ def _native_profile_challenges(
     execution_context=None,
     cancelled=None,
 ):
-    challenges = {"schema": "factory.deep-challenges.v1", "observations": []}
-    covered_obligations = []
-    if lane["engine"] == "gitleaks":
-        challenges, covered_obligations = _deep_audit_io._gitleaks_challenges(
-            profile, contract, source, lane, execution, started
-        )
-    elif lane["engine"] == "trivy":
-        challenges, covered_obligations = _deep_audit_io._trivy_challenges(
-            profile, contract, source, lane, execution, started
-        )
-    elif lane["engine"] == "semgrep" and "native_artifact_roles" in lane:
-        challenges, covered_obligations = _deep_audit_io._semgrep_challenges(
-            profile,
-            contract,
-            source,
-            lane,
-            execution,
-            started,
-            **(
-                {"execution_context": execution_context, "cancelled": cancelled}
-                if execution_context
-                else {}
-            ),
-        )
-    elif lane["engine"] == "runtime" and profile["report_format"] == "runtime-junit":
-        challenges, covered_obligations = _deep_audit_io._runtime_challenges(
-            profile, contract, source, lane, execution, started
-        )
-    elif lane["engine"] == "codeql" and "native_artifact_roles" in lane:
-        challenges, covered_obligations = _deep_audit_io._codeql_challenges(
-            profile, contract, source, lane, execution, started
-        )
-    elif lane["engine"] == "osv" and "native_policy" in lane:
-        challenges, covered_obligations = _deep_audit_io._osv_challenges(
-            profile, contract, source, lane, execution, started
-        )
-    elif lane["engine"] == "atheris" and "native_artifact_roles" in lane:
-        challenges, covered_obligations = _deep_audit_io._atheris_challenges(
-            profile, contract, source, lane, execution, started
-        )
-    return challenges, covered_obligations
+    args = (profile, contract, source, lane, execution, started)
+    engine = lane["engine"]
+    if engine == "gitleaks":
+        return _deep_audit_io._gitleaks_challenges(*args)
+    if engine == "trivy":
+        return _deep_audit_io._trivy_challenges(*args)
+    if engine == "semgrep" and "native_artifact_roles" in lane:
+        if execution_context:
+            return _deep_audit_io._semgrep_challenges(
+                *args, execution_context=execution_context, cancelled=cancelled
+            )
+        return _deep_audit_io._semgrep_challenges(*args)
+    if engine == "runtime" and profile["report_format"] == "runtime-junit":
+        return _deep_audit_io._runtime_challenges(*args)
+    if engine == "codeql" and "native_artifact_roles" in lane:
+        return _deep_audit_io._codeql_challenges(*args)
+    if engine == "osv" and "native_policy" in lane:
+        return _deep_audit_io._osv_challenges(*args)
+    if engine == "atheris" and "native_artifact_roles" in lane:
+        return _deep_audit_io._atheris_challenges(*args)
+    return {"schema": "factory.deep-challenges.v1", "observations": []}, []
 
 
 def _osv_config_rule_ids(raw, lane):

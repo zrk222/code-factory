@@ -223,8 +223,8 @@ test(`manual ${target} selection cannot narrow a PR or push matrix`, () => {
 });
 }
 
-for (const variant of ['python', 'ruby', 'typescript']) {
-for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule', 'safe-finding', 'wrong-candidate', 'profile-mismatch', 'missing-mutation', 'duplicate-mutation', 'malformed-json', 'nonzero-exit', 'timeout', 'missing-report',
+for (const variant of ['python', 'ruby', 'typescript', 'actions']) {
+for (const scenario of variant === 'actions' ? ['profile-timeout'] : ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule', 'safe-finding', 'wrong-candidate', 'profile-mismatch', 'missing-mutation', 'duplicate-mutation', 'malformed-json', 'nonzero-exit', 'timeout', 'missing-report',
   ...(variant === 'typescript' ? ['incomplete-accounting', 'wrong-source-hash', 'missing-iframe-finding'] : [])]) {
   test(`${variant} cross-file verifier wiring with MOCKED Docker: ${scenario}`, () => {
     const directory = mkdtempSync(join(tmpdir(), 'factory-python-codeql-wiring-'));
@@ -257,12 +257,14 @@ for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule',
         if (scenario === 'duplicate-mutation') text += text;
         return Buffer.isBuffer(value) ? Buffer.from(text) : text;
       };
-      cp.spawnSync = (file, args) => {
+      cp.spawnSync = (file, args, options) => {
         assert.equal(file, 'docker');
+        assert.equal(options.timeout, args[0] === 'image' ? 30000 : args.includes('/bin/cat') ? 120000 : 960000);
         const result = value => ({status:0,stdout:JSON.stringify(value),stderr:''});
         if (args[0] === 'image') return {status:0,stdout:'sha256:'+'a'.repeat(64),stderr:''};
         assert.ok(args.includes('--pull=never') && args.includes('--network=none') && args.includes('--read-only'));
         if (args.includes('/bin/cat')) {
+          if (scenario === 'profile-timeout') return {status:null,signal:'SIGTERM',error:Object.assign(new Error('profile timeout'),{code:'ETIMEDOUT'})};
           const profile = JSON.parse(read('deploy/deep-adapters/profiles/codeql-'+(typescript ? 'javascript' : variant)+'-full.json'));
           if (scenario === 'profile-mismatch') profile.mode = 'wrong';
           return result(profile);
@@ -329,12 +331,16 @@ for (const scenario of ['pass', 'missing-finding', 'reverse-flow', 'wrong-rule',
         assert.equal(executions.at(-1).stdout, 'partial native output');
         assert.equal(executions.at(-1).stderr, 'native failure diagnostics');
       }
-      if (scenario === 'timeout') {
+      if (scenario === 'profile-timeout') {
+        assert.equal(executions.length, 2);
+        assert.deepEqual(receipt.controls, []);
+      }
+      if (scenario === 'timeout' || scenario === 'profile-timeout') {
         assert.equal(executions.at(-1).exit_status, null);
         assert.equal(executions.at(-1).signal, 'SIGTERM');
         assert.equal(executions.at(-1).timed_out, true);
         assert.equal(executions.at(-1).error.code, 'ETIMEDOUT');
-        assert.equal(executions.at(-1).stdout, 'partial timeout output');
+        assert.equal(executions.at(-1).stdout, scenario === 'timeout' ? 'partial timeout output' : '');
       }
       if (scenario === 'malformed-json') assert.equal(readFileSync(`${output}.vulnerable.bundle.json`,'utf8'), 'NOT_JSON preserved native output');
       if (scenario === 'wrong-candidate' || scenario === 'missing-report') assert.ok(readFileSync(`${output}.vulnerable.bundle.json`,'utf8').includes('candidate_sha256'));

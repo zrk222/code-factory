@@ -5030,6 +5030,15 @@ def test_batch_history_exact_revisions_and_hollow_boundary(tmp_path, monkeypatch
     # The disposable pricing project uses only pytest builtins. Unrelated
     # installed plugins otherwise consume the per-commit proof budget.
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    validate = batch._python_result
+
+    def check_bound_exit(payload, node, code):
+        result = validate(payload, node, code)
+        with pytest.raises(ValueError, match="unbound proof"):
+            validate(payload, node, 1 - code)
+        return result
+
+    monkeypatch.setattr(batch, "_python_result", check_bound_exit)
     root = tmp_path / "toy"
     root.mkdir()
 

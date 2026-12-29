@@ -118,6 +118,7 @@ from .runtime_audit_integrity import oracle_bound_row
 from .runtime_audit_integrity import reconcile_runtime_oracles
 from .runtime_audit_integrity import tenant_scope_read, validate_tenant_scopes
 from .security_configuration import _keyword
+from . import capability_evidence as _local, security_sensors as _sensors
 from .semantic_credential_sensor import (
     configuration_and_credential_findings as configuration_findings,
 )
@@ -1472,8 +1473,7 @@ def _literal_assignment_diagnostics(
 
 def _security_source_files(root: Path) -> list[Path]:
     ignored = {".git", ".factory", ".venv", "venv", "__pycache__", "node_modules"}
-    # Prune ignored descendants, never workspace parents: absolute /tmp roots
-    # previously caused false CLEAN scans with zero inspected files.
+    # Prune descendants only so workspaces under /tmp still get scanned.
     files = []
     for directory, dirs, names in os.walk(root, followlinks=False):
         dirs[:] = [name for name in dirs if name not in ignored]
@@ -2349,8 +2349,7 @@ def _unittest_testcase_classes(
     tree: ast.Module, aliases: dict[str, str]
 ) -> tuple[dict[str, ast.ClassDef], dict[str, tuple[str, ...]], set[str]]:
     classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
-    # Importing unittest.mock binds unittest to the submodule in the generic
-    # alias table; written unittest.TestCase still names the package's class.
+    # unittest.mock imports must preserve the unittest.TestCase package binding.
     base_names = {
         name: tuple(
             _name(base)
@@ -3667,7 +3666,6 @@ def _oracle_context_cache_key(
         vars(mock_fixture_provenance).get(getattr(helper, "__name__", ""))
         for helper in mock_fixture_provenance.CACHE_HELPERS
     )
-    # The facade and each defining module can be rebound independently.
     helpers += tuple(
         helper.__globals__.get(helper.__name__)
         for helper in mock_fixture_provenance.MOCK_VALUE_HELPERS
@@ -3923,9 +3921,6 @@ def _project_oracle_context(
         ),
         cache_enabled=cache_enabled,
     )
-    python_inventory = provider_source_inventory(
-        root, source_bytes, manifest, python_inventory_out
-    )
     config_identity = contracts.import_configuration(
         config_identity, collection_identity, len(files)
     )
@@ -3942,6 +3937,7 @@ def _project_oracle_context(
     if capture:
         opts["capture_identity"] = identity
     cache_key = _oracle_context_cache_key(root, manifest, config_identity, **opts)
+    stats = _SCAN_STATS.get()
     cache_flags = cache_enabled, source_cacheable, config_cacheable
     if _oracle_context_cache_eligible(*cache_flags):
         cached = _oracle_context_cache_read(cache_key)
@@ -3949,12 +3945,16 @@ def _project_oracle_context(
             cached = _restore_capture(cached, root, files)
         if cached is not None:
             contexts, edges = cached
+            python_inventory = provider_source_inventory(
+                root, source_bytes, manifest, python_inventory_out
+            )
             bind_provider_inventory(contexts, python_inventory)
             if security_snapshot_consumer is not None:
                 from .credential_role_constructor_provider import (
                     consume_cached_security_snapshots,
                 )
 
+                integrity.prefetch_worker_model(root, files, source_bytes, stats)
                 consume_cached_security_snapshots(
                     sys.modules[__name__],
                     root,
@@ -3967,16 +3967,18 @@ def _project_oracle_context(
                 )
             return contexts, bindings, edges, source_bytes
     from .credential_role_constructor_provider import security_source_snapshots
-    from . import review_integrity as _ras
 
-    stats = _SCAN_STATS.get()
     prefetch = (
-        _ras.prefetch_python_database(root, files, source_bytes, stats)
+        integrity.prefetch_python_database(root, files, source_bytes, stats)
         if database_context_out is not None and cache_enabled
         else None
     )
-    _ras.prefetch_worker_model(root, files, source_bytes, stats, busy=prefetch)
+    integrity.prefetch_worker_model(root, files, source_bytes, stats, busy=prefetch)
+    _local.prepare_local_sensors(root, source_bytes, stats, integrity, _sensors)
     try:
+        python_inventory = provider_source_inventory(
+            root, source_bytes, manifest, python_inventory_out
+        )
         scan_progress(phase="Python syntax and fingerprints")
         snapshots, snapshot_fingerprints = security_source_snapshots(
             sys.modules[__name__],
@@ -3987,7 +3989,7 @@ def _project_oracle_context(
             model_out=producer_source_model_out,
         )
     finally:
-        _ras.finish_database_prefetch(prefetch, stats)
+        integrity.finish_database_prefetch(prefetch, stats)
     source_hashes = {root / row["path"]: row["sha256"] for row in source_bindings}
     from .context_efficiency import _populate_oracle_database_context
 
@@ -5501,9 +5503,8 @@ def _security_scan_tree(
         )
     findings.extend(configuration_findings(tree, aliases, relative, nodes=nodes))
     findings.extend(redirect_source_findings(relative, tree, aliases, nodes))
-    from .security_sensors import enterprise_security_findings
-
-    findings.extend(enterprise_security_findings(path, relative, tree, source_text))
+    hits = _local.local_sensor_findings(path, relative, tree, source_text, _sensors)
+    findings.extend(hits)
     if consumer := context.get("product_consumer"):
         for finding in findings:
             finding["product_consumer"] = consumer
@@ -5712,9 +5713,7 @@ def _scan_security_sources_inner(
         collection_identity = {"state": "supplied", **test_file_patterns}
     if collection_identity_out is not None:
         collection_identity_out.update(collection_identity)
-    python_inventory = []
-    database_projection = {}
-    snapshot_rows = {}
+    python_inventory, database_projection, snapshot_rows = [], {}, {}
 
     scan_progress(phase="Python context", total=len(files))
     stats = _SCAN_STATS.get()

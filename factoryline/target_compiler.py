@@ -22,10 +22,20 @@ from .app_builder import (
 )
 from .capability_packs import target_inventory
 from .app_builder import NO_EVAL, NO_NETWORK, ssat_module, ssat_yaml, write_output_map
-from . import file_sha256 as _file_sha
+from . import (
+    ascii_compat_sha as _verification_digest,
+    compat_sha,
+    file_sha256 as _file_sha,
+)
 from .failure_guidance import explain_failure
 from .security_sensors import (
     scan_enterprise_tree,
+    _enterprise_inventory,
+    _read_enterprise_file,
+    _MAX_ENTERPRISE_FILE_BYTES,
+    _ENTERPRISE_RULESET_SHA256,
+    scan_python_ast_ffi,
+    scan_polyglot_ffi,
     scan_prompt_injection_and_bidi,
     verify_abi_compatibility,
     verify_ci_evidence_json,
@@ -1323,6 +1333,7 @@ def _compile(
                 staging, resolved_name, target, manifest, source_sha256
             )
             markers.extend(proof_markers)
+            verified_receipt = _check_staging(staging, text, source_ref, receipt)
     except ScaffoldOutputExists as error:
         raise TargetCompileError(
             "OUTPUT_EXISTS", str(error).partition(": ")[2]
@@ -1335,9 +1346,7 @@ def _compile(
         "out_dir": str(destination),
         "files": files,
         "receipt": str(destination / ".factory" / "target-compile-receipt.json"),
-        "receipt_sha256": _file_sha(
-            destination / ".factory" / "target-compile-receipt.json"
-        ),
+        "receipt_sha256": verified_receipt,
         "output_map": str(destination / str(receipt["output_map"]["path"])),
         "output_map_sha256": receipt["output_map"]["sha256"],
         "markers": markers,
@@ -1476,10 +1485,145 @@ def _target_verdict(scan, license_check, abi, reasons):
     return "PASS"
 
 
-def _verification_digest(value):
-    return sha256(
-        json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+_RECEIPT = ".factory/target-compile-receipt.json"
+_OUTPUT_MAP = "docs/CODE_FACTORY_OUTPUT_MAP.md"
+_REPLAY_CACHE = {}
+
+
+def _bound_output(root, name):
+    path = root / name
+    relative = path.resolve(strict=True).relative_to(root).as_posix()
+    if relative != name or not path.is_file():
+        raise ValueError("unsafe target artifact")
+    return path
+
+
+def _check_artifacts(root, original=None):
+    """Hash the output map's files independently of the compiler receipt."""
+    root = root.resolve(strict=True)
+    index = _bound_output(root, _OUTPUT_MAP).read_bytes()
+    names = re.findall(r"^- `([^`]+)`\r?$", index.decode("utf-8"), re.M)
+    names.remove(_RECEIPT)
+    files = {n: _file_sha(_bound_output(root, n)) for n in names}
+    data = _bound_output(root, "target_manifest.json").read_bytes()
+    manifest = json.loads(data)
+    source = manifest["intent"]["source_sha256"]
+    raw = _bound_output(root, _RECEIPT).read_bytes()
+    receipt = json.loads(raw)
+    if not all(
+        (
+            len(files) == len(names),
+            files == receipt["files"],
+            sha256(data).hexdigest()
+            == files["target_manifest.json"]
+            == receipt["manifest_sha256"],
+            sha256(index).hexdigest() == files[_OUTPUT_MAP],
+            receipt["output_map"] == dict(path=_OUTPUT_MAP, sha256=files[_OUTPUT_MAP]),
+            receipt["schema"] == COMPILE_RECEIPT_SCHEMA,
+            manifest["schema"] == TARGET_SCHEMA,
+            receipt["target_kind"] == manifest["target_kind"],
+            receipt["name"] == manifest["name"],
+            source == receipt["source_sha256"],
+            re.fullmatch("[a-f0-9]{64}", source),
+            f"Source SHA-256: `{source}`" in index.decode("utf-8"),
+            original is None or source == original,
+        )
+    ):
+        raise ValueError("target artifact mismatch")
+    return sha256(raw).hexdigest()
+
+
+def _receipt_digest(receipt):
+    text = json.dumps(receipt, indent=2, sort_keys=True) + "\n"
+    return sha256(text.replace("\n", os.linesep).encode()).hexdigest()
+
+
+def _check_staging(root, text, source_ref, receipt):
+    try:
+        source = (
+            _file_sha(source_ref) if source_ref else sha256(text.encode()).hexdigest()
+        )
+        pin = _check_artifacts(root, source)
+        found = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+        if found == set(receipt["files"]) | {_RECEIPT} and pin == _receipt_digest(
+            receipt
+        ):
+            return pin
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        pass
+    raise TargetCompileError(
+        "TARGET_EVIDENCE_DRIFT", "Compiled inputs or outputs changed."
+    )
+
+
+def _replay_file(rel, lang, data, digest):
+    """Only private content-bound digests are reusable. Never consult scan results."""
+    key = (_ENTERPRISE_RULESET_SHA256, rel, lang, digest)
+    if (prior := _REPLAY_CACHE.get(key)) is not None:
+        return prior
+    text = data.decode("utf-8-sig")
+    if "\0" in text:
+        raise ValueError("binary source")
+    rows = scan_prompt_injection_and_bidi(text, rel)
+    if lang == "python":
+        rows.extend(scan_python_ast_ffi(text, rel))
+    elif lang in {"rust", "go", "c_cpp", "ts_js"}:
+        rows.extend(scan_polyglot_ffi(text, lang, rel))
+    rows.sort(key=lambda row: (row["line"], row["rule_id"]))
+    result = _verification_digest(rows) if rows else ""
+    if len(_REPLAY_CACHE) >= 4096:
+        _REPLAY_CACHE.pop(next(iter(_REPLAY_CACHE), None), None)
+    _REPLAY_CACHE[key] = result
+    return result
+
+
+def _replay_inputs(root, limit, expected):
+    """Reopen original bytes and run the deterministic rules without a prior verdict."""
+    targets, truncated, links, errors = _enterprise_inventory(root, limit)
+    if not targets or truncated or links or errors:
+        raise ValueError("incomplete inventory")
+    sources, findings = [], {}
+    for rel, lang, path in targets:
+        data = _read_enterprise_file(path)
+        if data is None or len(data) > _MAX_ENTERPRISE_FILE_BYTES:
+            raise ValueError("oversized source")
+        digest = sha256(data).hexdigest()
+        sources.append((rel, digest))
+        if hit := _replay_file(rel, lang, data, digest):
+            findings[rel] = hit
+    manifests = {
+        m.relative_to(root).as_posix(): _file_sha(m)
+        for m in discover_manifests(root, brief=True)
+    }
+    bound = expected is not None or any(
+        os.path.lexists(root / p) for p in (_RECEIPT, "target_manifest.json")
+    )
+    receipt = _check_artifacts(root) if bound else None
+    if expected is not None and expected != receipt:
+        raise ValueError("receipt drift")
+    return compat_sha(sorted(sources)), manifests, findings, receipt
+
+
+def _verify_replay(root, limit, scan, manifests, expected, reasons):
+    try:
+        sources, pins, hits, receipt = _replay_inputs(root, limit, expected)
+        grouped = {}
+        for row in scan["findings"]:
+            grouped.setdefault(row["uri"], []).append(row)
+        original = {k: _verification_digest(v) for k, v in grouped.items()}
+        observed = scan.get("source_inventory_sha256"), manifests, original
+        metadata = "workers disk_cache_hits invalid_cache_entries elapsed_ms files_per_sec scan_sha256".split()
+        digest = compat_sha({k: v for k, v in scan.items() if k not in metadata})
+        if (sources, pins, hits) == observed and scan.get("scan_sha256") == digest:
+            return {
+                "state": "MATCH",
+                "inputs_sha256": _verification_digest([sources, pins, hits, receipt]),
+                "compile_receipt_sha256": receipt,
+            }
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+        pass
+    reasons.append("independent_verification_incomplete")
+    return {"state": "INCOMPLETE"}
 
 
 def verify_compiled_target(
@@ -1492,6 +1636,7 @@ def verify_compiled_target(
     project_license: str = "MIT",
     package_licenses: list[dict[str, str]] | None = None,
     max_files: int = 50_000,
+    expected_receipt_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Run fast static/FFI/BiDi/prompt-injection, SBOM/license, and ABI checks on a compiled target."""
     root = Path(out_dir).resolve()
@@ -1500,6 +1645,9 @@ def verify_compiled_target(
             "TARGET_DIR_MISSING", f"target directory not found: {root}"
         )
     # A project-supplied cache cannot attest to its own contents.
+    abi_inputs = baseline_abi, candidate_abi, required_targets, built_targets
+    declared = (*abi_inputs, project_license, package_licenses)
+    original_inputs = _verification_digest(declared)
     tree_scan = scan_enterprise_tree(root, max_files=max_files)
     findings = tree_scan["findings"]
     packages, manifest_errors, pins = _target_inventory(root)
@@ -1510,9 +1658,7 @@ def verify_compiled_target(
         packages, package_licenses, project_license, manifest_errors
     )
     reasons = list(tree_scan["incomplete_reasons"])
-    abi_check = _target_abi(
-        baseline_abi, candidate_abi, required_targets, built_targets, reasons
-    )
+    abi_check = _target_abi(*abi_inputs, reasons)
     if manifest_errors:
         reasons.append("manifest_parse_errors")
     if missing:
@@ -1521,34 +1667,33 @@ def verify_compiled_target(
         reasons.append("unpinned_dependencies")
     if license_check["verdict"] == "INCOMPLETE":
         reasons.append("unknown_licenses")
+    replay = _verify_replay(
+        root, max_files, tree_scan, pins, expected_receipt_sha256, reasons
+    )
+    if _verification_digest(declared) != original_inputs:
+        reasons.append("declared_input_drift")
+        replay["state"] = "INCOMPLETE"
     verdict = _target_verdict(tree_scan, license_check, abi_check, reasons)
     core = {
         "schema": "factory.target-verification.v1",
         "verdict": verdict,
         "scan_verdict": tree_scan["verdict"],
         "files_scanned": tree_scan["files_scanned"],
-        "source_inventory_sha256": tree_scan["source_inventory_sha256"],
+        "source_inventory_sha256": tree_scan.get("source_inventory_sha256"),
         "manifest_sha256": pins,
         "unlicensed_packages": missing,
         "scope": "static_source_and_declared_inputs",
         "build_execution_verified": False,
         "release_approval": False,
-        "declared_inputs_sha256": _verification_digest(
-            [
-                baseline_abi,
-                candidate_abi,
-                required_targets,
-                built_targets,
-                project_license,
-                package_licenses,
-            ]
-        ),
-        "files_skipped": tree_scan["files_skipped"],
+        "declared_inputs_sha256": original_inputs,
+        "independent_verification": replay,
+        "cyclonedx_sha256": _verification_digest(sbom_cdx),
+        "spdx_sha256": _verification_digest(sbom_spdx),
+        **{
+            k: tree_scan[k]
+            for k in "files_skipped unreadable_files oversized_files binary_files skipped_symlinks".split()
+        },
         "incomplete_reasons": reasons,
-        "unreadable_files": tree_scan["unreadable_files"],
-        "oversized_files": tree_scan["oversized_files"],
-        "binary_files": tree_scan["binary_files"],
-        "skipped_symlinks": tree_scan["skipped_symlinks"],
         "manifest_errors": manifest_errors,
         "finding_count": len(findings),
         "findings": findings,
@@ -1564,28 +1709,41 @@ def verify_compiled_target(
         **core,
         "cyclonedx": sbom_cdx,
         "spdx": sbom_spdx,
-        "verification_sha256": sha256(
-            json.dumps(core, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        ).hexdigest(),
+        "verification_sha256": _verification_digest(core),
     }
 
 
 def _verify_enterprise_ci(root: Path, evidence: Path) -> None:
     """Read declared licenses, generate both SBOMs and require complete target evidence."""
     policy = root / ".cf-licenses.json"
-    if policy.is_symlink():
-        raise ValueError("license declarations must be a local regular file")
     licenses = None
-    if policy.exists():
-        if not policy.is_file():
-            raise ValueError("invalid license file")
-        licenses = json.loads(policy.read_text(encoding="utf-8"))
+
+    def read_policy():
+        if os.path.lexists(policy):
+            return _bound_output(root.resolve(), policy.name).read_bytes()
+
+    previous = read_policy()
+    if previous is not None:
+        licenses = json.loads(previous.decode("utf-8"))
         if not isinstance(licenses, list) or not all(
             isinstance(row, dict) for row in licenses
         ):
             raise ValueError("expected an array of license declarations")
     report = verify_compiled_target(root, package_licenses=licenses)
-    evidence.write_text(json.dumps(report), encoding="utf-8")
+    if read_policy() != previous:
+        raise ValueError("license declarations changed")
+    payload = json.dumps(report).encode()
+    evidence.write_bytes(payload)
+    actual = evidence.read_bytes()
+    if actual != payload:
+        raise ValueError("enterprise evidence changed")
+    core = json.loads(actual)
+    pin = core.pop("verification_sha256", None)
+    for kind in ("cyclonedx", "spdx"):
+        if _verification_digest(core.pop(kind, None)) != core.get(kind + "_sha256"):
+            raise ValueError("SBOM evidence changed")
+    if pin != _verification_digest(core):
+        raise ValueError("verification evidence changed")
     verify_ci_evidence_json(evidence, label="enterprise source and SBOM")
 
 
@@ -1820,4 +1978,18 @@ def compile_blood_target(
         }
         report["receipt_sha256"] = _verification_digest(report)
         _write_json(stage / "receipt.json", report)
+        _verify_blood_outputs(stage, report)
     return report
+
+
+def _verify_blood_outputs(stage, report):
+    try:
+        if _file_sha(_bound_output(stage, "receipt.json")) != _receipt_digest(report):
+            raise ValueError
+        for artifact in report["artifacts"].values():
+            path = _bound_output(stage, artifact["name"])
+            actual = _file_sha(path), path.stat().st_size
+            if actual != (artifact["sha256"], artifact["bytes"]):
+                raise ValueError
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        raise TargetCompileError("BLOOD_DRIFT", "Built artifact changed.") from exc

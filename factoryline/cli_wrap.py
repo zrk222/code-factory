@@ -8,15 +8,25 @@ import hashlib
 import subprocess
 import time
 from functools import partial
+from importlib import import_module
 import json
 import re
 import sys
 from pathlib import Path
 from typing import Any
 
-from .agent_contract import run_contract_command as run_contract_command
-
-
+from .agent_contract import (
+    run_contract_command as run_contract_command,
+    session_relative,
+)
+from .runtime_audit_policy import (
+    _cache_bytes,
+    _cache_parent,
+    _check_ide_health as _check_ide_health,
+    _ide_marker as _ide_marker,
+    _store_ide_result,
+)
+from .update_check import probe_factory_hygiene as probe_factory_hygiene
 from .repo_coordination import (
     _check_digest,
     _check_dirty,
@@ -25,6 +35,45 @@ from .repo_coordination import (
     _staged_blob_digests,
     workspace_path_without_links,
 )
+
+
+def _ide_coordination(root):
+    from .cli_setup import _coordination
+
+    return _coordination(root)
+
+
+def _ide_viewer(root, studio):
+    try:
+        live = import_module(".live_activity", __package__)
+        return studio._activity_url(root, live.live_directory(root))
+    except (OSError, ValueError):
+        return None
+
+
+def _refresh_ide(load_studio, root, marker, verify, state, recent, automatic):
+    """Serialize wrapped checks and verify a lost Live pane before reusing it."""
+    studio = load_studio()
+    with contextlib.ExitStack() as stack:
+        try:
+            base = _cache_parent(marker)
+            lock = studio._claim_staged_check(base, marker.stem + ".lock", unlink=True)
+            if not stack.enter_context(lock):
+                return False, dict(ok=False, url=None, detail="Doctor in progress")
+        except (OSError, ValueError):
+            pass
+        if state == b"live":
+            if _ide_viewer(root, studio):
+                _cache_bytes(marker.with_suffix(".pulse"), b"ok")
+                return True, dict(ok=True, url=None)
+            _cache_bytes(marker, b"lost")
+        result = verify()
+        if automatic and state in (b"live", b"lost") and result["ok"] is True:
+            result["url"] = _ide_viewer(root, studio)
+            if not result["url"]:
+                result = dict(ok=False, url=None, detail="Live did not reconnect")
+        return _store_ide_result(marker, result, recent, automatic)
+
 
 _SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
 
@@ -39,8 +88,6 @@ _HARNESS_GUIDANCE = (
 
 
 def _policy_file(root, name):
-    from .agent_contract import session_relative
-
     path, _ = session_relative(root, root / name, name)
     if path != root / name or not path.is_file():
         raise ValueError

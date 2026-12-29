@@ -1367,6 +1367,50 @@ def test_ci_runtime_coverage_keeps_default_data_file_in_ignored_reports_dir() ->
     )
 
 
+def test_ci_junit_validation(tmp_path, monkeypatch):
+    import sys
+
+    writer = runpy.run_path(str(_WRITER_PATH))
+    path = tmp_path / "pytest-results.xml"
+    monkeypatch.setattr(sys, "argv", ["writer", "validate-junit", str(path)])
+    valid = (
+        '<testsuite tests="1" failures="0" errors="0" skipped="0">'
+        '<testcase classname="demo" name="test_1"/></testsuite>'
+    )
+    path.write_text(valid, encoding="utf-8")
+    monkeypatch.delenv("FACTORY_SHARD_COLLECTED", raising=False)
+    assert writer["main"]() == 1
+    monkeypatch.setenv("FACTORY_SHARD_COLLECTED", "2")
+    assert writer["main"]() == 1  # Self-consistent but incomplete.
+    mixed = valid.replace('tests="1"', 'tests="2"').replace(
+        'skipped="0"', 'skipped="1"'
+    )
+    path.write_text(
+        mixed.replace(
+            "</testsuite>",
+            '<testcase classname="demo" name="test_2"><skipped/></testcase></testsuite>',
+        ),
+        encoding="utf-8",
+    )
+    assert writer["main"]() == 0
+    monkeypatch.setenv("FACTORY_SHARD_COLLECTED", "1")
+    path.write_text(valid, encoding="utf-8")
+    assert writer["main"]() == 0
+    for invalid in (
+        valid.replace('tests="1"', 'tests="2"'),
+        valid.replace("/>", "><failure/></testcase>"),
+        valid.replace("/>", "><skipped/></testcase>").replace(
+            'skipped="0"', 'skipped="1"'
+        ),
+        f"<testsuites>{valid}{valid}</testsuites>",
+        "<!DOCTYPE testsuite>" + valid,
+        valid[:-1],
+        valid + " " * writer["_JUNIT_MAX_REPORT_BYTES"],
+    ):
+        path.write_text(invalid, encoding="utf-8")
+        assert writer["main"]() == 1
+
+
 def test_ci_coverage_combines_all_sealed_shards(tmp_path: Path, monkeypatch) -> None:
     import shutil
     from xml.etree import ElementTree
@@ -1381,7 +1425,9 @@ def test_ci_coverage_combines_all_sealed_shards(tmp_path: Path, monkeypatch) -> 
     commit = _git_fixture(tmp_path)
     writer = _writer(tmp_path, monkeypatch, commit, "success")
     reports = tmp_path / ".factory/test-reports"
+    monkeypatch.setenv("FACTORY_SHARD_COLLECTED", "1")
     for shard in writer["SHARDS"]:
+        monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2" if shard == 4 else "1")
         assert writer["_start"](tmp_path) == 0
         data = CoverageData(basename=str(reports / ".coverage"))
         data.add_arcs({str(tmp_path / "factoryline/demo.py"): [(-1, 1), (1, -1)]})
@@ -1397,6 +1443,24 @@ def test_ci_coverage_combines_all_sealed_shards(tmp_path: Path, monkeypatch) -> 
         for artifact in (".coverage", "pytest.xml", "coverage.shard.json"):
             shutil.copyfile(reports / artifact, directory / artifact)
 
+    seal = directory / "coverage.shard.json"
+    manifest = json.loads(seal.read_bytes())
+    seal.write_text(json.dumps({**manifest, "collected": 2}), encoding="utf-8")
+    with pytest.raises(ValueError, match="shard collection"):
+        writer["_read_shard"](directory, 4, manifest["binding"], set())
+    for change in ({"commit": "stale"}, {"run_id": "other"}, {"run_attempt": "3"}):
+        altered = {**manifest, "start": {**manifest["start"], **change}}
+        if "run_attempt" in change:
+            altered.update(change)
+        seal.write_text(json.dumps(altered), encoding="utf-8")
+        with pytest.raises(ValueError, match="coverage shard start"):
+            writer["_read_shard"](directory, 4, manifest["binding"], set())
+    seal.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate JUnit"):
+        writer["_read_shard"](
+            directory, 4, manifest["binding"], {("tests.test_demo", "test_4")}
+        )
+
     last_report = directory / "pytest.xml"
     original = last_report.read_bytes()
     last_report.write_bytes(original + b"\n")
@@ -1411,6 +1475,7 @@ def test_ci_coverage_combines_all_sealed_shards(tmp_path: Path, monkeypatch) -> 
     database.write_bytes(measured)
     assert writer["_combine"](tmp_path) == 0
     receipt = json.loads((reports / "coverage.run.json").read_text(encoding="utf-8"))
+    assert receipt["github_actions"]["shard_attempts"] == ["1", "1", "1", "2"]
     assert receipt["command"] == CI_SHARDED_COVERAGE_COMMAND
     assert receipt["exit_code"] == 0
     _validate_runner_command(receipt, "github-actions", commit)

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 from pathlib import Path
 
+from factoryline import intent_quality as iq, service_boundaries as boundaries
 from factoryline.context_efficiency import database_workspace_context
 
 
@@ -578,3 +580,314 @@ def test_ddl_candidate_rejects_symlink_before_following_it(tmp_path, monkeypatch
         Path, "lstat", lambda self: SimpleNamespace(st_mode=stat.S_IFLNK)
     )
     assert not iq._safe_candidate_file(tmp_path, resolved, "schema.py")
+
+
+def test_selected_schema_uses_captured_tuple_and_revalidates_columns(tmp_path):
+    from factoryline import intent_quality as iq, database_context_audit as db
+
+    provider = b"""import sqlite3
+SCHEMA = ('CREATE TABLE ledger(id INTEGER)',)
+def init(path):
+    conn = sqlite3.connect(path)
+    for sql in SCHEMA:
+        conn.execute(sql)
+"""
+    caller = b"import store\n"
+    (tmp_path / "store.py").write_bytes(provider.replace(b"id INTEGER", b"wrong TEXT"))
+
+    def resolve(raw, *, extra=None, source=caller, **flags):
+        selected = {"store.py": raw, "caller.py": source, **(extra or {})}
+        query = dict(
+            source={"path": "caller.py", "kind": "sqlite_execute"},
+            tables=["ledger"],
+            columns=[dict(table="ledger", name="id")],
+            **flags,
+        )
+        result = dict(
+            queries=[query], tables=[], gaps=["query_table_unresolved:ledger"]
+        )
+        bindings = []
+        iq.resolve_imported_ddl_tables(
+            tmp_path,
+            selected,
+            None,
+            result,
+            "sqlite",
+            _read_source,
+            bindings,
+            [],
+            iq,
+            db,
+        )
+        return result["gaps"], bindings
+
+    gaps, pins = resolve(provider)
+    assert gaps == []
+    assert pins == [
+        dict(
+            path="store.py",
+            sha256=hashlib.sha256(provider).hexdigest(),
+            bytes=len(provider),
+        )
+    ]
+    wrong = provider.replace(b"id INTEGER", b"wrong TEXT")
+    assert resolve(wrong)[0] == ["query_column_unresolved:ledger.id"]
+    assert (
+        "query_table_schema_conflict:ledger"
+        in resolve(provider, extra={"other.py": wrong}, source=b"import store, other")[
+            0
+        ]
+    )
+    missing = ["query_table_unresolved:ledger"]
+    for bad in (
+        provider.replace(b"connect(path)", b"connect(':memory:')"),
+        provider.replace(b"sqlite3.connect", b"fake.connect"),
+        provider.replace(b"conn.execute(sql)", b"pass"),
+        provider.replace(
+            b"for sql in SCHEMA:", b"if True: return\n    for sql in SCHEMA:"
+        ),
+        provider.replace(
+            b"for sql in SCHEMA:", b"conn.execute('BEGIN')\n    for sql in SCHEMA:"
+        )
+        + b"    conn.rollback()\n",
+        provider + b"    conn.execute('ROLLBACK')\n",
+        provider.replace(
+            b"for sql in SCHEMA:", b"SCHEMA = other\n    for sql in SCHEMA:"
+        ),
+        provider.replace(
+            b"for sql in SCHEMA:", b"conn = fake()\n    for sql in SCHEMA:"
+        ),
+        provider.replace(
+            b"for sql in SCHEMA:", b"if False:\n        for sql in SCHEMA:"
+        ).replace(b"        conn.execute", b"            conn.execute"),
+    ):
+        assert resolve(bad)[0] == missing
+    assert resolve(provider, source=b"if False:\n    import store")[0] == missing
+    assert resolve(provider, private_schema_only=True)[0] == missing
+    assert resolve(provider, schema_unknown=True)[0] == missing
+
+
+def test_local_schema_requires_real_sqlite_receiver_and_live_ddl(tmp_path):
+    from factoryline import intent_quality as iq, database_context_audit as db
+
+    code = b"""import sqlite3
+def open_store(path):
+    con = sqlite3.connect(path)
+    con.executescript('CREATE TABLE ledger(id INTEGER);')
+    return con
+def read(path):
+    con = open_store(path)
+    return con.execute('SELECT id FROM ledger')
+"""
+    query = dict(
+        source={"path": "local.py", "kind": "sqlite_execute"},
+        tables=["ledger"],
+        columns=[],
+    )
+    missing = ["query_table_unresolved:ledger"]
+    for raw, expected in (
+        (code, []),
+        (
+            code.replace(
+                b"sqlite3.connect(path)", b"sqlite3.connect('one.db')"
+            ).replace(b"con = open_store(path)", b"con = sqlite3.connect('two.db')"),
+            missing,
+        ),
+        (code.replace(b"con.executescript", b"fake.executescript"), missing),
+        (code.replace(b"con.executescript", b"if False: con.executescript"), missing),
+        (
+            code.replace(
+                b"sqlite3.connect(path)", b"sqlite3.connect('file:memdb?mode=memory')"
+            ),
+            missing,
+        ),
+    ):
+        result = dict(queries=[query], tables=[], gaps=missing)
+        iq.resolve_imported_ddl_tables(
+            tmp_path,
+            {"local.py": raw},
+            None,
+            result,
+            "sqlite",
+            _read_source,
+            [],
+            [],
+            iq,
+            db,
+        )
+        assert result["gaps"] == expected
+
+
+def test_sqlite_fts5_schema_requires_supported_tokenizer_and_visible_fields():
+    from factoryline import intent_quality as iq
+
+    ddl = "CREATE VIRTUAL TABLE docs USING fts5(title, body, tokenize='unicode61');"
+    query = "SELECT d.rowid FROM docs d WHERE d.docs MATCH ? ORDER BY bm25(d.docs);"
+
+    def gaps(sql):
+        return iq.database_structure({"schema.sql": sql.encode()}, "sqlite")["gaps"]
+
+    assert not gaps(ddl + query)
+    assert not gaps(ddl.replace("unicode61", "trigram") + query)
+    assert gaps(ddl + query.replace("d.rowid", "d.missing"))
+    for invalid in (
+        "title, title, tokenize='unicode61'",
+        "rank, tokenize='unicode61'",
+        "body, tokenize='unknown'",
+        "body, content='external', tokenize='unicode61'",
+    ):
+        assert gaps(ddl.replace("title, body, tokenize='unicode61'", invalid) + query)
+    assert gaps(ddl.replace("fts5", "unknown") + query)
+
+
+def test_sqlite_ddl_resolver_rejects_file_mismatches_across_modules(tmp_path):
+    from factoryline import database_context_audit as db, intent_quality as iq
+
+    provider = b"""import sqlite3
+def setup(path):
+    con = sqlite3.connect('one.db')
+    con.execute('CREATE TABLE ledger(id INTEGER)')
+    con.close()
+"""
+    caller = b"""import store
+from sqlite3 import connect as open_db
+def read(path):
+    con = open_db('one.db')
+    return con.execute('SELECT id FROM ledger').fetchall()
+"""
+
+    def resolve(seed, source):
+        selected = {"store.py": source, "caller.py": seed}
+        result = iq.database_structure(selected, "sqlite")
+        iq.resolve_imported_ddl_tables(
+            tmp_path, selected, None, result, "sqlite", _read_source, [], [], iq, db
+        )
+        return result["gaps"]
+
+    assert resolve(caller, provider) == []
+    for target in (b"'two.db'", b"path"):
+        other = caller.replace(b"'one.db'", target)
+        missing = ["query_table_unresolved:ledger"]
+        assert resolve(other, provider) == missing
+        assert resolve(caller, provider.replace(b"'one.db'", target)) == missing
+        mixed = provider + other.replace(
+            b"import store\nfrom sqlite3 import connect as open_db\n", b""
+        ).replace(b"open_db(", b"sqlite3.connect(")
+        assert resolve(b"", mixed) == missing
+
+
+def _migrated_execute_sites(sources):
+    sites = {}
+    for path, raw in sources.items():
+        for node in ast.walk(ast.parse(raw)):
+            if (
+                isinstance(node, ast.Call)
+                and getattr(node.func, "attr", "") == "execute"
+            ):
+                sites[path, node.lineno] = node
+    return sites
+
+
+def test_checked_sql_covers_every_migrated_site_and_binds_dialects():
+    root = Path(__file__).resolve().parents[1]
+    suppliers = boundaries._db_adapter_sources()
+    files = {name.replace(".", "/") + ".py" for name in suppliers}
+    assert len(files) == 7
+    sources = {path: (root / path).read_bytes() for path in files}
+    result = iq._database_structure(sources, "sqlite", None)
+    assert result["status"] == "COMPLETE", result["gaps"]
+    sites = _migrated_execute_sites(sources)
+    assert len(sites) == 178
+    checked, dispatch, sqlite = set(), set(), set()
+    for row in result["queries"]:
+        where = row["source"]
+        site = where["path"], where["line"]
+        assert site in sites
+        assert where["sha256"] == hashlib.sha256(sources[site[0]]).hexdigest()
+        if where["kind"] == "sqlite_execute":
+            sqlite.add(site)
+            continue
+        assert where["kind"] == "checked_execute"
+        for path, digest in where["bindings"]:
+            assert digest == hashlib.sha256(sources[path]).hexdigest()
+        if row["operation"] == "checked_dispatch":
+            dispatch.add(site)
+        else:
+            checked.add(site)
+            assert row["private_schema_only"]
+            assert set(row["tables"]) == set(row["scoped_tables"])
+            if where["owner"] in {"billing", "hosted"}:
+                assert where["dialect"] == "postgres"
+    assert len(dispatch) == 4 and len(sqlite) == 5 and len(checked) == 166
+    controls = [sites[key] for key in sites.keys() - checked - dispatch - sqlite]
+    # SQLite reports table declaration and column checks as local schema evidence.
+    assert sorted(node.args[0].value.split()[0] for node in controls) == [
+        "CREATE",
+        "PRAGMA",
+        "PRAGMA",
+    ]
+    owners = {}
+    for row in result["queries"]:
+        where = row["source"]
+        if "dialect" in where:
+            owners.setdefault(where["owner"], set()).add(where["dialect"])
+    assert owners == {
+        "hosted": {"postgres"},
+        "billing": {"postgres"},
+        "connector": {"postgres", "sqlite"},
+        "orders": {"postgres", "sqlite"},
+    }
+
+
+def _reviewed_model(owner):
+    paths = [
+        m.replace(".", "/") + ".py" for m in boundaries._db_adapter_owners()[owner]
+    ]
+    root = Path(__file__).resolve().parents[1]
+    sources = {path: (root / path).read_bytes() for path in paths}
+    _, inputs, gaps, _ = iq._db_inventory(sources, hashlib.sha256)
+    assert not gaps
+    modules, _, _ = iq._db_python_parse_modules(inputs)
+    trusted = boundaries._db_adapter_trusted(modules, inputs)
+    sql = iq, *iq._db_load_parser()[:2]
+    model = boundaries._db_adapter_models(owner, trusted, sql)
+    assert not model["errors"]
+    return sql, model
+
+
+def test_adapter_query_rejects_malformed_migrations_placeholders_and_owner_leaks():
+    sql, model = _reviewed_model("billing")
+    source = dict(path="query.py", line=1, sha256="0" * 64, dialect="postgres")
+    for text, count, expected in (
+        ("SET search_path TO pg_temp", 1, "adapter_parameters_unbound"),
+        ("SELECT '%s'", 1, "adapter_parameters_unbound"),
+        ("SELECT %s", 0, "adapter_parameters_unbound"),
+        ("SELECT 1; SELECT 2", 0, "adapter_statement_count_invalid"),
+        ("SELECT customer FROM factory_tenant_identity", 0, "query_table_unresolved"),
+        ("SELECT absent FROM cf_billing_v1", 0, "query_column_unresolved"),
+        (
+            "CREATE TEMP TABLE cf_billing_v1 (customer text PRIMARY KEY, key_hash text, payload jsonb NOT NULL) ON COMMIT DROP",
+            0,
+            "adapter_ddl_conflict",
+        ),
+        (
+            'INSERT INTO cf_billing_v1(customer) VALUES (%s) ON CONFLICT(customer) DO UPDATE SET customer="EXCLUDED".customer',
+            1,
+            "unresolved_query_qualifier",
+        ),
+        (
+            "WITH seed AS (SELECT 1 AS x) SELECT y FROM seed CROSS JOIN LATERAL (SELECT count(*) AS y FROM absent) AS n",
+            0,
+            "query_table_unresolved",
+        ),
+    ):
+        gaps, queries = [], []
+        row = boundaries._db_adapter_row(text, source, sql, model, gaps, count)
+        if row:
+            boundaries._db_adapter_record(row, model, source, queries)
+        iq.database_context_audit._db_validate_queries(
+            {"factory_tenant_identity": {"columns": [{"name": "customer"}]}},
+            queries,
+            gaps,
+        )
+        assert any(gap.startswith(expected + ":") for gap in gaps), (text, gaps)

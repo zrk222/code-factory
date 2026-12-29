@@ -3,14 +3,19 @@
 import hashlib
 import json
 import os
+import re
+import shlex
 import stat
 import subprocess
-from contextlib import nullcontext
+import sys
+import tempfile
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from . import PRIVATE_MCP_RULES
 from .repo_coordination import (
     git_environment_without_overrides,
+    is_workspace_link,
     workspace_path_without_links,
 )
 
@@ -236,6 +241,12 @@ def apply_setup(root, files, *, remove, dry_run):
         raise ValueError(
             "Run setup from a primary checkout. Linked worktrees share Git hooks."
         )
+    with _setup_lock(root, dry_run):
+        return _apply_locked(root, files, remove, dry_run)
+
+
+@contextmanager
+def _setup_lock(root, dry_run):
     lock = _path(root, ".git/code-factory-setup.lock")
     try:
         handle = nullcontext() if dry_run else lock.open("xb")
@@ -245,7 +256,7 @@ def apply_setup(root, files, *, remove, dry_run):
         ) from exc
     with handle:
         try:
-            return _apply_locked(root, files, remove, dry_run)
+            yield
         finally:
             if not dry_run:
                 handle.close()
@@ -270,3 +281,219 @@ def _apply_locked(root, files, remove, dry_run):
         for k in ("written", "unchanged", "removed")
     }
     return dict(schema=_SCHEMA, dry_run=dry_run, artifacts=entries, **counts)
+
+
+_DOCTOR_HOOKS = {
+    "pre-commit": "--strict",
+    "pre-push": "--strict --probe-scan",
+    "post-checkout": "--no-cache",
+    "post-merge": "--no-cache",
+}
+_HOOK_START = "# >>> code-factory-doctor-managed >>>"
+_HOOK_END = "# <<< code-factory-doctor-managed <<<"
+_SHEBANG = b"#!/bin/sh\n"
+
+
+def _doctor_hook_directory(root):
+    root = Path(root).absolute()
+    if any(is_workspace_link(path) for path in (root, *root.parents)):
+        raise ValueError("Linked checkout path")
+    if not _path(root, ".git").is_dir():
+        raise ValueError("Use a primary checkout for Doctor hooks")
+    if Path(git_output(root, "rev-parse", "--show-toplevel")).resolve() != root:
+        raise ValueError("Use the repository root for Doctor hooks")
+    hooks = Path(git_output(root, "rev-parse", "--git-path", "hooks"))
+    if hooks.is_absolute():
+        hooks = hooks.relative_to(root)
+    if hooks == Path(".") or hooks == Path(".git"):
+        raise ValueError("Unsafe Git hook directory")
+    return root, _path(root, hooks)
+
+
+def _doctor_command(name, py_exe, auto_repair):
+    exe = Path(py_exe or sys.executable)
+    if not exe.is_absolute() or any(ch in str(exe) for ch in "\r\n\0"):
+        raise ValueError("Use an absolute Python executable path")
+    flag = "--auto-repair" if auto_repair else "--no-auto-repair"
+    flags = f"{_DOCTOR_HOOKS[name]} --managed-hook {flag}"
+    return f"{shlex.quote(exe.as_posix())} -I -m factoryline.cli doctor {flags}"
+
+
+def _doctor_block(name, command, mode):
+    # Preserve the original mode and distinguish a generated script from a user shebang.
+    # Git sends ref updates on stdin. Leave that stream untouched for user hooks.
+    body = f"# original-mode: {mode:o}\n{command} </dev/null || exit $?\n".encode()
+    digest = _digest(name.encode() + body)
+    return (
+        f"{_HOOK_START}\n# sha256: {digest}\n".encode()
+        + body
+        + f"{_HOOK_END}\n".encode()
+    )
+
+
+def _doctor_split(name, data):
+    head, sep, tail = data.partition(b"\n")
+    if not sep or not re.fullmatch(
+        rb"#!(?:/bin/|/usr/bin/|/usr/bin/env )(?:sh|bash|dash)", head
+    ):
+        raise ValueError(f"Expected a shell hook: {name}")
+    header = head + sep
+    if b"code-factory-doctor-managed" not in data:
+        return header, tail, None, None
+    block, end, user = tail.partition((_HOOK_END + "\n").encode())
+    block += end
+    if (
+        not block.startswith((_HOOK_START + "\n").encode())
+        or not end
+        or b"code-factory-doctor-managed" in user
+    ):
+        raise ValueError(f"Corrupt Doctor markers: {name}")
+    lines = block.splitlines()
+    if len(lines) != 5 or not re.fullmatch(rb"# original-mode: [0-7]{1,3}", lines[2]):
+        raise ValueError(f"Corrupt Doctor block: {name}")
+    mode = int(lines[2].split()[-1], 8)
+    command = lines[3].decode().removesuffix(" </dev/null || exit $?")
+    if block != _doctor_block(name, command, mode) or (not mode and header != _SHEBANG):
+        raise ValueError(f"Changed Doctor block: {name}")
+    return header, user, block, mode
+
+
+def _doctor_plan(name, data, mode, operation, command):
+    if data is not None and not data:
+        raise ValueError(f"Empty hook: {name}")
+    header, user, block, original = _doctor_split(name, data or _SHEBANG)
+    if (
+        block is not None
+        and os.name != "nt"
+        and mode != ((original or 0o644) | stat.S_IXUSR)
+    ):
+        raise ValueError(f"Changed Doctor hook permissions: {name}")
+    if operation == "uninstall":
+        return _uninstall_block(header, user, block, original, data, mode)
+    if block is not None:
+        expected = _doctor_block(name, command, original)
+        if expected != block:
+            raise ValueError("Doctor hook command mismatch")
+        return "current", data, mode
+    if operation == "verify":
+        raise ValueError(f"Missing Doctor hook: {name}")
+    if data is not None and (not mode or (os.name != "nt" and not mode & stat.S_IXUSR)):
+        raise ValueError(f"Refusing to activate a disabled hook: {name}")
+    content = header + _doctor_block(name, command, mode) + user
+    return "installed", content, (mode or 0o644) | stat.S_IXUSR
+
+
+def _doctor_write(root, path, before, after):
+    name = path.relative_to(root)
+    if _read(root, name) != before:
+        raise ValueError(f"Hook changed during setup: {name}")
+    data, mode = after
+    if data is None:
+        path.unlink()
+        return
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(data)
+            stream.close()
+            temporary.chmod(mode)
+            if before is None and os.name == "nt":
+                temporary.rename(path)
+            elif before is None:
+                os.link(temporary, path)
+            else:
+                temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _doctor_apply(root, plans):
+    pending = [(path, old, new) for path, (old, new) in plans.items() if old != new]
+    directories = _directories(root, [path.relative_to(root) for path, _, _ in pending])
+    made, done = [], []
+    try:
+        for name in directories:
+            _path(root, name).mkdir()
+            made.append(name)
+        for path, old, new in pending:
+            _doctor_write(root, path, old[0], new)
+            done.append((path, old, new))
+    except (OSError, ValueError):
+        for path, old, new in reversed(done):
+            _doctor_write(root, path, new[0], old)
+        _prune(root, made)
+        raise
+
+
+def _doctor_hooks(root, hook_names, operation, py_exe=None, auto_repair=False):
+    root, directory = _doctor_hook_directory(root)
+    with _setup_lock(root, operation == "verify"):
+        return _doctor_hook_plan(
+            root, directory, hook_names, operation, py_exe, auto_repair
+        )
+
+
+def _doctor_hook_plan(root, directory, hook_names, operation, py_exe, auto_repair):
+    names = tuple(hook_names)
+    unique = set(names)
+    if not names or len(unique) != len(names) or not unique <= _DOCTOR_HOOKS.keys():
+        raise ValueError("Invalid Doctor hook names")
+    if type(auto_repair) is not bool:
+        raise ValueError("Expected boolean auto_repair")
+    statuses, plans = {}, {}
+    for name in names:
+        path = directory / name
+        data = _read(root, path.relative_to(root))
+        mode = stat.S_IMODE(path.lstat().st_mode) if data is not None else 0
+        if mode & 0o7000:
+            raise ValueError(f"Unsafe hook mode: {name}")
+        command = None
+        if operation != "uninstall":
+            command = _doctor_command(name, py_exe, auto_repair)
+        plan = _doctor_plan(name, data, mode, operation, command)
+        statuses[name], content, permissions = plan
+        plans[path] = (data, mode), (content, permissions)
+    _doctor_apply(root, plans)
+    return statuses
+
+
+def install_doctor_git_hooks(
+    root, *, hook_names=tuple(_DOCTOR_HOOKS), py_exe=None, auto_repair=True
+):
+    """Install managed Doctor blocks before existing shell hook commands."""
+    return _doctor_hooks(root, hook_names, "install", py_exe, auto_repair)
+
+
+def verify_doctor_git_hooks(
+    root, *, hook_names=tuple(_DOCTOR_HOOKS), py_exe=None, auto_repair=True
+):
+    """Check every requested Doctor block against the expected command."""
+    return _doctor_hooks(root, hook_names, "verify", py_exe, auto_repair)
+
+
+def uninstall_doctor_git_hooks(root, *, hook_names=tuple(_DOCTOR_HOOKS)):
+    """Remove intact Doctor blocks and restore the original hook permissions."""
+    return _doctor_hooks(root, hook_names, "uninstall")
+
+
+def _uninstall_block(header, user, block, original, data, mode):
+    if block is None:
+        return "absent", data, mode
+    if not original and not user:
+        return "removed", None, 0
+    return "stripped_block", header + user, original or mode
+
+
+def doctor_hook_result(outcome):
+    """Report managed Git hook failures and allow an absent optional runner."""
+    code, report = outcome["exit_code"], outcome["report"]
+    if not code:
+        return 0
+    problems = [c for c in report["checks"] if c["status"] not in ("ok", "info")]
+    states = {(r["probe_id"], r["status"]) for r in problems}
+    if code == 1 and states == {("runner_and_lanes", "warn")}:
+        print("Doctor: optional test runner unavailable.", file=sys.stderr)
+        return 0
+    state = report["overall_status"]
+    print(f"Doctor {state}. Run factory doctor --strict for details.", file=sys.stderr)
+    return code

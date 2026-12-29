@@ -593,7 +593,8 @@ Do not reuse qualification receipts for a release candidate.
 #### Owner dispatch for a Windows static worker
 
 Review the captured candidate, tool manifest, profile, rules and controls on
-the operator machine. The JavaScript positive and negative fixtures under
+the operator machine. The JavaScript positive fixture at
+`tests/fixtures/deep-adapters/javascript-control.js` and negative fixture under
 `deploy/deep-adapters/controls/` stay outside the scanner's default test
 exclusions. Require one positive match and zero negative and disabled-rule
 matches. These controls exercise a single rule.

@@ -1130,3 +1130,50 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-25 06:13] DONE policy-check-compiler-v1 T2 verify_pass=true receipt_seal=f0b4134a5fff834c257f5c20284d041b087959b497b716596b8354b9d9db4fda
 - [2026-12-25 06:13] DONE policy-check-compiler-v1 T3 verify_pass=true receipt_seal=ae0002abd54833c922463935e04812f8dc2bca62d2ade35ed29462ee1a06555d
 - [2026-12-25 06:14] DONE policy-check-compiler-v1 T4 verify_pass=true receipt_seal=320899df08884a583c5c90cec90076c5b0cc29fb1ea41b2c322288f995c6bc5f
+- [2026-12-28 16:10] GATE spec doctor-s-class approver=zrk222 strict=True sha=561ae6dbf8723bbf
+- [2026-12-28 16:10] GATE plan doctor-s-class approver=zrk222 tasks=4 sha=561ae6dbf8723bbf
+- [2026-12-28 16:10] PACKET doctor-s-class T1 tokens=843 sha=d9dc637b9ba13b2c
+- [2026-12-28 16:49] VERIFY doctor-s-class T1 status=FAIL verify_pass=false
+- [2026-12-28 16:51] DONE doctor-s-class T1 verify_pass=true receipt_seal=c8e4adbee7ca4ed7a5ee913b111ab88408971b0588d8bded147cca11018d8ba7
+- [2026-12-28 17:01] DONE doctor-s-class T1 verify_pass=true receipt_seal=986e6ae3d8db2d71e5de337475499dd96972c4ca3b329d741a4ac8ff3b45b657
+- [2026-12-28 17:01] PACKET doctor-s-class T2 tokens=838 sha=dcf2c94c7fad60c8
+- [2026-12-28 17:02] DONE doctor-s-class T2 verify_pass=true receipt_seal=622efdb60cf0af1d536487400bed817fd2588203098c1721beb1202de8ba5df5
+- [2026-12-28 17:02] PACKET doctor-s-class T3 tokens=853 sha=504048c961b2ae3c
+- [2026-12-28 17:02] DONE doctor-s-class T3 verify_pass=true receipt_seal=179ad0a9a00ffa504e50a756baf5f6a5890717c2670a3694cbd8e9ae1f1a355b
+- [2026-12-28 17:02] PACKET doctor-s-class T4 tokens=821 sha=2d0fb8418d40222e
+- [2026-12-28 17:02] DONE doctor-s-class T4 verify_pass=true receipt_seal=dcdb7196e9848b5b17b817f30610ab3afe9585eedbb4ee734592632623ceeb52
+- [2026-12-28 17:09] DONE doctor-s-class T1 verify_pass=true receipt_seal=08d3a90a21fb4f4082967db89c10958022eba0b3badaa96dd068ad3fd749a04a
+- [2026-12-28 17:09] DONE doctor-s-class T3 verify_pass=true receipt_seal=ff6cfc8701ad427ea10e4748badba3b876e6aeaae1edb3ccf2cff31d57f8b77b
+- [2026-12-28 17:24] GATE spec doctor-s-class approver=zrk222 strict=True sha=13b6e5605f73e920
+- [2026-12-28 17:24] GATE plan doctor-s-class approver=zrk222 tasks=4 sha=13b6e5605f73e920
+- [2026-12-28 18:18] DONE doctor-s-class T1 verify_pass=true receipt_seal=455d1977c3bbfee37d0981b40e35dbd48b9354ec366c8c610e5b3e4ab4909650
+- [2026-12-28 18:18] DONE doctor-s-class T2 verify_pass=true receipt_seal=6630ff892749f5082c6513847d711724993810c918dfeeb699abe9a9d02c9629
+- [2026-12-28 18:18] DONE doctor-s-class T3 verify_pass=true receipt_seal=ed33d69cc20e855d903f7b4065e4feffc9e82e5b7179164bd6b7a38e8c5721ad
+- [2026-12-28 18:18] DONE doctor-s-class T4 verify_pass=true receipt_seal=2bd065b541d7fbe0662a74bd6c3d8783f3b2ac5337b3718f9544eae1ee08a2b2
+- [2026-12-28 19:18] DONE doctor-s-class T2 verify_pass=true receipt_seal=655ea9e2c3f23259f33abccc7ca0434518d0e1d25dbcb8000529062dd94756f6
+- [2026-12-28 19:18] DONE doctor-s-class T3 verify_pass=true receipt_seal=67a6e641662b3e76aafa1cf55427ce6633e658e1733ff7ed946ae33b231caf5a
+- [2026-12-28 19:19] DONE doctor-s-class T4 verify_pass=true receipt_seal=403762a1b0f727a2ed547c2f4fb250986a19cd90b8329ec0229ddd9e6026b937
+- [2026-12-29 01:35] DONE doctor-s-class T2 verify_pass=true receipt_seal=90e7af408e248967a36f3351821184d24ac411bdfebb35f4e0daae9aa6b2f21f
+- [2026-12-29 11:42] GATE spec checked-database-adapters approver=zrk222 strict=True sha=c25e907396a1d6de
+- [2026-12-29 11:43] GATE plan checked-database-adapters approver=zrk222 tasks=8 sha=c25e907396a1d6de
+- [2026-12-29 11:43] PACKET checked-database-adapters T1 tokens=1257 sha=16aa3a51bc9f9625
+- [2026-12-29 12:13] DONE checked-database-adapters T1 verify_pass=true receipt_seal=a02fb69d5e2fac0f0253e9e25b90b83cbcaa943e7377d92facfe8178fb978396
+- [2026-12-29 12:21] PACKET checked-database-adapters T2 tokens=1308 sha=8b1031ab25b695d2
+- [2026-12-29 12:22] DONE checked-database-adapters T2 verify_pass=true receipt_seal=2d5684f6e4e61271129a938704a2fc37883d75916cd5fd934afc9d76367552e8
+- [2026-12-29 12:24] PACKET checked-database-adapters T3 tokens=1283 sha=908a8234e016e372
+- [2026-12-29 12:24] DONE checked-database-adapters T3 verify_pass=true receipt_seal=b3f1211d55229827d37593e6b50365dd9793f5298e2c54f1acfeb14257721d94
+- [2026-12-29 12:24] PACKET checked-database-adapters T4 tokens=1274 sha=2847d37151045c1c
+- [2026-12-29 12:24] DONE checked-database-adapters T4 verify_pass=true receipt_seal=3c15f0cf19f5df5c7e17ff70626ec5ca490fdc2a2431f3f86b7ea654f25ebed1
+- [2026-12-29 12:24] PACKET checked-database-adapters T5 tokens=1259 sha=0aac09f1f58fa579
+- [2026-12-29 12:25] DONE checked-database-adapters T5 verify_pass=true receipt_seal=bf36b5c550ba9247683e5b51654b420b3adf37238e6565116b783ca9720f222d
+- [2026-12-29 12:25] PACKET checked-database-adapters T6 tokens=1264 sha=e46b6da57b175143
+- [2026-12-29 12:25] DONE checked-database-adapters T6 verify_pass=true receipt_seal=09dbc0683e1fde5e30649dad63085188aef4fc39be0ecb3d974220b4fdf6e586
+- [2026-12-29 12:26] PACKET checked-database-adapters T7 tokens=1237 sha=5f6a08d07eeeb1d3
+- [2026-12-29 12:27] DONE checked-database-adapters T7 verify_pass=true receipt_seal=95def78c11e8e446ac3e7162f6923b932fa90a6967625bf7d64d40348e3ca0e6
+- [2026-12-29 12:27] PACKET checked-database-adapters T8 tokens=1351 sha=4046405d588627f5
+- [2026-12-29 12:34] VERIFY checked-database-adapters T8 status=TIMEOUT verify_pass=false
+- [2026-12-29 12:37] DONE checked-database-adapters T8 verify_pass=true receipt_seal=8f4e45e43daf7e8471ca2742c12441df8ffa582a0fab5d6734a92bc9ea7ad45d
+- [2026-12-29 12:45] DONE checked-database-adapters T4 verify_pass=true receipt_seal=e6571aea7ffa62209850b957f050b9716e216b2f90abc584868feddb3af4c15b
+- [2026-12-29 12:47] DONE checked-database-adapters T1 verify_pass=true receipt_seal=2b629be8fedcaed8831b2f667b04cebf6a5fdc9d2ee42cd36deafe552536fce0
+- [2026-12-29 12:47] DONE checked-database-adapters T3 verify_pass=true receipt_seal=33bbad550c6142d3228c606d37b3876ce615638af3f9541c0e7fd1322e36bf89
+- [2026-12-29 12:47] DONE checked-database-adapters T4 verify_pass=true receipt_seal=b4b85a26259e9398df2676f76f05a8e9f3ea83ad9f2344c3296b0d0de74f6566

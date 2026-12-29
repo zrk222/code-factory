@@ -304,6 +304,7 @@ def semgrep_verification_diagnostic(message):
         "native rule evidence missing": "missing_rule_evidence",
         "rule observation inventory differs": "observation_inventory",
         "bounded source inventory required": "source_inventory",
+        "script inventory differs": "script_inventory",
         "invalid native rule record": "rule_record",
         "native report digest differs": "report_digest",
         "isolated command differs": "isolated_command",
@@ -315,8 +316,7 @@ def semgrep_verification_diagnostic(message):
         "local execution role binding differs": "local_role_binding",
         "native source accounting incomplete": "source_accounting",
     }
-    reason = reasons.get(message) if isinstance(message, str) else None
-    if reason is None:
+    if not isinstance(message, str) or not (reason := reasons.get(message)):
         return {}
     return {"command_diagnostic": {"stage": "semgrep_verification", "reason": reason}}
 

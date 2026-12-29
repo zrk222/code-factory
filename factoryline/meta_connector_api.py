@@ -9,12 +9,15 @@ from __future__ import annotations
 
 from base64 import b64encode, urlsafe_b64decode
 from binascii import Error as Base64Error
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import os
 import re
+import _sqlite3
 import sqlite3
 import stat
 import time
@@ -116,13 +119,43 @@ class PostgresConnection:
         try:
             import psycopg
 
+            Connection = psycopg.connection.Connection
+
+            if (
+                psycopg.Connection is not Connection
+                or psycopg.connect != Connection.connect
+            ):
+                raise StorageUnavailable("unexpected PostgreSQL adapter")
             self._driver = psycopg
             self._connection = psycopg.connect(dsn, connect_timeout=5)
         except Exception:
             raise StorageUnavailable("audit storage is unavailable") from None
 
     def __enter__(self) -> PostgresConnection:
+        try:
+            self._check_native()
+        except StorageUnavailable:
+            if type(self._connection) is self._driver.Connection:
+                self._connection.close()
+            raise
         return self
+
+    def _check_native(self):
+        Connection = self._driver.connection.Connection
+        Cursor = self._driver.cursor.Cursor
+        db = self._connection
+        status = self._driver.pq.TransactionStatus
+        if (
+            type(db) is not Connection
+            or db.closed
+            or db.autocommit
+            or db.execute != Connection.execute.__get__(db)
+            or db.cursor != Connection.cursor.__get__(db)
+            or db.cursor_factory is not Cursor
+            or db.row_factory is not self._driver.rows.tuple_row
+            or db.info.transaction_status not in (status.IDLE, status.INTRANS)
+        ):
+            raise StorageUnavailable("invalid PostgreSQL transaction")
 
     def __exit__(self, kind: Any, value: Any, traceback: Any) -> None:
         try:
@@ -137,18 +170,96 @@ class PostgresConnection:
 
     def execute(self, statement: str, parameters: tuple[Any, ...] = ()) -> Any:
         """Execute the connector's limited SQL dialect using PostgreSQL parameters."""
+        self._check_native()
+        _check_parameters(statement, parameters)
+        session = _active_connector.get()
+        if type(session) is not _ConnectorSession or session.connection is not self:
+            raise StorageUnavailable("inactive connector transaction")
         if statement == "BEGIN IMMEDIATE":
             return None
         try:
-            return self._connection.execute(statement.replace("?", "%s"), parameters)
+            return self._connection.execute(_postgres_statement(statement), parameters)
         except self._driver.Error:
             raise StorageUnavailable("audit storage is unavailable") from None
+
+
+def _check_parameters(statement, parameters):
+    if (
+        type(statement) is not str
+        or not statement.strip()
+        or "\0" in statement
+        or type(parameters) is not tuple
+        or statement.count("?") != len(parameters)
+        or any(
+            v is not None and type(v) not in (str, int, bool, float) for v in parameters
+        )
+    ):
+        raise StorageUnavailable("invalid connector parameters")
+
+
+def _postgres_statement(statement):
+    # Only the connector's fixed statements use this qmark dialect.
+    return statement.replace("?", "%s")
+
+
+_active_connector = ContextVar("active_connector", default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class _ConnectorSession:
+    connection: sqlite3.Connection | PostgresConnection
+
+    @property
+    def postgres(self):
+        return type(self.connection) is PostgresConnection
+
+    def execute(self, statement, parameters=()):
+        _check_parameters(statement, parameters)
+        checked_connection(self)
+        return self.connection.execute(statement, parameters)
+
+
+def checked_connection(db):
+    """Reject escaped, substituted or inactive handles before dispatch."""
+    if type(db) is not _ConnectorSession or db is not _active_connector.get():
+        raise StorageUnavailable("inactive connector transaction")
+    native = db.connection
+    if db.postgres:
+        native._check_native()
+    elif type(native) is not _sqlite3.Connection or native.isolation_level is None:
+        raise StorageUnavailable("invalid SQLite transaction")
+    return db
+
+
+@contextmanager
+def _connector_session(database):
+    connection = connect(database)
+    if type(connection) is not (
+        PostgresConnection if is_postgres(database) else sqlite3.Connection
+    ):
+        raise StorageUnavailable("unexpected connector driver")
+    session = _ConnectorSession(connection)
+    try:
+        with connection:
+            token = _active_connector.set(session)
+            try:
+                yield checked_connection(session)
+            finally:
+                _active_connector.reset(token)
+    finally:
+        if not session.postgres:
+            connection.close()
 
 
 def connect(database: str) -> sqlite3.Connection | PostgresConnection:
     """Select durable PostgreSQL by DSN; retain SQLite for local workflows."""
     if is_postgres(database):
         return PostgresConnection(database)
+    if (
+        sqlite3.connect is not _sqlite3.connect
+        or sqlite3.Connection is not _sqlite3.Connection
+    ):
+        raise StorageUnavailable("unexpected SQLite adapter")
     return sqlite3.connect(database, timeout=5)
 
 
@@ -592,21 +703,21 @@ class MetaConnectorAPI:
         self.entitled_subjects = entitled_subjects
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         with self._db() as db:
-            db.execute(
+            checked_connection(db).execute(
                 "CREATE TABLE IF NOT EXISTS meta_accounts (tenant TEXT NOT NULL, subject TEXT NOT NULL, revoked_at INTEGER, PRIMARY KEY (tenant, subject))"
             )
-            db.execute(
+            checked_connection(db).execute(
                 "CREATE TABLE IF NOT EXISTS meta_audits (id TEXT PRIMARY KEY, tenant TEXT NOT NULL, subject TEXT NOT NULL, created INTEGER NOT NULL, payload TEXT NOT NULL)"
             )
-            db.execute(
+            checked_connection(db).execute(
                 "CREATE INDEX IF NOT EXISTS meta_audits_owner ON meta_audits(tenant, subject, created)"
             )
-            db.execute(
+            checked_connection(db).execute(
                 "CREATE INDEX IF NOT EXISTS meta_audits_expiry ON meta_audits(created)"
             )
 
     def _db(self):
-        return connect(self.database)
+        return _connector_session(self.database)
 
     def purge_expired(self, limit: int = PURGE_BATCH_LIMIT) -> int:
         """Delete expired summaries without requiring another user upload.
@@ -616,17 +727,34 @@ class MetaConnectorAPI:
         """
         cutoff = int(datetime.now(timezone.utc).timestamp()) - RETENTION_SECONDS
         with self._db() as db:
-            return db.execute(
-                "DELETE FROM meta_audits WHERE id IN "
-                "(SELECT id FROM meta_audits WHERE created<? LIMIT ?)",
-                (cutoff, limit),
-            ).rowcount
+            return (
+                checked_connection(db)
+                .execute(
+                    "DELETE FROM meta_audits WHERE id IN "
+                    "(SELECT id FROM meta_audits WHERE created<? LIMIT ?)",
+                    (cutoff, limit),
+                )
+                .rowcount
+            )
 
     def _account_row(self, db: Any, tenant: str, subject: str) -> Any:
-        statement = "SELECT revoked_at FROM meta_accounts WHERE tenant=? AND subject=?"
-        if self._postgres:
-            statement += " FOR UPDATE"
-        return db.execute(statement, (tenant, subject)).fetchone()
+        if db.postgres:
+            return (
+                checked_connection(db)
+                .execute(
+                    "SELECT revoked_at FROM meta_accounts WHERE tenant=? AND subject=? FOR UPDATE",
+                    (tenant, subject),
+                )
+                .fetchone()
+            )
+        return (
+            checked_connection(db)
+            .execute(
+                "SELECT revoked_at FROM meta_accounts WHERE tenant=? AND subject=?",
+                (tenant, subject),
+            )
+            .fetchone()
+        )
 
     def _verified_identity(
         self,
@@ -714,15 +842,19 @@ class MetaConnectorAPI:
         if require_paid:
             self._require_paid_access(tenant, subject)
         with self._db() as db:
-            row = db.execute(
-                "SELECT revoked_at FROM meta_accounts WHERE tenant=? AND subject=?",
-                (tenant, subject),
-            ).fetchone()
+            row = (
+                checked_connection(db)
+                .execute(
+                    "SELECT revoked_at FROM meta_accounts WHERE tenant=? AND subject=?",
+                    (tenant, subject),
+                )
+                .fetchone()
+            )
             if row and row[0] is not None:
                 raise ConnectorError(
                     "401 Unauthorized", "ACCOUNT_REVOKED", "linked account is revoked"
                 )
-            db.execute(
+            checked_connection(db).execute(
                 "INSERT INTO meta_accounts(tenant, subject) VALUES (?,?) "
                 "ON CONFLICT(tenant,subject) DO NOTHING",
                 (tenant, subject),
@@ -799,15 +931,19 @@ class MetaConnectorAPI:
 
     def _owned(self, audit_id: str, tenant: str, subject: str) -> dict[str, Any]:
         with self._db() as db:
-            row = db.execute(
-                "SELECT payload FROM meta_audits WHERE id=? AND tenant=? AND subject=? AND created>=?",
-                (
-                    audit_id,
-                    tenant,
-                    subject,
-                    int(datetime.now(timezone.utc).timestamp()) - RETENTION_SECONDS,
-                ),
-            ).fetchone()
+            row = (
+                checked_connection(db)
+                .execute(
+                    "SELECT payload FROM meta_audits WHERE id=? AND tenant=? AND subject=? AND created>=?",
+                    (
+                        audit_id,
+                        tenant,
+                        subject,
+                        int(datetime.now(timezone.utc).timestamp()) - RETENTION_SECONDS,
+                    ),
+                )
+                .fetchone()
+            )
         if not row:
             raise ConnectorError("404 Not Found", "NOT_FOUND", "audit not found")
         return json.loads(row[0])
@@ -828,7 +964,7 @@ class MetaConnectorAPI:
             return "200 OK", {"schema": "factory.meta.health.v1", "ok": True}
         if method == "GET" and path == "/ready":
             with self._db() as db:
-                db.execute("SELECT 1").fetchone()
+                checked_connection(db).execute("SELECT 1").fetchone()
             return "200 OK", {"schema": "factory.meta.ready.v1", "ok": True}
         if method == "GET" and path in {"/openapi.json", "/openapi/muse.json"}:
             return "200 OK", self.openapi(muse=path == "/openapi/muse.json")
@@ -1183,13 +1319,13 @@ class MetaConnectorAPI:
                 "subject": subject,
             }
         with self._db() as db:
-            db.execute("BEGIN IMMEDIATE")
+            checked_connection(db).execute("BEGIN IMMEDIATE")
             self._account_row(db, tenant, subject)
-            db.execute(
+            checked_connection(db).execute(
                 "DELETE FROM meta_audits WHERE tenant=? AND subject=?",
                 (tenant, subject),
             )
-            db.execute(
+            checked_connection(db).execute(
                 "UPDATE meta_accounts SET revoked_at=? WHERE tenant=? AND subject=?",
                 (int(datetime.now(timezone.utc).timestamp()), tenant, subject),
             )
@@ -1220,7 +1356,7 @@ class MetaConnectorAPI:
                 "fresh OAuth authorization required",
             )
         with self._db() as db:
-            db.execute("BEGIN IMMEDIATE")
+            checked_connection(db).execute("BEGIN IMMEDIATE")
             row = self._account_row(db, tenant, subject)
             if row and row[0] is not None and auth_time <= row[0]:
                 raise ConnectorError(
@@ -1228,7 +1364,7 @@ class MetaConnectorAPI:
                     "FRESH_LINK_REQUIRED",
                     "authorize again after unlinking",
                 )
-            db.execute(
+            checked_connection(db).execute(
                 "INSERT INTO meta_accounts(tenant, subject, revoked_at) VALUES (?,?,NULL) "
                 "ON CONFLICT(tenant,subject) DO UPDATE SET revoked_at=NULL",
                 (tenant, subject),
@@ -1259,27 +1395,31 @@ class MetaConnectorAPI:
         ).hexdigest()
         audit_id = str(uuid4())
         with self._db() as db:
-            db.execute("BEGIN IMMEDIATE")
+            checked_connection(db).execute("BEGIN IMMEDIATE")
             account = self._account_row(db, tenant, subject)
             if account is None or account[0] is not None:
                 raise ConnectorError(
                     "401 Unauthorized", "ACCOUNT_REVOKED", "linked account is revoked"
                 )
-            db.execute(
+            checked_connection(db).execute(
                 "DELETE FROM meta_audits WHERE created<?",
                 (int(now.timestamp()) - RETENTION_SECONDS,),
             )
-            count = db.execute(
-                "SELECT COUNT(*) FROM meta_audits WHERE tenant=? AND subject=?",
-                (tenant, subject),
-            ).fetchone()[0]
+            count = (
+                checked_connection(db)
+                .execute(
+                    "SELECT COUNT(*) FROM meta_audits WHERE tenant=? AND subject=?",
+                    (tenant, subject),
+                )
+                .fetchone()[0]
+            )
             if count >= MAX_AUDITS:
                 raise ConnectorError(
                     "409 Conflict",
                     "AUDIT_LIMIT",
                     "delete old audits before uploading more",
                 )
-            db.execute(
+            checked_connection(db).execute(
                 "INSERT INTO meta_audits VALUES (?,?,?,?,?)",
                 (audit_id, tenant, subject, int(now.timestamp()), json.dumps(snapshot)),
             )
@@ -1294,16 +1434,20 @@ class MetaConnectorAPI:
     ) -> tuple[str, Any]:
         offset, limit = self._page(environ)
         with self._db() as db:
-            rows = db.execute(
-                "SELECT id,payload FROM meta_audits WHERE tenant=? AND subject=? AND created>=? ORDER BY created DESC,id DESC LIMIT ? OFFSET ?",
-                (
-                    tenant,
-                    subject,
-                    int(datetime.now(timezone.utc).timestamp()) - RETENTION_SECONDS,
-                    limit,
-                    offset,
-                ),
-            ).fetchall()
+            rows = (
+                checked_connection(db)
+                .execute(
+                    "SELECT id,payload FROM meta_audits WHERE tenant=? AND subject=? AND created>=? ORDER BY created DESC,id DESC LIMIT ? OFFSET ?",
+                    (
+                        tenant,
+                        subject,
+                        int(datetime.now(timezone.utc).timestamp()) - RETENTION_SECONDS,
+                        limit,
+                        offset,
+                    ),
+                )
+                .fetchall()
+            )
         return "200 OK", {
             "items": [
                 {
@@ -1336,7 +1480,7 @@ class MetaConnectorAPI:
         if len(parts) == 3:
             if method == "DELETE":
                 with self._db() as db:
-                    db.execute(
+                    checked_connection(db).execute(
                         "DELETE FROM meta_audits WHERE id=? AND tenant=? AND subject=?",
                         (audit_id, tenant, subject),
                     )

@@ -652,10 +652,10 @@ def _inline_body(page):
 
 
 def _same_inline_markup(old, new):
-    """Permit a Live style change only inside one existing, self-contained style block."""
+    """Permit a style change only inside one existing, self-contained style block."""
     if old == new:
         return True
-    if old[1:] != new[1:] or new[1] != b' type="application/x-factory-live"':
+    if old[1:] != new[1:] or new[1] not in (b"", b' type="application/x-factory-live"'):
         return False
     before, style, after = new[0].partition(b"<style>")
     css, end, tail = after.partition(b"</style>")

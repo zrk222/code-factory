@@ -4009,6 +4009,100 @@ def test_t3_mission_decision_shares_active_proof_only_at_its_checkpoint(tmp_path
     )
 
 
+def test_attached_live_prepares_only_an_enabled_ide_checkout(tmp_path, monkeypatch):
+    from factoryline import live_feedback as feedback
+
+    calls = []
+    monkeypatch.setattr(feedback, "_watch_prewarm", lambda *a: calls.append(a))
+    monkeypatch.setenv("FACTORY_LIVE_APP", "codex-test")
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("FACTORY_LIVE_PREWARM", raising=False)
+
+    def serve(background=True):
+        with feedback.viewer_prewarm(tmp_path, tmp_path, background, None, None):
+            pass
+
+    serve()
+    (tmp_path / ".git").mkdir()
+    serve(False)
+    monkeypatch.setenv("FACTORY_LIVE_PREWARM", "0")
+    serve()
+    monkeypatch.setenv("FACTORY_LIVE_PREWARM", "1")
+    monkeypatch.delenv("FACTORY_LIVE_APP")
+    serve()
+    assert not calls
+    monkeypatch.setenv("FACTORY_LIVE_APP", "codex-test")
+    serve()
+    assert len(calls) == 1 and calls[0][-1].is_set()
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", "off")
+    serve()
+    assert len(calls) == 1
+
+
+def test_viewer_idle_prewarm_yields_and_rearms_without_duplicate_workers(
+    tmp_path, monkeypatch
+):
+    from contextlib import nullcontext
+    from concurrent.futures import Future
+    from threading import Event
+    from unittest.mock import Mock
+    from factoryline import cli_ops, live_activity, live_feedback
+
+    pool = Mock()
+    first, second = Future(), Future()
+    pool.submit.side_effect = [first, second]
+    stop = Event()
+    now, operations = [0], []
+    monkeypatch.setattr(cli_ops, "time", Mock(monotonic=lambda: now[0]))
+    monkeypatch.setattr(cli_ops, "_audit_directory", lambda _: tmp_path)
+    monkeypatch.setattr(cli_ops, "_audit_git_paths", lambda _: ())
+    monkeypatch.setattr(cli_ops, "_audit_revision", lambda: ())
+    monkeypatch.setattr(live_activity, "_operation_paths", lambda _: operations)
+    policy = Mock(return_value=("auto_resolve_safe", False))
+
+    def events(root):
+        yield set()
+        now[0] = 4
+        yield set()
+        assert not pool.submit.called
+        now[0] = 5
+        yield set()
+        warm, workspace, running = pool.submit.call_args.args
+        assert warm is cli_ops.prewarm_python and workspace == root and running()
+        operations.append(tmp_path / "operation-1.json")
+        yield set()
+        assert not running()
+        now[0] = 12
+        yield set()
+        assert pool.submit.call_count == 1
+        first.set_result("interrupted")
+        policy.return_value = ("human_approval", False)
+        yield set()
+        policy.return_value = ("auto_resolve_safe", True)
+        yield set()
+        assert pool.submit.call_count == 1
+        policy.return_value = ("auto_resolve_safe", False)
+        yield {"changed.py"}
+        now[0] = 18
+        yield set()
+        assert pool.submit.call_count == 2
+        active = pool.submit.call_args.args[-1]
+        assert active()
+        stop.set()
+        yield set()
+        pytest.fail("closed viewer continued prewarming")
+
+    monkeypatch.setattr(cli_ops, "_audit_events", events)
+    # The outgoing viewer can still own the lease during a build handoff.
+    claim = Mock(side_effect=[nullcontext(False), nullcontext(True)])
+    monkeypatch.setattr(stop, "wait", Mock(return_value=False))
+    live_feedback._watch_prewarm(tmp_path, tmp_path, policy, claim, pool, stop)
+    stop.wait.assert_called_once_with(1)
+    assert claim.call_count == 2
+    assert pool.submit.call_count == 2
+    assert not pool.submit.call_args.args[-1]()
+
+
 def test_live_file_tracks_only_work_in_progress(tmp_path, monkeypatch):
     import time
     from factoryline import live_activity as live
@@ -4569,6 +4663,21 @@ def _assert_live_working_cards(page, snapshot, cards, expect):
         expect(card.locator(".brick-description")).to_have_text(f"src/{brick}.py")
 
 
+def test_live_pipeline_quick_actions_fit_at_534px(tmp_path):
+    with _factory_scene(tmp_path, width=534, height=760) as (page, expect):
+        toolbar = page.get_by_role("toolbar", name="Pipeline quick actions")
+        expect(toolbar).to_be_visible()
+        buttons = toolbar.get_by_role("button")
+        expect(buttons).to_have_count(6)
+        sizes = buttons.evaluate_all("""buttons => buttons.map(button => {
+          const rect = button.getBoundingClientRect();
+          const hit = getComputedStyle(button, "::before");
+          return [rect.top, rect.height, rect.height-parseFloat(hit.top)-parseFloat(hit.bottom)];
+        })""")
+        assert len({top for top, _, _ in sizes}) == 1
+        assert all(height == 27 and target >= 44 for _, height, target in sizes)
+
+
 def test_live_arrows_stay_between_bricks_at_all_breakpoints():
     from factoryline.studio import _activity_html
 
@@ -4914,18 +5023,18 @@ def _assert_live_pending_checks(page, expect):
     expect(page.locator("#focus-step")).to_contain_text("1 failed attempt still open")
     expect(page.locator("#focus-step")).to_have_attribute("data-outstanding", "true")
     expect(page.locator('#attention-card [data-show="open"]')).to_have_text(
-        "Current issues"
+        "Need attention"
     )
     expect(page.locator("#brick-remedy")).to_be_hidden()
     expect(page.locator("#trail-step")).not_to_contain_text("open issue")
-    expect(page.locator("#pilot-next")).not_to_contain_text("open issue")
+    expect(page.locator("#pilot-next")).to_contain_text("Open issues")
     page.locator("#focus-step").press("Enter")
     expect(page.locator("#operations-title")).to_be_focused()
     expect(page.locator("#operations")).to_contain_text("verify-workers")
     page.keyboard.press("Escape")
     expect(page.locator("#focus-step")).to_be_focused()
-    expect(page.locator("#attention-count")).to_have_text("0")
-    expect(page.locator("#attention-card")).to_have_attribute("data-alert", "false")
+    expect(page.locator("#attention-count")).to_have_text("1")
+    expect(page.locator("#attention-card")).to_have_attribute("data-alert", "true")
     expect(page.locator("#attention-summary")).to_contain_text(
         "1 earlier issue still open"
     )
@@ -4939,7 +5048,7 @@ def _assert_live_pending_checks(page, expect):
       paint({...pendingRun, operations:[pendingRun.operations[0],scan], issue_history:[scan,...pendingRun.issue_history]});
     }""")
     expect(card).to_contain_text("Scan limited")
-    expect(page.locator("#attention-count")).to_have_text("1")
+    expect(page.locator("#attention-count")).to_have_text("2")
     for override in [
         {"action": "doctor"},
         {"started_at": "2026-01-01T00:00:01Z"},
@@ -4962,7 +5071,7 @@ def _assert_live_pending_checks(page, expect):
       paint({...pendingRun,operations:[empty,...pendingRun.operations]});
     }""")
     expect(card).to_contain_text("Architecture complete")
-    expect(page.locator("#attention-count")).to_have_text("0")
+    expect(page.locator("#attention-count")).to_have_text("1")
     expect(page.locator("#attention-summary")).to_contain_text(
         "1 earlier issue still open"
     )
@@ -4976,7 +5085,7 @@ def _assert_live_pending_checks(page, expect):
       paint(afterFix);
     }""")
     expect(card).to_contain_text("Scan resolved")
-    expect(page.locator("#attention-count")).to_have_text("0")
+    expect(page.locator("#attention-count")).to_have_text("1")
     expect(page.locator("#attention-summary")).to_contain_text(
         "1 earlier issue still open"
     )
@@ -4986,7 +5095,7 @@ def _assert_live_pending_checks(page, expect):
       paint({...afterFix,latest_by_brick:{...afterFix.latest_by_brick,forge:current},
         issue_history:[current,...afterFix.issue_history]});
     }""")
-    expect(page.locator("#attention-count")).to_have_text("1")
+    expect(page.locator("#attention-count")).to_have_text("2")
     expect(page.locator("#focus-step")).to_contain_text("ForgeLine")
     expect(page.locator("#focus-step")).to_have_attribute("data-attention", "true")
     expect(page.locator("#trail-step")).to_contain_text("open issue")
@@ -5053,12 +5162,37 @@ def _assert_live_summary_shortcuts(page, expect):
     expect(history.locator(".tip")).to_have_count(0)
     expect(history).to_contain_text("Prestige")
     expect(history.locator("li")).to_have_count(2)
+    expect(history).to_contain_text("Original · Blocked")
+    expect(history).to_contain_text("Rerun proof unavailable")
+    page.evaluate("""() => {
+      const retry={...trailFixture.issue_history[0],action:"scan",exit_code:0,verdict:"STATIC_CLEAN",
+        receipt_sha256:"f".repeat(64),started_at:"2026-01-01T00:00:03Z",heartbeat_at:"2026-01-01T00:00:04Z"};
+      const issue={...trailFixture.issue_history[0],action:"scan",resolved:true,
+        started_at:"2026-01-01T00:00:01Z",heartbeat_at:"2026-01-01T00:00:02Z",
+        retry_started_at:retry.started_at,retry_receipt_sha256:retry.receipt_sha256,argv:"private-argument"};
+      paint({...trailFixture, operations:[retry], issue_history:[issue]});
+    }""")
+    expect(history).to_contain_text("Rerun · Static checks clean · ffffffffff")
+    expect(history).not_to_contain_text("Verified rerun")
+    expect(history).not_to_contain_text("private-argument")
+    page.evaluate("() => paint(trailFixture)")
     page.locator('[data-show="complete"]').click()
     expect(history).to_contain_text("doctor")
+    expect(history).not_to_contain_text("Awaiting rerun")
     expect(history.locator("li")).to_have_count(1)
     page.locator('[data-filter="attention"]').click()
     expect(history.locator("li")).to_have_count(6)
+    groups = page.locator("#operations > li")
+    expect(groups).to_have_count(5)
+    expect(groups.first).to_contain_text("Source · Codex")
+    expect(groups.first).to_contain_text("Awaiting rerun")
+    expect(groups.first.locator(".tip")).to_have_count(1)
+    disclosure = groups.first.get_by_text("1 other attempt")
+    disclosure.focus()
+    page.keyboard.press("Enter")
+    expect(groups.first.locator("ol li")).to_be_visible()
     page.set_viewport_size({"width": 360, "height": 820})
+    assert page.evaluate("document.body.scrollWidth <= innerWidth")
     page.locator('[data-show="open"]').click()
     assert page.evaluate("document.body.scrollWidth <= innerWidth")
     expect(page.locator("#issue-scope")).to_have_text("2 bricks · 3 open issues")
@@ -5341,7 +5475,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             snapshot["redteam"]["wired"] = True
             page.evaluate("clearTimeout(timer); poll()")
             expect(page.locator("#report-health")).to_contain_text("1 active")
-            expect(page.locator('[data-brick="redteam"]')).to_contain_text(
+            expect(page.locator('.brick[data-brick="redteam"]')).to_contain_text(
                 "active on key"
             )
             expect(secondary).to_have_attribute("aria-checked", "true")
@@ -5371,7 +5505,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(page.locator("#report-summary")).to_have_text("")
             expect(page.locator("#bridge-status")).to_have_text("Reporting off")
             expect(page.locator("#report-controls")).to_be_hidden()
-            expect(page.locator('[data-brick="redteam"]')).to_have_attribute(
+            expect(page.locator('.brick[data-brick="redteam"]')).to_have_attribute(
                 "data-running", "false"
             )
             page.keyboard.press("1")
@@ -5568,7 +5702,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 "Strengthen the assertion"
             )
 
-            cards = [page.locator(f'[data-brick="{brick}"]') for brick in BRICKS]
+            cards = [page.locator(f'.brick[data-brick="{brick}"]') for brick in BRICKS]
             expect(page.locator("#preview-flow")).to_have_count(0)
             route = page.locator("#route-map")
             expect(route).to_be_hidden()
@@ -5715,7 +5849,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             _assert_live_pending_checks(page, expect)
             _assert_live_summary_shortcuts(page, expect)
             _assert_live_working_cards(page, snapshot, cards, expect)
-            reporting = page.locator('[data-brick="redteam"]')
+            reporting = page.locator('.brick[data-brick="redteam"]')
             job = {
                 "brick": "redteam",
                 "action": "redteam-report",
@@ -6938,6 +7072,8 @@ def test_live_external_check_retry_requires_matching_invocation(tmp_path, monkey
     project.mkdir()
     workspace.mkdir()
     monkeypatch.chdir(workspace)
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     directory = live.live_directory(workspace, create=True)
     argv = ["check", "--root", str(project), "--staged", "--strict"]
     target = live.retry_target(workspace, "factory", "check", argv)
@@ -6965,6 +7101,8 @@ def test_live_external_check_retry_requires_matching_invocation(tmp_path, monkey
     failed.record(status="finished", exit_code=2)
     assert not attempt(argv[:-1]).exists()
     assert not attempt(argv, corrupt=True).exists()
+    history = directory / "context"
+    assert not list(history.glob("*.json"))
     assert live.live_view_snapshot(workspace)["resolved_commands"] == 0
     result = attempt([*argv, "--budget", "60", "--json"])
     view = live.live_view_snapshot(workspace)
@@ -6973,6 +7111,10 @@ def test_live_external_check_retry_requires_matching_invocation(tmp_path, monkey
     assert view["issue_history"][0]["retry_receipt_sha256"]
     assert not live.live_view_snapshot(project)["operations"]
     assert "PRIVATE_TEXT" not in result.read_text()
+    (comparison,) = history.glob("*.json")
+    assert "PRIVATE_TEXT" not in comparison.read_text()
+    assert str(project) not in comparison.read_text()
+    assert live.live_record(comparison)["full"] > live.live_record(comparison)["brief"]
     assert not {"snapshot_sha256", "weekly", "review_index", "view_sha256"} & set(
         live.live_record(result)
     )
@@ -7554,7 +7696,13 @@ def test_live_meter_tracks_json_checks_without_waiting_for_host_tokens(
 
     def active(action):
         live.write_live_record(
-            path, dict(schema=live.OPERATION_SCHEMA, action=action, status="running")
+            path,
+            dict(
+                schema=live.OPERATION_SCHEMA,
+                brick="factory",
+                action=action,
+                status="running",
+            ),
         )
 
     def readings():
@@ -7627,7 +7775,7 @@ def test_live_meter_keeps_configured_cache_and_rejects_invalid_ranks(
     telemetry.bind_meter_cache(env)
     assert env["TIKTOKEN_CACHE_DIR"] == str(folder)
     monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(folder))
-    assert telemetry._cached_tokenizer.__wrapped__() is None
+    assert telemetry._cached_tokenizer() is None
 
 
 def test_live_meter_weekly_delta_needs_timings_and_equivalence_in_window():
@@ -8133,6 +8281,14 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
                 connection.request("GET", "/activity?view=guided")
                 page = connection.getresponse().read()
                 assert b"out of date" in page and b"local-proof" not in page
+                connection.request(
+                    "GET",
+                    "/api/live",
+                    headers={"X-Factory-Studio-Token": "local-proof"},
+                )
+                pinned = connection.getresponse()
+                assert pinned.status == 200
+                pinned.read()
             connection.request("GET", "/api/live")
             response = connection.getresponse()
             assert response.status == 403
@@ -8675,6 +8831,48 @@ def test_background_viewer_retires_changed_build_while_active(
         tmp_path, live.live_directory(tmp_path, create=True), 0, background=background
     )
     assert checks == [1]
+
+
+def test_active_viewer_waits_for_scoped_successor(tmp_path, monkeypatch):
+    from factoryline import live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    old = live.viewer_fingerprint()
+    new = "b" * 64
+    now = 0.0
+    monkeypatch.setattr(studio, "monotonic", lambda: now)
+    monkeypatch.setattr(studio, "_disk_build", lambda: new)
+    monkeypatch.setattr(studio, "sleep", lambda _: None)
+
+    def request(server):
+        nonlocal now
+        now += 1
+        assert now <= 4
+        server.last_page = server.last_view = now
+        if now == 1:
+            # A stale handoff must not end the pinned session.
+            marker = live.live_record(directory / "viewer.json")
+            live.write_live_record(
+                directory / "viewer-handoff.json",
+                dict(marker, successor=new, requested=now - 3),
+            )
+        elif now == 2:
+            # A successor for another build cannot claim the port.
+            marker = live.live_record(directory / "viewer.json")
+            live.write_live_record(
+                directory / "viewer-handoff.json",
+                dict(marker, successor="c" * 64, requested=now),
+            )
+        elif now == 4:
+            with monkeypatch.context() as successor:
+                successor.setattr(live, "viewer_fingerprint", lambda: new)
+                ports = studio._viewer_ports(tmp_path, directory)
+                assert next(ports) == next(ports) == server.server_port
+
+    monkeypatch.setattr(studio._LiveServer, "handle_request", request)
+    studio.serve_activity(tmp_path, directory, 0, background=True)
+    assert now == 4
+    assert live.viewer_fingerprint() == old
 
 
 @pytest.mark.parametrize(
@@ -10914,7 +11112,7 @@ def test_live_assist_single_flight_no_prepare_credit(tmp_path):
         index.write_bytes(b"changed")
         assert pilot.status()["state"] == "WAITING"
         assert pilot.status(now=10**12, foreground=True)["state"] == "DEFERRED"
-        assert pilot.status(now=10**12)["state"] == "DEFERRED"
+        assert pilot.status(now=10**12)["state"] == "WAITING"
         assert calls == ["prepare", "check"]
         assert len(live_view_snapshot(tmp_path)["operations"]) == 1
         index.write_bytes(b"later edit")
@@ -10924,7 +11122,7 @@ def test_live_assist_single_flight_no_prepare_credit(tmp_path):
         assert calls == ["prepare", "check", "prepare"]
 
 
-def test_live_assist_denies_arbitrary_actions(tmp_path):
+def test_live_assist_denies_arbitrary_actions(tmp_path, monkeypatch):
     import http.client
     from threading import Thread
     from http.server import ThreadingHTTPServer
@@ -10987,6 +11185,13 @@ def test_live_assist_denies_arbitrary_actions(tmp_path):
                 "Content-Security-Policy"
             )
             response.read()
+            monkeypatch.setattr("factoryline.studio._viewer_outdated", lambda: True)
+            for method, endpoint in (("POST", path), ("GET", "/api/live")):
+                conn.request(method, endpoint, headers=headers)
+                response = conn.getresponse()
+                assert response.status == 409
+                assert json.loads(response.read())["code"] == "VIEWER_OUTDATED"
+            assert actions == ["staged"]
         finally:
             conn.close()
             server.shutdown()
@@ -13126,6 +13331,66 @@ def test_local_assistant_policy_remembers_workspace_opt_out(tmp_path, monkeypatc
     assert not restarted.ops_status()["paused"]
 
 
+@pytest.mark.parametrize(
+    "policy", [("human_approval", False), ("auto_resolve_safe", True)]
+)
+def test_queued_recheck_observes_external_opt_out(tmp_path, monkeypatch, policy):
+    from unittest.mock import Mock
+
+    from factoryline.cli_studio import LiveAssistant, _local_check_policy
+    from factoryline.live_activity import live_directory
+
+    monkeypatch.setenv("FACTORY_DOCTOR_AUTO_REPAIR", "1")
+    index = tmp_path / "index"
+    index.write_bytes(b"staged")
+    pool = Mock()
+    pilot = LiveAssistant(
+        tmp_path,
+        live_directory(tmp_path, create=True),
+        "terminal",
+        lambda _: pytest.fail("revoked check ran"),
+        pool,
+        index,
+    )
+    pilot.mode = "READY"
+    stamp = pilot._index_stamp()
+    pilot._maybe_recheck(stamp, False)
+    _local_check_policy(tmp_path, policy)
+    run, *args = pool.submit.call_args.args
+    assert run(*args) == (stamp, "READY")
+    assert pilot.auto_rechecks_triggered == 0
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        {},
+        {"verdict": "UNKNOWN"},
+        {"verdict": "PASS"},
+        {"verdict": "WARN", "receipt_sha256": "invalid"},
+    ],
+)
+def test_malformed_staged_report_fails_closed(tmp_path, report):
+    from factoryline.cli_studio import LiveAssistant
+    from factoryline.live_activity import live_directory, live_view_snapshot
+
+    index = tmp_path / "index"
+    index.write_bytes(b"staged")
+    pilot = LiveAssistant(
+        tmp_path,
+        live_directory(tmp_path, create=True),
+        "terminal",
+        lambda _: report,
+        None,
+        index,
+    )
+    with pytest.raises(ValueError, match="staged"):
+        pilot._run()
+    snapshot = live_view_snapshot(tmp_path)
+    assert snapshot["daily_check"] is None
+    assert snapshot["operations"][0]["status"] == "interrupted"
+
+
 def test_local_assistant_policy_rejects_linked_preference(tmp_path):
     import os
     from factoryline.cli_studio import LiveAssistant
@@ -13863,6 +14128,7 @@ def test_live_recheck_exclusive_across_editor_processes(tmp_path):
                 )
                 assert pilot.recheck()
                 assert pilot.pending.result(timeout=5)[1] == "DEFERRED"
+                assert pilot.status()["state"] == "WAITING"
                 assert not invoked and pilot.auto_rechecks_triggered == 0
                 assert pilot.ops_status()["last_receipt_sha256"] is None
                 with app_scope("different-app"):
@@ -13986,7 +14252,7 @@ def test_live_launch_check_endpoint_and_three_mode_senior_ui(tmp_path):
 
 
 def test_live_deadline_accepts_exact_bounds_and_discards_private_invalid_fields():
-    from factoryline.telemetry import live_deadline
+    from factoryline.meter import live_deadline
 
     row = {
         "verdict": "INCOMPLETE",
@@ -14477,7 +14743,9 @@ def test_live_ram_percent_uses_available_memory_and_rejects_missing_counters(
     assert telemetry.live_ram_percent() is None
 
 
-@pytest.mark.parametrize("case", ["pinned", "other-session", "outside-sessions"])
+@pytest.mark.parametrize(
+    "case", ["pinned", "other-session", "outside-sessions", "legacy"]
+)
 def test_live_codex_output_rate_only_reads_the_pinned_session(
     tmp_path, monkeypatch, case
 ):
@@ -14509,11 +14777,21 @@ def test_live_codex_output_rate_only_reads_the_pinned_session(
     session = "other" if case == "other-session" else "thread"
     row = (session, str(tmp_path), 512, 13, str(path))
     with closing(sqlite3.connect(tmp_path / "state_5.sqlite")) as db, db:
-        db.execute(
-            "CREATE TABLE threads(id TEXT, cwd TEXT, tokens_used INTEGER, "
-            "updated_at INTEGER, rollout_path TEXT)"
-        )
-        db.execute("INSERT INTO threads VALUES (?,?,?,?,?)", row)
+        if case == "legacy":
+            db.execute(
+                "CREATE TABLE threads(id TEXT, cwd TEXT, tokens_used INTEGER, updated_at INTEGER)"
+            )
+            legacy = row[:4]
+            db.execute("INSERT INTO threads VALUES (?,?,?,?)", legacy)
+        else:
+            schema = Path(__file__).parent / "fixtures" / "local_stores.sqlite.sql"
+            ddl = (
+                "CREATE TABLE threads(id TEXT, cwd TEXT, tokens_used INTEGER, "
+                "updated_at INTEGER, rollout_path TEXT);"
+            )
+            assert schema.read_text(encoding="utf-8").splitlines()[-1] == ddl
+            db.execute(ddl)
+            db.execute("INSERT INTO threads VALUES (?,?,?,?,?)", row)
 
     # Reopen through the meter so a rejected rollout cannot hide a failed DB read.
     monkeypatch.setattr(savings, "time", SimpleNamespace(time=lambda: 14))
@@ -14588,6 +14866,253 @@ def test_live_output_rate_is_scoped_to_generated_tokens(tmp_path):
     assert not observe_output_rate(path, "local", 14, tmp_path.parent)
 
 
+def test_live_open_issues_include_scopes_outside_recent_commands():
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Live issue grouping requires Node")
+    page = (Path(__file__).parents[1] / "factoryline/studio_live.html").read_text(
+        "utf-8"
+    )
+    source = "".join(
+        page[page.index(start) : page.index(end, page.index(start))]
+        for start, end in [
+            ("const completedRow =", "function stageEntry"),
+            ("function issueRows", "function paintOperations"),
+            ("function laterCheck", "let outstanding ="),
+            ("const earlierBricks=", "function latestAssemblyStages"),
+            ("function paintFocus", "/* The strip leads"),
+        ]
+    )
+    checks = """
+    const assert=require("node:assert/strict");
+    const node=()=>({dataset:{},setAttribute(k,v){this[k]=v},getAttribute(k){return this[k]},
+      querySelector:node,replaceChildren(...parts){this.parts=parts}});
+    const document={getElementById:node,createElement:node}, attentionCard=node(),
+      attentionCount=node(),attentionBadge=node(),attentionSummary=node(),focusStep=node();
+    const noop=()=>{}, announce=noop, paintFile=noop, markRecovery=noop, recovery=()=>"Review",
+      latestAssemblyStages=()=>[], setCount=(el,n)=>el.textContent=String(n),
+      actionName=r=>r.action, outcome=r=>r.verdict, elapsed=String, sentence=String,
+      names={factory:"Factory"}, keyJobs=0;
+    const card=node(), cards=[card];
+    card.dataset.brick="factory";
+    let focusReason, activeFilter="open", searchQuery="";
+    const old={brick:"factory",action:"scan",status:"finished",exit_code:2,verdict:"BLOCK",
+      started_at:"2026-01-01T00:00:01Z", heartbeat_at:"2026-01-01T00:00:02Z"};
+    const history=Array.from({length:17},(_,i)=>({...old,target_sha256:(i%3).toString().repeat(64),
+      host:i%2?"claude":"codex", exit_code:i%2?2:5}));
+    history.push({...old,resolved:true},{...old,history_only:true});
+    const pass={...old,verdict:"PASS",exit_code:0,target_sha256:"a".repeat(64),
+      started_at:"2026-01-01T00:00:03Z",heartbeat_at:"2026-01-01T00:00:04Z"};
+    const latestLive={operations:[pass],issue_history:history,latest_by_brick:{factory:history[0]}};
+    const paint=()=>{
+      paintBricks(latestLive.latest_by_brick,{},null,null);
+      paintFocus(latestLive);
+    };
+    paint();
+    assert.equal(card.dataset.state,"complete");
+    assert.equal(card.dataset.openIssue,"true");
+    const openCount=attentionCount.textContent;
+    assert.equal(openCount,"3");
+    assert.equal(attentionCount["aria-label"],"3 open issues");
+    assert.equal(attentionCard.dataset.alert,"true");
+    assert.equal(focusStep.dataset.earlier,"true");
+    assert.match(focusStep["aria-label"],/17 failed attempts/);
+    assert.deepEqual(groupAttempts(history.filter(matchesFilter)).map(r=>r.attempts),[6,6,5]);
+    const attempts=history.slice(0,6);
+    const groups=groupAttempts(attempts,true);
+    assert.deepEqual(groups.map(g=>g.attempts),[2,2,2]);
+    assert.equal(groups[0].host,"codex");
+    assert.equal(groups[0].prior[0].host,"claude");
+    assert.ok(attempts.every(r=>!r.prior && !r.attempts));
+    const issue=history[0], retry={...pass,target_sha256:issue.target_sha256,receipt_sha256:"e".repeat(64)};
+    const fixed={...issue,resolved:true,retry_started_at:retry.started_at,retry_receipt_sha256:retry.receipt_sha256};
+    assert.equal(rerunLabel(issue,[retry]),"Awaiting rerun");
+    assert.equal(rerunLabel(retry,[retry]),"");
+    assert.equal(rerunLabel(fixed,[retry]),"Rerun · Passed · eeeeeeeeee");
+    assert.equal(rerunLabel(fixed,[retry,retry]),"Rerun proof unavailable");
+    const late={...fixed,heartbeat_at:"2026-01-01T00:00:03.000001Z"};
+    assert.equal(rerunLabel(late,[retry]),"Rerun proof unavailable");
+    for(const changed of [{status:"stale"},{superseded:true},{history_only:true},{verdict:"INCOMPLETE"},
+      {receipt_sha256:undefined},{target_sha256:pass.target_sha256},{started_at:old.started_at},
+      {started_at:"2026-01-01T00:00:03.000001Z"},{status:"running"},{not_run:"usage"},
+      {resolved:true},{brick:"forge"},{intent_sha256:pass.target_sha256},{heartbeat_at:old.heartbeat_at},
+      {action:"check"},{verdict:undefined},{exit_code:1}]) {
+      assert.equal(rerunLabel(fixed,[{...retry,...changed}]),"Rerun proof unavailable");
+    }
+    assert.equal(rerunLabel(fixed,[]),"Rerun proof unavailable");
+    const overlap={...fixed,heartbeat_at:pass.heartbeat_at};
+    assert.equal(rerunLabel(groupAttempts([fixed,overlap],true)[0],[retry]),"Rerun proof unavailable");
+    assert.equal(groupAttempts([issue,fixed,{...fixed,retry_receipt_sha256:"f".repeat(64)}],true).length,3);
+    for(const changed of [{target_sha256:"bad"},{target_sha256:undefined},{history_only:true},
+      {target_sha256:undefined,intent_sha256:"e".repeat(64)},
+      {status:"stale"},{status:"interrupted"},{superseded:true}]) {
+      assert.equal(groupAttempts([{...issue,...changed},{...issue,...changed}],true).length,2);
+    }
+    latestLive.latest_by_brick.factory=pass;
+    latestLive.focus={situation:"IDLE",focus_brick:"factory",next_action:"CHECK_CHANGES"};
+    paint();
+    assert.equal(attentionCount.textContent,"3");
+    assert.equal(focusStep.hidden,false);
+    latestLive.issue_history=history.map(r=>({...r,resolved:true}));
+    paint();
+    assert.equal(attentionCount.textContent,"0");
+    assert.equal(card.dataset.openIssue,"false");
+    assert.equal(focusStep.hidden,true);
+    assert.equal(attentionBadge.textContent,"Clear");
+    console.log(JSON.stringify([openCount,attentionCount.textContent,attentionBadge.textContent]));
+    """
+    result = subprocess.run(
+        [node],
+        input=(source + checks).encode("utf-8"),
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    assert json.loads(result.stdout) == ["3", "0", "Clear"]
+
+
+def test_live_brief_meter_refreshes_changed_samples_and_marks_disconnected_totals():
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Live brief meter requires Node")
+    page = (Path(__file__).parents[1] / "factoryline/studio_live.html").read_text(
+        "utf-8"
+    )
+    source = page[
+        page.index("function signal(state, label)") : page.index(
+            "const currentStage = live"
+        )
+    ]
+    source += page[
+        page.index("const BRIEF_STALE_MS") : page.index("function meterCell(")
+    ]
+    checks = """
+    const assert = require("node:assert/strict");
+    const nodes = new Map(), document = {hidden:false, getElementById:id=>{
+      if(!nodes.has(id)) nodes.set(id,{dataset:{},animate(){}});
+      return nodes.get(id);
+    }};
+    const noop=()=>{}, paintOutputRate=noop, paintSenior=noop, showSessionAlerts=noop,
+      showRecentModels=noop, focusStep={}, connection={dataset:{}}, latestLive=null,
+      meterClock=Intl.DateTimeFormat(), countFormat=Intl.NumberFormat("en-US"),
+      matchMedia=()=>({matches:true});
+    let paused=false, failures=0, meterReading=null, sessionUsage=null;
+    const event=document.getElementById("brief-event"), table=document.getElementById("meter-table");
+    const latest={sequence:1,at_ms:Date.now(),full:"125",brief:"50",repeated:false};
+    const paint=()=>paintBriefEvent("codex",{unit:"tokens",latest});
+    paint();
+    const saving=event.textContent;
+    assert.match(saving,/75 fewer/);
+    latest.brief="130";
+    paint();
+    assert.match(event.textContent,/5 more/);
+    latest.repeated=true;
+    paint();
+    assert.match(event.textContent,/Repeat/);
+    for(const [state,label] of [["offline","Disconnected"],["paused","Paused"],["idle","Reconnecting…"]]){
+      signal(state,label);
+      assert.equal(event.dataset.tone,"stale");
+      assert.equal(table.dataset.briefs,"stale");
+      assert.equal(event.dataset.age,undefined);
+      assert.ok(event.textContent.includes(label));
+      paint();
+      assert.match(event.textContent,/Repeat/);
+      assert.equal(event.dataset.tone,"more");
+      assert.equal(table.dataset.briefs,undefined);
+    }
+    const local={...latest,workspace_only:true,repeated:false};
+    paintBriefEvent("codex",{unit:"bytes",latest:local});
+    assert.match(event.textContent,/Workspace only .*5 more bytes/);
+    paintBriefEvent("codex",{unit:"tokens",latest:local});
+    assert.match(event.textContent,/Workspace only .*5 more tokens/);
+    paint();
+    assert.doesNotMatch(event.textContent,/Workspace only/);
+    paintBriefEvent("codex",null);
+    assert.match(event.textContent,/waiting for a report/);
+
+    console.log(JSON.stringify([saving,event.textContent]));
+    """
+    result = subprocess.run(
+        [node],
+        input=(source + checks).encode("utf-8"),
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    saving, waiting = json.loads(result.stdout)
+    assert "75 fewer" in saving
+    assert "waiting for a report" in waiting
+
+
+def test_live_auto_reconnect_after_failed_polls():
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Live polling requires Node")
+    page = (Path(__file__).parents[1] / "factoryline/studio_live.html").read_text(
+        "utf-8"
+    )
+    source = page[
+        page.index("function resetConnection()") : page.index(
+            'reconnect.addEventListener("click"'
+        )
+    ]
+    source += page[
+        page.index("async function poll()") : page.index(
+            'window.addEventListener("online", kickReconnect)'
+        )
+    ]
+    harness = """
+    const assert = require("node:assert/strict");
+    let token="fixture", failures=0, paused=false, agentEpoch={}, streamActive=false;
+    let inFlight=null, timer=null, streamRevision=0, checkGeneration=0, idleTag=null;
+    let isActive=false, streamFailures=0, resets=0, reads=0, meters=0;
+    const controls={hidden:true}, reconnect={}, workSignal={}, pilotCheck={}, cards=[];
+    const document={hidden:false, documentElement:{dataset:{}}, getElementById:()=>({dataset:{}})};
+    const noop=()=>{}, startStream=noop, paintFoundryFloor=noop, paintAgent=noop;
+    const resetScope=noop, signal=noop, pilotNode=()=>({}), paintHandoffs=noop;
+    const finishRetry=noop, bindAgentFrame=noop, refreshScope=noop;
+    const stopStream=()=>{streamRevision++; resets++}, restartLoad=()=>meters++;
+    const paintConnected=()=>{failures=0};
+    const fetch=async()=>{if(++reads<4) throw Error("offline"); return Response.json({})};
+    const clock=[], clearTimeout=noop;
+    const setTimeout=(fn,delay)=>{if(delay!==3500) clock.push(fn); return fn};
+    """
+    checks = """
+    (async()=>{
+      await poll();
+      await clock.shift()();
+      assert.equal(failures,2);
+      const retry=clock.shift();
+      paused=true;
+      retry();
+      assert.equal(resets,0);
+      paused=false;
+      retry();
+      await new Promise(setImmediate);
+      assert.equal(failures,3);
+      await clock.shift()();
+      const counters = [resets,meters,reads,failures];
+      assert.deepEqual(counters,[1,1,4,0]);
+      console.log(JSON.stringify(counters));
+    })();
+    """
+    completed = subprocess.run(
+        [node],
+        input=harness + source + checks,
+        text=True,
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    assert json.loads(completed.stdout) == [1, 1, 4, 0]
+
+
 def test_live_reconnect_replaces_pending_request_and_recovers(tmp_path):
     with _factory_scene(tmp_path, width=456, height=686) as (page, expect):
         page.evaluate("""() => {
@@ -14626,6 +15151,30 @@ def test_live_reconnect_replaces_pending_request_and_recovers(tmp_path):
         expect(page.locator("#reconnect-help")).to_be_hidden()
         expect(page.locator("#foundry-status-pill")).not_to_have_text("Disconnected")
         assert page.evaluate("latestLive.restored && !failures && !inFlight && !!timer")
+
+
+def test_live_factory_header_keeps_two_aligned_rows_at_534px(tmp_path):
+    with _factory_scene(tmp_path, width=534, height=686) as (page, expect):
+        expect(page.locator("#pause")).to_have_accessible_name("Pause updates")
+        for theme, state in (("dark", "Connected"), ("light", "Disconnected")):
+            result = page.evaluate(
+                """([theme, state]) => {
+              const h=document.querySelector("header.bar");
+              document.documentElement.dataset.theme=theme;
+              document.querySelector("#connection").textContent=state;
+              document.querySelector("#reconnect").hidden=state!=="Disconnected";
+              document.querySelector("#workflow-label").textContent="Long workspace label ".repeat(5);
+              const rows=[...h.querySelectorAll("button,a,#connection")].filter(b=>b.offsetWidth)
+                .map(b=>Math.round(b.getBoundingClientRect().top+b.offsetHeight/2));
+              const top=id=>document.getElementById(id).getBoundingClientRect().top;
+              return [h.offsetHeight,h.scrollWidth<=h.clientWidth,Math.max(...rows)-Math.min(...rows),
+                top("factory-tools")===top("share-report-btn") && top("factory-tools")===top("theme-toggle")];
+            }""",
+                [theme, state],
+            )
+            assert result[0] <= 100 and result[1] and result[2] <= 50 and result[3], (
+                result
+            )
 
 
 def test_live_compact_factory_header_and_visible_next_step(tmp_path):
@@ -14700,7 +15249,7 @@ def test_live_factory_meter_restarts_reject_stale_samples(tmp_path):
 
 def test_live_factory_file_rack_and_cpu_samples(tmp_path):
     from factoryline.live_activity import _scan_summary
-    from factoryline.telemetry import live_deadline
+    from factoryline.meter import live_deadline
 
     row = {"verdict": "PASS", "receipt_sha256": "b" * 64, "observations": 0}
     coverage = dict(complete=True, files_audited=19, files_discovered=19)
@@ -15865,3 +16414,432 @@ def test_install_totals_invalid_observation_never_opens_storage(
     monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
     assert telemetry.install_totals(tmp_path, app, amount, reply=reply) is None
     assert not list(tmp_path.iterdir())
+
+
+def test_live_workspace_meter_survives_readonly_shared_store(tmp_path, monkeypatch):
+    from factoryline import live_activity as live, savings, telemetry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("CODEX_THREAD_ID", "meter-resume")
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    monkeypatch.setattr(telemetry, "_cached_tokenizer", lambda: len)
+    app = live.client_app("codex")
+    monkeypatch.setenv("FACTORY_LIVE_APP", app)
+    directory = live.live_directory(tmp_path, create=True)
+    report = {"result": "private test value"}
+    savings.record_context(directory, report, "one")
+    shared = telemetry.install_totals(tmp_path / ".factoryline", app, None)
+    assert shared["comparison"]["session"]["pairs"] == 1
+    with monkeypatch.context() as m:
+        m.setattr(
+            telemetry,
+            "_private_meter",
+            lambda _p: (_ for _ in ()).throw(OSError("read only")),
+        )
+        import time
+
+        time.sleep(0.012)
+        savings.record_context(directory, report, "other")
+    projection = savings.context_comparison(directory, 0, live.live_record)
+    views = {"context_comparison": projection}
+    telemetry.project_usage(app, views)
+    latest = views["meter_totals"]["workspace_latest"]
+    assert latest["brief"] == "5" and latest["workspace_only"]
+    assert "private" not in json.dumps(latest)
+    assert views["meter_totals"]["comparison"] == shared["comparison"]
+    savings.record_context(directory, report, "other")
+    telemetry._observed_meter.cache_clear()
+    views = {"context_comparison": projection}
+    telemetry.project_usage(app, views)
+    assert "workspace_latest" not in views["meter_totals"]
+    assert views["meter_totals"]["comparison"]["session"]["pairs"] == 2
+    monkeypatch.setenv("FACTORY_AUTO_USAGE", "off")
+    assert savings.context_comparison(directory, 0, live.live_record) is None
+
+
+def test_live_workspace_brief_ignores_damaged_and_future_samples():
+    from factoryline.meter import newest_local_brief
+
+    latest = dict(at_ms=5000)
+    row = dict(unit="tokens", brief=1, full=2)
+    for stamp in (None, "bad", "2040-01-01T00:00:00Z", "1970-01-01T00:00:04Z"):
+        assert newest_local_brief(latest, dict(row, created_at=stamp), 100) == latest
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_live_appforge_in_place_from_resumed_session(tmp_path, theme):
+    from factoryline.live_activity import live_view_snapshot
+
+    api = pytest.importorskip("playwright.sync_api")
+    from factoryline.studio import _activity_html, _appforge_gallery_html
+    from factoryline.appforge_design import appforge_gallery_snapshot
+
+    base = "http://studio.test"
+    url = f"{base}/activity/resume/{'a' * 64}?theme={theme}&panel=1"
+    with api.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).is_file():
+            pytest.skip("Live gallery requires Chromium")
+        with pw.chromium.launch() as browser:
+            page = browser.new_page(viewport={"width": 534, "height": 686})
+            page.route("**/*", lambda r: r.abort())
+            page.route(
+                url,
+                lambda r: r.fulfill(
+                    content_type="text/html", body=_activity_html("sample-token")
+                ),
+            )
+            page.route(
+                base + "/api/live",
+                lambda r: r.fulfill(json=live_view_snapshot(tmp_path)),
+            )
+            page.route(
+                base + "/appforge?theme=" + theme,
+                lambda r: r.fulfill(
+                    content_type="text/html",
+                    body=_appforge_gallery_html("gallery-only"),
+                ),
+            )
+            page.route(
+                base + "/api/appforge/gallery",
+                lambda r: r.fulfill(json=appforge_gallery_snapshot(tmp_path))
+                if r.request.headers.get("x-factory-studio-token") == "gallery-only"
+                else r.fulfill(status=403),
+            )
+            page.goto(url)
+            link = page.get_by_role("link", name="AppForge designs")
+            dialog = page.get_by_role("dialog", name="AppForge designs")
+            frame = page.frame_locator("#gallery-dialog iframe")
+            api.expect(link).to_have_attribute("aria-haspopup", "dialog")
+            for mode in ("click", "keyboard", "close"):
+                if mode == "keyboard":
+                    link.press("Enter")
+                else:
+                    link.click()
+                api.expect(dialog).to_be_visible()
+                api.expect(frame.locator("html")).to_have_attribute("data-theme", theme)
+                api.expect(frame.locator("#status")).to_have_text("Ready to design")
+                api.expect(page.locator("#gallery-page")).to_have_attribute(
+                    "href", "/appforge?theme=" + theme
+                )
+                back = frame.get_by_role("link", name="Live activity")
+                if mode == "click":
+                    panel = frame.locator("#af-readiness-bar")
+                    api.expect(panel).to_contain_text("0 of 9 passed")
+                    api.expect(panel).to_contain_text("Set up AppForge")
+                    rows = panel.locator(".stage-row")
+                    api.expect(rows.first).to_be_hidden()
+                    summary = panel.locator("summary")
+                    api.expect(summary).to_have_text("All checks (15)")
+                    summary.press("Enter")
+                    api.expect(rows).to_have_count(15)
+                    api.expect(rows.first).to_be_visible()
+                    api.expect(panel.locator("ul").first.locator("li")).to_have_count(9)
+                    api.expect(panel.locator("ul").last.locator("li")).to_have_count(6)
+                    summary.press("Enter")
+                    api.expect(rows.first).to_be_hidden()
+                    back.click()
+                elif mode == "keyboard":
+                    back.press("Escape")
+                else:
+                    page.get_by_role("button", name="Close AppForge").click()
+                api.expect(dialog).not_to_be_visible()
+                api.expect(link).to_be_focused()
+                assert page.url == url
+                api.expect(page.locator("#gallery-dialog iframe")).to_have_count(0)
+            page.route(
+                base + "/appforge?theme=" + theme,
+                lambda r: r.fulfill(status=503, body="offline"),
+            )
+            link.click()
+            api.expect(page.locator("#gallery-status")).to_contain_text("unavailable")
+            page.keyboard.press("Escape")
+            api.expect(dialog).not_to_be_visible()
+            link.click()
+            close = page.get_by_role("button", name="Close AppForge")
+            close.focus()
+            close.press("j")
+            page.keyboard.press("Escape")
+            api.expect(dialog).not_to_be_visible()
+            api.expect(link).to_be_focused()
+
+            # The assisted viewer denies framing. Its link must navigate directly.
+            page.route(
+                base + "/api/live",
+                lambda r: r.fulfill(
+                    json=dict(live_view_snapshot(tmp_path), assistant={"state": "IDLE"})
+                ),
+            )
+            page.unroute(base + "/appforge?theme=" + theme)
+            page.route(
+                base + "/appforge?theme=" + theme,
+                lambda r: r.fulfill(
+                    content_type="text/html",
+                    body=_appforge_gallery_html("gallery-only"),
+                    headers={"X-Frame-Options": "DENY"},
+                ),
+            )
+            page.goto(url)
+            api.expect(page.locator("#ops-mode-badge")).to_contain_text("Assisted")
+            api.expect(link).not_to_have_attribute("aria-haspopup", "dialog")
+            link.click()
+            api.expect(page).to_have_url(base + "/appforge?theme=" + theme)
+            api.expect(page.locator("#status")).to_have_text("Ready to design")
+            sample = appforge_gallery_snapshot(tmp_path)
+            readiness = sample["readiness"]
+            readiness["dossier"]["done"] = 1
+            for row, state in zip(readiness["stages"], ("done", "blocked", "stale")):
+                row["state"] = state
+            readiness["top_blockers"] = [
+                {"stage": "design", "detail": "Review the layout"}
+            ]
+            page.route(
+                base + "/api/appforge/gallery",
+                lambda r: r.fulfill(json=sample),
+            )
+            page.set_viewport_size({"width": 340, "height": 660})
+            page.reload()
+            panel = page.locator("#af-readiness-bar")
+            api.expect(panel.locator("strong")).to_have_text("1 of 9 passed")
+            api.expect(panel.locator("li").first).to_be_hidden()
+            api.expect(panel.get_by_text("Design is blocked.")).to_be_visible()
+            api.expect(
+                panel.get_by_text("Review the layout", exact=False)
+            ).to_be_visible()
+            api.expect(
+                panel.get_by_text("needs a fresh check", exact=False)
+            ).to_be_visible()
+            assert panel.evaluate("(e) => e.scrollWidth <= e.clientWidth")
+            panel.locator("summary").click()
+            api.expect(panel.locator('li [data-state="stale"]')).to_have_text(
+                "Out of date"
+            )
+            assert panel.evaluate("(e) => e.scrollWidth <= e.clientWidth")
+
+
+def test_gallery_batch_requires_every_script_and_shell(tmp_path, monkeypatch):
+    import shutil
+    import time
+    from hashlib import sha256
+    from factoryline.workflow_audit import checked_markdown
+
+    runner = shutil.which("node")
+    if not runner:
+        pytest.skip("Node unavailable")
+    node = Path(runner).resolve()
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(node))
+    monkeypatch.setenv(
+        "FACTORY_STAGED_NODE_SHA256", sha256(node.read_bytes()).hexdigest()
+    )
+    old = {
+        "live.html": b'<style>p{color:red}</style><script type="application/x-factory-live">let i=0;</script>',
+        "gallery.html": b"<style>p{color:red}</style><script>let i=1;</script>",
+    }
+    current = {
+        k: v.replace(b"red", b"blue").replace(b"let", b"const") for k, v in old.items()
+    }
+    scope = {"kind": "git_index"}
+
+    def capture(root, deadline, names, seen, predicate, label, *, prior=None):
+        assert seen == scope
+        return old if prior else current
+
+    row = dict(
+        omitted=0,
+        text_integrity={"coverage": {"html": {"checked": 2, "failed": 0}}},
+        file_policy={"state": "OBSERVED", "counts": {"html": 2}},
+    )
+
+    def check():
+        row["file_policy"]["files"] = [
+            dict(path=k, handling="html", sha256=sha256(v).hexdigest())
+            for k, v in current.items()
+        ]
+        return checked_markdown(
+            [".html"],
+            list(current),
+            row,
+            "warn",
+            {"staged_scope": scope},
+            (tmp_path, time.monotonic() + 30),
+            capture,
+        )
+
+    assert check() == []
+    proof = row["document_checks"]
+    assert proof["worker_credit"] is proof["executed"] is False
+    assert proof["files"] == {k: sha256(v).hexdigest() for k, v in current.items()}
+    for key, page in proof["pages"].items():
+        assert (
+            page["script_sha256"]
+            == sha256(current[key].split(b">")[-2].split(b"<")[0]).hexdigest()
+        )
+
+    good = current["gallery.html"]
+    for bad in (
+        b"url(remote)",
+        b"@import 'external'",
+        b"</style><iframe>",
+        b"u/**/rl(x)",
+    ):
+        current["gallery.html"] = good.replace(b"blue", bad)
+        assert check() == [".html"] and "document_checks" not in row
+    current["gallery.html"] = good.replace(b"const", b"const (")
+    with pytest.raises(ValueError, match="Inline JavaScript syntax or identity"):
+        check()
+    assert "document_checks" not in row
+    current["gallery.html"] = good
+    old.pop("live.html")
+    assert check() == [".html"] and "document_checks" not in row
+
+
+def test_live_meters_resume_without_losing_or_replaying_samples(tmp_path):
+    with _factory_scene(tmp_path, width=534, height=686) as (page, expect):
+        observed = page.evaluate("""async () => {
+          const originalFetch=window.fetch, originalNow=Date.now;
+          const clock=originalNow();
+          let now=clock;
+          Date.now=()=>now;
+          const pending=[];
+          window.fetch=(url,opts)=>url==="/api/live/cpu"
+            ? new Promise(resolve=>pending.push(resolve)) : originalFetch(url,opts);
+          const change=hidden=>{
+            Object.defineProperty(document,"hidden",{configurable:true,value:hidden});
+            document.dispatchEvent(new Event("visibilitychange"));
+          };
+          const digits=()=>["cpu-value","ram-value"].map(k=>pilotNode(k).textContent)
+            .concat(document.querySelector("#output-rate b").textContent);
+          const finish=async payload=>{
+            const current=loadRequest;
+            pending.shift()(Response.json(payload));
+            for(let tick=0; loadRequest===current && tick<50; tick++)
+              await new Promise(resolve=>setTimeout(resolve,5));
+            if(loadRequest===current) throw Error("meter did not settle");
+          };
+          drawLoad("cpu",18); drawLoad("ram",66);
+          paintOutputRate({source:"codex",age:"current",rate_at:clock/1000,output_rate:28});
+          change(true); now+=1000; change(false);
+          const resumed=digits();
+          await finish({ram_percent:68});
+          const partial=digits();
+          restartLoad();
+          await finish({cpu_percent:32,ram_percent:70});
+          const fresh=digits(), points=loadHistory.cpu.length;
+          change(true); now+=61000; change(false);
+          const expired=digits();
+          await finish({cpu_percent:8,ram_percent:39});
+          const recovered=digits();
+          Date.now=originalNow;
+          window.fetch=originalFetch;
+          delete document.hidden;
+          return {resumed,partial,fresh,points,expired,recovered};
+        }""")
+        assert observed == {
+            "resumed": ["18%", "66%", "28"],
+            "partial": ["18%", "68%", "28"],
+            "fresh": ["32%", "70%", "28"],
+            "points": 2,
+            "expired": ["\u2014"] * 3,
+            "recovered": ["8%", "39%", "\u2014"],
+        }
+        page.locator("#pause").click()
+        for selector in ("#cpu-value", "#ram-value", "#output-rate b"):
+            expect(page.locator(selector)).to_have_text("\u2014")
+
+
+def test_live_staged_static_only_revalidates_exact_index(tmp_path, monkeypatch, capsys):
+    import subprocess
+    from functools import partial
+    from factoryline.cli_first_lap import _watch_verify_blobs
+    from copy import deepcopy
+    from factoryline import (
+        cli_bootstrap,
+        cli_scan_delta,
+        live_activity as live,
+        compat_sha,
+    )
+
+    clean = partial(
+        cli_scan_delta.staged_live_clean, live=live, verify_blobs=_watch_verify_blobs
+    )
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-C", str(tmp_path), *args], capture_output=True, check=True
+        )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FACTORY_LIVE_HOST", "codex")
+    monkeypatch.setenv("FACTORY_LIVE_APP", "staged-scope")
+    monkeypatch.delenv("FACTORY_LIVE_OPERATION", raising=False)
+    git("init", "--template=")
+    directory = live.live_directory(tmp_path, create=True)
+    live.write_live_record(directory / "viewer.json", {"port": 4567})
+    source = tmp_path / "app.py"
+    source.write_bytes(b"def ready(): return True\n")
+    (tmp_path / "README.md").write_bytes(b"# Proof\n")
+    git("add", "--", "app.py", "README.md")
+    args = ["scan", "--root", ".", "--staged", "--json"]
+    assert cli_bootstrap.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["verdict"] == "INCOMPLETE" and result["gate"]["decision"] == "PASS"
+    operation = live.live_view_snapshot(tmp_path)["operations"][0]
+    assert (
+        operation["verdict"] == "STATIC_CLEAN"
+        and operation["full_scan_verdict"] == "INCOMPLETE"
+    )
+    assert clean(tmp_path, operation, result)
+    source.write_bytes(b"def ready(): return False\n")
+    assert clean(tmp_path, operation, result)
+    assert not clean(tmp_path, {**operation, "target_sha256": "0" * 64}, result)
+    assert not clean(tmp_path, operation, {**result, "run_receipt_sha256": "0" * 64})
+    stale = {**result, "scan_sha256": "0" * 64}
+    stale.pop("run_receipt_sha256")
+    stale["run_receipt_sha256"] = compat_sha(stale)
+    assert not clean(tmp_path, operation, stale)
+    for change in (
+        lambda r: r["staged_scope"]["excluded"].append("omitted.py"),
+        lambda r: r["static_security"]["findings"].append({}),
+        lambda r: r["file_policy"]["files"].pop(),
+        lambda r: r["fast_checks"].pop("launch"),
+        lambda r: r["fast_checks"]["patterns"].pop("observer"),
+        lambda r: r["fast_checks"]["patterns"]["observer"].update(omitted_count=1),
+        lambda r: r["fast_checks"]["patterns"].update(files_matched=False),
+        lambda r: r["text_integrity"]["coverage"].pop("json"),
+        lambda r: r["gate"].update(failing=False),
+        lambda r: r["file_policy"].update(gaps=False),
+        lambda r: r["fast_checks"]["patterns"].update(omitted=[{}]),
+        lambda r: r["text_integrity"]["coverage"]["markdown"].update(checked=0),
+        lambda r: r["text_integrity"]["unsupported_extensions"].append(".unknown"),
+        lambda r: r["gate"]["semantic_coverage"].update(partial_lanes=["database"]),
+        lambda r: r["staged_scope"]["captured"][0].update(sha256="0" * 64),
+    ):
+        bad = deepcopy(result)
+        change(bad)
+        bad.pop("run_receipt_sha256")
+        bad["scan_sha256"] = compat_sha(
+            {k: v for k, v in bad.items() if k not in ("scan_sha256", "timing")}
+        )
+        bad["run_receipt_sha256"] = compat_sha(bad)
+        assert not clean(tmp_path, operation, bad)
+    proof = cli_scan_delta._staged_language_proof
+    from factoryline import first_lap
+
+    sample = deepcopy(result)
+    sample["text_integrity"]["unsupported_extensions"] = [".mjs"]
+
+    def verify(other, paths, row, report, compiler):
+        assert other == [".mjs"] and paths == ["run.mjs"]
+        assert compiler == (tmp_path, 42) and report is sample
+        return ["failed"]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(first_lap, "staged_language_gaps", verify)
+        assert not proof(tmp_path, 42, sample, ["run.mjs"])
+        patch.setattr(first_lap, "staged_language_gaps", lambda *args: [])
+        assert proof(tmp_path, 42, sample, ["run.mjs"])
+        assert not proof(tmp_path, 42, sample, ["run.ts"])
+    git("add", "--", "app.py")
+    assert not clean(tmp_path, operation, result)
+    assert cli_bootstrap.main([*args, "--require-complete"]) == 2
+    capsys.readouterr()
+    assert live.live_view_snapshot(tmp_path)["operations"][0]["verdict"] == "INCOMPLETE"

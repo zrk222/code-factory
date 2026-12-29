@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
+from argparse import ArgumentParser, BooleanOptionalAction
 import json
 import os
 import stat
@@ -13,6 +15,38 @@ from typing import Any
 from .protocol import _SCRIPT_LANGUAGE_SUFFIXES, cli_command as cli_command
 
 from .failure_guidance import explain_failure
+
+
+class CommandParser(ArgumentParser, ABC):
+    """Parse errors that name the closest command or flag instead of all of them."""
+
+    def parse_known_args(self, args=None, namespace=None):
+        """Remember the raw arguments so a flag typo can be matched to its command."""
+        self.factory_argv = list(sys.argv[1:] if args is None else args)
+        return super().parse_known_args(args, namespace)
+
+    @abstractmethod
+    def render_error(self, message: str) -> str:
+        """Return a user-facing message for an invalid command line."""
+        raise NotImplementedError
+
+    def error(self, message: str):
+        """Print a short error with the closest command or flag, then exit with 2."""
+        sys.stderr.write(self.render_error(message))
+        raise SystemExit(2)
+
+
+def explicit_root(argv: list[str], fallback: Path) -> Path:
+    """Resolve the last explicit workspace without loading command parsers."""
+    # Match argparse: the last explicit root before the option terminator wins.
+    stop = argv.index("--") if "--" in argv else len(argv)
+    for index in reversed(range(stop)):
+        value = argv[index]
+        if value == "--root" and index + 1 < stop:
+            return (fallback / argv[index + 1]).resolve()
+        if value.startswith("--root="):
+            return (fallback / value.partition("=")[2]).resolve()
+    return Path(fallback).resolve()
 
 
 def _script_alias_suffix(entry, root: Path) -> str:
@@ -126,13 +160,18 @@ _APP_STACK_CHOICES = (
 
 
 def add_app_parser(sub: Any) -> None:
-    """Register the PRD and prompt app-scaffolding commands."""
-    s = sub.add_parser("app", help="PRD-to-full-stack app builder")
+    """Register app handoff and scaffolding commands."""
+    s = sub.add_parser("app", help="Check an exported app or build from a PRD")
     app_sub = s.add_subparsers(dest="app_cmd", required=True)
     app_sub.add_parser("stacks", help="list supported deterministic starter stacks")
-    a_prd = app_sub.add_parser(
-        "from-prd", help="scaffold an app from a PRD markdown file"
+    h = app_sub.add_parser("handoff", help="check an export and connect a local editor")
+    h.add_argument("path", nargs="?", default=".", help="trusted app folder")
+    mode = h.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--open", choices=("codex", "claude"), help="start with CF for this session"
     )
+    mode.add_argument("--json", action="store_true")
+    a_prd = app_sub.add_parser("from-prd", help="scaffold from a PRD markdown file")
     _add_scaffold_arguments(a_prd, "prd")
     a_prompt = app_sub.add_parser(
         "from-prompt", help="scaffold an app from a plain-English app idea"
@@ -368,6 +407,21 @@ def _add_issues_parser(sub):
     )
 
 
+def _proof_inputs(parser, *, plan):
+    if plan:
+        parser.add_argument(
+            "--plan", required=True, help="factory.agent_plan.v1 JSON path"
+        )
+    parser.add_argument("--root", default=".")
+    parser.add_argument("--base", default="main")
+    parser.add_argument(
+        "--changed",
+        action="append",
+        default=[],
+        help="workspace-relative changed path; repeat as needed",
+    )
+
+
 def add_github_parser(sub: Any) -> None:
     """Register GitHub context and advisory proof-review commands."""
     github = sub.add_parser(
@@ -440,49 +494,22 @@ def add_github_parser(sub: Any) -> None:
         "proof-review",
         help="compile a Diff-to-Proof Review into an advisory Check/comment payload",
     )
-    github_proof_review.add_argument("--root", default=".")
-    github_proof_review.add_argument("--base", default="main")
-    github_proof_review.add_argument(
-        "--changed",
-        action="append",
-        default=[],
-        help="workspace-relative changed path; repeat as needed",
-    )
-    github_proof_review.add_argument(
-        "--head-sha",
-        required=True,
-        help="exact 40-character lowercase pull-request head SHA",
-    )
-    github_proof_review.add_argument(
-        "--out-dir",
-        help="explicit local directory for JSON and Markdown payload artifacts",
-    )
-    github_proof_review.add_argument("--json", action="store_true")
     github_plan_proof = github_sub.add_parser(
         "plan-proof-review",
         help="compile Plan-to-Proof facts into one advisory Check/comment payload",
     )
-    github_plan_proof.add_argument(
-        "--plan", required=True, help="factory.agent_plan.v1 JSON path"
-    )
-    github_plan_proof.add_argument("--root", default=".")
-    github_plan_proof.add_argument("--base", default="main")
-    github_plan_proof.add_argument(
-        "--changed",
-        action="append",
-        default=[],
-        help="workspace-relative changed path; repeat as needed",
-    )
-    github_plan_proof.add_argument(
-        "--head-sha",
-        required=True,
-        help="exact 40-character lowercase pull-request head SHA",
-    )
-    github_plan_proof.add_argument(
-        "--out-dir",
-        help="explicit local directory for JSON and Markdown payload artifacts",
-    )
-    github_plan_proof.add_argument("--json", action="store_true")
+    for parser in (github_proof_review, github_plan_proof):
+        _proof_inputs(parser, plan=parser is github_plan_proof)
+        parser.add_argument(
+            "--head-sha",
+            required=True,
+            help="exact 40-character lowercase pull-request head SHA",
+        )
+        parser.add_argument(
+            "--out-dir",
+            help="explicit local directory for JSON and Markdown payload artifacts",
+        )
+        parser.add_argument("--json", action="store_true")
     github_policy_snapshot = github_sub.add_parser(
         "policy-snapshot",
         help="validate a supplied local GitHub policy snapshot without a network call",
@@ -1631,9 +1658,6 @@ def _add_assemble_subparser(sub: Any) -> None:
     )
 
 
-# --- factory launch / github redteam / github report-card parsers ----------
-
-
 _LAUNCH_STACKS = (
     "nextjs-fastapi-postgres",
     "react-fastapi-postgres",
@@ -1685,17 +1709,12 @@ def add_github_wow_subparsers(github_sub: Any) -> None:
     run.add_argument(
         "--scope", type=Path, help="factory change scope-check --json output"
     )
-    run.add_argument("--blocking", action="store_true", help="exit 1 when a lane fails")
-    run.add_argument(
-        "--strict",
-        action="store_true",
-        help="exit 1 when a lane that applies did not run",
-    )
-    run.add_argument(
-        "--publish",
-        action="store_true",
-        help="post the sticky comment and check runs with gh",
-    )
+    for flag, text in (
+        ("--blocking", "exit 1 when a lane fails"),
+        ("--strict", "exit 1 when a lane that applies did not run"),
+        ("--publish", "post the sticky comment and check runs with gh"),
+    ):
+        run.add_argument(flag, action="store_true", help=text)
     run.add_argument("--out", type=Path, help="also write the comment markdown here")
     run.add_argument("--json", action="store_true")
     run.add_argument(
@@ -1752,16 +1771,31 @@ def _doctor_parser(sub):
     s.add_argument("--json", action="store_true")
     for flag, text in (
         ("--no-cache", "bypass doctor cache"),
+        ("--brief", "emit compact deterministic JSON for agents and editors"),
+        ("--probe-sinks", "verify paired offline source-to-sink cases"),
         ("--fix", "show the onboarding and policy hygiene plan (dry-run by default)"),
-        (
-            "--optimize-cpu",
-            "show safe non-admin Windows CPU steps (dry-run by default)",
-        ),
+        ("--optimize-cpu", "show non-admin Windows CPU steps (dry-run by default)"),
         ("--apply", "with --fix or --optimize-cpu, apply the planned local changes"),
         ("--revert", "with --optimize-cpu, restore the saved Windows power plan"),
     ):
         s.add_argument(flag, action="store_true", help=text)
-    s.add_argument("--root", default=".", help="workspace root for --fix")
+    s.add_argument("--root", default=".")
+    s.add_argument("--worker-config", help="verify a signed Polyglot plan offline")
+    s.add_argument(
+        "--auto-repair",
+        action=BooleanOptionalAction,
+        help="verify safe process repairs by default, disable with --no-auto-repair",
+    )
+    for flag, text in (
+        ("--janitor", "verify Janitor receipts"),
+        ("--probe-scan", "run an isolated three-file scanner smoke test"),
+        ("--online", "compare the installed version to PyPI"),
+    ):
+        s.add_argument(flag, action="store_true", help=text)
+    mode = s.add_mutually_exclusive_group()
+    hooks = ("install-hooks", "verify-hooks", "uninstall-hooks")
+    for flag in (*hooks, "emit-ci", "emit-ide", "managed-hook"):
+        mode.add_argument("--" + flag, action="store_true")
 
 
 def _plan_parser(sub):
@@ -1773,17 +1807,7 @@ def _plan_parser(sub):
         "verify",
         help="join an agent-plan envelope to local Diff-to-Proof facts without execution",
     )
-    plan_verify.add_argument(
-        "--plan", required=True, help="factory.agent_plan.v1 JSON path"
-    )
-    plan_verify.add_argument("--root", default=".")
-    plan_verify.add_argument("--base", default="main")
-    plan_verify.add_argument(
-        "--changed",
-        action="append",
-        default=[],
-        help="workspace-relative changed path; repeat as needed",
-    )
+    _proof_inputs(plan_verify, plan=True)
     plan_verify.add_argument(
         "--out-dir",
         help="explicit local directory for JSON, Markdown, and Mermaid review artifacts",
@@ -1801,7 +1825,9 @@ COMMON_PARSERS = {
 
 def _check_options(sub: Any) -> None:
     check = sub.add_parser(
-        "check", help="one bounded local verdict for staged files or a clean PR"
+        "check",
+        allow_abbrev=False,
+        help="one bounded local verdict for staged files or a clean PR",
     )
     check.add_argument(
         "--run-bricks",
@@ -1813,6 +1839,7 @@ def _check_options(sub: Any) -> None:
         metavar="FEATURE",
         help="run a feature mission and its gates with --since BASE --trust-tests",
     )
+    check.add_argument("--restart-failed", metavar="ARCHIVED_CONTRACT")
     check.add_argument("--root", default=".")
     check.add_argument(
         "--recheck-repair",
@@ -1968,32 +1995,3 @@ def _doctor_failures(checks: list) -> list:
         for check, workflow in checks
         if not check.ok or not workflow["ok"] or not workflow.get("provenance_ok")
     ]
-
-
-def _doctor_report(checks: list, live: dict, record=None) -> dict:
-    installation_ok = live["ok"] and all(item[0].ok for item in checks)
-    workflow_ok = all(item[1]["ok"] for item in checks)
-    provenance_ok = all(item[1].get("provenance_ok", False) for item in checks)
-    report = {
-        "ok": installation_ok and workflow_ok and provenance_ok,
-        "installation_ok": installation_ok,
-        "workflow_ok": workflow_ok,
-        "provenance_ok": provenance_ok,
-        "live": live,
-        "worker_setup": "factory adopt --verify-workers",
-        "modules": [
-            check.__dict__
-            | {
-                "installation_ok": check.ok,
-                "binary": workflow.get("binary"),
-                "version_mismatch": workflow.get("version_mismatch", False),
-                "workflow": workflow,
-            }
-            for check, workflow in checks
-        ],
-    }
-    if record:
-        brief = {k: v for k, v in report.items() if k == "ok" or k.endswith("_ok")}
-        brief["failed"] = [item.module for item in _doctor_failures(checks)]
-        record(report, brief)
-    return report

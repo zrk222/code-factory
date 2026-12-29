@@ -1309,6 +1309,10 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
         # Only disposable offline scans retain the syntax snapshot.
         if flags == ("--static-only",) or flags[:1] == ("--staged",):
             launch = _SCAN_LAUNCH
+        # Give prefetch and checkpoints the parent's remaining window without
+        # starting a nested supervisor or resetting time spent on Assembly.
+        if flags == ("--static-only",) and os.name == "nt":
+            flags = (*flags, "--check-deadline", str(deadline))
         launch += "from factoryline.cli_first_lap import _offline_scan_child;sys.exit(_offline_scan_child())"
     else:
         launch += "from factoryline.cli_bootstrap import main;sys.exit(main())"
@@ -1378,15 +1382,28 @@ def _staged_compiler(tool, pin, args, target, deadline, error, *, raw=None):
     return result
 
 
+def _syntax_units(blobs, tool, pin, deadline):
+    """Reuse only successful isolated syntax checks under one pinned invocation."""
+    checked = set()
+    for index, (name, raw) in enumerate(blobs.items()):
+        suffix = Path(name).suffix.lower()
+        key = (suffix, raw)
+        if key in checked:
+            if _file_sha(tool) != pin:
+                raise ValueError("Staged syntax checker changed.")
+            _remaining(deadline)
+            continue
+        yield index, name, suffix, raw
+        checked.add(key)
+
+
 def _check_staged_bash(blobs, root, deadline):
     """Check index syntax only, without claiming portability."""
 
     bash, pin = _pinned_staged_node(root, tool="BASH")
-    inputs = {}
     with tempfile.TemporaryDirectory(prefix="cf-bash-") as folder:
         target = Path(folder).resolve()
-        for name, raw in blobs.items():
-            suffix = Path(name).suffix.lower()
+        for index, name, suffix, raw in _syntax_units(blobs, bash, pin, deadline):
             if (
                 suffix not in (".sh", ".bash")
                 or not 0 < len(raw) <= 262144
@@ -1396,7 +1413,7 @@ def _check_staged_bash(blobs, root, deadline):
             flags = ["--noprofile", "--norc"]
             if suffix == ".sh":
                 flags.append("--posix")
-            if inputs and _file_sha(bash) != pin:
+            if index and _file_sha(bash) != pin:
                 raise ValueError("Staged Bash executable changed.")
             error = f"Staged Bash syntax or identity check failed for {name}."
             result = _staged_compiler(
@@ -1404,7 +1421,7 @@ def _check_staged_bash(blobs, root, deadline):
             )
             if result["stdout"] or result["stderr"]:
                 raise ValueError(error)
-            inputs[name] = sha256_hex(raw)
+    inputs = {name: sha256_hex(raw) for name, raw in blobs.items()}
     return dict(
         state="PASS",
         inputs=inputs,

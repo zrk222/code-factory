@@ -23,6 +23,7 @@ import re
 import json
 import logging
 import threading
+import sys
 
 # Keep the original text-validation API available to existing callers.
 from .prd_grill import (
@@ -33,9 +34,16 @@ from .prd_grill import (
     normalize as normalize,
     require_clear as require_clear,
 )
-from . import database_context_audit, migration
+from . import (
+    database_context_audit,
+    service_boundaries,
+    import_context,
+    runtime_audit_migration,
+    test_callback_closure,
+)
 from . import fast_ast_nodes, tree_index
 from .database_context_audit import (
+    migration,
     _DB_PROJECTION,
     _db_register_clean_tree,
     _db_discard_clean_tree,
@@ -157,6 +165,7 @@ from .import_context import (
 from .import_context import _db_python_local_refactor_identity_functions
 from .security_configuration import _canonical
 from .security_configuration import _relative_binding
+from .semantic_credential_sensor import PROCESS_RUN_TARGET
 from .semantic_credential_sensor import literal_exec_rejected as analyze
 from .semantic_credential_sensor import literal_exec_rejected as exec_sensor
 from types import SimpleNamespace
@@ -329,6 +338,7 @@ _SECURITY_REQUEST_ALIAS_MAX_BYTES = 524288
 _SQL_CONNECTORS = {
     "mysql.connector.connect": "mysql.connector",
     "psycopg.connect": "psycopg",
+    "psycopg2.connect": "psycopg2",
     "sqlite3.connect": "sqlite3",
 }
 
@@ -358,11 +368,15 @@ def scoped_sql_connection_driver(
     """Resolve a SQL connection after applying lexical import aliases."""
     scope = getattr(node, "_security_lexical_scope", None)
     statement = getattr(node, "_security_flow_statement", None)
+    if _sqlalchemy_connect(node, scope, statement, aliases, resolve_call):
+        return "sqlalchemy"
     return sql_connection_driver(
         node,
         aliases,
         connections,
-        scope_aliases_for(scope, aliases, statement),
+        scope_aliases_for(scope, aliases, statement)
+        if isinstance(node, ast.Name)
+        else {},
         resolve_call,
     )
 
@@ -402,7 +416,10 @@ def scoped_sql_driver(
     """Resolve driver provenance for a SQL connection or cursor expression."""
     scope = getattr(node, "_security_lexical_scope", None)
     statement = getattr(node, "_security_flow_statement", None)
-    scoped_aliases = scope_aliases_for(scope, aliases, statement)
+    scoped_aliases = {}
+    match node:
+        case ast.Call(func=ast.Attribute(value=ast.Name(), attr="cursor")):
+            scoped_aliases = scope_aliases_for(scope, aliases, statement)
     driver = sql_cursor_driver(node, aliases, cursors, scoped_aliases, resolve_call)
     driver = driver or helper_call(node, "cursor", aliases, helpers)
     if (
@@ -533,11 +550,11 @@ def _is_closed_command_canary(relative, node, aliases):
 
 
 def _canary_single_secret_run(scope, node, secret_loads, aliases):
-    """Find one later JSON subprocess carrying the exact marker binding."""
+    """Find one later JSON writer process carrying the exact marker binding."""
     runs = [
         call
         for call in _canary_nodes(scope, ast.Call)
-        if _canary_call_name(call, aliases) == "subprocess.run"
+        if _canary_call_name(call, aliases) == PROCESS_RUN_TARGET
         and _canary_run_payload_contract(call, secret_loads, aliases) is not None
     ]
     return runs[0] if len(runs) == 1 and runs[0].lineno > node.lineno else None
@@ -546,7 +563,7 @@ def _canary_single_secret_run(scope, node, secret_loads, aliases):
 def _canary_run_output_is_closed(
     relative, scope, run, secret_loads, read, assertion_line, aliases
 ):
-    """Prove the subprocess writer and assertion read share a local root."""
+    """Prove the child process writer and assertion read share a local root."""
     source_context = _canary_source_context(scope)
     if source_context is None:
         return False
@@ -994,7 +1011,7 @@ def _canary_script_binding(scope, script_name, run, items, aliases):
 
 
 def _canary_run_environment(run, aliases, scope):
-    """Bind the subprocess project root directly to the fresh fixture path."""
+    """Bind the child process project root directly to the fresh fixture path."""
     values = [item.value for item in run.keywords if item.arg == "env"]
     if len(values) != 1:
         return None
@@ -1033,7 +1050,7 @@ def _canary_environment_key(environment, aliases):
 
 
 def _canary_run_options(run):
-    """Reject shell expansion and unsupported subprocess input/output options."""
+    """Reject shell expansion and unsupported child process input/output options."""
     values = {item.arg: item.value for item in run.keywords if item.arg is not None}
     if len(values) != len(run.keywords) or set(values) - {
         "input",
@@ -1164,7 +1181,7 @@ def _canary_tmp_path_is_closed(scope, run, read):
 
 
 def _canary_environment_tmp_references(scope, run):
-    """Return fixture references in the subprocess environment expression."""
+    """Return fixture references in the child process environment expression."""
     env = next((item.value for item in run.keywords if item.arg == "env"), None)
     if isinstance(env, ast.Name):
         assignment = _canary_name_assignment(scope, env.id)
@@ -2942,24 +2959,14 @@ def sql_sink_driver(
     driver = sql_connection_driver(
         receiver, aliases, connection_names, scope_aliases, resolve_call
     )
-    if driver in {"sqlite3", "psycopg", "sqlalchemy"}:
-        return driver
-    if isinstance(receiver, ast.Call) and isinstance(receiver.func, ast.Attribute):
-        if receiver.func.attr == "cursor":
-            return sql_connection_driver(
-                receiver.func.value,
-                aliases,
-                connection_names,
-                scope_aliases,
-                resolve_call,
-            )
-    return None
+    return driver if driver in {"sqlite3", "psycopg", "sqlalchemy"} else None
 
 
 def sql_statement_argument(call, driver, aliases, resolve_call):
     """Unwrap only SQLAlchemy text() around the SQL statement argument."""
     names = {
         "psycopg": ("query",),
+        "psycopg2": ("query",),
         "django": ("sql",),
         "sqlalchemy": ("statement",),
         "mysql.connector": ("operation",),
@@ -2969,11 +2976,24 @@ def sql_statement_argument(call, driver, aliases, resolve_call):
     if (
         driver == "sqlalchemy"
         and isinstance(statement, ast.Call)
-        and resolve_call(statement, aliases) == "sqlalchemy.text"
+        and resolve_call(statement, aliases)
+        in {"sqlalchemy.text", "sqlalchemy.sql.text"}
         and statement.args
     ):
         return statement.args[0]
     return statement
+
+
+def _sqlalchemy_connect(node, scope, statement, aliases, resolve_call):
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "connect"
+        and isinstance(node.func.value, ast.Name)
+        and _sqlalchemy_engine_bound(
+            node.func.value.id, scope, statement, aliases, resolve_call
+        )
+    )
 
 
 def sqlalchemy_with_connection_targets(statement, aliases, scope, resolve_call):
@@ -2984,18 +3004,10 @@ def sqlalchemy_with_connection_targets(statement, aliases, scope, resolve_call):
     for item in statement.items:
         expression = item.context_expr
         target = item.optional_vars
-        if (
-            not isinstance(expression, ast.Call)
-            or not isinstance(expression.func, ast.Attribute)
-            or expression.func.attr != "connect"
-            or not isinstance(expression.func.value, ast.Name)
-            or not isinstance(target, ast.Name)
-            or not _sqlalchemy_engine_bound(
-                expression.func.value.id, scope, statement, aliases, resolve_call
-            )
+        if isinstance(target, ast.Name) and _sqlalchemy_connect(
+            expression, scope, statement, aliases, resolve_call
         ):
-            continue
-        targets.append(target.id)
+            targets.append(target.id)
     return tuple(targets)
 
 
@@ -3945,12 +3957,13 @@ def _db_streamed_sources(
                     and expected_digests.get(path) != digest
                 ):
                     raise ValueError("source changed during the scan")
-                tree = (snapshots or {}).get(root / path)
+                reviewed = service_boundaries._db_adapter_path(path)
+                tree = None if reviewed else (snapshots or {}).get(root / path)
                 if isinstance(tree, ast.Module):
                     if getattr(tree, "_oracle_source_sha256", None) != digest:
                         raise ValueError("source changed during the scan")
                     streamed.trees[path] = tree
-                elif defer_parse:
+                elif defer_parse and not reviewed:
                     streamed.deferred[path] = digest
                 else:
                     tree = ast.parse(text, filename=path)
@@ -3959,6 +3972,9 @@ def _db_streamed_sources(
             except (OSError, RuntimeError, SyntaxError, ValueError, MemoryError):
                 rows.append(row)
                 continue
+            if reviewed:
+                normalized = sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+                tree._db_adapter_source = digest, normalized
             streamed.files[path] = (digest, len(raw))
             streamed.signaled |= any(signal in raw for signal in _DB_SIGNALS)
             row = {**row, "retained": True}
@@ -3966,25 +3982,53 @@ def _db_streamed_sources(
     return streamed, None if inventory is None else rows
 
 
+def _sqlite_import_safe(call, imports, drivers):
+    name = getattr(call.func, "id", None) or getattr(call.func, "attr", None)
+    dynamic = name == "import_module" and "importlib" in imports
+    if name != "__import__" and not dynamic:
+        return True
+    arg = call.args[0] if call.args else None
+    if isinstance(arg, ast.JoinedStr) and arg.values:
+        prefix = getattr(arg.values[0], "value", "")
+        return str(prefix).endswith(".") and not str(prefix).startswith(drivers)
+    if isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Add):
+        return getattr(arg.left, "value", None) == "."
+    value = getattr(arg, "value", None)
+    return isinstance(value, str) and not value.startswith(drivers)
+
+
 def _sqlite_only_sources(sources):
-    """Conservative candidate set. The projection must still prove each driver."""
     files = set()
+    drivers = ("sqlalchemy", "psycopg", "alembic")
     for path, raw in sources.items():
-        if any(name in raw for name in _DB_SIGNALS if name != b"sqlite3"):
+        if not any(name in raw for name in _DB_SIGNALS):
+            continue
+        try:
+            tree = ast.parse(raw)
+        except (SyntaxError, ValueError, RecursionError):
             return set()
-        if b"sqlite3" in raw:
-            files.add(path)
+        imports = {n.name for n in ast.walk(tree) if isinstance(n, ast.alias)}
+        imports.update(
+            n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+        )
+        if any(name and name.startswith(drivers) for name in imports):
+            return set()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if not _sqlite_import_safe(node, imports, drivers):
+                return set()
+            if "sqlite3" in imports and getattr(node.func, "attr", "") == "execute":
+                files.add(path)
     return files
 
 
 def _sqlite_projection_confirmed(result, candidates):
-    if not candidates or result.get("status") != "COMPLETE":
+    if not candidates or result.get("status") != "COMPLETE" or result["operations"]:
         return False
     queries = [item["source"] for item in result["queries"]]
     return (
         result["dialect"] == "sqlite"
-        and not result["operations"]
-        and not result["tables"]
         and all(source["kind"] == "sqlite_execute" for source in queries)
         and {source["path"] for source in queries} == candidates
     )
@@ -4227,10 +4271,7 @@ _DB_CODE_IDENTITY_LOCK = threading.Lock()
 
 
 def _db_code_identity(inspect, digest_fn):
-    from . import (
-        _bind_source_call,
-        _source_call_signature,
-    )
+    from . import _bind_source_call, _source_call_signature
     from .credential_role_constructor_provider import _db_python_model
 
     helpers = (
@@ -4332,15 +4373,16 @@ def _db_code_identity(inspect, digest_fn):
         _db_python_fk,
         _db_python_query,
         _db_python_query_native,
+        _sqlite_import_safe,
+        _sqlite_class_schemas,
+        _sqlite_schema_statement,
+        _sqlite_super_execute_call,
+        _guarded_schema_call,
         _db_python_escaped_receivers,
-        _db_python_scope,
         _db_python_scope_native,
-        _db_python_scope_calls,
         _db_python_scope_calls_native,
         _db_python_control_flow_branches,
-        _db_python_isolated_control_flow_calls,
         _db_python_isolated_control_flow_calls_native,
-        _db_python_with_scope,
         _db_python_with_scope_native,
         _db_python_with_bindings,
         _db_python_invalidate_names,
@@ -4356,6 +4398,7 @@ def _db_code_identity(inspect, digest_fn):
         _db_assignment_targets,
         _db_python_execute,
         _db_python_execute_native,
+        import_context._db_python_checked_call,
         _db_python_executed_statement,
         _db_python_scoped_query,
         _db_python_scoped_create,
@@ -4389,7 +4432,13 @@ def _db_code_identity(inspect, digest_fn):
 
     # Bind both the imported aliases and the leaf's actual call targets.
     bound = dict.fromkeys((*helpers, *flask_model_identity_functions()))
-    for owner in (database_context_audit, migration):
+    for owner in (
+        database_context_audit,
+        migration,
+        runtime_audit_migration,
+        service_boundaries,
+        test_callback_closure,
+    ):
         for name, fn in vars(owner).items():
             if name.startswith("_db_") or name in {
                 "_DBPythonWriteCollector",
@@ -4496,13 +4545,9 @@ def _db_project_sources(inputs, sqlglot, exp, dialect, python_trees, gaps):
         return _db_extract(inputs, sqlglot, exp, dialect, python_trees, gaps)
     finally:
         _DB_PROJECTION.reset(token)
-        scope.nodes.clear()
-        scope.symbols.clear()
-        scope.meta.clear()
-        scope.cm_cache.clear()
-        scope.has_callee_ctx.clear()
-        scope.has_field_ctx.clear()
-        scope.unique_paths.clear()
+        for cache in vars(scope).values():
+            if isinstance(cache, (dict, set)):
+                cache.clear()
         for tree in (python_trees or {}).values():
             _db_discard_clean_tree(tree)
 
@@ -4511,6 +4556,13 @@ def _db_extract(inputs, sqlglot, exp, dialect, python_trees, gaps):
     tables, operations, queries = {}, [], []
     modules, _paths, parsed_trees = _db_python_parse_modules(inputs, python_trees)
     project_exports = _db_python_project_exports(inputs, modules=modules, paths=_paths)
+    scope = _DB_PROJECTION.get()
+    if scope:
+        sql = sys.modules[__name__], sqlglot, exp
+        scope.checked = service_boundaries._db_adapter_index(
+            modules, inputs, import_context, sql
+        )
+        scope.sql = sql
     for path, raw, digest, kind in inputs:
         try:
             text = raw.decode("utf-8", errors="strict")
@@ -4519,33 +4571,14 @@ def _db_extract(inputs, sqlglot, exp, dialect, python_trees, gaps):
             continue
         if kind == "python":
             declared = {}
+            args = path, text, digest, dialect, sqlglot, exp, declared, queries, gaps
             _db_read_python(
-                path,
-                text,
-                digest,
-                dialect,
-                sqlglot,
-                exp,
-                declared,
-                queries,
-                gaps,
-                project_exports.get(path),
-                parsed_tree=parsed_trees[path],
+                *args, project_exports.get(path), parsed_tree=parsed_trees[path]
             )
             _db_merge_declarations(tables, declared, path, digest, gaps)
         else:
-            _db_read_sql(
-                path,
-                text,
-                digest,
-                sqlglot,
-                exp,
-                dialect,
-                tables,
-                operations,
-                queries,
-                gaps,
-            )
+            args = path, text, digest, sqlglot, exp, dialect
+            _db_read_sql(*args, tables, operations, queries, gaps)
     return tables, operations, queries
 
 
@@ -4556,7 +4589,8 @@ def _db_python_parse_modules(inputs, python_trees=None):
         if kind != "python":
             continue
         tree = (python_trees or {}).get(path)
-        if not isinstance(tree, ast.Module):
+        reviewed = raw and service_boundaries._db_adapter_path(path)
+        if reviewed or not isinstance(tree, ast.Module):
             try:
                 tree = ast.parse(raw.decode("utf-8", errors="strict"), filename=path)
             except (SyntaxError, UnicodeDecodeError):
@@ -4748,6 +4782,8 @@ def _db_sqlite_parse_segment(sqlglot, text, statements):
     if words and words[0] == "CREATE" and "TRIGGER" in words[1:4]:
         statements.append({"sqlite_trigger": text})
         return
+    if words[:3] == ["CREATE", "VIRTUAL", "TABLE"]:
+        text = database_context_audit._db_sqlite_fts5(text, sqlglot.errors.ParseError)
     parsed = sqlglot.parse(text, read="sqlite", error_level=sqlglot.ErrorLevel.RAISE)
     _db_sqlite_type_tokens(parsed, sqlglot, text)
     statements.extend(row for row in parsed if row is not None)
@@ -4791,11 +4827,9 @@ def _db_read_python(
         symbols.update(_db_python_guarded_contextmanagers(tree, symbols, shadowed))
     project_exports = project_exports or {}
     symbols.update(
-        {
-            name: value
-            for name, value in project_exports.get("symbols", {}).items()
-            if name not in shadowed
-        }
+        (name, value)
+        for name, value in project_exports.get("symbols", {}).items()
+        if name not in shadowed
     )
     _db_python_check_calls(tree, path, symbols, shadowed, gaps)
     bases = _db_python_base_names(tree, symbols, shadowed) | {
@@ -4826,13 +4860,23 @@ def _db_read_python(
     _db_python_query(
         tree, path, digest, symbols, shadowed, dialect, sqlglot, exp, queries, gaps
     )
+    _sqlite_class_schemas(
+        tree,
+        queries,
+        path,
+        digest,
+        symbols,
+        shadowed,
+        (sqlglot, exp),
+        _db_read_sql,
+        _ic,
+    )
     if _db_python_has_unimplemented_migration(tree):
         gaps.append("python_migration_unimplemented:" + path)
 
 
 def _db_python_has_unimplemented_migration(tree):
     """Detect migration calls that remain outside the supported projection."""
-
     scope = _DB_PROJECTION.get()
     if scope is not None and isinstance(tree, ast.Module):
         return _db_tree_meta(tree)[3]
@@ -4979,190 +5023,160 @@ def _db_query_candidate(tree, path=None):
     return False
 
 
-def _db_python_query(
-    tree, path, digest, symbols, shadowed, dialect, sqlglot, exp, queries, gaps
+def _db_python_query(tree, path, digest, symbols, *args, **kwargs):
+    if symbols or _db_query_candidate(tree, path):
+        kwargs["provider"] = runtime_audit_migration
+        args = (tree, path, digest, symbols, *args)
+        return _db_python_query_native(*args, execute=_db_python_execute, **kwargs)
+
+
+def _sqlite_super_execute_call(node):
+    match node:
+        case ast.Call(
+            func=ast.Attribute(
+                value=ast.Call(func=ast.Name(id="super"), args=[], keywords=[]),
+                attr="execute",
+            ),
+            args=[_, *_],
+            keywords=[],
+        ):
+            return True
+    return False
+
+
+def _guarded_schema_call(stmt, call, variable):
+    """Require a missing-schema branch and a terminating mismatch branch."""
+    match stmt:
+        case ast.If(
+            test=ast.Compare(
+                left=ast.Name(id=name),
+                ops=[ast.Is()],
+                comparators=[ast.Constant(value=None)],
+            ),
+            body=[branch],
+            orelse=[
+                ast.If(
+                    test=ast.Compare(
+                        left=ast.Name(id=other),
+                        ops=[ast.NotEq()],
+                        comparators=[ast.Tuple(elts=[ast.Name(id=key)])],
+                    ),
+                    body=[ast.Raise()],
+                )
+            ],
+        ) if name == other and key == variable:
+            if isinstance(branch, ast.Try) and len(branch.body) == 1:
+                branch = branch.body[0]
+            return isinstance(branch, ast.Expr) and branch.value is call
+    return False
+
+
+def _sqlite_schema_statement(method):
+    """Recover one literal schema from the initializer, never arbitrary strings."""
+    if method.decorator_list or not method.args.args:
+        return None
+    calls = [node for node in ast.walk(method) if _sqlite_super_execute_call(node)]
+    for call in calls:
+        if len(call.args) != 1:
+            continue
+        arg = call.args[0]
+        if not any(
+            (isinstance(stmt, ast.Expr) and stmt.value is call)
+            or (isinstance(arg, ast.Name) and _guarded_schema_call(stmt, call, arg.id))
+            for stmt in method.body
+        ):
+            continue
+        if isinstance(arg, ast.Name):
+            bindings = [
+                node
+                for node in ast.walk(method)
+                if isinstance(node, ast.Name)
+                and isinstance(node.ctx, (ast.Store, ast.Del))
+                and node.id == arg.id
+            ]
+            if len(bindings) != 1:
+                continue
+            arg = next(
+                (
+                    stmt.value
+                    for stmt in method.body
+                    if isinstance(stmt, ast.Assign)
+                    and stmt.targets == bindings
+                    and stmt.lineno < call.lineno
+                ),
+                None,
+            )
+        if (
+            isinstance(arg, ast.Constant)
+            and isinstance(arg.value, str)
+            and re.match(r"(?i)^\s*CREATE\s+TABLE\b", arg.value)
+        ):
+            return arg.value
+    return None
+
+
+def _sqlite_class_schemas(
+    tree, queries, path, digest, symbols, shadowed, engine, parser, native
 ):
-    if not symbols and not _db_query_candidate(tree, path):
+    local = [
+        q
+        for q in queries
+        if q["source"]["path"] == path
+        and q["source"]["sha256"] == digest
+        and q["source"]["kind"] == "sqlite_execute"
+        and not q.get("schema_unknown")
+        and not q.get("private_schema_only")
+    ]
+    if not local or not any(isinstance(n, ast.ClassDef) for n in tree.body):
         return
-    return _db_python_query_native(
-        tree,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        queries,
-        gaps,
-        execute=_db_python_execute,
-    )
+    safety = native._db_python_sqlite_module_safety(tree)
+    bindings = {
+        ("sqlite_safety",): safety,
+        ("sqlite_conn_modules",): {
+            n for n, v in symbols.items() if v == "sqlite3" and n not in shadowed
+        },
+        ("sqlite_conn_classes",): {
+            n
+            for n, v in symbols.items()
+            if v == "sqlite3.Connection" and n not in shadowed
+        },
+    }
+    for cls in tree.body:
+        if not native._db_python_is_sqlite_connection_class(cls, bindings):
+            continue
+        methods = [m for m in cls.body if isinstance(m, ast.FunctionDef)]
+        sources = [m for m in methods if m.name in ("initialize", "__init__")]
+        if len(sources) != 1 or not (text := _sqlite_schema_statement(sources[0])):
+            continue
+        tables, gaps = {}, []
+        parser(path, text, digest, *engine, "sqlite", tables, [], [], gaps)
+        if gaps or len(tables) != 1:
+            continue
+        lines = {
+            n.lineno
+            for method in methods
+            if not method.decorator_list
+            for n in ast.walk(method)
+            if _sqlite_super_execute_call(n)
+        }
+        for query in local:
+            if query["source"]["line"] in lines:
+                for name in tables.keys() & set(query["tables"]):
+                    query.setdefault("scoped_tables", {}).setdefault(name, tables[name])
 
 
-def _db_python_scope(
-    statements,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    queries,
-    gaps,
-    sql_bindings=None,
-    nested_scope_checks=True,
-):
-    return _db_python_scope_native(
-        statements,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        queries,
-        gaps,
-        sql_bindings,
-        nested_scope_checks,
-        execute=_db_python_execute,
-    )
-
-
-def _db_python_scope_calls(
-    node,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-):
-    return _db_python_scope_calls_native(
-        node,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        sql_bindings,
-        queries,
-        gaps,
-        execute=_db_python_execute,
-    )
-
-
-def _db_python_isolated_control_flow_calls(
-    node,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-):
-    return _db_python_isolated_control_flow_calls_native(
-        node,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        sql_bindings,
-        queries,
-        gaps,
-        execute=_db_python_execute,
-    )
-
-
-def _db_python_with_scope(
-    statement,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    queries,
-    gaps,
-    sql_bindings,
-):
-    return _db_python_with_scope_native(
-        statement,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        queries,
-        gaps,
-        sql_bindings,
-        execute=_db_python_execute,
-    )
-
-
-def _db_python_execute(
-    call,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    connections,
-    literal_texts,
-    queries,
-    gaps,
-):
+def _db_python_execute(call, *args, **kwargs):
+    if claim := import_context._db_python_checked_call(call):
+        return service_boundaries._db_adapter_project(
+            claim, call, _DB_PROJECTION.get().sql, args[:2], *args[-2:]
+        )
     return _db_python_execute_native(
         call,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        connections,
-        literal_texts,
-        queries,
-        gaps,
+        *args,
         parse_sql=_db_parse_sql,
         query=_db_query,
         read_statement=_db_read_statement,
+        **kwargs,
     )
 
 
@@ -5384,15 +5398,8 @@ def _static_imports(
 
 
 def _collect_imported_ddl_for_file(
-    root: Path,
-    seed_rel: str,
-    selected: dict[str, bytes],
-    trees: dict[str, ast.AST] | None,
-    read_source: Callable[[Path, str], bytes],
-    has_ddl: Callable[[bytes], bool],
-    read_cache: dict[str, tuple[bytes, str] | None],
-    probe: Callable[[str], bool],
-) -> dict[str, tuple[bytes, str]]:
+    root, seed_rel, selected, trees, read_source, has_ddl, read_cache, probe
+):
     visited = {seed_rel}
     queue: list[tuple[str, bytes, ast.AST | None, int]] = [
         (seed_rel, selected[seed_rel], (trees or {}).get(seed_rel), 0)
@@ -5533,23 +5540,30 @@ def _sql_keyword_arg(call: ast.Call) -> ast.AST | None:
     return None
 
 
-def _table_signature(table: dict[str, Any]) -> tuple[tuple[str, str, bool], ...]:
+def _table_signature(table):
     cols = table.get("columns") or []
-    return tuple(
-        sorted(
-            (
-                str(c.get("name") or ""),
-                str(c.get("type") or "").upper(),
-                bool(c.get("nullable", True)),
-            )
-            for c in cols
-            if isinstance(c, dict)
+
+    def column(c):
+        return (
+            str(c.get("name") or ""),
+            str(c.get("type") or "").upper(),
+            bool(c.get("nullable", True)),
         )
-    )
+
+    return tuple(sorted(column(c) for c in cols if isinstance(c, dict)))
+
+
+def _ddl_statements(tree, iq, captured):
+    if captured:
+        return test_callback_closure._db_selected_ddl(
+            tree, iq, import_context, runtime_audit_migration
+        )
+    live = _iter_live_statements(tree.body, _type_checking_aliases(tree))
+    return _executed_ddl_literals(live, iq) if _module_imports_db_driver(live) else []
 
 
 def _extract_module_ddl_tables(
-    rel: str, raw: bytes, digest: str, dialect: str, iq: Any
+    rel: str, raw: bytes, digest: str, dialect: str, iq: Any, *, captured=False
 ) -> tuple[dict[str, dict[str, Any]], set[str]]:
     """Extract validated CREATE TABLE schemas from proven executed DDL calls only."""
     parser = iq._db_load_parser()
@@ -5560,18 +5574,18 @@ def _extract_module_ddl_tables(
         tree = ast.parse(raw.decode("utf-8", errors="strict"), filename=rel)
     except (UnicodeDecodeError, SyntaxError):
         return {}, set()
-    tc_names = _type_checking_aliases(tree)
-    live_stmts = _iter_live_statements(list(tree.body), tc_names)
-    if not _module_imports_db_driver(live_stmts):
-        return {}, set()
     tables: dict[str, dict[str, Any]] = {}
     sigs: dict[str, tuple[tuple[str, str, bool], ...]] = {}
     conflicts: set[str] = set()
-    for text in _executed_ddl_literals(live_stmts, iq):
+    sql = _ddl_statements(tree, iq, captured)
+    for text in sql:
         call_tables: dict[str, dict[str, Any]] = {}
+        errors = []
         iq._db_read_sql(
-            rel, text, digest, sqlglot, exp, dialect, call_tables, [], [], []
+            rel, text, digest, sqlglot, exp, dialect, call_tables, [], [], errors
         )
+        if errors:
+            continue
         for tname, table in call_tables.items():
             sig = _table_signature(table)
             if tname in sigs and sigs[tname] != sig:
@@ -5584,13 +5598,8 @@ def _extract_module_ddl_tables(
 
 
 def _resolve_file_tables(
-    ddl_modules: dict[str, tuple[bytes, str]],
-    unresolved: set[str],
-    base_tables: dict[str, dict[str, Any]],
-    dialect: str,
-    iq: Any,
-    extract_cache: dict[tuple[str, str], tuple[dict[str, dict[str, Any]], set[str]]],
-) -> tuple[dict[str, dict[str, Any]], set[str], list[tuple[str, bytes, str]]]:
+    ddl_modules, unresolved, base_tables, dialect, iq, extract_cache
+):
     candidates: dict[str, list[tuple[str, bytes, str, dict[str, Any]]]] = {}
     conflicts: set[str] = set()
     for rel, (raw, digest) in sorted(ddl_modules.items()):
@@ -5653,47 +5662,48 @@ def _group_queries_by_path(queries: list[Any]) -> dict[str, list[Any]]:
     return grouped
 
 
+def _merge_captured_ddl(seed, selected, modules, cache, iq):
+    bound = test_callback_closure._db_captured_ddl_modules(seed, selected, iq)
+    modules.update(bound)
+    if len(modules) > _MAX_MODULES:
+        return {}
+    if sum(len(raw) for raw, _ in modules.values()) > _MAX_TOTAL_BYTES:
+        return {}
+    for rel, (raw, digest) in bound.items():
+        if (rel, digest) not in cache:
+            cache[rel, digest] = _extract_module_ddl_tables(
+                rel, raw, digest, "sqlite", iq, captured=True
+            )
+    target = test_callback_closure._db_target
+    path = target(selected[seed], iq, cache)
+    if path is not None and not path:
+        return {}
+    return {k: v for k, v in modules.items() if target(v[0], iq, cache) == path}
+
+
 def _collect_per_file_ddl_resolutions(
-    root: Path,
-    seed_files: list[str],
-    selected: dict[str, bytes],
-    trees: dict[str, ast.AST] | None,
-    unresolved: set[str],
-    base_tables: dict[str, dict[str, Any]],
-    dialect: str,
-    read_source: Callable[[Path, str], bytes],
-    iq: Any,
-) -> tuple[
-    dict[str, dict[str, dict[str, Any]]],
-    dict[str, set[str]],
-    dict[str, tuple[bytes, str]],
-    dict[str, dict[str, Any]],
-    set[str],
-]:
-    read_cache: dict[str, tuple[bytes, str] | None] = {}
-    extract_cache: dict[
-        tuple[str, str], tuple[dict[str, dict[str, Any]], set[str]]
-    ] = {}
+    root, seed_files, selected, trees, unresolved, base_tables, dialect, read_source, iq
+):
+    read_cache, extract_cache = {}, {}
     file_tables: dict[str, dict[str, dict[str, Any]]] = {}
     file_conflicts: dict[str, set[str]] = {}
     consulted_map: dict[str, tuple[bytes, str]] = {}
     all_resolved = dict(base_tables)
     all_conflicts: set[str] = set()
-    resolved_root = None
+    resolved_root = lru_cache(maxsize=1)(root.resolve)
 
-    def probe(rel: str) -> bool:
-        nonlocal resolved_root
-        if rel in selected:
-            return False
-        if resolved_root is None:
-            resolved_root = root.resolve()
-        return _safe_candidate_file(root, resolved_root, rel)
+    def probe(rel):
+        return rel not in selected and _safe_candidate_file(root, resolved_root(), rel)
 
     has_ddl = lru_cache(maxsize=_MAX_MODULES)(iq._db_source_creates_table)
     for seed_rel in seed_files:
         ddl_mods = _collect_imported_ddl_for_file(
             root, seed_rel, selected, trees, read_source, has_ddl, read_cache, probe
         )
+        if dialect == "sqlite":
+            ddl_mods = _merge_captured_ddl(
+                seed_rel, selected, ddl_mods, extract_cache, iq
+            )
         if not ddl_mods:
             continue
         ftables, fconflicts, used = _resolve_file_tables(
@@ -5702,8 +5712,7 @@ def _collect_per_file_ddl_resolutions(
         file_tables[seed_rel] = ftables
         file_conflicts[seed_rel] = fconflicts
         all_conflicts.update(fconflicts)
-        for mrel, mraw, mdig in used:
-            consulted_map[mrel] = (mraw, mdig)
+        consulted_map.update({path: (raw, digest) for path, raw, digest in used})
         for tname, tbl in ftables.items():
             if tname not in all_resolved and tname not in all_conflicts:
                 all_resolved[tname] = tbl
@@ -5720,13 +5729,7 @@ def _bind_consulted_modules(
             bindings.append({"path": mrel, "sha256": mdig, "bytes": len(mraw)})
 
 
-def _revalidate_scoped_queries(
-    queries: list[Any],
-    base_tables: dict[str, dict[str, Any]],
-    file_tables: dict[str, dict[str, dict[str, Any]]],
-    file_conflicts: dict[str, set[str]],
-    dca: Any,
-) -> list[str]:
+def _revalidate_scoped_queries(queries, base_tables, file_tables, file_conflicts, dca):
     revalidated_gaps: list[str] = []
     for fpath, fqueries in _group_queries_by_path(queries).items():
         dca._db_validate_queries(

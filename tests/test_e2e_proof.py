@@ -816,6 +816,7 @@ def test_maven_windows_repository_rejects_file_changed_after_enumeration(
     source.mkdir(parents=True)
     cache_file = source / "sentinel.pom"
     cache_file.write_bytes(b"original")
+    before = cache_file.stat()
     destination = tmp_path / "isolated"
     destination.mkdir()
     real_open = e2e_proof._maven_windows_open_relative
@@ -826,6 +827,13 @@ def test_maven_windows_repository_rejects_file_changed_after_enumeration(
         if name == cache_file.name and not directory and not changed:
             changed = True
             cache_file.write_bytes(b"replaced")
+            # A same-size write can land in the original filesystem clock tick.
+            os.utime(
+                cache_file,
+                ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000),
+            )
+            assert cache_file.stat().st_mtime_ns != before.st_mtime_ns
+            assert cache_file.stat().st_size == before.st_size
         return real_open(api, parent, name, directory, expected, volume)
 
     monkeypatch.setattr(e2e_proof, "_maven_windows_open_relative", mutate_before_open)
@@ -833,6 +841,34 @@ def test_maven_windows_repository_rejects_file_changed_after_enumeration(
         e2e_proof._maven_windows_repository(source, destination)
     assert changed
     assert not tuple(destination.iterdir())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows handle-relative identity")
+def test_maven_windows_repository_rejects_replaced_file_identity(tmp_path):
+    from factoryline import e2e_proof
+
+    api = e2e_proof._maven_windows_api()
+    source = tmp_path / "sentinel.pom"
+    source.write_bytes(b"original")
+    replacement = tmp_path / "replacement.pom"
+    replacement.write_bytes(b"replaced")
+    handle, info = e2e_proof._maven_windows_open_root(api, tmp_path)
+    try:
+        expected = dict(e2e_proof._maven_windows_directory_entries(api, handle))[
+            source.name
+        ]
+    finally:
+        api["kernel"].CloseHandle(handle)
+    # Windows may prohibit replacement while the directory handle is open.
+    os.replace(replacement, source)
+    handle, _ = e2e_proof._maven_windows_open_root(api, tmp_path)
+    try:
+        with pytest.raises(ValueError, match="file_id"):
+            e2e_proof._maven_windows_open_relative(
+                api, handle, source.name, False, expected, info["volume"]
+            )
+    finally:
+        api["kernel"].CloseHandle(handle)
 
 
 def test_java_native_trial_returns_incomplete_when_cache_exceeds_limit(

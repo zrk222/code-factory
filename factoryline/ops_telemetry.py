@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import time
 import uuid
 from collections import OrderedDict
@@ -696,13 +697,13 @@ def _telemetry_db_path(root: Path, *, create: bool = True) -> Path:
         path = db.with_name(db.name + suffix)
         try:
             info = path.lstat()
+            # SQLite can unlink a sidecar while macOS is collecting its metadata.
+            if suffix and info.st_nlink == 0 and stat.S_ISREG(info.st_mode):
+                info = path.lstat()
         except FileNotFoundError:
             continue
-        if (
-            path.is_symlink()
-            or info.st_nlink != 1
-            or getattr(info, "st_file_attributes", 0) & 0x400
-        ):
+        reparse = getattr(info, "st_file_attributes", 0) & 0x400
+        if info.st_nlink != 1 or stat.S_ISLNK(info.st_mode) or reparse:
             raise ValueError("Linked telemetry file")
     return db
 
@@ -828,10 +829,10 @@ def record_wal_event(
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         with _open_telemetry_db(root) as (conn, mode):
+            row = now, str(brick), str(action), str(status), elapsed_ms, receipt_sha256
             conn.execute(
-                "INSERT INTO ops_events(recorded_at, brick, action, status, elapsed_ms, receipt_sha256) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (now, str(brick), str(action), str(status), elapsed_ms, receipt_sha256),
+                "INSERT INTO ops_events(recorded_at, brick, action, status, elapsed_ms, receipt_sha256) VALUES (?, ?, ?, ?, ?, ?)",
+                row,
             )
             conn.execute(
                 "DELETE FROM ops_events WHERE id NOT IN "

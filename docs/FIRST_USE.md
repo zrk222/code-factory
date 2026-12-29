@@ -76,6 +76,10 @@ It picks tests that call a function the branch touched and breaks a changed
 line. [GitHub Proof Review](GITHUB_PROOF_REVIEW.md#check-your-tests-on-every-pull-request)
 has a workflow that runs it on every pull request.
 
+In this checkout, missed breaks exit 1 by default. Add `--strict` to fail on
+uncovered changed functions too, or to enforce misses with older releases.
+The built-in `factory first-proof` sample deliberately misses a break and exits 1.
+
 The tests run with your project's `.venv` (or `venv`) interpreter, or `python3`
 on your `PATH`; pass `--python` to choose another. They run in your normal
 environment, so network access is not blocked. If no suitable test runs, the

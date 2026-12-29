@@ -273,13 +273,13 @@ def _daily_action_lines(
     if blockers := action.get("blockers"):
         listed = ", ".join(f"{count} {words(name)}" for name, count in blockers.items())
         lines.append(f"blockers : {listed}")
-    lines.append(
-        f"bricks   : {bricks[0]} of {bricks[1]} installed; factory doctor checks their versions"
-    )
-    lines.append(
-        "proof    : "
-        + ", ".join(f"{count} {words(name)}" for name, count in proof.items())
-    )
+    if bricks[0]:
+        lines.append(f"bricks   : {bricks[0]} of {bricks[1]} installed")
+    else:
+        lines.append("Core ready. Companion tools are optional for local checks.")
+    if any(proof.values()):
+        counts = (f"{n} {words(name)}" for name, n in proof.items() if n)
+        lines.append("proof    : " + ", ".join(counts))
     return lines
 
 

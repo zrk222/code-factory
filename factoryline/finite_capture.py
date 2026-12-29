@@ -615,16 +615,15 @@ def security_structural_helper_summary(
         summarize_identity_call,
     )
 
-    empty = IdentityEffectSummary(
-        "UNKNOWN",
-        unknowns=("invalid structural helper context",),
-        return_status="UNKNOWN",
-    )
     context = _security_structural_summary_context(
         call, function, roots, path, index, source_resolved, callee_path
     )
     if context is None:
-        return empty
+        return IdentityEffectSummary(
+            "UNKNOWN",
+            unknowns=("invalid structural helper context",),
+            return_status="UNKNOWN",
+        )
     if isinstance(context, str):
         return IdentityEffectSummary(
             "UNKNOWN", unknowns=(context,), return_status="UNKNOWN"
@@ -685,7 +684,7 @@ def _structural_helper_invalid_reason(source_index, index, path, callee_path, fu
         return "mixed source snapshot generation"
     if (
         not index.validate(path)
-        or not index.validate(callee_path)
+        or (callee_path != path and not index.validate(callee_path))
         or id(function) not in index.parents[callee_path]
     ):
         return "helper is outside validated source snapshot"

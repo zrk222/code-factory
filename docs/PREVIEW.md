@@ -80,6 +80,12 @@ steps without giving the connector access to your checkout.
 
 ## Follow the work in your editor
 
+**Lower API costs with shorter reports.** On one Codex installation, 1,499 briefs
+contained **53,235,147 fewer tokens** than full reports. At $2 per million
+input tokens, that could save **$106.47** if every brief replaced a full report.
+[See the 30-day projection and pricing assumptions](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#api-cost-estimates).
+Subscription quotas vary and fixed fees may stay the same.
+
 <!-- cf-live-sample -->
 **Run the audit locally. Send your agent the brief.** Code Factory’s deterministic local checks use **zero model tokens**. The receipt records what ran, the inputs, the verdict and any gaps. Open the full report when you need the details.
 

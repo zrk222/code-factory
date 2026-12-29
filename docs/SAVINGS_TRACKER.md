@@ -3,6 +3,52 @@
 Code Factory 0.22 records exact baseline-versus-Factory observations and
 computes signed savings without filling in missing measurements.
 
+## API cost estimates
+
+A reviewer can start with the verdict, see which inputs were checked, and open
+the full report only for findings that need investigation. The receipt stays
+available locally. These figures compare the two ways of sending that evidence.
+
+### One Codex installation
+
+| Checkpoint (UTC) | Distinct reports | Full report tokens | Brief tokens | Fewer tokens |
+|---|---:|---:|---:|---:|
+| [Dec 26, 2026 at 12:04:44](CF_EDITOR_CHECKPOINT.json) | 1,034 | 19,348,907 | 302,604 | 19,046,303 |
+| Dec 29, 2026 at 08:37:36 | 1,499 | 53,662,317 | 427,170 | 53,235,147 |
+
+The latest briefs were **99.20% shorter** in aggregate. Over 68 hours, 32 minutes
+and 52 seconds, the meter added 465 distinct reports and **34,188,844 fewer
+tokens**. Repeated reports count once. This was a busy test period on one machine.
+We keep each editor separate because reports can overlap.
+
+### What those tokens could cost
+
+If your agent would send each full report once and sends only the brief instead,
+you avoid paying for the difference on a metered API. Multiply the omitted
+tokens by the applicable price per million and divide by 1,000,000.
+
+| API use | USD per million | Since install | During the interval | 30 days at this pace |
+|---|---:|---:|---:|---:|
+| GPT-6.2 Sol, short input | $2 | $106.47 | $68.38 | $718.21 |
+| GPT-6.3 Astra, short input | $8 | $425.88 | $273.51 | $2,872.85 |
+| GPT-6.3 Astra, long input | $16 | $851.76 | $547.02 | $5,745.71 |
+| GPT-6.3 Astra, long input written to a 12-hour cache | $40 | $2,129.41 | $1,367.55 | $14,364.27 |
+
+These are separate [OpenAI API pricing](https://developers.openai.com/api/docs/pricing)
+examples. Use the $40 row only for qualifying long-context cache writes.
+Cached reads have their own rate. The 30-day projection uses the increase
+between checkpoints, 34,188,844 × 2,592,000 / 246,772, or about **359.1 million
+fewer report tokens**. It assumes the same workload every day.
+
+Your actual savings depend on which reports reach the model, follow-up requests,
+cache hits and negotiated rates. Subscription quotas and reset periods vary.
+Smaller prompts may stretch a quota without changing a fixed monthly fee.
+The meter measures report length. It does not read invoices or measure hours
+saved or defects prevented.
+
+**What can you do with the extra tokens saved?** Give your reviewer the
+failing test and the relevant diff, then open the full trace if needed.
+
 ## Three editor checkpoint
 
 Checkpoint taken 2026-12-26 12:04:44 UTC on the local working tree based on `f4f40a93d`. [Download the aggregate readings](CF_EDITOR_CHECKPOINT.json).

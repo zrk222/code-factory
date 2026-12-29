@@ -3,6 +3,7 @@
 from __future__ import annotations
 from concurrent.futures import CancelledError, wait
 from multiprocessing import Pipe
+from threading import Event
 from time import monotonic
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -26,6 +27,7 @@ import io
 import re
 import ast
 from contextlib import nullcontext
+from . import import_context
 from .import_context import (
     record_sql_parameter_call,
     replay_sql_parameter_calls,
@@ -77,7 +79,10 @@ from .release_route_integrity import (
 from .source_provenance import NativeOraclePayload as NativeOraclePayload
 from . import _source_binding_helpers as _package_source_binding_helpers
 from . import _fresh_tree_index
-from .security_effect_audit import TLS_VERIFY_PROVIDERS as _TLS_VERIFY_PROVIDERS
+from .security_effect_audit import (
+    TLS_VERIFY_PROVIDERS as _TLS_VERIFY_PROVIDERS,
+    flow_taints,
+)
 from .primitive_observation_binding import (
     credential_context_cache_schema as credential_context_cache_schema,
     valid_source_span,
@@ -109,6 +114,7 @@ from .captured_security_audit import (
     _security_local_provider_identity_uncertain as _security_local_provider_identity_uncertain,
     _native_input_inventory_epoch as _captured_input_inventory_epoch,
 )
+from . import audit_action_refs
 from .audit_action_refs import _with_captured_operand_proof
 from .finite_capture import security_literal_branch_blocks
 from .primitive_observation_binding import (
@@ -157,11 +163,10 @@ def _click_provider_escapes(module, aliases):
 
 
 def _lexical_nodes(node: ast.AST):
-    from .import_context import _direct_ast_children
     from .review_audits import _body_nodes
 
     yield node
-    for child in _direct_ast_children(node):
+    for child in import_context._direct_ast_children(node):
         yield from _body_nodes(child)
 
 
@@ -2791,15 +2796,15 @@ def _mod(name: str):
 
 def _security_flow_scope_snapshots(scope, aliases):
     fast = getattr(scope, "_security_flow_fast", None)
-    if fast is not None and fast[0] is aliases and len(aliases) == fast[1]:
-        return fast[2]
+    if fast is not None and fast[0] == aliases:
+        return fast[1]
     key = frozenset(aliases.items())
     cache = getattr(scope, "_security_flow_cache", {})
     if key not in cache:
         cache[key] = _security_flow_snapshots(scope, aliases)
         scope._security_flow_cache = cache
     res = cache[key]
-    scope._security_flow_fast = (aliases, len(aliases), res)
+    scope._security_flow_fast = (dict(aliases), res)
     return res
 
 
@@ -3055,6 +3060,7 @@ def security_precondition_providers_confirmed(module):
 def _security_source_sink_findings_bound(relative, tree, nodes, aliases):
     """Analyze one bound tree while its private alias memo is active."""
     from .audit_log_flow import audit_log_source_findings
+    from .import_context import SQL_EXEC_METHODS, sql_alias_findings
 
     tree._security_precondition_providers_stable = None
 
@@ -3078,11 +3084,18 @@ def _security_source_sink_findings_bound(relative, tree, nodes, aliases):
         )
     )
     findings.extend(audit_log_source_findings(relative, tree, nodes, aliases))
+    if any(isinstance(n, ast.Attribute) and n.attr in SQL_EXEC_METHODS for n in nodes):
+        eligible = (s for s in scopes if observable is None or id(s) in observable)
+        make_finding = _mod("review_audits")._security_finding
+        findings.extend(sql_alias_findings(tree, eligible, relative, make_finding))
     unique = {}
     for finding in findings:
         key = tuple(finding.get(field) for field in ("code", "path", "line", "column"))
         if key not in unique or finding.get("facts", {}).get("security_precondition"):
             unique[key] = finding
+            # Retain the original key so proven caller facts take precedence.
+            if finding.get("facts", {}).get("receiver_kind") == "generic_db":
+                finding["code"] = "SECURITY_SQL_RECEIVER_UNRESOLVED"
     return list(unique.values())
 
 
@@ -3188,26 +3201,26 @@ def _security_scope_source_sink_findings(
 
 
 def _security_bind_flow_targets(expr, names, state, aliases):
-    supported = (
-        state[0].supported_view()
-        if isinstance(state[0], _SecurityFlowState)
-        else state[0]
+    requests = state[0]
+    flow = isinstance(requests, _SecurityFlowState)
+    view = requests.supported_view() if flow else requests
+    structural = _security_structural_expression(expr, requests, aliases)
+    tainted, via_params = flow_taints(
+        _security_expr_tainted, expr, requests, state[2], aliases, structural, None
     )
-    confirmed = supported is not None and _security_expr_tainted(
-        expr, supported, set(), aliases
-    )
-    flags = [
-        _security_expr_tainted(expr, state[0], values, aliases)
-        for values in (set(), state[2])
-    ]
+    confirmed = tainted
+    if view is not requests:
+        confirmed = view is not None and _security_expr_tainted(
+            expr, view, set(), aliases
+        )
     for values in state:
         values.difference_update(names)
     _security_clear_upload_tags(state[0], names, state[1])
-    for index, flag in zip((0, 2), flags):
+    for index, flag in zip((0, 2), (tainted, via_params)):
         state[index].update(names if flag else ())
-    if isinstance(state[0], _SecurityFlowState):
-        state[0].bound.update(names)
-        state[0].proven.update(names if confirmed else ())
+    if flow:
+        requests.bound.update(names)
+        requests.proven.update(names if confirmed else ())
 
 
 def _security_clear_flow_names(flow, bound):
@@ -4016,20 +4029,14 @@ def _security_flow_source_assignment(
     request_collection = intent_quality._credential_request_collection(
         value, password_fields, _security_request_args, aliases, scope, statement
     )
-    flags = (
-        isinstance(value, ast.AST)
-        and _security_expr_tainted(
-            value, requests, set(), aliases, structural, helper_reader
-        ),
-        isinstance(value, ast.AST)
-        and _security_password_source(
-            value, password_fields, aliases, scope, statement
-        ),
-        isinstance(value, ast.AST)
-        and _security_expr_tainted(
-            value, requests, parameters, aliases, structural, helper_reader
-        ),
+    taint = _security_expr_tainted
+    source, parameter = flow_taints(
+        taint, value, requests, parameters, aliases, structural, helper_reader
     )
+    password = isinstance(value, ast.AST) and _security_password_source(
+        value, password_fields, aliases, scope, statement
+    )
+    flags = source, password, parameter
     if binary_decode == "bytes":
         flags = (True, flags[1], True)
     upload_object = isinstance(value, ast.AST) and (
@@ -4579,9 +4586,8 @@ def _model_prefetch_slot(busy, retained, workers, work, provider):
         if not isinstance(busy, tuple) or len(busy) != 4:
             return None
         pool, _, packed, replicas = busy
-        if replicas > _spawn_replica_limit(
-            retained, workers, provider._SPAWN_WIRE_BYTES
-        ):
+        limit = provider._SPAWN_WIRE_BYTES
+        if replicas > _spawn_replica_limit(retained, workers, limit):
             return None
     else:
         replicas, packed = provider._spawn_sources(retained, workers, parent=True)
@@ -4591,6 +4597,49 @@ def _model_prefetch_slot(busy, retained, workers, work, provider):
     if getattr(pool, "_max_workers", replicas) > replicas:
         return None
     return pool, packed
+
+
+def _pressure_chunk_limit(budget):
+    deadline = (budget._SCAN_STATS.get() or {}).get("_scan_deadline")
+    if budget._SCAN_PROGRESS.get() is None and deadline is None:
+        return None
+    available, _ = budget._pressure()
+    if available is not None and available > 2048:
+        return None
+    return 512 * 1024 if available is None or available <= 1024 else 1024 * 1024
+
+
+def pressure_scan_rows(jobs, retained, scan):
+    """Bound ephemeral AST indexes without partitioning cross-file authority."""
+    budget = worker_state.budget
+    if len(jobs) < 2 or not (limit := _pressure_chunk_limit(budget)):
+        return None
+    sizes = [len(retained.get(job[0]) or b"") for job in jobs]
+    if len(jobs) < 16 and sum(sizes) <= limit:
+        return None
+    audit_action_refs.note_scan_dispatch(mode="serial", workers=1)
+    emit = budget.scan_progress
+    emit(jobs=len(jobs), slots=1, retained_bytes=sum(map(len, retained.values())))
+    return _scan_chunks(jobs, scan, sizes, limit, budget)
+
+
+def _scan_chunks(jobs, scan, sizes, limit, budget):
+    epoch = import_context._FINGERPRINT_EPOCH.get()
+    rows = [None] * len(jobs)
+    used = count = 0
+    for done, index in enumerate(sorted(range(len(jobs)), key=sizes.__getitem__)):
+        if count and (used + sizes[index] > limit or count == 32):
+            budget._release_scan_chunk(epoch)
+            used = count = 0
+        if not count:
+            phase = f"Python low-memory analysis ({done}/{len(jobs)} files)"
+            budget.scan_progress(phase=phase)
+        job = jobs[index]
+        rows[index] = job[0], budget.scan_file_progress(job[0], scan(*job))
+        used += sizes[index]
+        count += 1
+    budget._release_scan_chunk(epoch)
+    return rows
 
 
 def _prefetch_allowed(stats, count, scan_workers):
@@ -4606,13 +4655,11 @@ def _prefetch_allowed(stats, count, scan_workers):
 
 def prefetch_worker_model(root, files, retained, stats, *, busy=False):
     """Warm one spawn worker's ASTs in parallel with parent prep within replica limits."""
-    from .audit_action_refs import scan_workers, spawn_scan_workers
-
-    if not _prefetch_allowed(stats, len(files), scan_workers):
+    if not _prefetch_allowed(stats, len(files), audit_action_refs.scan_workers):
         return None
     try:
         work = sum(map(len, retained.values()))
-        workers = spawn_scan_workers(len(files), work)
+        workers = audit_action_refs.spawn_scan_workers(len(files), work)
         if workers < 2:
             return None
         provider = _provider_mod()
@@ -4630,27 +4677,25 @@ def prefetch_worker_model(root, files, retained, stats, *, busy=False):
             )
             return None
 
-        identity = _prefetch_identity(pool, retained, packed)
-        future.add_done_callback(lambda task: _observe_prefetch(stats, task, identity))
+        ready = Event()
+        stats["worker_prefetch"] = "pending"
+        stats["_resident_scan"] = None
+        if getattr(pool, "_max_workers", 0) == 1 and isinstance(packed, tuple):
+            digest = _sources_cache_digest
+            stats["_resident_scan"] = id(pool), digest(retained), digest(packed)
+            pool._resident_ready = ready
+        future.add_done_callback(lambda task: _observe_prefetch(stats, task, ready))
         return future
     except (OSError, ValueError, RuntimeError, TypeError):
         return None
 
 
-def _prefetch_identity(pool, retained, packed):
-    """Bind an already allocated, compressed replica to its source bytes."""
-    if getattr(pool, "_max_workers", 0) == 1 and isinstance(packed, tuple):
-        return id(pool), _sources_cache_digest(retained), _sources_cache_digest(packed)
-    return None
-
-
-def _observe_prefetch(stats, task, identity=None):
-    """A miss still parses the complete worker model during dispatch."""
+def _observe_prefetch(stats, task, ready):
     try:
-        stats["_resident_scan"] = identity
         stats["worker_prefetch"] = "ready" if task.result() else "miss"
     except Exception:  # noqa: BLE001 - never credit a failed speculative task
         stats["worker_prefetch"] = "failed"
+    ready.set()
 
 
 _DB_PREFETCH_MIN_BYTES = 8 * 1024 * 1024
@@ -4750,11 +4795,9 @@ def _original_readers(reader, resolver):
 
 
 def _provider_lookup(module):
-    from . import import_context as ic
-
-    epoch = ic._FINGERPRINT_EPOCH.get()
+    epoch = import_context._FINGERPRINT_EPOCH.get()
     owned = epoch if epoch and epoch.active and module in epoch.owned else None
-    return owned, ic._foreign_source_silent
+    return owned, import_context._foreign_source_silent
 
 
 def foreign_import_absent(module, sources, root, reader, resolver):
@@ -4793,8 +4836,6 @@ def _seed_fresh_worker_epoch(
     audit, model, snapshots, fingerprints, verified_paths=None
 ):
     """Reuse worker-computed digests only after validation in this batch."""
-    from . import import_context
-
     epoch = import_context._FINGERPRINT_EPOCH.get()
     if (
         epoch

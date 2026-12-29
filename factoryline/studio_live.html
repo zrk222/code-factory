@@ -216,8 +216,8 @@
       align-items: center; gap: 6px;
     }
     .pipe-key-btn {
-      display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
-      min-height: 28px; padding: 3px 9px; border-radius: 8px;
+      display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+      min-height: 24px; padding: 2px 5px; border-radius: 6px;
       border: 1px solid var(--border); background: var(--surface);
       color: var(--text); font-size: .75rem; font-weight: 650; cursor: pointer;
     }
@@ -229,7 +229,7 @@
     }
     .pipe-key-btn .kbd {
       font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-      font-size: .7rem; font-weight: 800; padding: 1px 5px; border-radius: 5px;
+      font-size: .7rem; font-weight: 800; padding: 0 3px; border-radius: 4px;
       background: var(--panel); border: 1px solid var(--border-strong); color: var(--cyan);
     }
     .handoff-banner {
@@ -2364,10 +2364,12 @@
         header.bar #cf-home::after {inset:-14px -8px}
         #foundry-floor #foundry-jump {min-height:35px;padding:1px 8px}
         #foundry-floor #foundry-jump::after {inset:-6px -2px}
-        .game-hud button,.pipe-key-btn {position:relative;height:auto;min-height:36px}
-        .live-flow-tag {row-gap:8px}
+        .game-hud button {position:relative;height:auto;min-height:36px}
+        .pipe-key-btn {position:relative;height:auto;min-height:27px}
+        .live-flow-tag {row-gap:17px}
         #foundry-mode-switch {overflow:visible}
-        :is(footer.bar button,.game-hud button,.pipe-key-btn)::before {content:"";position:absolute;inset:-5px 0}
+        :is(footer.bar button,.game-hud button)::before {content:"";position:absolute;inset:-5px 0}
+        .pipe-key-btn::before {content:"";position:absolute;inset:-9px 0}
         #prior-checks::after {inset:0 0 -24px}
         #meter-open {position:relative}
         #meter-open::after {content:"";position:absolute;inset:-13px -4px -11px}
@@ -2447,6 +2449,37 @@
         .cf-support {gap:0 10px;font-size:max(12px,.78rem)}
         .cf-support a {font-size:inherit}
       }
+      @media(max-width:579px) {
+        header.bar {padding:7px 8px;column-gap:4px;row-gap:8px}
+        header.bar .brand {order:-3;flex:1 1 0;min-width:0;gap:6px}
+        header.bar .brand>div {min-width:0}
+        header.bar .brand h1 {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        header.bar .brand #workflow-label:not(:empty) {display:inline;margin:0 0 0 6px;white-space:nowrap}
+        header.bar .controls :is(#connection,#pause,#reconnect) {order:-2;margin:0}
+        header.bar::after {content:"";order:-1;flex-basis:100%;height:0}
+        header.bar .controls :is(#theme-toggle,#appforge-gallery,#share-report-btn,#check-settings,#optimize-cpu) {
+          order:0;width:28px;min-width:28px;padding:2px;justify-content:center;
+        }
+        header.bar .controls :is(#turbo-settings-bar,#foundry-mode-switch) {margin:0;padding:0;gap:1px}
+        header.bar .controls :is(#turbo-settings-bar,#foundry-mode-switch) button {min-height:27px;padding-inline:3px}
+        header.bar .controls #factory-tools {padding-inline:5px}
+        header.bar #pause span {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+        /* Wrapped controls need room for the extended tap areas. */
+        @media(max-width:519px) {
+          header.bar {row-gap:17px;padding-bottom:0}
+          header.bar::after {display:none}
+          header.bar .brand {flex:1 0 calc(100% - 114px)}
+        }
+        @media(max-width:440px) {
+          header.bar .controls :is(#appforge-gallery,#share-report-btn,#theme-toggle) {order:1}
+          header.bar .controls #factory-tools {order:1}
+          header.bar .controls #turbo-settings-bar {margin-right:auto}
+        }
+        @media(max-width:349px) {
+          header.bar .brand {flex-basis:100%}
+          header.bar .controls #connection {margin-right:auto}
+        }
+      }
       @media(max-width:520px) {
         /* Tool keys on one row each: narrow label face, drawn at 36 px and answering a 44 px tap. */
         :is(.filters .chip,#brick-detail .panel-head button,#bridge .actions :is(button,a)) {
@@ -2517,6 +2550,14 @@
       #share-modal #share-svg-preview {max-width:324px;justify-self:center}
       #share-modal :is(button,a,select) {min-height:44px}
     }
+    #gallery-dialog {width:min(1160px,100%);height:min(900px,100%);max-width:100%;max-height:100%;padding:0;border:1px solid var(--border-strong);color:var(--text);background:var(--panel);border-radius:10px}
+    #gallery-dialog[open] {display:grid;grid-template-rows:auto minmax(0,1fr)}
+    #gallery-dialog::backdrop {background:rgba(2,10,20,.65)}
+    #gallery-dialog header {display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border-strong);font-size:.88rem}
+    #gallery-status {margin-right:auto;font-weight:700}
+    #gallery-page {color:var(--text);white-space:nowrap;text-decoration:underline}
+    #gallery-dialog iframe {display:block;width:100%;height:100%;border:0}
+    html.gallery-open {overflow:hidden}
   </style>
 </head>
 <body data-unbound>
@@ -3598,6 +3639,68 @@
         history.replaceState(null, "", url);
       } catch { /* Sandboxed IDEs may disallow history writes. */ }
     });
+    const galleryLink = document.getElementById("appforge-gallery");
+    galleryLink.title = galleryLink.getAttribute("aria-label");
+    const galleryDialog = document.createElement("dialog");
+    galleryDialog.id = "gallery-dialog";
+    galleryDialog.setAttribute("aria-label", galleryLink.title);
+    const galleryBar = document.createElement("header");
+    const galleryStatus = Object.assign(document.createElement("span"), {id:"gallery-status"});
+    galleryStatus.setAttribute("role", "status");
+    const galleryFallback = Object.assign(document.createElement("a"), {id:"gallery-page", textContent:"Full page"});
+    const galleryClose = Object.assign(document.createElement("button"), {type:"button", textContent:"Close", autofocus:true});
+    galleryClose.setAttribute("aria-label", "Close AppForge");
+    galleryBar.append(galleryStatus, galleryFallback, galleryClose);
+    galleryDialog.append(galleryBar);
+    document.body.append(galleryDialog);
+    const galleryFrame = Object.assign(document.createElement("iframe"), {
+      title:"AppForge design gallery", referrerPolicy:"no-referrer"
+    });
+    galleryLink.addEventListener("click", event => {
+      if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey ||
+          event.altKey || event.shiftKey || !galleryDialog.showModal) return;
+      const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+      if (!galleryLink.hasAttribute("aria-haspopup")) {
+        galleryLink.href = "/appforge?theme=" + theme;
+        return;
+      }
+      galleryStatus.textContent = "Opening AppForge…";
+      galleryFallback.href = "/appforge?theme=" + theme;
+      galleryDialog.showModal();
+      document.documentElement.classList.add("gallery-open");
+      event.preventDefault();
+      galleryFrame.src = galleryFallback.href;
+      galleryDialog.append(galleryFrame);
+    });
+    galleryClose.addEventListener("click", () => galleryDialog.close());
+    galleryDialog.addEventListener("close", () => {
+      if (galleryDialog.open) return;
+      document.documentElement.classList.remove("gallery-open");
+      galleryFrame.remove();
+      galleryFrame.removeAttribute("src");
+      galleryLink.focus({preventScroll:true});
+    });
+    galleryFrame.addEventListener("load", () => {
+      if (!galleryDialog.open) return;
+      const doc = galleryFrame.contentDocument;
+      const back = doc?.querySelector('a[href="/activity"]');
+      if (!back) {
+        galleryStatus.textContent = "Gallery unavailable. Try the full page.";
+        return;
+      }
+      galleryStatus.textContent = "AppForge designs";
+      back.addEventListener("click", event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        galleryDialog.close();
+      });
+      doc.addEventListener("keydown", event => {
+        if (event.key === "Escape" && !event.defaultPrevented) {
+          event.preventDefault();
+          galleryDialog.close();
+        }
+      });
+    });
     const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
     const announcer = document.getElementById("announcer");
     const announce = text => { if (announcer.textContent !== text) announcer.textContent = text; };
@@ -3762,6 +3865,7 @@
       if (lastPaint) paintOperations(lastPaint[0]);
     });
     document.addEventListener("keydown", (event) => {
+      if (galleryDialog.open) return;
       if (event.target === searchInput) {
         if (event.key === "Escape") { searchInput.value = ""; searchQuery = ""; searchInput.blur(); if (lastPaint) paintOperations(lastPaint[0]); }
         return;
@@ -3843,7 +3947,7 @@
         sourceTile=focusStep;
         return;
       }
-      selectBrick(focusStep.dataset.brick);
+      selectBrick(focusStep.dataset.focusBrick);
       paintDetail(...lastPaint);
       showRemedyFacts(!remedyMore.hidden);
       const title = document.getElementById("brick-detail-title");
@@ -3927,21 +4031,24 @@
     function paintFocus(data) {
       let focus = data.focus;
       // Match the brick cards. A newer gate on another scope never proves a repair.
-      if (["REVIEW_FAILURE","CHECK_RUN_STATE"].includes(focus?.next_action)) {
-        const open = row => row && !row.history_only && !row.resolved && needsReview(row);
-        const current = Object.values(data.latest_by_brick).find(r => open(r) && !earlierBricks.has(r.brick));
-        if (current && current.brick!==focus.focus_brick) {
+      let retained;
+      if (!focus || focus.situation==="IDLE" || ["REVIEW_FAILURE","CHECK_RUN_STATE"].includes(focus.next_action)) {
+        const current = Object.values(data.latest_by_brick).find(r => openIssue(r) && !earlierBricks.has(r.brick));
+        retained = !current && (data.issue_history || []).find(openIssue);
+        if (current && (!focus || focus.situation==="IDLE" || current.brick!==focus.focus_brick)) {
           focus={focus_brick:current.brick,situation:"ATTENTION",
             next_action:current.status==="finished"?"REVIEW_FAILURE":"CHECK_RUN_STATE"};
-        } else if (!open(data.latest_by_brick[focus.focus_brick])) focus=null;
+        } else if (retained) {
+          focus={focus_brick:retained.brick,situation:"ATTENTION",next_action:"REVIEW_FAILURE"};
+        } else if (!current) focus=null;
       }
-      const row = data.latest_by_brick[focus?.focus_brick];
-      const earlier = focus?.next_action==="REVIEW_FAILURE" && earlierBricks.has(focus.focus_brick);
+      const row = retained || data.latest_by_brick[focus?.focus_brick];
+      const earlier = !!retained;
       focusStep.dataset.earlier=String(earlier);
       focusStep.setAttribute("aria-controls",earlier?"operations":"brick-detail");
       if (focus?.next_action==="INSPECT_LAST_CHECK" && data.daily_check) {
         focusStep.hidden = true;
-        delete focusStep.dataset.brick;
+        delete focusStep.dataset.focusBrick;
         return focus;
       }
       const message = {
@@ -3953,10 +4060,10 @@
         INSPECT_LAST_CHECK:"Review gaps in the last check before continuing"
       }[focus?.next_action];
       focusStep.hidden = !message;
-      if (!message) { delete focusStep.dataset.brick; return focus; }
-      focusStep.dataset.brick = focus.focus_brick;
+      if (!message) { delete focusStep.dataset.focusBrick; return focus; }
+      focusStep.dataset.focusBrick = focus.focus_brick;
       focusStep.dataset.attention = String(!earlier && !limitedScan(row) && focus.situation !== "RUNNING" && focus.situation !== "RETRYING");
-      const outstanding=earlier ? (data.issue_history||[]).filter(r=>!r.history_only && !r.resolved && needsReview(r) && !limitedScan(r)).length : 0;
+      const outstanding=earlier ? (data.issue_history||[]).filter(r=>openIssue(r) && !limitedScan(r)).length : 0;
       focusStep.dataset.outstanding=String(outstanding>0);
       const [lead, rest] = earlier ? ["Earlier issue",outstanding ? outstanding+" failed "+(outstanding===1?"attempt":"attempts")+" still open" : actionName(row)] : focusLead(focus, row, data);
       const full = names[focus.focus_brick] + " · " + (earlier ? actionName(row)+" · View open history" : message);
@@ -4041,7 +4148,14 @@
       if (state==="offline" || state==="paused" || label==="Reconnecting…") {
         meterReading=null;
         paintOutputRate(null);
-        delete document.getElementById("brief-event").dataset.age;
+        const brief=document.getElementById("brief-event");
+        if(!brief.hidden) {
+          lastBriefPaint=null;
+          delete brief.dataset.age;
+          delete brief.dataset.sample;
+          brief.dataset.tone=document.getElementById("meter-table").dataset.briefs="stale";
+          brief.textContent=brief.title=BRIEF_SOURCE+label+" · last known totals";
+        }
         document.getElementById("meter-signal").dataset.active="false";
         const change=document.getElementById("usage-delta");
         change.hidden=false;
@@ -4130,7 +4244,7 @@
       const failed=outcome({...row,resolved:false});
       const event=[names[row.brick],actionName(row),failed,row.started_at].filter(Boolean).join(" · ");
       paragraph(event);
-      const next=row.resolved ? "A later matching run cleared this"+(row.retry_started_at?" · "+row.retry_started_at:"")
+      const next=row.resolved ? (row.rerunLabel || "Recorded as resolved")
         : recoveryHint(row,latestLive?.daily_check);
       paragraph(next);
       if (!row.receipt_sha256) paragraph("No original receipt available. This is a local activity record.");
@@ -4229,7 +4343,9 @@
       item.dataset.quiet=newer || row.verdict==="NO_CHANGES";
       const meta=document.createElement("span");
       meta.className="run-meta";
-      const parts=[row.external ? "PR history" : row.assembly ? "Assembly" : host[row.host] || "Local",row.current_file];
+      const origin=row.external ? "PR history" : row.assembly ? "Assembly" : host[row.host] || "Local";
+      const parts=[row.attempts && !row.assembly ? "Source · "+origin : origin,row.current_file];
+      if (row.resolved) parts.push("Original · "+outcome({...row,resolved:false}));
       if (row.sequence_position) parts.push("Step "+row.sequence_position);
       if (row.assembly && !row.external && ["ok","failed"].includes(row.status)) {
         parts.push(Number.isSafeInteger(row.tokens_in)
@@ -4248,7 +4364,8 @@
         parts.push(observed+"/"+files+" polyglot files observed");
       }
       if (row.attempts>1) parts.push(row.attempts+(row.target_sha256 || row.assembly ? " attempts" : " unscoped attempts"));
-      if (row.attempts && row.target_sha256) parts.push("scope "+row.target_sha256.slice(0,8));
+      if (row.attempts && issuePin(row.target_sha256)) parts.push("scope "+row.target_sha256.slice(0,8));
+      if (row.rerunLabel) parts.push(row.rerunLabel);
       meta.textContent=parts.filter(Boolean).join(" · ");
       item.append(meta);
       const pins=[[row.external?"Audit receipt":"Receipt",row.receipt_sha256],["Execution intent",row.intent_sha256],
@@ -4691,13 +4808,14 @@
         "Model family unavailable for recent sessions.";
       if (line.textContent!==text) line.textContent=text;
     }
-    let rateTimer, rateHistory=[];
+    let rateTimer, lastRate, rateHistory=[];
     function paintOutputRate(native) {
       const value=document.querySelector("#output-rate b");
       clearTimeout(rateTimer);
       const now=Date.now(), stamp=native?.rate_at*1000, age=now-stamp, rate=native?.output_rate;
       const recent=Number.isFinite(rate) && rate>0 && age>=0 && age<30000 &&
         !paused && !failures && !document.hidden && native.age==="current";
+      lastRate=recent?native:null;
       value.textContent=recent?rate.toLocaleString(undefined,{maximumFractionDigits:1}):"—";
       const last=rateHistory.at(-1);
       if (!recent || (last && (last.source!==native.source || stamp<last.stamp))) rateHistory=[];
@@ -4713,7 +4831,11 @@
       paintTrace("rate",points);
     }
     const runDefinition=document.getElementById("meter-definition").textContent;
-    document.addEventListener("visibilitychange",()=>{ if (document.hidden) paintOutputRate(null); });
+    // Retain the measured series while the IDE suspends this tab. Recheck its age on return.
+    document.addEventListener("visibilitychange",()=>{
+      if (document.hidden) clearTimeout(rateTimer);
+      else if (lastRate) paintOutputRate(lastRate);
+    });
     function paintTokenSavings(savings, usage, host, local, thread, native, observed, sessionPairs, projection, totals) {
       paintOutputRate(native);
       const editor=totals?.editor==="claude"?"Claude":totals?.editor==="codex"?"Codex":null;
@@ -4734,7 +4856,8 @@
       document.getElementById("usage-comparison").title=unit?"Full JSON minus the CF brief in "+unit+". "+BRIEF_SOURCE_TITLE:"Without CF minus with CF. Negative means more tokens used.";
       const tracked=totals?.install!=null || Boolean(editor);
       document.getElementById("manual-pair").hidden=Boolean(editor || native);
-      paintBriefEvent(editor,context);
+      const localBrief=totals?.workspace_latest;
+      paintBriefEvent(editor,localBrief ? {latest:localBrief,unit:localBrief.unit} : context);
       document.getElementById("meter-period").textContent=tracked?"Since install":"Workspace";
       document.getElementById("meter-definition").textContent=(tracked?"Current session follows this IDE session across tabs and restarts. Since install includes only observed sessions in this editor. Codex counts increases after the first reading. Claude counts distinct replies including cached input. Earlier or missed activity is unknown. ":"Current session starts when Live opens. ")+(unit?"Used counts host tokens. Other columns compare each distinct CF brief against its full JSON in "+unit+". Smaller reports do not measure billing. The tok/s meter measures generated output between recent editor updates, including tool time. It clears after 30 seconds.":runDefinition);
       paintComparison(unit?context.lifetime:savings, "lifetime",unit);
@@ -4805,7 +4928,7 @@
         "Counts update automatically and can include work outside Code Factory. Run a local check or scan to see its summary size. Only matched runs measure end-to-end savings.";
     }
     const meterClock=new Intl.DateTimeFormat([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
-    const BRIEF_STALE_MS=30*60*1000, BRIEF_SOURCE="From CF briefs · ";
+    const BRIEF_STALE_MS=15*60*1000, BRIEF_SOURCE="From CF briefs · ";
     const BRIEF_SOURCE_TITLE="CF brief, Full and Saved count distinct reports once. Used stays live with editor updates.";
     let lastBriefPaint=null;
     function tickBriefAge(now=Date.now()) {
@@ -4829,7 +4952,8 @@
     function paintBriefEvent(editor,context) {
       lastBriefPaint={editor,context};
       const el=document.getElementById("brief-event"), table=document.getElementById("meter-table"), sample=context?.latest;
-      const valid=editor && context?.unit==="tokens" && Number.isSafeInteger(sample?.sequence) &&
+      const local=sample?.workspace_only===true;
+      const valid=editor && (context?.unit==="tokens" || (local && context?.unit==="bytes")) && Number.isSafeInteger(sample?.sequence) &&
         sample.sequence>0 && Number.isSafeInteger(sample.at_ms) && sample.at_ms>0 && sample.at_ms<8640000000000000 &&
         [sample.full,sample.brief].every(v=>typeof v==="string" && /^[1-9]\d{0,39}$/.test(v));
       el.hidden=!editor;
@@ -4845,19 +4969,20 @@
         delete el.dataset.sample;
         return;
       }
-      const key=editor+"-"+sample.sequence+"-"+sample.at_ms+(stale?"-"+Math.floor(age/60000):"");
+      const key=[editor,local,context.unit,sample.sequence,sample.at_ms,sample.full,sample.brief,sample.repeated===true].join("-")+
+        (stale?"-"+Math.floor(age/60000):"");
       if(el.dataset.sample===key) {tickBriefAge();return}
       const fresh=el.dataset.sample!==undefined && !stale;
       el.dataset.sample=key;
       const diff=BigInt(sample.full)-BigInt(sample.brief);
-      const change=diff===0n?"equal size":countFormat.format(diff>0n?diff:-diff)+(diff>0n?" fewer":" more")+" tokens";
+      const change=diff===0n?"equal size":countFormat.format(diff>0n?diff:-diff)+(diff>0n?" fewer":" more")+" "+context.unit;
       const at=meterClock.format(sample.at_ms);
       el.dataset.tone=stale?"stale":diff>0n?"saved":diff<0n?"more":"";
-      el.textContent=BRIEF_SOURCE+(stale ?
+      el.textContent=BRIEF_SOURCE+(local?"Workspace only · ":"")+(stale ?
         "none for "+briefAge(age)+" · last "+change :
         (sample.repeated?"Repeat · counted once":change));
       if(!stale) tickBriefAge();
-      el.title=stale?"Saved has not changed since "+at+". Work outside Code Factory does not create a brief. Used stays live.":
+      el.title=local?at+" · "+change+". This workspace report is separate from shared editor totals.":stale?"Saved has not changed since "+at+". Work outside Code Factory does not create a brief. Used stays live.":
         at+" · "+change+". "+(sample.repeated?"Already included in this session. Totals are unchanged.":"Full report minus CF brief. This does not estimate a bill.");
       if(fresh && !document.hidden && !paused && !matchMedia("(prefers-reduced-motion: reduce)").matches)
         el.animate([{opacity:.35},{opacity:1}],{duration:420});
@@ -5164,12 +5289,13 @@
     // Exit 2 with no recorded result: the scan stopped before checking anything.
     const notRun = row => row.action==="scan" && row.status==="finished" && row.exit_code===2 && row.verdict==null
       || row.not_run==="usage" || row.not_run==="empty";
-    const needsReview = row => row.status!=="running" && !notRun(row) && (row.status!=="finished" || row.exit_code!==0 || ["INCOMPLETE","BLOCK"].includes(row.verdict));
+    const needsReview = row => row.status!=="running" && !notRun(row) && (row.status!=="finished" || row.exit_code!==0 || ["INCOMPLETE","BLOCK","FAIL","INVALID"].includes(row.verdict));
+    const openIssue = row => row && !row.history_only && !row.resolved && needsReview(row);
     let lastTimeline;
     function matchesFilter(row) {
       if (activeFilter === "running" && row.status !== "running") return false;
       if (activeFilter === "complete" && !completedRow(row)) return false;
-      if (activeFilter === "open" && (!needsReview(row) || row.resolved || row.history_only)) return false;
+      if (activeFilter === "open" && !openIssue(row)) return false;
       if (activeFilter === "resolved" && !row.resolved) return false;
       if (activeFilter === "attention" && !needsReview(row)) return false;
       if (searchQuery) {
@@ -5210,21 +5336,72 @@
       const failed=count-gaps;
       return failed+(failed===1?" failed check":" failed checks")+" · "+gaps+(gaps===1?" coverage gap":" coverage gaps");
     }
-    function groupAttempts(rows) {
+    const issuePin = value => typeof value==="string" && /^[a-f0-9]{64}$/.test(value);
+    function groupAttempts(rows,retain=false) {
       const groups = new Map();
       for (const row of rows) {
-        const key = JSON.stringify([row.brick,row.action,row.host,row.target_sha256,row.status,row.exit_code,row.verdict,row.assembly]);
-        const first = groups.get(key);
-        if (first) first.attempts++;
-        else groups.set(key,{...row,attempts:1});
+        const scope=[row.target_sha256,row.assembly_scope_sha256,row.intent_sha256];
+        const scoped=(row.target_sha256 || row.assembly_scope_sha256 || (row.assembly && row.intent_sha256)) &&
+          scope.every(pin=>pin==null || issuePin(pin));
+        const separate=!scoped || row.history_only || row.superseded || !["finished","failed"].includes(row.status);
+        const retry=row.resolved ? [row.retry_started_at,row.retry_receipt_sha256] : null;
+        const key=separate ? groups.size : JSON.stringify([row.brick,row.action,!!row.assembly,scope,retry]);
+        const first=groups.get(key);
+        if (!first) groups.set(key,{...row,attempts:1,prior:retain ? [] : undefined});
+        else if (limitedScan(first) && !limitedScan(row)) {
+          if (retain) {
+            const {prior,attempts,...past}=first;
+            prior.unshift(past);
+          }
+          groups.set(key,{...row,attempts:first.attempts+1,prior:first.prior});
+        } else {
+          first.attempts++;
+          first.prior?.push(row);
+        }
       }
       return [...groups.values()];
+    }
+    function retryTime(value) {
+      // Live timestamps retain microseconds. Date.parse truncates to milliseconds.
+      const match=typeof value==="string" && /T\d\d:\d\d:\d\d(?:\.(\d{1,6}))?(?:Z|[+-]\d\d:\d\d)$/.exec(value);
+      return match ? Date.parse(value)*1000+Number((match[1] || "").padEnd(6,"0").slice(3)) : NaN;
+    }
+    function rerunLabel(row,recent) {
+      if (row.assembly || row.history_only || row.superseded || row.status!=="finished" || !needsReview(row)) return "";
+      if (!row.resolved) return "Awaiting rerun";
+      const pin=row.retry_receipt_sha256, start=retryTime(row.retry_started_at);
+      const missing="Rerun proof unavailable";
+      if (!issuePin(pin) || !issuePin(row.target_sha256) ||
+          ![row,...(row.prior || [])].every(attempt=>attempt.resolved===true && pin!==attempt.receipt_sha256 &&
+            retryTime(attempt.started_at)<=retryTime(attempt.heartbeat_at) && retryTime(attempt.heartbeat_at)<=start)) return missing;
+      const matches=recent.filter(next=>
+        next.brick===row.brick && next.action===row.action && next.target_sha256===row.target_sha256 &&
+        next.assembly_scope_sha256===row.assembly_scope_sha256 && next.intent_sha256===row.intent_sha256 &&
+        next.receipt_sha256===pin && next.started_at===row.retry_started_at);
+      const retry=matches[0];
+      if (matches.length!==1 || !completedRow(retry) || notRun(retry) || retry.assembly || retry.resolved ||
+          retry.history_only || retry.superseded || !(retryTime(retry.heartbeat_at)>=start) ||
+          (["scan","check"].includes(row.action) && retry.verdict!=="PASS" &&
+            !(row.action==="scan" && retry.verdict==="STATIC_CLEAN"))) return missing;
+      return "Rerun · "+(retry.verdict==="PASS" ? "Passed" : outcome(retry))+" · "+pin.slice(0,10);
+    }
+    function attemptHistory(item,row) {
+      const details=document.createElement("details"), title=document.createElement("summary");
+      details.dataset.pin=JSON.stringify(["attempts",row.brick,row.action,row.target_sha256,row.started_at]);
+      title.textContent=row.prior.length+(row.prior.length===1?" other attempt":" other attempts");
+      const attempts=document.createElement("ol");
+      for (const past of row.prior) attempts.append(commandLine(actionName(past),past));
+      details.append(title,attempts);
+      item.append(details);
     }
     function paintOperations(rows) {
       const filtered = timelineRows(rows).filter(matchesFilter);
       const open = activeFilter === "open";
-      const daily = open && latestLive?.daily_check;
-      const key = JSON.stringify([activeFilter,searchQuery,rows.length,filtered,daily?.receipt_sha256,latestLive?.assistant?.state]);
+      const history = activeFilter === "attention" || activeFilter === "resolved";
+      const daily = (open || history) && latestLive?.daily_check;
+      const display = open || history ? groupAttempts(filtered,history) : filtered;
+      if (history || open) for (const row of display) row.rerunLabel=rerunLabel(row,rows);
+      const key = JSON.stringify([activeFilter,searchQuery,rows.length,display,daily?.receipt_sha256,daily?.review?.next_action,latestLive?.assistant?.state]);
       if (key === lastTimeline) return;
       lastTimeline = key;
       empty.hidden = filtered.length > 0;
@@ -5234,7 +5411,6 @@
       }
       const list = document.createDocumentFragment();
       const seen = new Set();
-      const display = open ? groupAttempts(filtered) : filtered;
       const scope = document.getElementById("issue-scope");
       scope.hidden = !open || !display.length;
       if (!scope.hidden) {
@@ -5245,7 +5421,8 @@
       }
       for (const row of display) {
         const item = commandLine((names[row.brick] || row.brick || "Assembly") + " · " + actionName(row), row);
-        if (open || (activeFilter === "attention" && row.history_only && !row.resolved)) {
+        if (row.prior?.length) attemptHistory(item,row);
+        if (open || (activeFilter === "attention" && !row.resolved)) {
           const tip = document.createElement("span");
           tip.className = "tip";
           tip.textContent = recoveryHint(row,daily);
@@ -5292,7 +5469,7 @@
       return overlaps ? undefined : proof;
     }
     let outstanding = new Set();
-    function markRecovery(history,live,attention,retained) {
+    function markRecovery(history,live,attention) {
       const pending=new Set();
       let matched=false;
       function observe(key,resolved) {
@@ -5307,7 +5484,7 @@
         if(row.status==="failed" && row.started_at) observe(JSON.stringify([live.run_id,row.module,row.stage,row.started_at]),row.resolved===true);
       }
       outstanding=pending;
-      if(attention || retained || pending.size) {
+      if(attention || pending.size) {
         delete attentionCard.dataset.cleared;
         attentionCount.querySelector(".clear-burst")?.remove();
         return;
@@ -5336,8 +5513,9 @@
       const nativeStages = latestAssemblyStages(live);
       let attention = 0, reviews = 0;
       earlierBricks.clear();
-      const errors = new Set((latestLive?.issue_history || []).filter(row=>
-        !row.resolved && !row.history_only && needsReview(row) && !limitedScan(row)).map(row=>row.brick));
+      const openGroups=groupAttempts(issueRows(live,latestLive?.issue_history || latestLive?.operations || []).filter(openIssue));
+      const openBricks=new Set(openGroups.map(row=>row.brick));
+      const errors = new Set(openGroups.filter(row=>!limitedScan(row)).map(row=>row.brick));
       for (const card of cards) {
         const brick = card.dataset.brick;
         const latest = latestCommands[brick];
@@ -5364,6 +5542,7 @@
         const accepted = !newerStage && !historyOnly && reviewedRow(recent || latest || {});
         const state = working ? "running" : historyOnly ? "idle" : review || accepted ? "review" : currentError ? "error" : recent || result === "ok" ? "complete" : "idle";
         card.dataset.openError = String(currentError);
+        card.dataset.openIssue = String(openBricks.has(brick));
         if (currentError || review) attention++;
         if (card.dataset.state === "running" && state === "complete") {
           flash(card, "done-flash");
@@ -5387,33 +5566,28 @@
           : review ? (latest.observations ? "Review observations" : "Coverage limited")
           : latest ? (recoveredRow(latest) ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
       }
-      const openGroups=groupAttempts(issueRows(live,latestLive?.issue_history || latestLive?.operations || [])
-        .filter(row=>needsReview(row) && !row.resolved && !row.history_only));
-      attentionCount.dataset.summary=issueSummary(openGroups,attention);
+      const label=issueSummary(openGroups,attention);
+      attentionCount.dataset.summary=label;
       attentionCount.dataset.hasGap=String(openGroups.some(limitedScan));
-      const currentGroups=openGroups.filter(row=>!earlierBricks.has(row.brick));
-      const failures=currentGroups.filter(row=>!limitedScan(row)).length;
-      const openCount=failures || currentGroups.length || attention;
-      const label=issueSummary(currentGroups,attention);
+      const openCount=openGroups.length || attention;
       if (attentionCount.textContent !== String(openCount)) {
         if (openCount > Number(attentionCount.textContent || 0)) announce(label);
         setCount(attentionCount, openCount);
       }
       attentionCount.setAttribute("aria-label", label);
-      const limited = reviews>0 && reviews===attention;
-      const retained = earlierBricks.size && groupAttempts((latestLive?.issue_history || []).filter(row =>
-        earlierBricks.has(row.brick) && !row.history_only && !row.resolved && needsReview(row))).length;
-      attentionCard.dataset.alert = limited ? "review" : String(attention > 0);
-      attentionCard.querySelector('[data-show="open"]').textContent = limited ? "Review coverage" : retained && !openCount ? "Current issues" : "Need attention";
+      const limited = openGroups.length ? !errors.size : reviews>0 && reviews===attention;
+      const retained = openGroups.filter(row=>!row.assembly && (earlierBricks.has(row.brick) || !openIssue(latestCommands[row.brick]))).length;
+      attentionCard.dataset.alert = limited ? "review" : String(openCount > 0);
+      attentionCard.querySelector('[data-show="open"]').textContent = limited ? "Review coverage" : "Need attention";
       const earlier = (latestLive?.issue_history || []).filter(row => row.history_only && !row.resolved).length;
       const prior = document.getElementById("prior-checks");
       prior.hidden = !earlier;
       const hint = earlier + " earlier " + (earlier === 1 ? "run" : "runs") + " unverified";
       if (earlier && prior.textContent !== hint) prior.textContent = hint;
       prior.title = hint;
-      attentionBadge.textContent = attention ? "Review" : retained || earlier ? "Current" : "Clear";
-      markRecovery(latestLive?.issue_history || [],live,attention,retained);
-      attentionSummary.textContent = retained ? retained + (retained===1 ? " earlier issue still open" : " earlier issues still open") + " · Review"
+      attentionBadge.textContent = openCount ? "Review" : earlier ? "Current" : "Clear";
+      markRecovery(latestLive?.issue_history || [],live,openCount);
+      attentionSummary.textContent = retained && retained===openCount ? retained + (retained===1 ? " earlier issue still open" : " earlier issues still open") + " · Review"
         : limited ? "Scan finished · verification incomplete" : openCount ? label :
         earlier ? "No active issues · Issue history" : "No open issues";
     }
@@ -6017,7 +6191,7 @@
       pilotNode("prepare-note").textContent=waiting?"Confirm the requested decision in your terminal.":
         isActive && state==="EMPTY"?"See which bricks are running and how long each step takes.":
         note[state] || (coverage?"Open the receipt to review observations and unverified files.":issue?"Open the failed check for its recovery step.":"Read-only viewer · Run factory live --assist for local rechecks.");
-      const unknown=issue && (data.issue_history || []).some(row=>!row.resolved && needsReview(row) && missingScope(row));
+      const unknown=issue && (data.issue_history || []).some(row=>openIssue(row) && missingScope(row));
       pilotNode("pilot-help").textContent=unknown?"Some earlier checks lack their original scope. Review those results separately."
         : coverage?"The scan finished. Verify the remaining scope before relying on it."
         : issue?"Fix the reported cause. A passing retry of the same scope clears it. A timeout or Git change that recorded no findings can move to history after a later clean check of committed work. Strict and required checks stay open."
@@ -6435,6 +6609,14 @@
       }
     }
     function paint(data) {
+      // Assisted viewers deny framing. Keep direct navigation until Live reports its mode.
+      if (data.assistant || !galleryDialog.showModal) {
+        galleryLink.removeAttribute("aria-haspopup");
+        galleryLink.removeAttribute("aria-controls");
+      } else {
+        galleryLink.setAttribute("aria-haspopup", "dialog");
+        galleryLink.setAttribute("aria-controls", galleryDialog.id);
+      }
       const queued=data.assistant?.state==="CHECKING" && data.assistant.queued===true;
       if ((queued || data.assistant?.state==="PREPARING") && !data.active_by_brick.factory) {
         const factory={brick:"factory",action:queued?"Recheck staged":"Prepare staged scan",status:"running",
@@ -7197,7 +7379,7 @@
     /* Game state. Every reading below comes from the current telemetry frame, never from a local counter. */
     const STAGE_KEYS=["parse","security","proof","seal"], LEVEL_STEPS=[1,3,7,15,30];
     const sceneBox=floor.querySelector(".foundry-scene"), sceneCanvas=sceneBox.querySelector("canvas");
-    const loadHistory={cpu:[],ram:[]};
+    const loadHistory={cpu:[],ram:[]}, loadTimes={cpu:0,ram:0};
     function paintTrace(metric,points) {
       // A single SVG vertex is invisible. Cap the same coordinate as a dot.
       const trace=pilotNode(metric+"-trace");
@@ -7207,13 +7389,15 @@
     function drawLoad(metric,n) {
       const history=loadHistory[metric];
       const valid=Number.isInteger(n) && n>=0 && n<=100;
-      if (!valid) history.length=0;
-      else {
-        history.push(n);
-        if (history.length>31) history.shift();
+      const now=Date.now();
+      if (!valid || now<loadTimes[metric]) history.length=0;
+      if (valid) {
+        history.push({stamp:now,value:n});
+        while (history.length>31 || now-history[0].stamp>=60000) history.shift();
       }
+      loadTimes[metric]=valid?now:0;
       pilotNode(metric+"-value").textContent=valid?n+"%":"—";
-      paintTrace(metric,history.map((v,i)=>(90-3*(history.length-1-i))+","+(22-v*.2)));
+      paintTrace(metric,history.map(s=>(90-(now-s.stamp)*.0015)+","+(22-s.value*.2)));
     }
     const cpuVisible=()=>!paused && !document.hidden && document.documentElement.dataset.cfMode==="factory";
     let loadTimer, loadRequest;
@@ -7221,8 +7405,15 @@
       clearTimeout(loadTimer);
       loadRequest?.abort();
       loadRequest=null;
-      if (cpuVisible()) sampleLoad();
-      else for (const key of ["cpu","ram"]) drawLoad(key,null);
+      if (paused) {
+        for (const key of ["cpu","ram"]) drawLoad(key,null);
+      } else if (cpuVisible()) {
+        for (const key of ["cpu","ram"]) {
+          const age=Date.now()-loadTimes[key];
+          if (age<0 || age>=8000) drawLoad(key,null);
+        }
+        sampleLoad();
+      }
     }
     async function sampleLoad() {
       const request=loadRequest=new AbortController();
@@ -7237,14 +7428,28 @@
         clearTimeout(deadline);
         if (loadRequest===request) {
           loadRequest=null;
-          if (cpuVisible()) loadTimer=setTimeout(restartLoad,sample?2000:1000);
-          for (const key of ["cpu","ram"]) drawLoad(key,cpuVisible()?sample?.[key+"_percent"]:null);
+          if (cpuVisible()) {
+            let retry=false;
+            for (const key of ["cpu","ram"]) {
+              const value=sample?.[key+"_percent"];
+              const age=Date.now()-loadTimes[key];
+              if (Number.isInteger(value) && value>=0 && value<=100) drawLoad(key,value);
+              else {
+                retry=true;
+                if (age<0 || age>=8000) drawLoad(key,null);
+              }
+            }
+            loadTimer=setTimeout(restartLoad,retry?1000:2000);
+          }
         }
       }
     }
     document.addEventListener("visibilitychange",restartLoad);
     window.addEventListener("pageshow",restartLoad);
     window.addEventListener("online",restartLoad);
+    window.addEventListener("focus",()=>{
+      if (cpuVisible() && !loadRequest) restartLoad();
+    });
     let landing=0, shelfProject;
     function finishedBatch(op) {
       return op.brick==="factory" && ["check","scan"].includes(op.action) && op.status==="finished" &&
@@ -8016,12 +8221,15 @@
       finishRetry();
       reconnectHelp.hidden = reconnect.hidden = true;
     }
-    reconnect.addEventListener("click", () => {
+    function resetConnection() {
       streamFailures = 0;
       clearTimeout(timer);
       stopStream();
       if(!paused) restartLoad();
       idleTag = null;
+    }
+    reconnect.addEventListener("click", () => {
+      resetConnection();
       reconnectHelp.hidden = true;
       reconnect.disabled = true;
       reconnect.textContent = "Retrying…";
@@ -8079,10 +8287,10 @@
       }
       const check=latestLive.daily_check;
       const bricks={}, attention=[];
-      for (const {dataset:{brick,state,openError}} of cards) {
+      for (const {dataset:{brick,state,openError,openIssue}} of cards) {
         if (!["factory","specline","forge","hsf","prestige","appforge","redteam"].includes(brick)) continue;
         bricks[brick]=["running","error","review","complete","idle"].includes(state)?state:"unknown";
-        if (openError==="true" || ["error","review"].includes(state)) attention.push(brick);
+        if (openIssue==="true" || openError==="true" || ["error","review"].includes(state)) attention.push(brick);
       }
       const busy=workPending(latestLive) || Object.values(bricks).includes("running");
       const waiting=latestLive.assembly?.status==="waiting_for_human";
@@ -8481,8 +8689,17 @@
         const retry = failures
           ? Math.min(3000, 400 * 2 ** Math.min(failures - 1, 3)) + Math.floor(Math.random() * 250)
           : isActive ? paceActive : paceIdle;
-        if (!paused && !document.hidden && !streamActive) timer = setTimeout(poll, retry);
+        if (!paused && !document.hidden && !streamActive) {
+          // Reset both transports once per outage, then retain their normal backoff.
+          timer = setTimeout(failures === 2 ? recoverConnection : poll, retry);
+        }
       }
+    }
+    function recoverConnection() {
+      timer = null;
+      if (paused || document.hidden || !agentEpoch || streamActive || inFlight) return;
+      resetConnection();
+      kickReconnect();
     }
     function kickReconnect() {
       if (paused || document.hidden) return;
@@ -8817,6 +9034,7 @@
       if (launchClose) launchClose.addEventListener("click", () => setLaunchOpen(false));
       if (launchRefresh) launchRefresh.addEventListener("click", () => refreshLaunchCheck());
       document.addEventListener("keydown", (ev) => {
+        if (galleryDialog.open) return;
         if (ev.target && /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) return;
         if (ev.key === "Escape" && launchDrawer && !launchDrawer.hidden) setLaunchOpen(false);
         if ((ev.key === "l" || ev.key === "L") && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {

@@ -1,0 +1,58 @@
+{
+  "checks": [
+    {
+      "name": "hosted_bindings_and_ownership",
+      "kind": "python",
+      "run": "import sys\nfrom pathlib import Path\nfrom importlib.machinery import PathFinder\nfrom importlib.util import module_from_spec\nroot = Path.cwd()\nspec = PathFinder.find_spec('factoryline', [str(root)])\nlocal = module_from_spec(spec)\nsys.modules['factoryline'] = local\nif spec.loader:\n    spec.loader.exec_module(local)\ndef require(value):\n    if not value:\n        raise AssertionError('checked database contract violated')\nfrom factoryline import hosted_storage as h\nrequire(h._checked_bindings('SELECT %s', ('tenant',)) == ('tenant',))\ndefault = h.PostgresAssuranceStore('unused')\nrequire(type(default.connect) is h.PostgresAdapter)\nfor action, code in (\n    (lambda: h.PostgresAssuranceStore('unused', connect=lambda _: object()), 'E_DATABASE_CONFIG'),\n    (lambda: h.checked_cursor(object()), 'E_DATABASE'),\n    (lambda: h._checked_bindings('SELECT %s', []), 'E_DATABASE'),\n    (lambda: h._checked_bindings('SELECT %s', (1, 2)), 'E_DATABASE'),\n):\n    try:\n        action()\n    except h.PRAssuranceError as failure:\n        require(failure.code == code)\n    else:\n        raise AssertionError('invalid input admitted')\nprint('hosted_bindings_and_ownership passed')\n",
+      "expect_exit": 0,
+      "expect_stdout": "hosted_bindings_and_ownership passed",
+      "timeout_s": 30,
+      "must_fail_on_stub": true
+    },
+    {
+      "name": "tenant_scoped_lock_keys",
+      "kind": "python",
+      "run": "import sys\nfrom pathlib import Path\nfrom importlib.machinery import PathFinder\nfrom importlib.util import module_from_spec\nroot = Path.cwd()\nspec = PathFinder.find_spec('factoryline', [str(root)])\nlocal = module_from_spec(spec)\nsys.modules['factoryline'] = local\nif spec.loader:\n    spec.loader.exec_module(local)\ndef require(value):\n    if not value:\n        raise AssertionError('checked database contract violated')\nfrom factoryline.hosted_control import _hosted_repair_lock_key as key\nfrom hashlib import sha256\nfrom struct import unpack\nexpected = unpack('>ii', sha256(b'factory.hosted.repair.lock.v1\\x00tenant-a\\x00repair').digest()[:8])\nrequire(key('tenant-a', 'repair') == expected)\nrequire(key('tenant-b', 'repair') != expected)\nprint('tenant_scoped_lock_keys passed')\n",
+      "expect_exit": 0,
+      "expect_stdout": "tenant_scoped_lock_keys passed",
+      "timeout_s": 30,
+      "must_fail_on_stub": true
+    },
+    {
+      "name": "billing_rejects_foreign_handles",
+      "kind": "python",
+      "run": "import sys\nfrom pathlib import Path\nfrom importlib.machinery import PathFinder\nfrom importlib.util import module_from_spec\nroot = Path.cwd()\nspec = PathFinder.find_spec('factoryline', [str(root)])\nlocal = module_from_spec(spec)\nsys.modules['factoryline'] = local\nif spec.loader:\n    spec.loader.exec_module(local)\ndef require(value):\n    if not value:\n        raise AssertionError('checked database contract violated')\nfrom factoryline import entitlement_http_server as b\ntry:\n    b.checked_connection(object())\nexcept TypeError as failure:\n    require(str(failure) == 'Inactive billing connection')\nelse:\n    raise AssertionError('foreign handle admitted')\ntry:\n    with b._billing_session(cursor_factory=object):\n        raise AssertionError('untrusted cursor factory admitted')\nexcept TypeError as failure:\n    require(str(failure) == 'Invalid billing connection options')\nprint('billing_rejects_foreign_handles passed')\n",
+      "expect_exit": 0,
+      "expect_stdout": "billing_rejects_foreign_handles passed",
+      "timeout_s": 30,
+      "must_fail_on_stub": true
+    },
+    {
+      "name": "connector_sqlite_order_session",
+      "kind": "python",
+      "run": "import sys\nfrom pathlib import Path\nfrom importlib.machinery import PathFinder\nfrom importlib.util import module_from_spec\nroot = Path.cwd()\nspec = PathFinder.find_spec('factoryline', [str(root)])\nlocal = module_from_spec(spec)\nsys.modules['factoryline'] = local\nif spec.loader:\n    spec.loader.exec_module(local)\ndef require(value):\n    if not value:\n        raise AssertionError('checked database contract violated')\nfrom factoryline import meta_connector_api as c\nrequire(c._postgres_statement('SELECT ? WHERE ?') == 'SELECT %s WHERE %s')\nfrom contextlib import nullcontext\nfrom types import SimpleNamespace\nfrom api.index import _init_orders\nwith c._connector_session(':memory:') as session:\n    _init_orders(SimpleNamespace(_db=lambda: nullcontext(session)))\n    value = session.execute('SELECT name FROM sqlite_master WHERE type=? AND name=?', ('table', 'muse_orders')).fetchone()\n    require(value == ('muse_orders',))\n    try:\n        session.execute('SELECT ?', ['bad'])\n    except c.StorageUnavailable:\n        pass\n    else:\n        raise AssertionError('invalid parameter container admitted')\ntry:\n    c.checked_connection(session)\nexcept c.StorageUnavailable:\n    pass\nelse:\n    raise AssertionError('closed session admitted')\nprint('connector_sqlite_order_session passed')\n",
+      "expect_exit": 0,
+      "expect_stdout": "connector_sqlite_order_session passed",
+      "timeout_s": 30,
+      "must_fail_on_stub": true
+    },
+    {
+      "name": "insert_targets_are_dialect_bound",
+      "kind": "python",
+      "run": "import sys\nfrom pathlib import Path\nfrom importlib.machinery import PathFinder\nfrom importlib.util import module_from_spec\nroot = Path.cwd()\nspec = PathFinder.find_spec('factoryline', [str(root)])\nlocal = module_from_spec(spec)\nsys.modules['factoryline'] = local\nif spec.loader:\n    spec.loader.exec_module(local)\ndef require(value):\n    if not value:\n        raise AssertionError('checked database contract violated')\nfrom factoryline.intent_quality import _database_structure as project\nddl = b'CREATE TABLE events (id INTEGER, \"User\" TEXT); CREATE TABLE other (missing TEXT);'\nfor dialect in ('sqlite', 'postgres'):\n    def scan(statement):\n        return project({'db.sql': ddl + statement}, dialect, None)\n    require(scan(b'INSERT INTO events (\"User\") VALUES (1)')['status'] == 'COMPLETE')\n    require(scan(b'INSERT INTO events (missing) VALUES (1)')['gaps'] == ['query_column_unresolved:events.missing'])\n    require((scan(b'INSERT INTO events (\"user\") VALUES (1)')['status'] == 'COMPLETE') == (dialect == 'sqlite'))\nprint('insert_targets_are_dialect_bound passed')\n",
+      "expect_exit": 0,
+      "expect_stdout": "insert_targets_are_dialect_bound passed",
+      "timeout_s": 30,
+      "must_fail_on_stub": true
+    },
+    {
+      "name": "captured_billing_sources",
+      "kind": "python",
+      "run": "import sys\nfrom pathlib import Path\nfrom importlib.machinery import PathFinder\nfrom importlib.util import module_from_spec\nroot = Path.cwd()\nspec = PathFinder.find_spec('factoryline', [str(root)])\nlocal = module_from_spec(spec)\nsys.modules['factoryline'] = local\nif spec.loader:\n    spec.loader.exec_module(local)\ndef require(value):\n    if not value:\n        raise AssertionError('checked database contract violated')\nfrom factoryline.service_boundaries import _db_adapter_sources\nfrom hashlib import sha256\npins = _db_adapter_sources()\nfrom factoryline.intent_quality import _database_structure as project\nprovider = 'factoryline/entitlement_http_server.py'\ncaller = 'tests/test_commercial_packaging.py'\nfiles = {name: (root/name).read_bytes() for name in (provider, caller)}\nfor name, source in files.items():\n    require(sha256(source.replace(b'\\r\\n', b'\\n')).hexdigest() == pins[name[:-3].replace('/', '.')])\nreport = project(files, 'postgres', None)\nrequire(report['status'] == 'COMPLETE' and not report['gaps'])\nsites = [q['source'] for q in report['queries'] if q['source'].get('kind') == 'checked_execute' and q['source']['path'] == caller]\nrequire(len(sites) == len({s['line'] for s in sites}) == 10)\nrequire(all(s['owner'] == 'billing' and s['dialect'] == 'postgres' and s['sha256'] == sha256(files[caller]).hexdigest() and [provider,sha256(files[provider]).hexdigest()] in s['bindings'] for s in sites))\nfiles[caller] += b'\\n'\nstale = project(files, 'postgres', None)\nrequire(stale['status'] == 'INCOMPLETE')\nrequire('python_execute_receiver_unproven:' + caller in stale['gaps'])\nprint('captured_billing_sources passed')\n",
+      "expect_exit": 0,
+      "expect_stdout": "captured_billing_sources passed",
+      "timeout_s": 30,
+      "must_fail_on_stub": true
+    }
+  ]
+}

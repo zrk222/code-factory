@@ -32,6 +32,12 @@ from factoryline.hosted_control import (
     issue_installation_state,
 )
 from factoryline.hosted_identity import HttpxTransport
+from factoryline.hosted_storage import (
+    PostgresAdapter,
+    PostgresAssuranceStore,
+    _checked_bindings,
+    checked_cursor,
+)
 from factoryline.pr_assurance import PRAssuranceError
 
 
@@ -86,8 +92,75 @@ def test_operations_thresholds_and_support_evidence():
         assert invalid.value.code == "E_POLICY_INVALID"
 
 
+def test_postgres_adapter_rejects_callbacks_and_unowned_cursors():
+    class Derived(PostgresAdapter):
+        pass
+
+    for factory in (lambda _: pytest.fail("raw callback ran"), Derived(), False):
+        with pytest.raises(PRAssuranceError) as exc:
+            PostgresAssuranceStore("unused", connect=factory)
+        assert exc.value.code == "E_DATABASE_CONFIG"
+    with pytest.raises(PRAssuranceError):
+        PostgresAdapter(timezone="UTC -c search_path=other")
+    with pytest.raises(PRAssuranceError):
+        PostgresControlStore(None)
+    store = PostgresAssuranceStore("unused")
+    assert store.connect == PostgresAdapter()
+    with pytest.raises(AttributeError):
+        store.connect = lambda _: None
+    with pytest.raises(PRAssuranceError) as exc:
+        checked_cursor(SimpleNamespace(execute=lambda *_: pytest.fail("fake ran")))
+    assert exc.value.code == "E_DATABASE"
+
+
+def test_postgres_adapter_validates_every_binding_before_dispatch():
+    from uuid import uuid4
+
+    ids = [uuid4()]
+    bound = _checked_bindings("SELECT id FROM q WHERE id = ANY(%s)", (ids,))
+    assert bound == (ids,) and bound[0] is not ids
+    for sql, params in (
+        (object(), None),
+        ("", None),
+        ("SELECT 1\x00", None),
+        ("SELECT %s", None),
+        ("SELECT %b", None),
+        ("SELECT %s", ["value"]),
+        ("SELECT %s", {"value": 1}),
+        ("SELECT %s", (object(),)),
+        ("SELECT %s", ([uuid4(), object()],)),
+        ("SELECT %s", (1, 2)),
+        ("SELECT %s, %s", (1,)),
+        ("SELECT %b", (b"binary",)),
+    ):
+        with pytest.raises(PRAssuranceError) as exc:
+            _checked_bindings(sql, params)
+        assert exc.value.code == "E_DATABASE"
+
+
+def test_postgres_adapter_reports_missing_optional_driver(monkeypatch):
+    import sys
+    from factoryline.hosted_storage import _native_driver
+
+    _native_driver.cache_clear()
+    monkeypatch.setitem(sys.modules, "psycopg", None)
+    with pytest.raises(PRAssuranceError) as exc:
+        with PostgresAssuranceStore("unused")._open():
+            pytest.fail("unavailable driver opened")
+    assert exc.value.code == "E_HOSTED_DEPENDENCY"
+
+
+def _offline_control(monkeypatch):
+    def unavailable():
+        raise PRAssuranceError("E_DATABASE", "storage unavailable")
+
+    store = PostgresAssuranceStore("unused")
+    monkeypatch.setattr(store, "_open", unavailable)
+    return PostgresControlStore(store)
+
+
 def test_operations_routes_require_verified_tenant_authority(monkeypatch):
-    service = _service(PostgresControlStore(None), [])
+    service = _service(_offline_control(monkeypatch), [])
     app = create_hosted_app(service)
     route = "/v1/admin/tenants/acme/operations"
     viewer = Principal("reader", "acme", ("viewer",))
@@ -1371,20 +1444,25 @@ def test_control_routes_are_authenticated_tenant_bound_replay_safe_and_secret_fr
     )
 
 
-def test_secret_reference_lookup_routes_globally_then_reads_inside_tenant_rls():
+def test_secret_reference_lookup_routes_globally_then_reads_inside_tenant_rls(
+    monkeypatch,
+):
     class Cursor:
         def __init__(self, row):
             self.row = row
 
-        def execute(self, _sql, _params):
-            return None
+        def execute(self, _sql, params):
+            bindings.append(params)
 
         def fetchone(self):
             return self.row
 
-    scopes = []
+    scopes, bindings = [], []
     rows = iter([("acme",), ("env://FACTORY_ACME_WEBHOOK",)])
-    store = object.__new__(PostgresControlStore)
+    store = _offline_control(monkeypatch)
+
+    # Script only the query boundary. These rows carry no native driver evidence.
+    monkeypatch.setattr("factoryline.hosted_control.checked_cursor", lambda c: c)
 
     @contextmanager
     def transaction(_tenant_id=None):
@@ -1397,6 +1475,7 @@ def test_secret_reference_lookup_routes_globally_then_reads_inside_tenant_rls():
         "env://FACTORY_ACME_WEBHOOK",
     )
     assert scopes == [None, "acme"]
+    assert bindings == [(42,), ("acme", "github_webhook")]
 
 
 def test_control_console_route_sets_no_store_and_security_headers(monkeypatch):
@@ -1509,7 +1588,7 @@ def test_tenant_isolation_control_denials(monkeypatch):
 
 def _tenant_admin_app(monkeypatch, role="admin"):
     # Any unexpected attempt to access storage fails immediately.
-    service = _service(PostgresControlStore(None), [])
+    service = _service(_offline_control(monkeypatch), [])
     monkeypatch.setattr("factoryline.pr_assurance.time.time", lambda: 1_800_000_000)
     tenants = ("tenant-alpha", "tenant-beta")
     identities = {tenant: _identity() for tenant in tenants}
@@ -1580,13 +1659,16 @@ def test_isolation_receipt_requires_exact_passes(tmp_path):
     _isolation_passes(report, ["tests/example.py::test_boundary"])
 
 
-def test_installation_binding_preserves_existing_tenant():
+def test_installation_binding_preserves_existing_tenant(monkeypatch):
     from datetime import datetime, timezone
 
     now = datetime.now(timezone.utc)
     cursor = SimpleNamespace(
         execute=lambda *args: None, fetchone=lambda: ("tenant-beta",)
     )
+    with pytest.raises(PRAssuranceError):
+        checked_cursor(cursor)
+    monkeypatch.setattr("factoryline.hosted_control.checked_cursor", lambda c: c)
     with pytest.raises(PRAssuranceError) as conflict:
         PostgresControlStore._store_installation_binding(
             cursor, "tenant-alpha", "admin", 42

@@ -294,7 +294,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
             "does not accept. Exit 2: blocked or invalid analysis, new HIGH or "
             "CRITICAL findings without --fail-on, or an incomplete result under --strict. "
             "Exit 3: workspace scan could not start due to quota or entitlement. "
-            "INCOMPLETE means evidence gaps remain. Python and built-in pattern findings "
+            "Exit 4: incomplete semantic checks. Python and built-in pattern findings "
             "feed the gate. Dependency leads are advisory."
         ),
     )
@@ -909,7 +909,7 @@ def _print_scan_gaps(result: dict) -> None:
     """Explain missing evidence without implying that a rerun alone proves coverage."""
     if (result.get("timing") or {}).get("python_files_scanned"):
         print(
-            "SQL injection: partial static checks. Unresolved database calls and Django objects.raw() are outside this check."
+            "SQL injection: static analysis covers recognized calls. Review unresolved receivers and unsupported ORM methods separately."
         )
     deep = result.get("deep_audit")
     if not deep:

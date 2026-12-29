@@ -17163,14 +17163,14 @@ def _untraced_source(root, relative="app.py"):
 
 
 @pytest.mark.parametrize("beside", [None, "tests/helper.py", "other.py"])
-def test_untraced_database_details_are_listed_without_failing(tmp_path, capsys, beside):
+def test_untraced_database_details_require_nonzero_exit(tmp_path, capsys, beside):
     from factoryline.cli_audit import _finish_bounded_security
 
     _untraced_source(tmp_path)
     if beside:
         _exec_source(tmp_path, beside)
     args, report = _legacy_security_report(tmp_path)
-    expected = 2 if beside == "other.py" else 0
+    expected = 2 if beside else 4
     assert _finish_bounded_security(args, report) == expected
     output = capsys.readouterr().out
     # Neither the state nor the evidence changes: this is not a clean report.
@@ -17178,8 +17178,8 @@ def test_untraced_database_details_are_listed_without_failing(tmp_path, capsys, 
     assert report["database_context"]["status"] == "INCOMPLETE"
     gap = "python_execute_receiver_unproven:app.py"
     assert gap in report["database_context"]["gaps"]
-    assert ("database detail(s) not verified" in output) is (expected == 0)
-    assert (gap in output) is (expected == 0)
+    assert "database detail(s) not verified" in output
+    assert gap in output and "do not fail this audit" not in output
 
 
 @pytest.mark.parametrize("source", [_exec_source, _untraced_source])
@@ -17234,7 +17234,7 @@ def test_other_database_gaps_still_fail_the_audit(tmp_path, change):
 
     _untraced_source(tmp_path)
     args, report = _legacy_security_report(tmp_path)
-    assert bounded_security_exit_code(args, report) == 0
+    assert bounded_security_exit_code(args, report) == 4
     change(report, report["database_context"])
     assert bounded_security_exit_code(args, report) != 0
 

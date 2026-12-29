@@ -3470,17 +3470,19 @@ def _disk_viewer_digest(stamps):
     return live._viewer_bundle.__wrapped__()[0]
 
 
-def _viewer_outdated() -> bool:
-    """Reject a pinned server after a package update, including an in-place reinstall."""
+def _disk_build():
     try:
-        pinned = live.viewer_fingerprint()
         files = (Path(live.__file__).parent / name for name in live._VIEWER_INPUTS)
         stamps = tuple(
             (p, s.st_mtime_ns, s.st_size, s.st_ino) for p in files if (s := p.stat())
         )
-        return _disk_viewer_digest(stamps) != pinned
+        return _disk_viewer_digest(stamps)
     except (OSError, ValueError):
-        return True
+        return None
+
+
+def _viewer_outdated() -> bool:
+    return _disk_build() != live.viewer_fingerprint()
 
 
 def _activity_html(token: str, binding: str = "", scope: str = "") -> str:
@@ -3488,9 +3490,6 @@ def _activity_html(token: str, binding: str = "", scope: str = "") -> str:
     return html.replace("__LIVE_BINDING__", binding).replace("__LIVE_SCOPE__", scope)
 
 
-# The activity viewer is read-only (POST is refused), so IDE and agent panes
-# may embed it. Only loopback pages and local webview schemes qualify; Studio,
-# which accepts writes, keeps frame-ancestors 'none'.
 ACTIVITY_FRAME_ANCESTORS = (
     "'self' http://127.0.0.1:* http://localhost:* http://[::1]:* "
     "vscode-webview: vscode-file: tauri: http://tauri.localhost"
@@ -3647,9 +3646,11 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         route = self.path.partition("?")[0]
         resume = route.startswith("/activity/resume/")
         page = resume or route in ("/", "/activity")
-        if (page or route == "/api/live/health") and _viewer_outdated():
+        protected = page or route == "/api/live/health"
+        protected = protected or getattr(self, "assistant", None)
+        if protected and _viewer_outdated():
             message = "Viewer out of date. Reopen Code Factory from your project."
-            if route == "/api/live/health":
+            if not page:
                 self._error(409, "VIEWER_OUTDATED", message)
             else:
                 self._serve_html(
@@ -3796,6 +3797,8 @@ class _AssistedActivityHandler(_ActivityHandler):
 
     def do_POST(self) -> None:
         self.close_connection = True
+        if _viewer_outdated():
+            return self._reject_post(409, "VIEWER_OUTDATED", "Reopen Live.")
         if self.path == "/api/live/ops":
             return self._post_ops()
         if self.path == "/api/live/optimize-cpu":
@@ -3840,27 +3843,23 @@ def _viewer_port_hint(root, directory):
     return port if isinstance(build, str) and registry.get(build) == port else 0
 
 
-# Below the Windows and macOS ephemeral range, so random binds rarely take it.
-_WORKSPACE_PORT_BASE = 42000
-_WORKSPACE_PORT_SPAN = 6000
-_WORKSPACE_PORT_PROBES = 16
+_WORKSPACE_PORT_BASE, _WORKSPACE_PORT_SPAN, _WORKSPACE_PORT_PROBES = 42000, 6000, 16
 _PORT_BUSY = (errno.EADDRINUSE, errno.EACCES, 10048, 10013)
 
 
 def _workspace_port(root) -> int:
-    """Derive a stable default port, so an open tab survives build changes."""
     digest = int(live._workspace_hash(root)[:8], 16)
     return _WORKSPACE_PORT_BASE + digest % _WORKSPACE_PORT_SPAN
 
 
 def _viewer_ports(root, directory):
-    """Reuse the address only. Let a retiring build release its port before fallback."""
     if hint := _viewer_port_hint(root, directory):
         yield hint
-        if (
-            live.live_record(directory / "viewer.json").get("viewer_sha256")
-            != live.viewer_fingerprint()
-        ):
+        marker = live.live_record(directory / "viewer.json")
+        successor = live.viewer_fingerprint()
+        if marker.get("viewer_sha256") != successor and marker.get("port") == hint:
+            handoff = dict(marker, successor=successor, requested=monotonic())
+            live.write_live_record(directory / "viewer-handoff.json", handoff)
             sleep(1.15)
             yield hint
     offset = _workspace_port(root) - _WORKSPACE_PORT_BASE
@@ -3869,8 +3868,6 @@ def _viewer_ports(root, directory):
 
 
 def _activity_listener(root, directory, port, handler):
-    # Reuse only the address. Every restart gets a fresh session and health check.
-    # An explicit --port is never replaced. A busy default moves to the next port.
     if not port:
         for candidate in _viewer_ports(root, directory):
             try:
@@ -3881,6 +3878,23 @@ def _activity_listener(root, directory, port, handler):
     return _LiveServer((LOOPBACK_HOST, port), handler)
 
 
+def _retire_viewer(server, directory):
+    # Only a recently authenticated, pinned tab can wait for its successor.
+    now = monotonic()
+    if now - getattr(server, "last_page", float("-inf")) >= server.idle_seconds:
+        return True
+    request = live.live_record(directory / "viewer-handoff.json")
+    return (
+        request.get("port") == server.server_port
+        and request.get("workspace_sha256")
+        == live._workspace_hash(directory.parent.parent)
+        and request.get("viewer_sha256") == live.viewer_fingerprint()
+        and type(request.get("requested")) is float
+        and 0 <= now - request["requested"] <= 2
+        and request.get("successor") == _disk_build() is not None
+    )
+
+
 def _watch_activity(server, directory, background):
     publish_viewer(directory, server.server_port)
     server.timeout = 1
@@ -3888,7 +3902,7 @@ def _watch_activity(server, directory, background):
     while not background or monotonic() - server.last_view < server.idle_seconds:
         server.handle_request()
         if monotonic() >= verify_after:
-            if _viewer_outdated():
+            if _viewer_outdated() and _retire_viewer(server, directory):
                 break
             verify_after = monotonic() + 1
 
@@ -3906,15 +3920,9 @@ def serve_activity(
     if background and assistant is not None:
         raise ValueError("Assisted checking requires a foreground session")
     base = _AssistedActivityHandler if assistant is not None else _ActivityHandler
-    handler = type(
-        "LocalActivity",
-        (base,),
-        {
-            "studio_root": root,
-            "studio_token": secrets.token_urlsafe(32),
-            "assistant": assistant,
-        },
-    )
+    attrs = dict(studio_root=root, assistant=assistant)
+    attrs["studio_token"] = secrets.token_urlsafe(32)
+    handler = type("LocalActivity", (base,), attrs)
     with _activity_listener(root, directory, port, handler) as server:
         server.workflow_scope = live_app()
         server.daemon_threads = True
@@ -3941,16 +3949,9 @@ def make_handler(
     root: Path, token: str, *, activity: bool = False
 ) -> type[BaseHTTPRequestHandler]:
     """Bind immutable root and session data to a request handler class."""
-    return type(
-        "StudioHandler",
-        (_StudioHandler,),
-        {
-            "studio_root": root,
-            "studio_token": token,
-            "activity_entrypoint": activity,
-            "status_payload": studio_status(root, 0),
-        },
-    )
+    attrs = dict(studio_root=root, studio_token=token, activity_entrypoint=activity)
+    attrs["status_payload"] = studio_status(root, 0)
+    return type("StudioHandler", (_StudioHandler,), attrs)
 
 
 def create_server(
