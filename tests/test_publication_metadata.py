@@ -1366,21 +1366,113 @@ def test_hosted_release_and_editor_versions_are_declared():
 def test_postgres_retry_keeps_one_pinned_image_and_the_real_integration():
     import yaml
 
-    workflow = ROOT / ".github/workflows/hosted-adapter.yml"
-    job = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"][
-        "postgres-integration"
-    ]
-    image = job["services"]["postgres"]["image"]
-    registry, digest = image.split("/library/postgres:17@sha256:")
-    assert (
-        registry
-        == "${{ github.run_attempt == '1' && 'public.ecr.aws/docker' || 'mirror.gcr.io' }}"
+    for workflow, name, database in (
+        ("hosted-adapter", "postgres-integration", "factory"),
+        ("tenant-isolation", "local-evidence", "cf_isolation_test"),
+    ):
+        path = ROOT / f".github/workflows/{workflow}.yml"
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert config["permissions"] == {"contents": "read"}
+        job = config["jobs"][name]
+        assert not job.get("continue-on-error") and "services" not in job
+        steps = job["steps"]
+        assert steps[0]["with"]["persist-credentials"] is False
+        assert steps[1]["id"] == "postgres"
+        assert steps[1]["run"] == f"bash scripts/ci_postgres.sh {database}"
+        assert steps[1]["timeout-minutes"] == 5
+        assert not any(step.get("continue-on-error") for step in steps)
+        assert (
+            steps[-1]["if"] == "${{ always() && steps.postgres.outcome == 'success' }}"
+        )
+        assert steps[-1]["run"] == "docker rm -fv cf-ci-postgres"
+        consumer = next(step for step in steps if "TEST_PORT" in step.get("env", {}))
+        assert consumer["env"]["TEST_PORT"] == "${{ steps.postgres.outputs.port }}"
+        assert "${TEST_PORT:?}" in consumer["run"]
+        if name == "postgres-integration":
+            assert "tests/test_hosted_postgres.py" in consumer["run"]
+            assert "FACTORY_META_TEST_DATABASE" in consumer["run"]
+            assert "FACTORY_TEST_POSTGRES_DSN" in consumer["run"]
+        else:
+            assert "tenant-isolation-audit --postgres-test-port" in consumer["run"]
+            assert steps[-2]["with"]["if-no-files-found"] == "error"
+
+
+@pytest.mark.parametrize(
+    ("failed", "health", "address", "success"),
+    [
+        (0, "healthy", "127.0.0.1:41827", True),
+        (2, "healthy", "127.0.0.1:41827", True),
+        (3, "healthy", "127.0.0.1:41827", False),
+        (1, "launch-error", "127.0.0.1:41827", False),
+        (1, "unhealthy", "127.0.0.1:41827", False),
+        (1, "starting", "127.0.0.1:41827", False),
+        (1, "healthy", "0.0.0.0:41827", False),
+        (1, "healthy", "127.0.0.1:65536", False),
+    ],
+)
+def test_postgres_registry_fallback_and_cleanup(
+    tmp_path, failed, health, address, success
+):
+    script = (ROOT / "scripts/ci_postgres.sh").read_text(encoding="utf-8")
+    stub = """
+    timeout() {
+      [[ "$1 $2 $3 $4 $5" == "-k 5s 45s docker pull" ]] || exit 2
+      shift 3
+      "$@"
+    }
+    sleep() { :; }
+    docker() {
+      echo "$*" >> calls
+      case "$1" in
+        pull) pulls=$((pulls + 1)); (( pulls > failed )) ;;
+        run) [[ $POSTGRES_DB == factory && $POSTGRES_USER == postgres && $health != launch-error ]] ;;
+        inspect) echo "$health" ;;
+        port) echo "$address" ;;
+        rm) : ;;
+        *) exit 2 ;;
+      esac
+    }
+    pulls=0
+    set -- factory
+    """
+    result = subprocess.run(
+        [_workflow_bash(), "--noprofile", "--norc", "-s"],
+        cwd=tmp_path,
+        input=(stub + script).encode(),
+        env={
+            **os.environ,
+            "failed": str(failed),
+            "health": health,
+            "address": address,
+            "GITHUB_OUTPUT": "output",
+            "selected": "untrusted",
+        },
+        capture_output=True,
+        timeout=15,
     )
-    assert re.fullmatch(r"[0-9a-f]{64}", digest)
-    assert not job.get("continue-on-error")
-    assert any(
-        "tests/test_hosted_postgres.py" in step.get("run", "") for step in job["steps"]
-    )
+    assert (result.returncode == 0) == success, result.stderr
+    calls = (tmp_path / "calls").read_text().splitlines()
+    image = "library/postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49"
+    registries = ["mirror.gcr.io", "public.ecr.aws/docker", "docker.io"]
+    pulls = [f"pull {registry}/{image}" for registry in registries[: failed + 1]]
+    assert calls[: len(pulls)] == pulls
+    output = tmp_path / "output"
+    if failed == 3:
+        assert calls == pulls
+    else:
+        run = calls[len(pulls)]
+        assert run.startswith("run --pull=never -d --name cf-ci-postgres ")
+        assert run.endswith(pulls[-1].removeprefix("pull "))
+        assert "-p 127.0.0.1::5432" in run
+        assert "pg_isready -h 127.0.0.1 -U postgres -d factory" in run
+        assert "--health-interval 5s --health-timeout 5s --health-retries 12" in run
+        assert (calls[-1] == "rm -fv cf-ci-postgres") is not success
+        if health == "starting":
+            assert sum(call.startswith("inspect ") for call in calls) == 45
+    if success:
+        assert output.read_text() == "port=41827\n"
+    else:
+        assert not output.exists()
 
 
 def test_wheel_resources_are_specific_and_generated_bytecode_is_excluded():

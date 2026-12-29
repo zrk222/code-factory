@@ -395,9 +395,11 @@ def _coordination(root):
         return observer.result(), janitor.result()
 
 
-def command_preflight(root, command, dispatch):
+def command_preflight(root, command, dispatch, *, as_json=False):
     """Share local diagnosis and process repairs across CLI and editor hosts."""
-    return policy.automatic_doctor(root, command, dispatch, lambda: _coordination(root))
+    return policy.automatic_doctor(
+        root, command, dispatch, lambda: _coordination(root), as_json=as_json
+    )
 
 
 def _doctor_probes(root, cli, options):
@@ -478,23 +480,30 @@ def _print_doctor_summary(cli, failed: list) -> None:
         )
 
 
-def _doctor_text(
-    cli, mods: list, checks: list, strict: bool, live: dict, elapsed: float
-) -> int:
+def _doctor_header(live):
     print("factoryline doctor - Lego assembly compatibility\n" + "=" * 48)
     if live["ok"]:
         print("  [       ready]  Live imports and viewer files")
     else:
         print(f"  [ unavailable]  {live['reason']} {live['remediation']}")
+
+
+def _doctor_text(
+    cli, mods: list, checks: list, strict: bool, live: dict, elapsed: float
+) -> int:
+    inventory = not strict and any(w.get("inventory") for _, w in checks)
+    if inventory and all(not c.installed for c, _ in checks) and live["ok"]:
+        print("Core ready. Companion tools are optional for local checks.")
+        print("Run factory doctor --strict to verify companion workflows.")
+        return 0
+    _doctor_header(live)
     for module, (check, workflow) in zip(mods, checks):
         _print_doctor_module(
             module, check, workflow, cli._doctor_module_mark(module, check, workflow)
         )
     failed = _doctor_failures(checks)
-    if not strict and any(w.get("inventory") for _, w in checks):
-        print(
-            "  Core ready. Run factory doctor --strict to verify companion workflows."
-        )
+    if inventory:
+        print("  Run factory doctor --strict to verify companion workflows.")
     elif failed or live["ok"]:
         _print_doctor_summary(cli, failed)
     mcp_setup.print_doctor_notes(elapsed)

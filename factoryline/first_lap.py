@@ -1727,8 +1727,9 @@ def _check_staged_javascript(blobs, root, deadline):
     node, pin = _pinned_staged_node(root)
     with tempfile.TemporaryDirectory(prefix="cf-js-") as folder:
         target = Path(folder).resolve()
-        for i, (name, raw) in enumerate(blobs.items()):
-            suffix = Path(name).suffix.lower()
+        for i, name, suffix, raw in assembly_process._syntax_units(
+            blobs, node, pin, deadline
+        ):
             unit = target / f"unit{i}{suffix}"
             unit.write_bytes(raw)
             error = f"Staged JavaScript syntax check failed for {name}. Check Node permissions and syntax."

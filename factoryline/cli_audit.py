@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 import os
 
-from .failure_guidance import evidence_is_settled, untraced_database_details
+from .failure_guidance import evidence_is_settled
 
 COMMAND_GROUP = "audit"
 OWNER = "quality-security"
@@ -726,6 +726,12 @@ def _finish_bounded_security(args, result):
                 f"{item['severity']} {item['code']}: {item['path']}:{item['line']} — {item['message']}"
             )
         print(result["action_summary"])
+        if gaps := (result.get("database_context") or {}).get("gaps"):
+            print(
+                f"Semantic coverage: partial. {len(gaps)} database detail(s) not verified."
+            )
+            for gap in gaps:
+                print(f"  {ascii(gap)[1:-1]}")
         if bounded_security_exit_code(args, result) == 0:
             _print_listed_details(result)
         _print_finding_tier_report(result.get("finding_tier_report"))
@@ -739,43 +745,31 @@ def _in_test_directory(path):
 
 
 def _only_listed_details_remain(result):
-    """Return whether nothing but test findings and untraced database details is left.
-
-    The report keeps every finding, every gap and its state. Any other missing or
-    partial evidence never qualifies, so this changes the exit status and nothing else.
-    """
+    """Only advisory test findings may be listed without failing."""
     from .pytest_collection_audit import pytest_collection_authoritative
 
     findings = result.get("findings")
-    database = result.get("database_context") or {}
-    untraced = untraced_database_details(database)
-    states = {"BLOCKED", "FINDINGS"} if findings else set()
     return (
         isinstance(findings, list)
-        and result.get("state") in states | ({"INCOMPLETE"} if untraced else set())
+        and bool(findings)
+        and result.get("state") in {"BLOCKED", "FINDINGS"}
         and all(
             _in_test_directory(item.get("path"))
             and item.get("code") != "QUALITY_UNKNOWN_TEST_ORACLE"
             for item in findings
         )
         and evidence_is_settled(result, pytest_collection_authoritative)
-        and (bool(untraced) or database.get("status") in {"COMPLETE", "NOT_APPLICABLE"})
+        and (result.get("database_context") or {}).get("status")
+        in {"COMPLETE", "NOT_APPLICABLE"}
     )
 
 
 def _print_listed_details(result):
-    """Say what was listed without failing, so exit 0 never reads as all clear."""
     if result["findings"]:
         print(
             f"{len(result['findings'])} finding(s) in test directories are "
             "listed for review and do not fail this audit."
         )
-    if gaps := (result.get("database_context") or {}).get("gaps"):
-        print(
-            f"{len(gaps)} database detail(s) not verified. They do not fail this audit:"
-        )
-        for gap in gaps:
-            print(f"  {ascii(gap)[1:-1]}")
 
 
 def bounded_security_exit_code(args, result):
@@ -789,9 +783,16 @@ def bounded_security_exit_code(args, result):
         return 2
     if getattr(args, "defect_policy", "legacy-v1") != "legacy-v1":
         return result.get("defect_policy_decision", {}).get("exit_code", 2)
+    database = result.get("database_context") or {}
+    if database.get("status") == "INCOMPLETE" or database.get("gaps"):
+        return (
+            2
+            if result.get("state") == "BLOCKED" or getattr(args, "strict", False)
+            else 4
+        )
     if _only_listed_details_remain(result):
         return 0
-    return 0 if result["state"] == "CLEAN" else 2 if result["state"] == "BLOCKED" else 1
+    return {"CLEAN": 0, "BLOCKED": 2}.get(result["state"], 1)
 
 
 def _print_selected_security_policy(result):

@@ -66,7 +66,7 @@ runs:
         factory first-proof --root . --since "$FP_BASE" --json \
           --comment-out "$out/comment.md" $share_flag > "$out/result.json" 2> "$out/error.json"
         status=$?
-        python -I - "$out" "$status" <<'PY'
+        verdict=$(python -I - "$out" "$status" <<'PY'
         import json, os, sys
         from pathlib import Path
 
@@ -93,9 +93,13 @@ runs:
             handle.write(f"verdict={verdict}\ncaught={caught}\ntotal={total}\ncomment_file={comment}\n")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
             handle.write(comment.read_text(encoding="utf-8") + "\n")
+        print(verdict)
         PY
+        )
         result_status=$?
         [[ "$result_status" == 0 ]] || exit "$result_status"
+        # The final step enforces fail-on-miss after the comment is posted.
+        if [[ "$status" == 1 && "$verdict" == MISSED ]]; then exit 0; fi
         if [[ "$status" != 0 ]]; then
           # Advisory unless fail-on-miss: still post the "could not run" comment.
           [[ "$FP_FAIL_ON_MISS" == "true" ]] && exit "$status"

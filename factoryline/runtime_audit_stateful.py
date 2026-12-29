@@ -25,7 +25,8 @@ from .runtime_audit_recovery import (
     _drain_scan_siblings as _drain_scan_siblings,
     _use_windowed_dispatch as _use_windowed_dispatch,
 )
-from typing import Any
+from typing import Any, NamedTuple
+from functools import partial
 
 from .runtime_audit_common import (
     exact_keys,
@@ -38,6 +39,7 @@ from .runtime_audit_common import (
 from .runtime_audit_policy import validate_lane_policy
 
 
+_incomplete = partial(lane_result, "stateful_invariant", "INCOMPLETE")
 _ARTIFACT_KEYS = {
     "schema",
     "engine",
@@ -60,9 +62,7 @@ def _identity_result(
         or artifact["engine"] != engine
         or artifact["engine_version"] != engine_version
     ):
-        return lane_result(
-            "stateful_invariant",
-            "INCOMPLETE",
+        return _incomplete(
             "STATEFUL_IDENTITY_MISMATCH",
             "State-machine evidence is not bound to the signed engine.",
         )
@@ -89,20 +89,14 @@ def _coverage_result(
     examples: int,
     actions: int,
 ) -> dict[str, Any] | None:
-    if (
-        artifact["replay_stable"] is not True
-        or artifact["examples_isolated"] is not True
-    ):
-        return lane_result(
-            "stateful_invariant",
-            "INCOMPLETE",
+    stable = artifact["replay_stable"] is True
+    if not stable or artifact["examples_isolated"] is not True:
+        return _incomplete(
             "STATEFUL_REPLAY_UNSTABLE",
             "Stateful replay or example isolation was not demonstrated.",
         )
     if examples < config["min_examples"] or actions < config["min_actions"]:
-        return lane_result(
-            "stateful_invariant",
-            "INCOMPLETE",
+        return _incomplete(
             "STATEFUL_COVERAGE_SHORT",
             "Signed generation bounds were not reached.",
         )
@@ -117,9 +111,7 @@ def _action_result(
 ) -> dict[str, Any] | None:
     counts = artifact["action_counts"]
     if not isinstance(counts, dict) or set(counts) != set(config["required_actions"]):
-        return lane_result(
-            "stateful_invariant",
-            "INCOMPLETE",
+        return _incomplete(
             "STATEFUL_ACTION_MISSING",
             "Approved transitions were omitted.",
         )
@@ -127,17 +119,13 @@ def _action_result(
         require_int(count, "action_count", minimum=0, maximum=200000) == 0
         for count in counts.values()
     ):
-        return lane_result(
-            "stateful_invariant",
-            "INCOMPLETE",
+        return _incomplete(
             "STATEFUL_ACTION_UNEXERCISED",
             "A required transition was never exercised.",
         )
     observed_actions = sum(counts.values())
     if observed_actions > examples * actions:
-        return lane_result(
-            "stateful_invariant",
-            "INCOMPLETE",
+        return _incomplete(
             "STATEFUL_OBSERVATION_CONTRADICTION",
             "Action totals exceed the reported example and sequence bounds.",
             details={
@@ -152,18 +140,14 @@ def _invariant_identity(
     item: object, observed: dict[str, dict[str, Any]]
 ) -> tuple[str, dict[str, Any]] | dict[str, Any]:
     if not isinstance(item, dict):
-        return lane_result(
-            "stateful_invariant",
-            "INCOMPLETE",
+        return _incomplete(
             "STATEFUL_ARTIFACT_INVALID",
             "An invariant record is malformed.",
         )
     exact_keys(item, {"id", "violations", "trace", "checks"})
     item_id = require_str(item["id"], "invariant.id")
     if item_id in observed:
-        return lane_result(
-            "stateful_invariant",
-            "INCOMPLETE",
+        return _incomplete(
             "STATEFUL_DUPLICATE_INVARIANT",
             "Duplicate invariant evidence is ambiguous.",
         )
@@ -178,18 +162,14 @@ def _invariant_counts(
     )
     checks = require_int(item["checks"], "invariant.checks", minimum=0, maximum=1000000)
     if checks < examples:
-        return lane_result(
-            "stateful_invariant",
-            "INCOMPLETE",
+        return _incomplete(
             "STATEFUL_INVARIANT_UNEXERCISED",
             "Every generated example must evaluate each approved invariant "
             "at least once.",
             details={"invariant": item_id, "checks": checks, "minimum": examples},
         )
     if checks > examples * actions:
-        return lane_result(
-            "stateful_invariant",
-            "INCOMPLETE",
+        return _incomplete(
             "STATEFUL_OBSERVATION_CONTRADICTION",
             "Invariant checks exceed the declared example and action bounds.",
             details={
@@ -199,9 +179,7 @@ def _invariant_counts(
             },
         )
     if violations > checks:
-        return lane_result(
-            "stateful_invariant",
-            "INCOMPLETE",
+        return _incomplete(
             "STATEFUL_OBSERVATION_CONTRADICTION",
             "Invariant violations exceed recorded checks.",
             details={"invariant": item_id, "violations": violations, "checks": checks},
@@ -218,23 +196,17 @@ def _invariant_trace(
         or len(trace) > 200
         or not all(isinstance(step, str) and step for step in trace)
     ):
-        return lane_result(
-            "stateful_invariant",
-            "INCOMPLETE",
+        return _incomplete(
             "STATEFUL_TRACE_INVALID",
             "A counterexample trace is not reproducible.",
         )
     if violations and not trace:
-        return lane_result(
-            "stateful_invariant",
-            "INCOMPLETE",
+        return _incomplete(
             "STATEFUL_TRACE_INVALID",
             "A failing invariant requires a replay trace.",
         )
     if len(trace) > actions:
-        return lane_result(
-            "stateful_invariant",
-            "INCOMPLETE",
+        return _incomplete(
             "STATEFUL_OBSERVATION_CONTRADICTION",
             "Replay trace exceeds the reported maximum sequence length.",
             details={
@@ -261,7 +233,7 @@ def _invariant_record_result(
     counts = _invariant_counts(item_id, normalized, examples, actions)
     if not isinstance(counts, tuple):
         return counts
-    violations, _checks = counts
+    violations = counts[0]
     trace = _invariant_trace(item_id, normalized, violations, actions)
     if not isinstance(trace, list):
         return trace
@@ -273,9 +245,7 @@ def _invariants_result(
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any] | None]:
     invariants = artifact["invariants"]
     if not isinstance(invariants, list) or not 1 <= len(invariants) <= 128:
-        return {}, lane_result(
-            "stateful_invariant",
-            "INCOMPLETE",
+        return {}, _incomplete(
             "STATEFUL_INVARIANTS_MISSING",
             "Approved workflow invariants were not all exercised.",
         )
@@ -288,9 +258,7 @@ def _invariants_result(
         observed[item_id] = observation
     missing = sorted(set(expected) - set(observed))
     if missing or set(observed) - set(expected):
-        return {}, lane_result(
-            "stateful_invariant",
-            "INCOMPLETE",
+        return {}, _incomplete(
             "STATEFUL_INVARIANTS_MISSING",
             "Approved workflow invariants were omitted.",
             details={"missing": missing},
@@ -376,14 +344,18 @@ def _resident_scan_wire(retained, replicas):
     """A single worker can address its own verified snapshot without another upload."""
     stats = budget._SCAN_STATS.get() or {}
     identity = stats.get("_resident_scan")
-    if replicas != 1 or not identity or stats.get("worker_prefetch") != "ready":
+    if replicas != 1 or not identity:
         return None
     owner, digest, wire = identity
-    if (
-        owner == id(budget._SPAWN_POOL)
-        and digest
-        and digest == _sources_cache_digest(retained)
-    ):
+    pool = budget._SPAWN_POOL
+    if owner != id(pool) or not digest or digest != _sources_cache_digest(retained):
+        stats["_resident_miss"] = "pool or source changed"
+        return None
+    if stats.get("worker_prefetch") == "pending":
+        remaining = stats.get("_scan_deadline", 0) - budget.monotonic()
+        if remaining >= 30:
+            pool._resident_ready.wait(min(5, remaining - 30))
+    if stats.get("worker_prefetch") == "ready" and pool is budget._SPAWN_POOL:
         return wire
     return None
 
@@ -672,7 +644,9 @@ def _late_parent_rows(jobs, retained, scan, replicas):
         return None
     # The single child cannot report a partial bucket. Checkpoint each file
     # against the already verified parent model, retaining canonical row order.
-    budget.scan_progress(phase="Python parent analysis")
+    reason = stats.get("_resident_miss") or stats.get("worker_prefetch", "absent")
+    why = stats.get("_spawn_miss", "no spawn")
+    budget.scan_progress(phase=f"Python parent analysis ({why}, prefetch: {reason})")
     rows = [None] * len(jobs)
     for index in sorted(
         range(len(jobs)), key=lambda i: len(retained.get(jobs[i][0]) or b"")
@@ -918,17 +892,8 @@ def _checkpoint_chunk(
                 stack.enter_context(prepare_batch(audit, workspace, model_out, inputs))
                 if model_out["source"] is not model:
                     return None
-            rows = _scan_worker_items(
-                audit,
-                workspace,
-                retained,
-                snapshots,
-                fingerprints,
-                patterns,
-                items,
-                shared,
-                rebind,
-            )
+            scan_args = audit, workspace, retained, snapshots, fingerprints
+            rows = _scan_worker_items(*scan_args, patterns, items, shared, rebind)
             if rows is None:
                 return None
             settle = settle_batch(model_out)
@@ -994,3 +959,39 @@ def reanchor_confirmed_findings(
         else dict(item)
         for item in findings
     ]
+
+
+class CoverageSummary(NamedTuple):
+    files_line: str
+    semantic_status: str
+    semantic_line: str
+    partial_lanes: tuple[str, ...]
+    exit_code: int
+
+
+def summarize_scan_coverage(
+    *,
+    language,
+    files_audited,
+    files_total,
+    lane_statuses,
+    blocking_findings,
+    database_context="COMPLETE",
+    strict=False,
+):
+    """A full inventory alone never establishes semantic coverage."""
+    ok = {"complete", "full", "ok", "not_applicable"}
+    lanes = {k for k, v in lane_statuses.items() if str(v).lower() not in ok}
+    if database_context not in {"COMPLETE", "NOT_APPLICABLE"}:
+        lanes.add("database_context")
+    if not 0 < files_audited == files_total:
+        lanes.add("inventory")
+    state = "complete" if not lanes else "partial" if files_audited else "limited"
+    detail = f" ({', '.join(sorted(lanes))})" if lanes else ""
+    return CoverageSummary(
+        f"{language} files visited: {files_audited}/{files_total}",
+        state,
+        f"Semantic coverage: {state}{detail}",
+        tuple(sorted(lanes)),
+        2 if blocking_findings or (strict and lanes) else 4 if lanes else 0,
+    )

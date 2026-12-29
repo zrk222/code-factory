@@ -67,40 +67,31 @@ def scan_identity(root):
     return (_SCAN_STATS.get() or {}).get("workspace") or str(root)
 
 
+def _valid_retry_budget(raw, check):
+    if check:
+        return re.fullmatch(r"[0-9]{1,3}", raw) and 0 < int(raw) <= 300
+    try:
+        return 0 < float(raw) < math.inf
+    except ValueError:
+        return False
+
+
 def strip_retry_budget(args, action):
     """Match retries across time changes only, keeping every coverage option."""
-    if action == "check":
-        _strip_retry_budget(args)
-        return
+    check = action == "check"
+    daily = r"--budget(?:=(?:[1-9][0-9]?|[12][0-9]{2}|300))?"
+    option = daily if check else r"--time-budget(?:=.*)?"
     for i, value in enumerate(args):
-        if value == "--":
+        if value == "--" and not check:
             break
-        name, sep, raw = value.partition("=")
-        if name != "--time-budget":
+        if not re.fullmatch(option, value, re.DOTALL):
             continue
+        _, sep, raw = value.partition("=")
         if not sep:
             raw = next(iter(args[i + 1 :]), "")
-        try:
-            seconds = float(raw)
-        except ValueError:
-            return
-        if math.isfinite(seconds) and seconds > 0:
+        if _valid_retry_budget(raw, check):
             del args[i : i + (1 if sep else 2)]
         return
-
-
-def _strip_retry_budget(args):
-    for i, arg in enumerate(args):
-        if arg == "--budget" and i + 1 < len(args):
-            if (
-                re.fullmatch(r"[0-9]{1,3}", args[i + 1])
-                and 1 <= int(args[i + 1]) <= 300
-            ):
-                del args[i : i + 2]
-            break
-        if re.fullmatch(r"--budget=(?:[1-9][0-9]?|[12][0-9]{2}|300)", arg):
-            del args[i]
-            break
 
 
 def scan_progress(**event):
@@ -132,6 +123,15 @@ def scan_file_progress(path, row):
     if _SCAN_PROGRESS.get() is not None:
         scan_progress(file=str(path), findings=row[1], audited=row[2] == "audited")
     return row
+
+
+def _release_scan_chunk(epoch):
+    # Derived queries rebuild lazily. Keep the owned snapshot and its verification ledger.
+    if epoch is not None and epoch.active:
+        epoch.query_facts = None
+    if _freeze_full_collection_survivors in gc.callbacks:
+        gc.unfreeze()
+        gc.collect()
 
 
 def _provisional_polyglot(event, validate_rows):
@@ -273,7 +273,6 @@ def supervised_scan(args, stats, local, process, validate_rows=None):
     package = Path(__file__).resolve().parents[1]
     worker = "from factoryline.cli_bootstrap import _scan_worker;_scan_worker()"
     launch = process._SCAN_LAUNCH + worker
-
     capture = options["staged"] or options["changed_default"]
     scratch = TemporaryDirectory(prefix="factory-scan-") if capture else nullcontext()
     with scratch as options["_scratch"]:
@@ -310,14 +309,16 @@ def seal_deadline(result, stats, digest):
         else f"{audited} of {total} Python files audited, {coverage['files_remaining']} remaining"
     )
     if failure:
-        stop = f"Scan worker exit {failure['exit_code']} ({failure['reason']})"
-        action = "Inspect the worker failure before retrying."
+        stop = f"Scan worker stopped unexpectedly (exit {failure['exit_code']})"
+        action = "Free memory and retry with FACTORY_SCAN_WORKERS=1 or scan a smaller folder."
+        if failure["exit_code"] in (-9, 137):
+            action = "The system may have run out of memory. " + action
     else:
         stop = f"BUDGET · stopped at {deadline['seconds']:g}s"
         again = "on a subfolder"
         if kept := stats.get("kept"):
             again = f"unchanged to continue after {kept} finished file(s),"
-        action = f"Rerun {again} or increase --time-budget SECONDS."
+        action = f"Rerun {again} or set --time-budget SECONDS."
     if progress := result.get("polyglot_progress"):
         rows = progress["languages"]
         seen = sum(row.get("local_checked", 0) for row in rows)
@@ -710,11 +711,11 @@ def ordered_work(
 
 
 def pack_scan_sources(retained, workers):
-    """Bind and compress large immutable inputs in parallel, keeping wire order."""
+    """Use level 4 to fit large source sets under the wire cap, preserving order."""
 
     def pack(item):
         path, data = item
-        return path, (len(data), hashlib.sha256(data).digest()), zlib.compress(data, 1)
+        return path, (len(data), hashlib.sha256(data).digest()), zlib.compress(data, 4)
 
     bindings, packed = {}, {}
     rows = ordered_work(

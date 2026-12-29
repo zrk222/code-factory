@@ -889,7 +889,7 @@ def recovery_enabled(root):
         return False
 
 
-def automatic_doctor(root, command, dispatch, evidence=None):
+def automatic_doctor(root, command, dispatch, evidence=None, *, as_json=False):
     """Check state before starting a scan and confine changes to this command."""
     automatic = recovery_enabled(root)
     with doctor_environment(automatic):
@@ -909,11 +909,14 @@ def automatic_doctor(root, command, dispatch, evidence=None):
             checks = result["report"]["checks"]
             reason = next(c["summary"] for c in checks if c["status"] == state)
             message = f"Doctor preflight: {reason}. Run factory doctor --strict."
+            if as_json:
+                message = json.dumps({"code": "E_DOCTOR_PREFLIGHT", "message": message})
             print(message, file=sys.stderr)
             return result["exit_code"]
-        for repair in result["report"]["repairs"]:
-            message = f"Doctor {repair['action']} verified={repair['verified']}"
-            print(message, file=sys.stderr)
+        if not as_json:
+            for repair in result["report"]["repairs"]:
+                message = f"Doctor {repair['action']} verified={repair['verified']}"
+                print(message, file=sys.stderr)
         return dispatch()
 
 
@@ -972,7 +975,7 @@ def _check_ide_health(root, marker, verify, coordination):
         probes._local_root(marker.parent)
         info = probes._local_stat(marker)
         if (
-            0 <= time.time() - info.st_mtime < 300
+            0 <= time.time_ns() - info.st_mtime_ns < 300_000_000_000
             and info.st_size == 2
             and marker.read_bytes() == b"ok"
         ):
@@ -990,6 +993,8 @@ def _check_ide_health(root, marker, verify, coordination):
             with tempfile.NamedTemporaryFile(dir=marker.parent, delete=False) as tmp:
                 tmp.write(b"ok")
             try:
+                # Windows file write times can lead the wall clock used above.
+                os.utime(tmp.name, ns=(time.time_ns(),) * 2)
                 os.replace(tmp.name, marker)
             finally:
                 Path(tmp.name).unlink(missing_ok=True)

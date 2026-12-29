@@ -8827,6 +8827,92 @@ def test_spawned_scan_workers_match_serial_audit_digest_exactly(
     assert "scan_dispatch" not in pooled
 
 
+def test_low_memory_scan_preserves_cross_file_evidence(tmp_path, monkeypatch):
+    import os
+    from factoryline import review_audits as audit, worker_budget as budget
+
+    _spawn_chain_corpus(tmp_path)
+    monkeypatch.setattr(scan_pool, "scan_workers", lambda *_: 1)
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 1)
+    baseline = audit.security_scan(tmp_path, cache_enabled=False)
+    events = []
+    monkeypatch.setattr(budget, "_pressure", lambda: (2048, 0))
+    token = budget._SCAN_PROGRESS.set((os.getpid(), events.append))
+    try:
+        actual = audit.security_scan(tmp_path, cache_enabled=False)
+    finally:
+        budget._SCAN_PROGRESS.reset(token)
+    assert actual["findings"] == baseline["findings"]
+    assert actual["audit_sha256"] == baseline["audit_sha256"]
+    assert actual["audit_coverage"] == baseline["audit_coverage"]
+    assert len([e for e in events if "low-memory" in e.get("phase", "")]) == 3
+    assert len({e["file"] for e in events if "file" in e}) == 71
+
+
+@pytest.mark.parametrize("memory,chunks", [(None, 3), (1024, 3), (2048, 2), (2049, 0)])
+def test_pressure_scan_chunks_by_bytes_and_keeps_order(monkeypatch, memory, chunks):
+    import os
+    from factoryline import review_integrity, worker_budget as budget
+
+    monkeypatch.setattr(budget, "_pressure", lambda: (memory, 0))
+    retained = {i: b"x" * (size * 1024) for i, size in enumerate((600, 300, 400))}
+    events, visited = [], []
+
+    def scan(path):
+        visited.append(path)
+        return path, [], "audited"
+
+    token = budget._SCAN_PROGRESS.set((os.getpid(), events.append))
+    try:
+        result = review_integrity.pressure_scan_rows(
+            [(i,) for i in retained], retained, scan
+        )
+    finally:
+        budget._SCAN_PROGRESS.reset(token)
+    assert len([e for e in events if "low-memory" in e.get("phase", "")]) == chunks
+    if chunks:
+        assert visited == [1, 2, 0]
+        assert [path for path, row in result] == list(retained)
+    else:
+        assert result is None and not visited
+
+
+def test_pressure_scan_uses_daily_deadline_without_progress(monkeypatch):
+    from factoryline import review_integrity, worker_budget as budget
+
+    monkeypatch.setattr(budget, "_pressure", lambda: (1024, 0))
+    released, saved = [], []
+    monkeypatch.setattr(budget, "_release_scan_chunk", released.append)
+    stats = {
+        "_scan_deadline": budget.monotonic() + 10,
+        "keep_row": lambda p, _: saved.append(p),
+    }
+    token = budget._SCAN_STATS.set(stats)
+    progress = budget._SCAN_PROGRESS.set(None)
+    try:
+        rows = review_integrity.pressure_scan_rows(
+            [(1,), (2,)], {1: b"x" * 524288, 2: b"x"}, lambda p: (p, [], "audited")
+        )
+    finally:
+        budget._SCAN_PROGRESS.reset(progress)
+        budget._SCAN_STATS.reset(token)
+    assert len(released) == 2 and saved == [2, 1]
+    assert [path for path, row in rows] == [1, 2]
+
+
+def test_scan_worker_memory_guidance_is_provisional():
+    from factoryline import compat_sha, worker_budget as budget
+
+    stats = dict(phase="analysis", elapsed_ms=42, python_files_reused=0)
+    result = budget._ScanProgress(stats).worker_exit(
+        90, dict(exit_code=-9, reason=None, cleanup_confirmed=True)
+    )
+    report = budget.seal_deadline(result, stats, compat_sha)
+    assert "may have run out of memory" in report["message"]
+    assert "FACTORY_SCAN_WORKERS=1" in report["message"]
+    assert report["verdict"] == "INCOMPLETE"
+
+
 def test_spawned_scan_chain_across_chunks_matches_serial(
     tmp_path, monkeypatch, spawn_pool_state
 ):
@@ -12807,6 +12893,67 @@ def test_warm_scan_workers_reuse_large_tail_until_deadline(monkeypatch):
         budget._SCAN_STATS.reset(token)
 
 
+def test_pack_scan_sources_compression_and_round_trip(tmp_path):
+    import zlib
+    from factoryline import worker_budget
+
+    data = "".join(
+        f"def parse_{n}(value):\n    if isinstance(value, dict):\n"
+        f"        return value.get('key_{n % 53}', {n % 37})\n    return None\n\n"
+        for n in range(1000)
+    ).encode()
+    path = tmp_path / "parsers.py"
+    payload = worker_budget.pack_scan_sources({path: data}, 3)
+    assert len(payload[1][path]) <= len(zlib.compress(data, 3))
+    assert scan_snapshot_provider._restore_scan_sources(payload) == {path: data}
+
+
+def test_pending_single_replica_survives_tighter_dispatch(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+    from factoryline import review_integrity as ras
+    from factoryline import runtime_audit_stateful as state, worker_budget as budget
+
+    files = [tmp_path / f"m{i}.py" for i in range(64)]
+    retained = dict.fromkeys(files, b"x = 1\n" + b" " * 114)
+    future = Future()
+    pool = _Namespace_refactor(_max_workers=1, submit=lambda *_: future)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", pool)
+    monkeypatch.setattr(budget, "_SPAWN_POOL_FAILURE", None)
+    monkeypatch.setattr(scan_pool, "scan_workers", lambda _: 1)
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 5)
+    monkeypatch.setattr(scan_snapshot_provider, "_SPAWN_WIRE_BYTES", 2048)
+    stats = {"_scan_deadline": 100}
+    monkeypatch.setattr(budget, "monotonic", lambda: 10)
+    token = budget._SCAN_STATS.set(stats)
+    try:
+        assert ras.prefetch_worker_model(tmp_path, files, retained, stats) is future
+        assert scan_snapshot_provider._spawn_sources(retained, 3, True) == (0, None)
+        assert stats["_spawn_miss"] == "slots"
+        waits = []
+        monkeypatch.setattr(pool._resident_ready, "wait", waits.append)
+        assert state._resident_scan_wire(retained, 1) is None
+        stats["_scan_deadline"] = 35
+        assert state._resident_scan_wire(retained, 1) is None
+        stats["_scan_deadline"] = 42
+        assert state._resident_scan_wire(retained, 2) is None
+        changed = {**retained, files[0]: b"pass"}
+        assert state._resident_scan_wire(changed, 1) is None
+        assert waits == [5]
+
+        def finish(seconds):
+            assert seconds == 2
+            future.set_result(True)
+
+        monkeypatch.setattr(pool._resident_ready, "wait", finish)
+        wire = state._resident_scan_wire(retained, 1)
+        assert wire and wire == stats["_resident_scan"][2]
+        assert state._resident_scan_wire(changed, 1) is None
+        monkeypatch.setattr(budget, "_SPAWN_POOL", None)
+        assert state._resident_scan_wire(retained, 1) is None
+    finally:
+        budget._SCAN_STATS.reset(token)
+
+
 def test_spawn_scan_reuses_smaller_warm_pool_without_repacking(tmp_path, monkeypatch):
     from factoryline import runtime_audit_stateful as state, worker_budget as budget
 
@@ -12999,3 +13146,125 @@ def test_reanchor_confirmed_findings_invalid_source_and_ambiguous_header():
             )
             == rows
         )
+
+
+def test_cached_oracle_prefetches_before_consumer_on_resume(tmp_path, monkeypatch):
+    from factoryline import review_audits as audit, review_integrity as integrity
+
+    path = tmp_path / "source.py"
+    path.write_bytes(b"x = 1\n")
+    files = [path]
+    warm = audit._project_oracle_context(tmp_path, files)
+    calls = []
+
+    def prefetch(root, paths, sources, stats, **extra):
+        assert root == tmp_path and paths == files
+        assert sources == warm[3] and sources[path] == b"x = 1\n"
+        assert not extra
+        calls.append("prefetch")
+
+    monkeypatch.setattr(integrity, "prefetch_worker_model", prefetch)
+    monkeypatch.setattr(
+        audit, "_oracle_context_cache_read", lambda _: warm[:1] + (warm[2],)
+    )
+    audit._project_oracle_context(tmp_path, files)
+    assert not calls
+    audit._project_oracle_context(
+        tmp_path, files, security_snapshot_consumer=lambda *_: calls.append("consume")
+    )
+    assert calls == ["prefetch", "consume"]
+
+
+def test_resident_tail_checkpoints_are_bounded_and_ordered(tmp_path):
+    retained = {tmp_path / f"{i}.py": b"x=1" for i in range(43)}
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    chunks = scan_snapshot_provider._spawn_scan_chunks(
+        jobs,
+        3,
+        tmp_path,
+        retained,
+        (),
+        True,
+        {},
+        tuple(retained),
+        parent=True,
+        resident="f" * 64,
+        replica_cap=1,
+    )
+    assert [len(chunk[6]) for chunk in chunks] == [15, 14, 14]
+    assert all(chunk[1] == "f" * 64 for chunk in chunks)
+    assert sorted(job[0] for chunk in chunks for job in chunk[6]) == sorted(retained)
+
+
+def test_sql_alias_resolver_only_visits_name_receivers():
+    from factoryline import intent_quality as iq
+
+    lookups = []
+
+    def scoped(*_):
+        lookups.append(1)
+        return {"db": "django.db.connection"}
+
+    def connection(expr):
+        return iq.scoped_sql_connection_driver(
+            ast.parse(expr, mode="eval").body,
+            {},
+            (),
+            scoped,
+            lambda *_: "sqlite3.connect",
+        )
+
+    def cursor(expr):
+        return iq.scoped_sql_driver(
+            ast.parse(expr, mode="eval").body,
+            {},
+            (),
+            (),
+            {},
+            scoped,
+            lambda *_: "sqlite3.connect",
+            lambda *_: None,
+            lambda n: n.func.attr,
+        )
+
+    assert connection("connect()") == "sqlite3"
+    assert connection("42") is None
+    assert cursor("connect().cursor()") == "sqlite3"
+    assert cursor("42") is None
+    assert lookups == []
+    assert connection("db") == "django"
+    assert cursor("db.cursor()") == "django"
+    assert lookups == [1, 1]
+
+
+def test_flow_binding_reuses_exact_projection_without_promoting_unproven_names(
+    monkeypatch,
+):
+    from factoryline import review_integrity as flow
+
+    calls = []
+    original = flow._security_structural_expression
+
+    def counted(expr, state, aliases):
+        calls.append(state)
+        return original(expr, state, aliases)
+
+    monkeypatch.setattr(flow, "_security_structural_expression", counted)
+    expression = ast.parse("origin", mode="eval").body
+    for proven, supported, expected in (
+        (True, True, 1),
+        (False, True, 2),
+        (True, False, 1),
+    ):
+        calls.clear()
+        requests = flow._SecurityFlowState(
+            {"origin"}, proven={"origin"} if proven else set(), path_supported=supported
+        )
+        state = [requests, set(), set()]
+        flow._security_bind_flow_targets(expression, {"target"}, state, {})
+        assert "target" in requests and "target" in state[2]
+        assert ("target" in requests.proven) == (supported and proven)
+        assert len(calls) == expected
+    state = [flow._SecurityFlowState(), set(), {"origin"}]
+    flow._security_bind_flow_targets(expression, {"target"}, state, {})
+    assert "target" not in state[0] and "target" in state[2]

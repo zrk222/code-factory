@@ -387,161 +387,6 @@ def _quality_receipt_core(
     }
 
 
-_VALUE_STEPS = (
-    "install",
-    "OB1_hook_viewed",
-    "OB2_problem_selected",
-    "OB3_solution_experienced",
-    "first_true_action",
-)
-_OFFER_STEPS = ("OB5_paywall_presented", "free_trial_start", "purchase")
-_JOURNEY_STEPS = (
-    *_VALUE_STEPS,
-    "signup_completed",
-    "OB4_socialproof_viewed",
-    *_OFFER_STEPS,
-    "OB6_referral_prompted",
-)
-
-
-def _journey_require(valid: bool, reason: str) -> None:
-    if not valid:
-        raise RevenueForgeError("APPFORGE_ONBOARDING_INVALID", reason)
-
-
-def _journey_number(value: object, lower: int, upper: int) -> bool:
-    return type(value) is int and lower <= value <= upper
-
-
-def _journey_offer(offer: object) -> None:
-    _journey_require(
-        isinstance(offer, dict)
-        and set(offer) == {"sku", "currency", "price_minor", "trial_days", "period"},
-        "Supply the reviewed offer terms only.",
-    )
-    _journey_require(
-        isinstance(offer["sku"], str)
-        and bool(re.fullmatch(r"[A-Za-z0-9._-]{1,128}", offer["sku"]))
-        and isinstance(offer["currency"], str)
-        and bool(re.fullmatch(r"[A-Z]{3}", offer["currency"]))
-        and offer["period"] in ("week", "month", "quarter", "year", "lifetime")
-        and _journey_number(offer["price_minor"], 1, 10**12)
-        and _journey_number(offer["trial_days"], 0, 366),
-        "Review the plan, currency, price in minor units, billing period and trial length.",
-    )
-
-
-def _journey_policy(policy, required):
-    _journey_require(
-        isinstance(policy, dict)
-        and set(policy)
-        in ({"steps", "max_interactions"}, {"steps", "max_interactions", "offer"}),
-        "Declare a reviewed onboarding sequence and interaction limit.",
-    )
-    steps = policy["steps"]
-    _journey_require(
-        isinstance(steps, list)
-        and len(steps) <= len(_JOURNEY_STEPS)
-        and steps[: len(_VALUE_STEPS)] == list(_VALUE_STEPS)
-        and steps == [s for s in _JOURNEY_STEPS if s in steps],
-        "Start with install, hook, problem, successful solution and first value. Check milestone order.",
-    )
-    _journey_require(
-        _journey_number(policy["max_interactions"], 1, 3),
-        "First value must be reachable in one to three interactions.",
-    )
-    paid = _OFFER_STEPS[0] in steps
-    _journey_require(
-        paid == ("offer" in policy)
-        and (paid or not set(steps).intersection(_OFFER_STEPS)),
-        "An offer and its paywall must be reviewed together before trial or purchase.",
-    )
-    if paid:
-        _journey_offer(policy["offer"])
-        _journey_require(
-            "purchase_and_restore" in required
-            and (("free_trial_start" in steps) == (policy["offer"]["trial_days"] > 0))
-            and ("free_trial_start" in steps or "purchase" in steps),
-            "Require purchase and restore proof and check trial eligibility.",
-        )
-    return steps
-
-
-def _journey_step(row, step, policy, previous):
-    extra = {
-        "OB3_solution_experienced": "completed_success",
-        "first_true_action": "interaction_count",
-    }
-    field = "offer" if step in _OFFER_STEPS else extra.get(step)
-    fields = {"event", "at_ms"}
-    if field:
-        fields.add(field)
-    _journey_require(
-        isinstance(row, dict) and set(row) == fields and row["event"] == step,
-        f"Check the order and allowed fields for {step}. Omit personal and transaction identifiers.",
-    )
-    _journey_require(
-        _journey_number(row["at_ms"], previous + 1, 2**53 - 1),
-        f"Use increasing, nonnegative elapsed milliseconds for {step}.",
-    )
-    if field == "offer":
-        _journey_offer(row[field])
-        _journey_require(
-            row[field] == policy["offer"],
-            f"Offer differs from reviewed terms at {step}.",
-        )
-    elif field == "completed_success":
-        _journey_require(
-            row[field] is True,
-            "Demonstrate a successful solution before counting value.",
-        )
-    elif field == "interaction_count":
-        _journey_require(
-            _journey_number(row[field], 1, policy["max_interactions"]),
-            "Check the number of interactions before first value.",
-        )
-    return row["at_ms"]
-
-
-def _journey_summary(contract, evidence, required, findings):
-    """Validate one local test journey, never collect or infer production conversions."""
-    if "onboarding" not in contract and "onboarding" not in evidence:
-        return {}
-    try:
-        policy = contract.get("onboarding")
-        steps = _journey_policy(policy, required)
-        rows = evidence.get("onboarding")
-        _journey_require(
-            isinstance(rows, list) and len(rows) == len(steps),
-            "Supply exactly one observation per reviewed onboarding milestone.",
-        )
-        previous = -1
-        for row, step in zip(rows, steps, strict=True):
-            previous = _journey_step(row, step, policy, previous)
-        if "free_trial_start" in steps and "purchase" in steps:
-            elapsed = (
-                rows[steps.index("purchase")]["at_ms"]
-                - rows[steps.index("free_trial_start")]["at_ms"]
-            )
-            _journey_require(
-                elapsed >= policy["offer"]["trial_days"] * 86_400_000,
-                "Paid conversion precedes the end of the recorded trial.",
-            )
-        value = rows[len(_VALUE_STEPS) - 1]
-        return {
-            "onboarding": {
-                "milestones": len(rows),
-                "observed_steps": steps,
-                "interactions": value["interaction_count"],
-                "time_to_value_ms": value["at_ms"] - rows[0]["at_ms"],
-                "trace_sha256": _sha(rows),
-            }
-        }
-    except RevenueForgeError as error:
-        findings.append({"code": error.code, "detail": str(error)})
-        return {}
-
-
 def verify_quality_audit(
     root: Path, contract_path: Path, evidence_path: Path, out_path: Path | None
 ) -> dict[str, Any]:
@@ -562,7 +407,11 @@ def verify_quality_audit(
         workspace, evidence.get("checks"), required, findings
     )
     _missing_check_findings(required, seen, findings)
-    journey = _journey_summary(contract, evidence, required, findings)
+    journey = {}
+    if "onboarding" in contract or "onboarding" in evidence:
+        from .appforge_device_reality import onboarding_evidence
+
+        journey = onboarding_evidence(contract, evidence, required, findings)
     core = _quality_receipt_core(
         expected,
         intent,

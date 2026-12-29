@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from argparse import BooleanOptionalAction
+from argparse import ArgumentParser, BooleanOptionalAction
 import json
 import os
 import stat
@@ -14,6 +14,36 @@ from typing import Any
 from .protocol import _SCRIPT_LANGUAGE_SUFFIXES, cli_command as cli_command
 
 from .failure_guidance import explain_failure
+
+
+class CommandParser(ArgumentParser):
+    """Parse errors that name the closest command or flag instead of all of them."""
+
+    def parse_known_args(self, args=None, namespace=None):
+        """Remember the raw arguments so a flag typo can be matched to its command."""
+        self.factory_argv = list(sys.argv[1:] if args is None else args)
+        return super().parse_known_args(args, namespace)
+
+    def render_error(self, message: str) -> str:
+        raise NotImplementedError
+
+    def error(self, message: str):
+        """Print a short error with the closest command or flag, then exit with 2."""
+        sys.stderr.write(self.render_error(message))
+        raise SystemExit(2)
+
+
+def explicit_root(argv: list[str], fallback: Path) -> Path:
+    """Resolve the last explicit workspace without loading command parsers."""
+    # Match argparse: the last explicit root before the option terminator wins.
+    stop = argv.index("--") if "--" in argv else len(argv)
+    for index in reversed(range(stop)):
+        value = argv[index]
+        if value == "--root" and index + 1 < stop:
+            return (fallback / argv[index + 1]).resolve()
+        if value.startswith("--root="):
+            return (fallback / value.partition("=")[2]).resolve()
+    return Path(fallback).resolve()
 
 
 def _script_alias_suffix(entry, root: Path) -> str:
@@ -369,6 +399,21 @@ def _add_issues_parser(sub):
     )
 
 
+def _proof_inputs(parser, *, plan):
+    if plan:
+        parser.add_argument(
+            "--plan", required=True, help="factory.agent_plan.v1 JSON path"
+        )
+    parser.add_argument("--root", default=".")
+    parser.add_argument("--base", default="main")
+    parser.add_argument(
+        "--changed",
+        action="append",
+        default=[],
+        help="workspace-relative changed path; repeat as needed",
+    )
+
+
 def add_github_parser(sub: Any) -> None:
     """Register GitHub context and advisory proof-review commands."""
     github = sub.add_parser(
@@ -441,49 +486,22 @@ def add_github_parser(sub: Any) -> None:
         "proof-review",
         help="compile a Diff-to-Proof Review into an advisory Check/comment payload",
     )
-    github_proof_review.add_argument("--root", default=".")
-    github_proof_review.add_argument("--base", default="main")
-    github_proof_review.add_argument(
-        "--changed",
-        action="append",
-        default=[],
-        help="workspace-relative changed path; repeat as needed",
-    )
-    github_proof_review.add_argument(
-        "--head-sha",
-        required=True,
-        help="exact 40-character lowercase pull-request head SHA",
-    )
-    github_proof_review.add_argument(
-        "--out-dir",
-        help="explicit local directory for JSON and Markdown payload artifacts",
-    )
-    github_proof_review.add_argument("--json", action="store_true")
     github_plan_proof = github_sub.add_parser(
         "plan-proof-review",
         help="compile Plan-to-Proof facts into one advisory Check/comment payload",
     )
-    github_plan_proof.add_argument(
-        "--plan", required=True, help="factory.agent_plan.v1 JSON path"
-    )
-    github_plan_proof.add_argument("--root", default=".")
-    github_plan_proof.add_argument("--base", default="main")
-    github_plan_proof.add_argument(
-        "--changed",
-        action="append",
-        default=[],
-        help="workspace-relative changed path; repeat as needed",
-    )
-    github_plan_proof.add_argument(
-        "--head-sha",
-        required=True,
-        help="exact 40-character lowercase pull-request head SHA",
-    )
-    github_plan_proof.add_argument(
-        "--out-dir",
-        help="explicit local directory for JSON and Markdown payload artifacts",
-    )
-    github_plan_proof.add_argument("--json", action="store_true")
+    for parser in (github_proof_review, github_plan_proof):
+        _proof_inputs(parser, plan=parser is github_plan_proof)
+        parser.add_argument(
+            "--head-sha",
+            required=True,
+            help="exact 40-character lowercase pull-request head SHA",
+        )
+        parser.add_argument(
+            "--out-dir",
+            help="explicit local directory for JSON and Markdown payload artifacts",
+        )
+        parser.add_argument("--json", action="store_true")
     github_policy_snapshot = github_sub.add_parser(
         "policy-snapshot",
         help="validate a supplied local GitHub policy snapshot without a network call",
@@ -1632,9 +1650,6 @@ def _add_assemble_subparser(sub: Any) -> None:
     )
 
 
-# --- factory launch / github redteam / github report-card parsers ----------
-
-
 _LAUNCH_STACKS = (
     "nextjs-fastapi-postgres",
     "react-fastapi-postgres",
@@ -1686,17 +1701,12 @@ def add_github_wow_subparsers(github_sub: Any) -> None:
     run.add_argument(
         "--scope", type=Path, help="factory change scope-check --json output"
     )
-    run.add_argument("--blocking", action="store_true", help="exit 1 when a lane fails")
-    run.add_argument(
-        "--strict",
-        action="store_true",
-        help="exit 1 when a lane that applies did not run",
-    )
-    run.add_argument(
-        "--publish",
-        action="store_true",
-        help="post the sticky comment and check runs with gh",
-    )
+    for flag, text in (
+        ("--blocking", "exit 1 when a lane fails"),
+        ("--strict", "exit 1 when a lane that applies did not run"),
+        ("--publish", "post the sticky comment and check runs with gh"),
+    ):
+        run.add_argument(flag, action="store_true", help=text)
     run.add_argument("--out", type=Path, help="also write the comment markdown here")
     run.add_argument("--json", action="store_true")
     run.add_argument(
@@ -1771,23 +1781,15 @@ def _doctor_parser(sub):
         action=BooleanOptionalAction,
         help="verify safe process repairs by default, disable with --no-auto-repair",
     )
-    s.add_argument("--janitor", action="store_true", help="verify Janitor receipts")
-    s.add_argument(
-        "--probe-scan",
-        action="store_true",
-        help="run an isolated three-file scanner smoke test",
-    )
-    s.add_argument(
-        "--online", action="store_true", help="compare the installed version to PyPI"
-    )
-    mode = s.add_mutually_exclusive_group()
-    for flag in (
-        "install-hooks",
-        "verify-hooks",
-        "uninstall-hooks",
-        "emit-ci",
-        "emit-ide",
+    for flag, text in (
+        ("--janitor", "verify Janitor receipts"),
+        ("--probe-scan", "run an isolated three-file scanner smoke test"),
+        ("--online", "compare the installed version to PyPI"),
     ):
+        s.add_argument(flag, action="store_true", help=text)
+    mode = s.add_mutually_exclusive_group()
+    hooks = ("install-hooks", "verify-hooks", "uninstall-hooks")
+    for flag in (*hooks, "emit-ci", "emit-ide"):
         mode.add_argument("--" + flag, action="store_true")
 
 
@@ -1800,17 +1802,7 @@ def _plan_parser(sub):
         "verify",
         help="join an agent-plan envelope to local Diff-to-Proof facts without execution",
     )
-    plan_verify.add_argument(
-        "--plan", required=True, help="factory.agent_plan.v1 JSON path"
-    )
-    plan_verify.add_argument("--root", default=".")
-    plan_verify.add_argument("--base", default="main")
-    plan_verify.add_argument(
-        "--changed",
-        action="append",
-        default=[],
-        help="workspace-relative changed path; repeat as needed",
-    )
+    _proof_inputs(plan_verify, plan=True)
     plan_verify.add_argument(
         "--out-dir",
         help="explicit local directory for JSON, Markdown, and Mermaid review artifacts",

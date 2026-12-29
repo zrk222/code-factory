@@ -8,6 +8,7 @@ on:
       - 'tests/test_hosted_postgres.py'
       - 'tests/test_meta_connector_api.py'
       - '.github/workflows/tenant-isolation.yml'
+      - 'scripts/ci_postgres.sh'
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,25 +16,14 @@ jobs:
   local-evidence:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    services:
-      postgres:
-        # Same Docker Official Image on both registries. Retry without changing the tested database.
-        image: ${{ github.run_attempt == '1' && 'public.ecr.aws/docker' || 'mirror.gcr.io' }}/library/postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: cf_isolation_test
-        ports:
-          - 5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cf_isolation_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Start pinned PostgreSQL
+        id: postgres
+        timeout-minutes: 5
+        run: bash scripts/ci_postgres.sh cf_isolation_test
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.11'
@@ -42,10 +32,13 @@ jobs:
       - name: Sign only complete local and disposable PostgreSQL checks
         env:
           FACTORY_TEST_POSTGRES_PASSWORD: postgres
-          TEST_PORT: ${{ job.services.postgres.ports['5432'] }}
-        run: factory enterprise tenant-isolation-audit --postgres-test-port "$TEST_PORT" --json > tenant-isolation-receipt.json
+          TEST_PORT: ${{ steps.postgres.outputs.port }}
+        run: factory enterprise tenant-isolation-audit --postgres-test-port "${TEST_PORT:?}" --json > tenant-isolation-receipt.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: local-tenant-isolation-receipt
           path: tenant-isolation-receipt.json
           if-no-files-found: error
+      - name: Remove disposable PostgreSQL
+        if: ${{ always() && steps.postgres.outcome == 'success' }}
+        run: docker rm -fv cf-ci-postgres

@@ -875,6 +875,8 @@ def _dispatch_security_scan_jobs(
 ):
     from . import audit_action_refs as pool
 
+    if rows := audit.integrity.pressure_scan_rows(jobs, retained, scan_one):
+        return rows
     if (
         scan_snapshot is audit._security_scan_file_snapshot
         and getattr(audit._security_scan_tree, "__module__", None)

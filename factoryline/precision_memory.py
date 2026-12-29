@@ -36,7 +36,8 @@ import tokenize
 from typing import Any, Callable, Iterable, Sequence
 
 
-from . import CodedRuntimeError
+from . import CodedRuntimeError, is_sha256_hex
+from .runtime_audit_common import read_stable_json
 from .continuity import (
     CONTINUITY_RECORD_SCHEMA,
     ContinuityError,
@@ -1225,7 +1226,88 @@ def isotonic_predict(model: Sequence[tuple[float, float]], score: float) -> floa
     return model[-1][1]
 
 
-def _tier(row: dict[str, Any]) -> tuple[str, str]:
+def _probability(value):
+    return type(value) in (float, int) and 0 <= value <= 1
+
+
+def _human_cohort(rows, seen):
+    """Accept only distinct blind-packet identities, including across splits."""
+    if not isinstance(rows, list):
+        raise ValueError("missing cohort")
+    scores, labels = [], []
+    for item in rows:
+        if not isinstance(item, dict) or set(item) != {"item_id", "score", "label"}:
+            raise ValueError("invalid calibration item")
+        key, score, label = item["item_id"], item["score"], item["label"]
+        if (
+            not isinstance(key, str)
+            or not re.fullmatch("[0-9a-f]{24}", key)
+            or key in seen
+            or not _probability(score)
+            or label not in ("TP", "FP")
+        ):
+            raise ValueError("invalid or repeated calibration item")
+        seen.add(key)
+        scores.append(score)
+        labels.append(int(label == "TP"))
+    if set(labels) != {0, 1}:
+        raise ValueError("each cohort requires both classes")
+    return scores, labels
+
+
+def _reviewed_calibration():
+    """Operator pins exact calibration_v1.json bytes outside the finding report."""
+    path = os.environ.get("FACTORY_CALIBRATION_FILE")
+    pin = os.environ.get("FACTORY_CALIBRATION_SHA256")
+    if not path and not pin:
+        return None, {"status": "MISSING"}
+    try:
+        if not is_sha256_hex(pin) or not path or not Path(path).is_absolute():
+            raise ValueError("missing external calibration pin or absolute path")
+        data, digest = read_stable_json(Path(path))
+        if (
+            digest != pin
+            or data.get("schema") != "factory.calibration.v1"
+            or data.get("label_source") != "human"
+            or data.get("reviewed") is not True
+            or not all(
+                isinstance(data.get(k), str) and data[k].strip()
+                for k in ("reviewed_by", "detector_version")
+            )
+        ):
+            raise ValueError("unreviewed or mismatched calibration")
+        seen = set()
+        fit = _human_cohort(data.get("fit"), seen)
+        scores, labels = _human_cohort(data.get("validation"), seen)
+        if len(seen) < 60:
+            raise ValueError("insufficient human labels")
+    except (OSError, ValueError):
+        return None, {"status": "INVALID"}
+    model = isotonic_fit(*fit)
+    # Count all threshold crossings, even before dual agreement or the PR cap.
+    hits = Counter(
+        label
+        for score, label in zip(scores, labels)
+        if isotonic_predict(model, score) >= BLOCK_THRESHOLD
+    )
+    negatives = labels.count(0)
+    accepted = negatives >= 20 and hits[1] > 0 and hits[0] * 20 <= negatives
+    evidence = {
+        "status": "PASS" if accepted else "REJECTED",
+        "sha256": digest,
+        "detector_version": data["detector_version"],
+        "fit_count": len(fit[0]),
+        "validation_count": len(labels),
+        "validation_negatives": negatives,
+        "false_positives": hits[0],
+        "true_positives": hits[1],
+        "empirical_fpr": hits[0] / negatives,
+        "threshold": BLOCK_THRESHOLD,
+    }
+    return model if accepted else None, evidence
+
+
+def _tier(row: dict[str, Any], calibrated: bool) -> tuple[str, str]:
     if row.get("waived") or (row.get("z3") or {}).get("verdict") == "UNSAT":
         return "ABSTAIN", "refuted_or_waived"
     if not row.get("product_consumer") and file_role(row.get("path") or "") in {
@@ -1234,17 +1316,21 @@ def _tier(row: dict[str, Any]) -> tuple[str, str]:
     }:
         return "NOTE", "test_harness"
     raw_p = row.get("calibrated_p")
-    probability = float(raw_p) if raw_p is not None else 0.0
-    if row.get("execution_verified"):
+    probability = raw_p if _probability(raw_p) else 0.0
+    if row.get("execution_verified") is True:
         return "BLOCK", "execution_verified"
     if row.get("static_severity_block") is True:
         return "BLOCK", "static_severity"
-    if probability >= BLOCK_THRESHOLD and row.get("dual_blind_agreement"):
+    if (
+        calibrated
+        and probability >= BLOCK_THRESHOLD
+        and row.get("dual_blind_agreement") is True
+    ):
         return "BLOCK", "calibrated_dual_agreement"
     if row.get("verifier_wants_dismiss") is True:
         return "NOTE", "E_UNWITNESSED_DISMISSAL"
     if probability >= NOTE_THRESHOLD:
-        return "NOTE", "calibrated"
+        return "NOTE", "calibrated" if calibrated else "unverified_probability"
     return "ABSTAIN", "below_note_threshold"
 
 
@@ -1252,16 +1338,28 @@ def route_findings(rows: Sequence[dict[str, Any]], *, block_cap: int = BLOCK_CAP
     """Three-tier routing with a hard per-PR BLOCK cap; overflow is kept as NOTE."""
     if not _is_int(block_cap) or not 1 <= block_cap <= BLOCK_CAP:
         raise PrecisionMemoryError("E_CAP_INVALID", "block_cap must be in [1, 3]")
-    routed = [
-        {**row, "tier": tier, "tier_reason": reason}
-        for row in rows
-        for tier, reason in [_tier(row)]
-    ]
+    model, evidence = _reviewed_calibration()
+    routed = []
+    for source in rows:
+        row = dict(source)
+        row.pop("calibration", None)
+        calibrated = (
+            model is not None
+            and row.get("detector_version") == evidence["detector_version"]
+            and _probability(row.get("score"))
+        )
+        if calibrated:
+            row["calibrated_p"] = isotonic_predict(model, row["score"])
+        if row.get("dual_blind_agreement") is True:
+            row["calibration"] = {**evidence, "applied": calibrated}
+        row["tier"], row["tier_reason"] = _tier(row, calibrated)
+        routed.append(row)
     blocks = sorted(
         (r for r in routed if r["tier"] == "BLOCK"),
         key=lambda r: (
-            not r.get("execution_verified"),
-            -(float(r["calibrated_p"]) if r.get("calibrated_p") is not None else 0.0),
+            r["tier_reason"] != "execution_verified",
+            r["tier_reason"] == "calibrated_dual_agreement",
+            -r["calibrated_p"] if _probability(r.get("calibrated_p")) else 0.0,
         ),
     )
     for row in blocks[block_cap:]:
@@ -1269,6 +1367,7 @@ def route_findings(rows: Sequence[dict[str, Any]], *, block_cap: int = BLOCK_CAP
     counts = Counter(r["tier"] for r in routed)
     return {
         "schema": "factory.precision-routing.v1",
+        "calibration": evidence,
         "findings": routed,
         "counts": {t: counts.get(t, 0) for t in ("BLOCK", "NOTE", "ABSTAIN")},
     }

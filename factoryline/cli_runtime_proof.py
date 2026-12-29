@@ -933,7 +933,7 @@ def _run_first_proof(args: Any) -> int:
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
-        print("The feature broke. The test still passed.")
+        print("MISSED (built-in sample). The feature broke. The test still passed.")
         print()
         print(f"{'Original: free shipping on $50+':<36} | Broken: never free")
         print(f"{FIRST_PROOF_ORIGINAL:<36} | {FIRST_PROOF_MUTATION}")
@@ -947,7 +947,7 @@ def _run_first_proof(args: Any) -> int:
         print(f"Sample evidence: {result['activation_path']}")
         print("Try it on one of your own tests: factory first-proof --mine")
         print("Scan your code: factory scan --root . --static-only")
-    return 2 if getattr(args, "mine", False) else 0
+    return 2 if getattr(args, "mine", False) else 1
 
 
 def _run_first_proof_on_repo(args: Any) -> int | None:
@@ -985,5 +985,6 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
         _show_proof_routes(result.get("discovery", {}))
     _write_step_summary(_step_summary_lines(result["activation"], since))
     _write_first_proof_comment(args, result, since)
-    hollow = result["activation"].get("marker") == "HOLLOW_TEST_DETECTED"
-    return 1 if hollow and getattr(args, "strict", False) else 0
+    return {"TEST_CAUGHT_BREAK": 0, "HOLLOW_TEST_DETECTED": 1}.get(
+        result["activation"].get("marker"), 2
+    )

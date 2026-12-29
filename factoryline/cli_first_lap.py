@@ -6,6 +6,7 @@ import argparse
 import difflib
 import hashlib
 import json
+import math
 import re
 import sys
 from fnmatch import fnmatchcase
@@ -36,7 +37,7 @@ from .repo_coordination import (
     _staged_work_units,
     _remaining,
 )
-from .cli_foundations import _check_options
+from .cli_foundations import CommandParser, _check_options, explicit_root
 from .cli_setup_plan import extra_check_blocks
 from .failure_guidance import _running_check, nothing_staged, print_database_notes
 from .proof_delta_telemetry import _pattern_status
@@ -126,9 +127,7 @@ from .cli_ide import (
     _LABELS as _LABELS,
     _STYLES as _STYLES,
 )
-from . import PRIVATE_MCP_PATH, check_exit_code, is_sha256_hex
-from . import compat_sha
-from . import file_sha256
+from . import PRIVATE_MCP_PATH, check_exit_code, is_sha256_hex, compat_sha, file_sha256
 from .cli_coordination import _display_value
 import os
 import threading
@@ -277,7 +276,7 @@ def _add_first_proof(sub):
     first_proof.add_argument(
         "--strict",
         action="store_true",
-        help="exit 1 when a test misses the break or a changed function has no test (for hooks)",
+        help="also exit 1 for uncovered changed functions (missed breaks always exit 1)",
     )
     first_proof.add_argument(
         "--print-hooks",
@@ -471,19 +470,30 @@ def _check_lane_error(command, stderr):
             error = json.loads(stderr)
         except ValueError:
             error = None
-        if (
-            isinstance(error, dict)
-            and error.get("schema") == "factory.first-proof.error.v1"
-        ):
+        schema = error.get("schema") if isinstance(error, dict) else None
+        if schema == "factory.first-proof.error.v1":
             if error.get("code") == "E_FIRST_PROOF_NOT_RUNNABLE":
-                if str(error.get("message", "")).startswith(
-                    "pytest is not installed for "
-                ):
+                message = str(error.get("message", ""))
+                if message.startswith("pytest is not installed for "):
                     return "E_FIRST_PROOF_NOT_RUNNABLE: pytest is missing. Install the project test dependencies and retry with --trust-tests --python PATH."
                 return "E_FIRST_PROOF_NOT_RUNNABLE: run factory first-proof --discover and check your test environment."
             if error.get("code") == "E_FIRST_PROOF_INCOMPLETE":
                 return "E_FIRST_PROOF_INCOMPLETE: narrow the project root or check test discovery."
     return f"Missing {command} receipt. Run factory {command} separately to inspect the error."
+
+
+def _semantic_child(scan, flags, code):
+    strict = bool({"--strict", "--require-complete"}.intersection(flags))
+    offline = {"--staged", "--static-only"}.intersection(flags)
+    incomplete = scan.get("state") == scan.get("verdict") == "INCOMPLETE"
+    if not offline or not incomplete or code != (2 if strict else 4):
+        return False
+    if not _scan_execution_successful(scan):
+        return False
+    copy = dict(scan)
+    _apply_scan_gate(copy, argparse.Namespace(require_complete=strict), None, True)
+    gate = copy["gate"]
+    return gate["reasons"] == ["semantic_coverage"] and gate == scan.get("gate")
 
 
 def _check_child(root, deadline, command, *flags):
@@ -501,25 +511,32 @@ def _check_child(root, deadline, command, *flags):
         raise ValueError(
             f"{command} did not finish cleanly. Check the deadline and process limits."
         )
-    if child["exit_code"] == 3:
+    if (code := child["exit_code"]) == 3:
         raise ValueError("Scan allowance unavailable. Check factory license status.")
     try:
         result = json.loads(child["stdout"])
     except ValueError as exc:
         raise ValueError(_check_lane_error(command, child["stderr"])) from exc
-    if command == "first-proof" and any(
-        f in flags for f in ("--native-manifest", "--typescript-manifest")
-    ):
-        return _language_result(result, child["exit_code"], flags)
-    if not isinstance(result, dict) or (
-        child["exit_code"] != 0 and result.get("state") != "BLOCKED"
-    ):
-        raise ValueError(
-            f"{command} failed. Review the command output before retrying."
-        )
+    manifests = {"--native-manifest", "--typescript-manifest"}
+    if command == "first-proof" and manifests.intersection(flags):
+        return _language_result(result, code, flags)
+    activation = result.get("activation") if isinstance(result, dict) else None
+    missed = (
+        command == "first-proof"
+        and code == 1
+        and isinstance(activation, dict)
+        and activation.get("schema") == "factory.first-proof.v1"
+        and activation.get("demo") is False
+        and activation.get("marker") == "HOLLOW_TEST_DETECTED"
+    )
+    failure = f"{command} failed. Review the command output before retrying."
+    if not isinstance(result, dict):
+        raise ValueError(failure)
+    rejected = code != 0 and not missed and result.get("state") != "BLOCKED"
+    if rejected and not (command == "scan" and _semantic_child(result, flags, code)):
+        raise ValueError(failure)
     if command == "scan":
-        # Workspace scans append advisory checks and the CI gate after issuing
-        # their receipt. Staged receipts are resealed over both. Bind both here.
+        # Only staged receipts seal the gate and fast checks.
         appended = set() if "--staged" in flags else {"gate", "fast_checks"}
         signed = {k: v for k, v in result.items() if k not in appended}
         _check_digest(signed, "run_receipt_sha256")
@@ -593,9 +610,8 @@ def _worker_status(scan):
 
 def _check_scan(scan, staged):
     scan = cli_scan_delta.observation(scan)
-    if scan.get("schema") != "factory.repo-scan.v1" or not scan.get(
-        "run_receipt_sha256"
-    ):
+    receipt = scan.get("run_receipt_sha256")
+    if scan.get("schema") != "factory.repo-scan.v1" or not receipt:
         raise ValueError("Invalid scan receipt. Re-run factory scan.")
     security = scan["static_security"]
     coverage = security["audit_coverage"]
@@ -625,7 +641,7 @@ def _check_scan(scan, staged):
         **{k: scan[k] for k in ("file_policy", "text_integrity") if k in scan},
         "leads": len(fast.get("findings", [])),
         "static_findings": len(security.get("findings", [])),
-        "receipt_sha256": scan["run_receipt_sha256"],
+        "receipt_sha256": receipt,
     }
     if row["leads"] or (staged and row["static_findings"]):
         from .adoption import scan_gate
@@ -704,11 +720,8 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
     from . import audit_action_refs, contract, first_lap
 
     noted = audit_action_refs.record_database_note(row, scan, policy)
-    row.pop("javascript", None)
-    row.pop("typescript", None)
-    row.pop("shell", None)
-    row.pop("php", None)
-    row.pop("workflow_checks", None)
+    for key in ("javascript", "typescript", "shell", "php", "workflow_checks"):
+        row.pop(key, None)
     other = _database_inputs(_non_python_suffixes(paths), paths, row, scan, compiler)
     if compiler is None and other and scan.get("deep_audit"):
         other = unverified_suffixes(scan, paths, other)
@@ -1506,8 +1519,7 @@ def _commit_scan(root, deadline, report, snapshot):
 
 
 def _daily_scan_lane(args, root, deadline, report, snapshot):
-    cache = getattr(args, "_warm", None)
-    if cache is None:
+    if (cache := getattr(args, "_warm", None)) is None:
         if args.since and not any(
             (
                 args.worker_config,
@@ -1850,6 +1862,11 @@ def _daily_coverage(args, root, deadline, report, snapshot):
         row["full_scan_state"],
         row["static_state"],
     )
+    gate = scan.get("gate") or {}
+    if gate.get("reasons") == ["semantic_coverage"]:
+        row["semantic_coverage"] = gate["semantic_coverage"]
+        scan_actions.append(row["semantic_coverage"]["summary"])
+        blocked = True
     blocked |= bool(row.get("pattern_blocks"))
     blocked |= extra_check_blocks(args, row, scan, scan_actions)
     if coverage := _worker_coverage(scan):
@@ -1969,12 +1986,17 @@ def _daily_proof(args, root, deadline, report, snapshot, blocked):
 _DAILY_DEFAULT_LIMIT = 90
 
 
+def _check_deadline(start, budget):
+    deadline = start + budget
+    return math.nextafter(deadline, start) if deadline - start > budget else deadline
+
+
 def _daily_check(args, root, deadline, report, *, preparing=False):
     snapshot, rules, rows = _daily_inputs(args, root, deadline, report)
     if args.budget is None and not args.since:
         units = _staged_work_units(root, deadline, snapshot["paths"], rows)
         budget = min(_DAILY_DEFAULT_LIMIT, 10 * units)
-        deadline += budget - report["budget_seconds"]
+        deadline = _check_deadline(deadline, budget - report["budget_seconds"])
         report["budget_seconds"] = budget
     report["required_security"] = sorted(
         set(_required_security(rules).get(report["scope"], []))
@@ -2341,8 +2363,9 @@ def _evaluate_check(args, *, preparing=False):
         report["task"] = args.task
         if getattr(args, "auto_audit", False):
             report["schema"] = "factory.auto-audit.v1"
+        deadline = _check_deadline(start, budget)
         report["verdict"] = _daily_check(
-            args, Path(args.root).resolve(), start + budget, report, preparing=preparing
+            args, Path(args.root).resolve(), deadline, report, preparing=preparing
         )
     except UnknownCheckBase as exc:
         report["verdict"] = "BLOCK"
@@ -2728,15 +2751,7 @@ def _root_from_argv(argv: list[str], fallback: Path) -> Path:
         scan_root = _scan_root_from_argv(argv)
         if scan_root is not None:
             return (fallback / scan_root).resolve()
-    # Match argparse: the last explicit root before the option terminator wins.
-    stop = argv.index("--") if "--" in argv else len(argv)
-    for index in reversed(range(stop)):
-        value = argv[index]
-        if value == "--root" and index + 1 < stop:
-            return (fallback / argv[index + 1]).resolve()
-        if value.startswith("--root="):
-            return (fallback / value.partition("=")[2]).resolve()
-    return Path(fallback).resolve()
+    return explicit_root(argv, fallback)
 
 
 def _scan_root_from_argv(argv: list[str]) -> Path | None:
@@ -2766,31 +2781,27 @@ def _tty_status(message: str | None) -> None:
 
 
 def _apply_scan_gate(result: dict, args: Any, baseline, completed: bool) -> int:
-    """Attach the CI gate and return its exit code.
-
-    Workspace receipts stay unchanged and verifiers skip ``gate``, as they skip
-    ``fast_checks``. Staged receipts cover their whole output, so reseal them.
-    """
+    """Seal staged gates including measured scope. Workspace receipts exclude the gate."""
     from .adoption import scan_gate
 
     fail_on = getattr(args, "fail_on", None)
     gate = scan_gate(result, fail_on=fail_on, baseline=baseline)
+    strict = getattr(args, "require_complete", False)
+    cli_scan_delta.bind_semantic_coverage(result, gate, strict)
     result["gate"] = gate
     if getattr(args, "staged", False):
         result.pop("scan_sha256", None)
         result.pop("run_receipt_sha256", None)
         result["scan_sha256"] = compat_sha(result)
         result["run_receipt_sha256"] = compat_sha(result)
-    if getattr(args, "require_complete", False) and result.get("coverage_gaps"):
+    if completed and gate["reasons"] == ["semantic_coverage"]:
+        return 2 if strict else 4
+    if strict and result.get("coverage_gaps"):
         return 2
     if getattr(args, "detailed_exit_codes", False):
-        return _detailed_scan_exit(
-            result, gate, completed, getattr(args, "require_complete", False)
-        )
+        return _detailed_scan_exit(result, gate, completed, strict)
     code = {"PASS": 0, "FAIL": 1 if fail_on else 2}.get(gate["decision"], 2)
-    if getattr(args, "require_complete", False) and (
-        result.get("state") != "PASS" or result.get("verdict") != "PASS"
-    ):
+    if strict and (result.get("state") != "PASS" or result.get("verdict") != "PASS"):
         code = 2
     return code if completed else 2
 
@@ -3287,6 +3298,7 @@ def _print_repo_scan(
     print(
         f"security : {security.get('state', 'unavailable')}; Python audited {coverage.get('files_audited', 0)}/{coverage.get('files_discovered', 0)}, limit {coverage.get('limit', 'unavailable')}"
     )
+    cli_scan_delta.print_semantic_coverage(result)
     if result["state"] == "BLOCKED":
         _print_scan_blocking_reason(security, coverage, result.get("gate") or {})
     _print_collection_state(security)
@@ -3318,18 +3330,9 @@ def _print_repo_scan(
         )
 
 
-class FactoryParser(argparse.ArgumentParser):
-    """Parse errors that name the closest command or flag instead of all of them."""
-
-    def parse_known_args(self, args=None, namespace=None):
-        """Remember the raw arguments so a flag typo can be matched to its command."""
-        self.factory_argv = list(sys.argv[1:] if args is None else args)
-        return super().parse_known_args(args, namespace)
-
-    def error(self, message: str):
-        """Print a short error with the closest command or flag, then exit with 2."""
-        sys.stderr.write(friendly_parse_error(self, message))
-        raise SystemExit(2)
+class FactoryParser(CommandParser):
+    def render_error(self, message: str) -> str:
+        return friendly_parse_error(self, message)
 
 
 def friendly_parse_error(parser: Any, message: str) -> str:

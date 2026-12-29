@@ -4914,18 +4914,18 @@ def _assert_live_pending_checks(page, expect):
     expect(page.locator("#focus-step")).to_contain_text("1 failed attempt still open")
     expect(page.locator("#focus-step")).to_have_attribute("data-outstanding", "true")
     expect(page.locator('#attention-card [data-show="open"]')).to_have_text(
-        "Current issues"
+        "Need attention"
     )
     expect(page.locator("#brick-remedy")).to_be_hidden()
     expect(page.locator("#trail-step")).not_to_contain_text("open issue")
-    expect(page.locator("#pilot-next")).not_to_contain_text("open issue")
+    expect(page.locator("#pilot-next")).to_contain_text("Open issues")
     page.locator("#focus-step").press("Enter")
     expect(page.locator("#operations-title")).to_be_focused()
     expect(page.locator("#operations")).to_contain_text("verify-workers")
     page.keyboard.press("Escape")
     expect(page.locator("#focus-step")).to_be_focused()
-    expect(page.locator("#attention-count")).to_have_text("0")
-    expect(page.locator("#attention-card")).to_have_attribute("data-alert", "false")
+    expect(page.locator("#attention-count")).to_have_text("1")
+    expect(page.locator("#attention-card")).to_have_attribute("data-alert", "true")
     expect(page.locator("#attention-summary")).to_contain_text(
         "1 earlier issue still open"
     )
@@ -4939,7 +4939,7 @@ def _assert_live_pending_checks(page, expect):
       paint({...pendingRun, operations:[pendingRun.operations[0],scan], issue_history:[scan,...pendingRun.issue_history]});
     }""")
     expect(card).to_contain_text("Scan limited")
-    expect(page.locator("#attention-count")).to_have_text("1")
+    expect(page.locator("#attention-count")).to_have_text("2")
     for override in [
         {"action": "doctor"},
         {"started_at": "2026-01-01T00:00:01Z"},
@@ -4962,7 +4962,7 @@ def _assert_live_pending_checks(page, expect):
       paint({...pendingRun,operations:[empty,...pendingRun.operations]});
     }""")
     expect(card).to_contain_text("Architecture complete")
-    expect(page.locator("#attention-count")).to_have_text("0")
+    expect(page.locator("#attention-count")).to_have_text("1")
     expect(page.locator("#attention-summary")).to_contain_text(
         "1 earlier issue still open"
     )
@@ -4976,7 +4976,7 @@ def _assert_live_pending_checks(page, expect):
       paint(afterFix);
     }""")
     expect(card).to_contain_text("Scan resolved")
-    expect(page.locator("#attention-count")).to_have_text("0")
+    expect(page.locator("#attention-count")).to_have_text("1")
     expect(page.locator("#attention-summary")).to_contain_text(
         "1 earlier issue still open"
     )
@@ -4986,7 +4986,7 @@ def _assert_live_pending_checks(page, expect):
       paint({...afterFix,latest_by_brick:{...afterFix.latest_by_brick,forge:current},
         issue_history:[current,...afterFix.issue_history]});
     }""")
-    expect(page.locator("#attention-count")).to_have_text("1")
+    expect(page.locator("#attention-count")).to_have_text("2")
     expect(page.locator("#focus-step")).to_contain_text("ForgeLine")
     expect(page.locator("#focus-step")).to_have_attribute("data-attention", "true")
     expect(page.locator("#trail-step")).to_contain_text("open issue")
@@ -14710,6 +14710,133 @@ def test_live_output_rate_is_scoped_to_generated_tokens(tmp_path):
     assert observe_output_rate(path, "local", 14, tmp_path)["output_rate"] == 24
     assert not observe_output_rate(path, "other", 14, tmp_path)
     assert not observe_output_rate(path, "local", 14, tmp_path.parent)
+
+
+def test_live_open_issues_include_scopes_outside_recent_commands():
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Live issue grouping requires Node")
+    page = (Path(__file__).parents[1] / "factoryline/studio_live.html").read_text(
+        "utf-8"
+    )
+    source = "".join(
+        page[page.index(start) : page.index(end, page.index(start))]
+        for start, end in [
+            ("const completedRow =", "function stageEntry"),
+            ("function issueRows", "function paintOperations"),
+            ("function laterCheck", "let outstanding ="),
+            ("const earlierBricks=", "function latestAssemblyStages"),
+            ("function paintFocus", "/* The strip leads"),
+        ]
+    )
+    checks = """
+    const assert=require("node:assert/strict");
+    const node=()=>({dataset:{},setAttribute(k,v){this[k]=v},getAttribute(k){return this[k]},
+      querySelector:node,replaceChildren(...parts){this.parts=parts}});
+    const document={getElementById:node,createElement:node}, attentionCard=node(),
+      attentionCount=node(),attentionBadge=node(),attentionSummary=node(),focusStep=node();
+    const noop=()=>{}, announce=noop, paintFile=noop, markRecovery=noop, recovery=()=>"Review",
+      latestAssemblyStages=()=>[], setCount=(el,n)=>el.textContent=String(n),
+      actionName=r=>r.action, outcome=r=>r.verdict, elapsed=String, sentence=String,
+      names={factory:"Factory"}, keyJobs=0;
+    const card=node(), cards=[card];
+    card.dataset.brick="factory";
+    let focusReason, activeFilter="open", searchQuery="";
+    const old={brick:"factory",action:"scan",status:"finished",exit_code:2,verdict:"BLOCK",
+      started_at:"2026-01-01T00:00:01Z", heartbeat_at:"2026-01-01T00:00:02Z"};
+    const history=Array.from({length:17},(_,i)=>({...old,target_sha256:(i%3).toString().repeat(64),
+      host:i%2?"claude":"codex", exit_code:i%2?2:5}));
+    history.push({...old,resolved:true},{...old,history_only:true});
+    const pass={...old,verdict:"PASS",exit_code:0,target_sha256:"a".repeat(64),
+      started_at:"2026-01-01T00:00:03Z",heartbeat_at:"2026-01-01T00:00:04Z"};
+    const latestLive={operations:[pass],issue_history:history,latest_by_brick:{factory:history[0]}};
+    const paint=()=>{
+      paintBricks(latestLive.latest_by_brick,{},null,null);
+      paintFocus(latestLive);
+    };
+    paint();
+    assert.equal(card.dataset.state,"complete");
+    assert.equal(card.dataset.openIssue,"true");
+    assert.equal(attentionCount.textContent,"3");
+    assert.equal(attentionCount["aria-label"],"3 open issues");
+    assert.equal(attentionCard.dataset.alert,"true");
+    assert.equal(focusStep.dataset.earlier,"true");
+    assert.match(focusStep["aria-label"],/17 failed attempts/);
+    assert.deepEqual(groupAttempts(history.filter(matchesFilter)).map(r=>r.attempts),[6,6,5]);
+    latestLive.latest_by_brick.factory=pass;
+    latestLive.focus={situation:"IDLE",focus_brick:"factory",next_action:"CHECK_CHANGES"};
+    paint();
+    assert.equal(attentionCount.textContent,"3");
+    assert.equal(focusStep.hidden,false);
+    latestLive.issue_history=history.map(r=>({...r,resolved:true}));
+    paint();
+    assert.equal(attentionCount.textContent,"0");
+    assert.equal(card.dataset.openIssue,"false");
+    assert.equal(focusStep.hidden,true);
+    assert.equal(attentionBadge.textContent,"Clear");
+    """
+    subprocess.run([node], input=(source + checks).encode("utf-8"), check=True)
+
+
+def test_live_brief_meter_refreshes_changed_samples_and_marks_disconnected_totals():
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Live brief meter requires Node")
+    page = (Path(__file__).parents[1] / "factoryline/studio_live.html").read_text(
+        "utf-8"
+    )
+    source = page[
+        page.index("function signal(state, label)") : page.index(
+            "const currentStage = live"
+        )
+    ]
+    source += page[
+        page.index("const BRIEF_STALE_MS") : page.index("function meterCell(")
+    ]
+    checks = """
+    const assert = require("node:assert/strict");
+    const nodes = new Map(), document = {hidden:false, getElementById:id=>{
+      if(!nodes.has(id)) nodes.set(id,{dataset:{},animate(){}});
+      return nodes.get(id);
+    }};
+    const noop=()=>{}, paintOutputRate=noop, paintSenior=noop, showSessionAlerts=noop,
+      showRecentModels=noop, focusStep={}, connection={dataset:{}}, latestLive=null,
+      meterClock=Intl.DateTimeFormat(), countFormat=Intl.NumberFormat("en-US"),
+      matchMedia=()=>({matches:true});
+    let paused=false, failures=0, meterReading=null, sessionUsage=null;
+    const event=document.getElementById("brief-event"), table=document.getElementById("meter-table");
+    const latest={sequence:1,at_ms:Date.now(),full:"125",brief:"50",repeated:false};
+    const paint=()=>paintBriefEvent("codex",{unit:"tokens",latest});
+    paint();
+    assert.match(event.textContent,/75 fewer/);
+    latest.brief="130";
+    paint();
+    assert.match(event.textContent,/5 more/);
+    latest.repeated=true;
+    paint();
+    assert.match(event.textContent,/Repeat/);
+    for(const [state,label] of [["offline","Disconnected"],["paused","Paused"],["idle","Reconnecting…"]]){
+      signal(state,label);
+      assert.equal(event.dataset.tone,"stale");
+      assert.equal(table.dataset.briefs,"stale");
+      assert.equal(event.dataset.age,undefined);
+      assert.ok(event.textContent.includes(label));
+      paint();
+      assert.match(event.textContent,/Repeat/);
+      assert.equal(event.dataset.tone,"more");
+      assert.equal(table.dataset.briefs,undefined);
+    }
+    paintBriefEvent("codex",null);
+    assert.match(event.textContent,/waiting for a report/);
+
+    """
+    subprocess.run([node], input=(source + checks).encode("utf-8"), check=True)
 
 
 def test_live_auto_reconnect_after_failed_polls():

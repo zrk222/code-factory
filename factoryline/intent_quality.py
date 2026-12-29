@@ -329,6 +329,7 @@ _SECURITY_REQUEST_ALIAS_MAX_BYTES = 524288
 _SQL_CONNECTORS = {
     "mysql.connector.connect": "mysql.connector",
     "psycopg.connect": "psycopg",
+    "psycopg2.connect": "psycopg2",
     "sqlite3.connect": "sqlite3",
 }
 
@@ -358,11 +359,15 @@ def scoped_sql_connection_driver(
     """Resolve a SQL connection after applying lexical import aliases."""
     scope = getattr(node, "_security_lexical_scope", None)
     statement = getattr(node, "_security_flow_statement", None)
+    if _sqlalchemy_connect(node, scope, statement, aliases, resolve_call):
+        return "sqlalchemy"
     return sql_connection_driver(
         node,
         aliases,
         connections,
-        scope_aliases_for(scope, aliases, statement),
+        scope_aliases_for(scope, aliases, statement)
+        if isinstance(node, ast.Name)
+        else {},
         resolve_call,
     )
 
@@ -402,7 +407,10 @@ def scoped_sql_driver(
     """Resolve driver provenance for a SQL connection or cursor expression."""
     scope = getattr(node, "_security_lexical_scope", None)
     statement = getattr(node, "_security_flow_statement", None)
-    scoped_aliases = scope_aliases_for(scope, aliases, statement)
+    scoped_aliases = {}
+    match node:
+        case ast.Call(func=ast.Attribute(value=ast.Name())):
+            scoped_aliases = scope_aliases_for(scope, aliases, statement)
     driver = sql_cursor_driver(node, aliases, cursors, scoped_aliases, resolve_call)
     driver = driver or helper_call(node, "cursor", aliases, helpers)
     if (
@@ -2942,24 +2950,14 @@ def sql_sink_driver(
     driver = sql_connection_driver(
         receiver, aliases, connection_names, scope_aliases, resolve_call
     )
-    if driver in {"sqlite3", "psycopg", "sqlalchemy"}:
-        return driver
-    if isinstance(receiver, ast.Call) and isinstance(receiver.func, ast.Attribute):
-        if receiver.func.attr == "cursor":
-            return sql_connection_driver(
-                receiver.func.value,
-                aliases,
-                connection_names,
-                scope_aliases,
-                resolve_call,
-            )
-    return None
+    return driver if driver in {"sqlite3", "psycopg", "sqlalchemy"} else None
 
 
 def sql_statement_argument(call, driver, aliases, resolve_call):
     """Unwrap only SQLAlchemy text() around the SQL statement argument."""
     names = {
         "psycopg": ("query",),
+        "psycopg2": ("query",),
         "django": ("sql",),
         "sqlalchemy": ("statement",),
         "mysql.connector": ("operation",),
@@ -2969,11 +2967,24 @@ def sql_statement_argument(call, driver, aliases, resolve_call):
     if (
         driver == "sqlalchemy"
         and isinstance(statement, ast.Call)
-        and resolve_call(statement, aliases) == "sqlalchemy.text"
+        and resolve_call(statement, aliases)
+        in {"sqlalchemy.text", "sqlalchemy.sql.text"}
         and statement.args
     ):
         return statement.args[0]
     return statement
+
+
+def _sqlalchemy_connect(node, scope, statement, aliases, resolve_call):
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "connect"
+        and isinstance(node.func.value, ast.Name)
+        and _sqlalchemy_engine_bound(
+            node.func.value.id, scope, statement, aliases, resolve_call
+        )
+    )
 
 
 def sqlalchemy_with_connection_targets(statement, aliases, scope, resolve_call):
@@ -2984,18 +2995,10 @@ def sqlalchemy_with_connection_targets(statement, aliases, scope, resolve_call):
     for item in statement.items:
         expression = item.context_expr
         target = item.optional_vars
-        if (
-            not isinstance(expression, ast.Call)
-            or not isinstance(expression.func, ast.Attribute)
-            or expression.func.attr != "connect"
-            or not isinstance(expression.func.value, ast.Name)
-            or not isinstance(target, ast.Name)
-            or not _sqlalchemy_engine_bound(
-                expression.func.value.id, scope, statement, aliases, resolve_call
-            )
+        if isinstance(target, ast.Name) and _sqlalchemy_connect(
+            expression, scope, statement, aliases, resolve_call
         ):
-            continue
-        targets.append(target.id)
+            targets.append(target.id)
     return tuple(targets)
 
 

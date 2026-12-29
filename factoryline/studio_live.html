@@ -3927,16 +3927,19 @@
     function paintFocus(data) {
       let focus = data.focus;
       // Match the brick cards. A newer gate on another scope never proves a repair.
-      if (["REVIEW_FAILURE","CHECK_RUN_STATE"].includes(focus?.next_action)) {
-        const open = row => row && !row.history_only && !row.resolved && needsReview(row);
-        const current = Object.values(data.latest_by_brick).find(r => open(r) && !earlierBricks.has(r.brick));
-        if (current && current.brick!==focus.focus_brick) {
+      let retained;
+      if (!focus || focus.situation==="IDLE" || ["REVIEW_FAILURE","CHECK_RUN_STATE"].includes(focus.next_action)) {
+        const current = Object.values(data.latest_by_brick).find(r => openIssue(r) && !earlierBricks.has(r.brick));
+        retained = !current && (data.issue_history || []).find(openIssue);
+        if (current && (!focus || focus.situation==="IDLE" || current.brick!==focus.focus_brick)) {
           focus={focus_brick:current.brick,situation:"ATTENTION",
             next_action:current.status==="finished"?"REVIEW_FAILURE":"CHECK_RUN_STATE"};
-        } else if (!open(data.latest_by_brick[focus.focus_brick])) focus=null;
+        } else if (retained) {
+          focus={focus_brick:retained.brick,situation:"ATTENTION",next_action:"REVIEW_FAILURE"};
+        } else if (!current) focus=null;
       }
-      const row = data.latest_by_brick[focus?.focus_brick];
-      const earlier = focus?.next_action==="REVIEW_FAILURE" && earlierBricks.has(focus.focus_brick);
+      const row = retained || data.latest_by_brick[focus?.focus_brick];
+      const earlier = !!retained;
       focusStep.dataset.earlier=String(earlier);
       focusStep.setAttribute("aria-controls",earlier?"operations":"brick-detail");
       if (focus?.next_action==="INSPECT_LAST_CHECK" && data.daily_check) {
@@ -3956,7 +3959,7 @@
       if (!message) { delete focusStep.dataset.brick; return focus; }
       focusStep.dataset.brick = focus.focus_brick;
       focusStep.dataset.attention = String(!earlier && !limitedScan(row) && focus.situation !== "RUNNING" && focus.situation !== "RETRYING");
-      const outstanding=earlier ? (data.issue_history||[]).filter(r=>!r.history_only && !r.resolved && needsReview(r) && !limitedScan(r)).length : 0;
+      const outstanding=earlier ? (data.issue_history||[]).filter(r=>openIssue(r) && !limitedScan(r)).length : 0;
       focusStep.dataset.outstanding=String(outstanding>0);
       const [lead, rest] = earlier ? ["Earlier issue",outstanding ? outstanding+" failed "+(outstanding===1?"attempt":"attempts")+" still open" : actionName(row)] : focusLead(focus, row, data);
       const full = names[focus.focus_brick] + " · " + (earlier ? actionName(row)+" · View open history" : message);
@@ -4041,7 +4044,14 @@
       if (state==="offline" || state==="paused" || label==="Reconnecting…") {
         meterReading=null;
         paintOutputRate(null);
-        delete document.getElementById("brief-event").dataset.age;
+        const brief=document.getElementById("brief-event");
+        if(!brief.hidden) {
+          lastBriefPaint=null;
+          delete brief.dataset.age;
+          delete brief.dataset.sample;
+          brief.dataset.tone=document.getElementById("meter-table").dataset.briefs="stale";
+          brief.textContent=brief.title=BRIEF_SOURCE+label+" · last known totals";
+        }
         document.getElementById("meter-signal").dataset.active="false";
         const change=document.getElementById("usage-delta");
         change.hidden=false;
@@ -4845,7 +4855,8 @@
         delete el.dataset.sample;
         return;
       }
-      const key=editor+"-"+sample.sequence+"-"+sample.at_ms+(stale?"-"+Math.floor(age/60000):"");
+      const key=[editor,sample.sequence,sample.at_ms,sample.full,sample.brief,sample.repeated===true].join("-")+
+        (stale?"-"+Math.floor(age/60000):"");
       if(el.dataset.sample===key) {tickBriefAge();return}
       const fresh=el.dataset.sample!==undefined && !stale;
       el.dataset.sample=key;
@@ -5164,12 +5175,13 @@
     // Exit 2 with no recorded result: the scan stopped before checking anything.
     const notRun = row => row.action==="scan" && row.status==="finished" && row.exit_code===2 && row.verdict==null
       || row.not_run==="usage" || row.not_run==="empty";
-    const needsReview = row => row.status!=="running" && !notRun(row) && (row.status!=="finished" || row.exit_code!==0 || ["INCOMPLETE","BLOCK"].includes(row.verdict));
+    const needsReview = row => row.status!=="running" && !notRun(row) && (row.status!=="finished" || row.exit_code!==0 || ["INCOMPLETE","BLOCK","FAIL","INVALID"].includes(row.verdict));
+    const openIssue = row => row && !row.history_only && !row.resolved && needsReview(row);
     let lastTimeline;
     function matchesFilter(row) {
       if (activeFilter === "running" && row.status !== "running") return false;
       if (activeFilter === "complete" && !completedRow(row)) return false;
-      if (activeFilter === "open" && (!needsReview(row) || row.resolved || row.history_only)) return false;
+      if (activeFilter === "open" && !openIssue(row)) return false;
       if (activeFilter === "resolved" && !row.resolved) return false;
       if (activeFilter === "attention" && !needsReview(row)) return false;
       if (searchQuery) {
@@ -5213,10 +5225,12 @@
     function groupAttempts(rows) {
       const groups = new Map();
       for (const row of rows) {
-        const key = JSON.stringify([row.brick,row.action,row.host,row.target_sha256,row.status,row.exit_code,row.verdict,row.assembly]);
+        const pin=row.assembly_scope_sha256 || row.target_sha256 || row.intent_sha256;
+        const unknown=!pin && ["scan","check","command","assemble","continue"].includes(row.action);
+        const key = JSON.stringify([row.brick,row.action,row.assembly,pin,unknown ? row.id || row.started_at || groups.size : null]);
         const first = groups.get(key);
-        if (first) first.attempts++;
-        else groups.set(key,{...row,attempts:1});
+        if (first && !(limitedScan(first) && !limitedScan(row))) first.attempts++;
+        else groups.set(key,{...row,attempts:(first?.attempts || 0)+1});
       }
       return [...groups.values()];
     }
@@ -5292,7 +5306,7 @@
       return overlaps ? undefined : proof;
     }
     let outstanding = new Set();
-    function markRecovery(history,live,attention,retained) {
+    function markRecovery(history,live,attention) {
       const pending=new Set();
       let matched=false;
       function observe(key,resolved) {
@@ -5307,7 +5321,7 @@
         if(row.status==="failed" && row.started_at) observe(JSON.stringify([live.run_id,row.module,row.stage,row.started_at]),row.resolved===true);
       }
       outstanding=pending;
-      if(attention || retained || pending.size) {
+      if(attention || pending.size) {
         delete attentionCard.dataset.cleared;
         attentionCount.querySelector(".clear-burst")?.remove();
         return;
@@ -5336,8 +5350,9 @@
       const nativeStages = latestAssemblyStages(live);
       let attention = 0, reviews = 0;
       earlierBricks.clear();
-      const errors = new Set((latestLive?.issue_history || []).filter(row=>
-        !row.resolved && !row.history_only && needsReview(row) && !limitedScan(row)).map(row=>row.brick));
+      const openGroups=groupAttempts(issueRows(live,latestLive?.issue_history || latestLive?.operations || []).filter(openIssue));
+      const openBricks=new Set(openGroups.map(row=>row.brick));
+      const errors = new Set(openGroups.filter(row=>!limitedScan(row)).map(row=>row.brick));
       for (const card of cards) {
         const brick = card.dataset.brick;
         const latest = latestCommands[brick];
@@ -5364,6 +5379,7 @@
         const accepted = !newerStage && !historyOnly && reviewedRow(recent || latest || {});
         const state = working ? "running" : historyOnly ? "idle" : review || accepted ? "review" : currentError ? "error" : recent || result === "ok" ? "complete" : "idle";
         card.dataset.openError = String(currentError);
+        card.dataset.openIssue = String(openBricks.has(brick));
         if (currentError || review) attention++;
         if (card.dataset.state === "running" && state === "complete") {
           flash(card, "done-flash");
@@ -5387,33 +5403,28 @@
           : review ? (latest.observations ? "Review observations" : "Coverage limited")
           : latest ? (recoveredRow(latest) ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
       }
-      const openGroups=groupAttempts(issueRows(live,latestLive?.issue_history || latestLive?.operations || [])
-        .filter(row=>needsReview(row) && !row.resolved && !row.history_only));
-      attentionCount.dataset.summary=issueSummary(openGroups,attention);
+      const label=issueSummary(openGroups,attention);
+      attentionCount.dataset.summary=label;
       attentionCount.dataset.hasGap=String(openGroups.some(limitedScan));
-      const currentGroups=openGroups.filter(row=>!earlierBricks.has(row.brick));
-      const failures=currentGroups.filter(row=>!limitedScan(row)).length;
-      const openCount=failures || currentGroups.length || attention;
-      const label=issueSummary(currentGroups,attention);
+      const openCount=openGroups.length || attention;
       if (attentionCount.textContent !== String(openCount)) {
         if (openCount > Number(attentionCount.textContent || 0)) announce(label);
         setCount(attentionCount, openCount);
       }
       attentionCount.setAttribute("aria-label", label);
-      const limited = reviews>0 && reviews===attention;
-      const retained = earlierBricks.size && groupAttempts((latestLive?.issue_history || []).filter(row =>
-        earlierBricks.has(row.brick) && !row.history_only && !row.resolved && needsReview(row))).length;
-      attentionCard.dataset.alert = limited ? "review" : String(attention > 0);
-      attentionCard.querySelector('[data-show="open"]').textContent = limited ? "Review coverage" : retained && !openCount ? "Current issues" : "Need attention";
+      const limited = openGroups.length ? !errors.size : reviews>0 && reviews===attention;
+      const retained = openGroups.filter(row=>!row.assembly && (earlierBricks.has(row.brick) || !openIssue(latestCommands[row.brick]))).length;
+      attentionCard.dataset.alert = limited ? "review" : String(openCount > 0);
+      attentionCard.querySelector('[data-show="open"]').textContent = limited ? "Review coverage" : "Need attention";
       const earlier = (latestLive?.issue_history || []).filter(row => row.history_only && !row.resolved).length;
       const prior = document.getElementById("prior-checks");
       prior.hidden = !earlier;
       const hint = earlier + " earlier " + (earlier === 1 ? "run" : "runs") + " unverified";
       if (earlier && prior.textContent !== hint) prior.textContent = hint;
       prior.title = hint;
-      attentionBadge.textContent = attention ? "Review" : retained || earlier ? "Current" : "Clear";
-      markRecovery(latestLive?.issue_history || [],live,attention,retained);
-      attentionSummary.textContent = retained ? retained + (retained===1 ? " earlier issue still open" : " earlier issues still open") + " · Review"
+      attentionBadge.textContent = openCount ? "Review" : earlier ? "Current" : "Clear";
+      markRecovery(latestLive?.issue_history || [],live,openCount);
+      attentionSummary.textContent = retained && retained===openCount ? retained + (retained===1 ? " earlier issue still open" : " earlier issues still open") + " · Review"
         : limited ? "Scan finished · verification incomplete" : openCount ? label :
         earlier ? "No active issues · Issue history" : "No open issues";
     }
@@ -6017,7 +6028,7 @@
       pilotNode("prepare-note").textContent=waiting?"Confirm the requested decision in your terminal.":
         isActive && state==="EMPTY"?"See which bricks are running and how long each step takes.":
         note[state] || (coverage?"Open the receipt to review observations and unverified files.":issue?"Open the failed check for its recovery step.":"Read-only viewer · Run factory live --assist for local rechecks.");
-      const unknown=issue && (data.issue_history || []).some(row=>!row.resolved && needsReview(row) && missingScope(row));
+      const unknown=issue && (data.issue_history || []).some(row=>openIssue(row) && missingScope(row));
       pilotNode("pilot-help").textContent=unknown?"Some earlier checks lack their original scope. Review those results separately."
         : coverage?"The scan finished. Verify the remaining scope before relying on it."
         : issue?"Fix the reported cause. A passing retry of the same scope clears it. A timeout or Git change that recorded no findings can move to history after a later clean check of committed work. Strict and required checks stay open."
@@ -8082,10 +8093,10 @@
       }
       const check=latestLive.daily_check;
       const bricks={}, attention=[];
-      for (const {dataset:{brick,state,openError}} of cards) {
+      for (const {dataset:{brick,state,openError,openIssue}} of cards) {
         if (!["factory","specline","forge","hsf","prestige","appforge","redteam"].includes(brick)) continue;
         bricks[brick]=["running","error","review","complete","idle"].includes(state)?state:"unknown";
-        if (openError==="true" || ["error","review"].includes(state)) attention.push(brick);
+        if (openIssue==="true" || openError==="true" || ["error","review"].includes(state)) attention.push(brick);
       }
       const busy=workPending(latestLive) || Object.values(bricks).includes("running");
       const waiting=latestLive.assembly?.status==="waiting_for_human";

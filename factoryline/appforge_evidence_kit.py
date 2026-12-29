@@ -113,7 +113,9 @@ def _text(value: object, field: str) -> str:
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
 
-def resolve_source_commit(root: Path, value: str | None) -> tuple[str, bool]:
+def resolve_source_commit(
+    root: Path, value: str | None, *, local_input: Path | None = None
+) -> tuple[str, bool]:
     """Validate an explicit 40-hex commit, or derive HEAD from a clean git checkout: (commit, derived)."""
     if value:
         commit = value.strip().lower()
@@ -123,24 +125,7 @@ def resolve_source_commit(root: Path, value: str | None) -> tuple[str, bool]:
                 "--source-commit must be the full 40-character commit SHA of the build",
             )
         return commit, False
-    try:
-        head = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        dirty = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        head = dirty = None
-    commit = head.stdout.strip() if head and head.returncode == 0 else ""
+    commit, dirty = _checkout_source(root, local_input)
     if (
         not _COMMIT.fullmatch(commit)
         or dirty is None
@@ -153,6 +138,36 @@ def resolve_source_commit(root: Path, value: str | None) -> tuple[str, bool]:
             + _dirty_hint(dirty),
         )
     return commit, True
+
+
+def _checkout_source(root, local_input):
+    try:
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        status = ["git", "status", "--porcelain"]
+        if local_input:
+            status.extend(["-z", "--untracked-files=all"])
+        dirty = subprocess.run(
+            status,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        head = dirty = None
+    commit = head.stdout.strip() if head and head.returncode == 0 else ""
+    if local_input and dirty:
+        rel = local_input.relative_to(root).as_posix()
+        # Only a single untracked handoff in CF storage may accompany the checkout.
+        if rel.startswith(".factory/") and dirty.stdout == f"?? {rel}\0":
+            dirty.stdout = ""
+    return commit, dirty
 
 
 def _dirty_hint(dirty: object) -> str:
@@ -436,6 +451,7 @@ def initialize_appforge(
         f"3. Create the evidence workspace: `factory appforge kit --root . --candidate {here}/release-candidate.json --design-input {here}/user-design-input.md --out-dir .factory/appforge/evidence --json`.\n"
         + (
             "4. Open the evidence kit's README.md to review the mobile specification and import the candidate's exports.\n"
+            f"5. Optional Codex Cloud build handoff for this clean commit: `factory appforge cloud --candidate {here}/release-candidate.json --out .factory/appforge/cloud.json`. Review the task before dispatch.\n"
             if settings
             else "4. Validate the reviewed EAS profiles with `factory appforge eas`; do not put tokens or credential values in `eas.json`.\n"
             "5. Collect real evidence. The kit is not a TestFlight upload or Apple submission action.\n"

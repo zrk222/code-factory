@@ -39,6 +39,7 @@ from ..runtime_audit_process import git_inventory_names, source_language
 from .library_breaches import format_dependency_checks as format_dependency_checks
 from . import library_breaches as lb, staged_source_problem
 from .core import (
+    scan_credentials_shared as scan_credentials_shared,
     EXT_LANG,
     shell_launcher,
     _disk_cache_file_lock,

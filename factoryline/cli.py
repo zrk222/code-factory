@@ -26,7 +26,10 @@ from importlib import import_module
 from . import SCAN_LEGEND
 from .cli_foundations import (
     COMMON_PARSERS,
+    CommandParser,
+    explicit_root,
     add_app_parser,
+    add_parser as add_foundation_parsers,
     add_deep_audit_parser,
     add_github_parser,
     add_integrations_parser,
@@ -35,9 +38,7 @@ from .cli_foundations import (
     emit_version as _emit_version,
     project_script_inventory as _project_typescript_inventory,
 )
-from .cli_foundations import _run_canary_batch
-from .cli_foundations import _run_doctor_checks
-from .cli_foundations import add_launch_parser
+from .cli_foundations import _run_canary_batch, _run_doctor_checks, add_launch_parser
 from . import protocol
 from .protocol import cached_which
 
@@ -511,10 +512,20 @@ def __getattr__(name: str):
 _ALWAYS_JSON = "accepted for compatibility; output is always JSON"
 
 
+class FactoryParser(CommandParser):
+    def render_error(self, message: str) -> str:
+        return _lazy_import("cli_first_lap", "friendly_parse_error")(self, message)
+
+
+def _root_from_argv(argv: list[str], fallback: Path) -> Path:
+    if argv[:1] == ["scan"]:
+        return _lazy_import("cli_first_lap", "_root_from_argv")(argv, fallback)
+    return explicit_root(argv, fallback)
+
+
 def _root_parser() -> argparse.ArgumentParser:
-    return _lazy_import("cli_first_lap", "FactoryParser")(
-        prog="factory",
-        description="Review code and collect evidence for changes.",
+    return FactoryParser(
+        prog="factory", description="Review code and collect evidence for changes."
     )
 
 
@@ -527,20 +538,12 @@ def _build_parser(
     for name in ("home", "doctor", "plan"):
         COMMON_PARSERS[name](sub)
     if common_only:
-        from .cli_first_lap import add_scan_parser
-        from .cli_foundations import _add_assemble_subparser
-
-        add_scan_parser(sub)
-        _add_assemble_subparser(sub)
+        _lazy_import("cli_first_lap", "add_scan_parser")(sub)
+        COMMON_PARSERS["assemble"](sub)
         return p
 
-    from .cli_foundations import add_parser as add_foundation_parsers
-
     add_foundation_parsers(sub)
-
-    from .cli_first_lap import add_parser as add_first_lap_parser
-
-    add_first_lap_parser(sub)
+    _lazy_import("cli_first_lap", "add_parser")(sub)
     if first_lap_only:
         return p
     _lazy_import("cli_setup", "add_parser")(sub)
@@ -720,9 +723,7 @@ def _build_parser(
     s = sub.add_parser("init", help="create the shared factory layout")
     s.add_argument("root", nargs="?", default=".")
 
-    from .cli_foundations import _add_assemble_subparser
-
-    _add_assemble_subparser(sub)
+    COMMON_PARSERS["assemble"](sub)
 
     s = sub.add_parser(
         "release-contract", help="create or verify a hash-bound local release policy"
@@ -4676,7 +4677,7 @@ def group_parser(command: str) -> argparse.ArgumentParser:
     elif command == "telemetry":
         register = add_telemetry_parser
     elif command == "launch":
-        from .cli_foundations import add_launch_parser as register
+        register = add_launch_parser
     elif register is None:
         symbol = "add_commercial_parser" if command == "commercial" else "add_parser"
         register = getattr(import_module("." + module, __package__), symbol)
@@ -4740,7 +4741,6 @@ def _dispatch(argv=None) -> int:
 
 def main(argv=None) -> int:
     """Record one lifecycle receipt around the command dispatcher."""
-    from .cli_first_lap import _root_from_argv
     from .ops_telemetry import is_read_only_command
 
     started = time.monotonic()
@@ -4764,7 +4764,9 @@ def main(argv=None) -> int:
         )
         return 2
     if _requires_preflight(values, read_only):
-        return _lazy_import("cli_setup", "command_preflight")(root, values[0], run)
+        preflight = _lazy_import("cli_setup", "command_preflight")
+        options = values[: values.index("--")] if "--" in values else values
+        return preflight(root, values[0], run, as_json="--json" in options)
     return run()
 
 

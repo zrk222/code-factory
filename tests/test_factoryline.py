@@ -2245,10 +2245,7 @@ def test_cli_no_args_returns_agent_home_with_definitive_empty_states(
     assert lines[0] == f"Code Factory: {tmp_path.name}"
     assert "next     : See whether one of your tests catches a real break" in lines
     assert any("factory first-proof --mine --root" in line for line in lines)
-    assert (
-        "proof    : 0 receipts, 0 traces, 0 challenges, 0 passports, 0 loop passports"
-        in lines
-    )
+    assert "proof    : 0 receipts" not in out and "0 of 4 installed" not in out
     assert any(line.startswith("run      : factory ") for line in lines)
     # Plain words for agents: no internal paths, raw state names or star request.
     assert "bin:" not in out and "NOT_REQUESTED" not in out and "star" not in out
@@ -3132,17 +3129,22 @@ def test_check_worker_inherits_only_offline_windows_deadline(
     tmp_path, monkeypatch, host, flags, inherit
 ):
     import sys
-    import time
     from types import SimpleNamespace
 
     from factoryline import assembly_process as process, cli_first_lap as lap
-    from factoryline import worker_budget as budget
+    from factoryline import repo_coordination, worker_budget as budget
     from factoryline.runtime_audit_stateful import _skip_scan_startup
 
-    deadline = time.monotonic() + 40.125
+    # Reproduce the Windows rounding case at the binary exponent boundary.
+    start = 500.00000000000017
+    assert (start + 40.125) - start > 40.125
+    deadline = lap._check_deadline(start, 40.125)
+    clock = SimpleNamespace(monotonic=lambda: start)
+    monkeypatch.setattr(repo_coordination, "time", clock)
 
     def capture(executable, argv, package, **limits):
         assert 0 < limits["timeout"] <= 40.125
+        assert limits["timeout"] == deadline - start
         assert argv[4] == "scan" and tuple(argv[8 : 8 + len(flags)]) == flags
         assert "--time-budget" not in argv
         return ["child", *argv[4:]]

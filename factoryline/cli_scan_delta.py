@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
+from .runtime_audit_stateful import summarize_scan_coverage
 from . import compat_sha
 from .context_protocol_audit import _scan_auth_key
 from .proof_delta import _new_evidence
@@ -252,3 +253,50 @@ def print_delta(result):
                     for name, count in delta["counts"].items()
                 ),
             )
+
+
+def _semantic_lanes(py, counts):
+    lanes = dict(py.get("lane_statuses") or {})
+    if any(
+        row.get("code") == "SECURITY_SQL_INJECTION" and row.get("severity") == "MEDIUM"
+        for row in py.get("findings", [])
+    ):
+        lanes["sql_injection"] = "unresolved"
+    if counts.get("complete") is False:
+        lanes["python_ast_security"] = "partial"
+    return lanes
+
+
+def bind_semantic_coverage(result, gate, strict):
+    """Keep the measured Python lane separate from optional deep checks."""
+    static = result.get("static_security") or {}
+    py = static.get("python_ast_security", static)
+    counts = py.get("audit_coverage") or {}
+    db = py.get("database_context") or {}
+    lanes = _semantic_lanes(py, counts)
+    if not any((counts.get("files_discovered"), db, lanes)):
+        return
+    status = db.get("status", "NOT_APPLICABLE" if not db else "UNKNOWN")
+    report = summarize_scan_coverage(
+        language="Python",
+        files_audited=counts.get("files_audited", 0),
+        files_total=counts.get("files_discovered", 0),
+        lane_statuses=lanes,
+        database_context="INCOMPLETE" if db.get("gaps") else status,
+        blocking_findings=gate["failing"],
+        strict=strict,
+    )
+    if report.partial_lanes and gate["decision"] == "PASS":
+        gate["decision"] = "BLOCKED"
+        gate["reasons"].append("semantic_coverage")
+    gate["semantic_coverage"] = {
+        "files": report.files_line,
+        "status": report.semantic_status,
+        "partial_lanes": list(report.partial_lanes),
+        "summary": report.semantic_line,
+    }
+
+
+def print_semantic_coverage(result):
+    if semantic := (result.get("gate") or {}).get("semantic_coverage"):
+        print(semantic["summary"])

@@ -3957,7 +3957,11 @@ def test_claude_pre_tool_runs_doctor_once_per_repo_before_the_first_code_edit(
 ) -> None:
     import tempfile
 
-    from factoryline import cli_agent
+    from factoryline import cli_agent, update_check
+
+    monkeypatch.setattr(
+        update_check, "user_cache_path", lambda: tmp_path / "cache.json"
+    )
 
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
     repo = tmp_path / "repo"

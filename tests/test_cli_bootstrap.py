@@ -831,6 +831,9 @@ def test_native_first_proof_manifest_routes_to_the_reviewed_runner(
 @pytest.mark.parametrize(
     "argv",
     [
+        ["doctor", "--strictt"],
+        ["appforge", "--help"],
+        ["status", "--help"],
         ["scan", "--bogus"],
         ["scan", "--max-files", "nope"],
         ["scan", "--wor", "workers.json"],
@@ -2242,6 +2245,45 @@ def _fresh_import_report(script):
     return json.loads(child.stdout)
 
 
+def test_common_help_and_workspace_resolution_defer_first_lap():
+    loaded = _fresh_import_report("""
+import contextlib, io, json, sys
+from pathlib import Path
+from factoryline import cli, cli_bootstrap
+with contextlib.redirect_stdout(io.StringIO()):
+    for command in ("doctor", "appforge", "status"):
+        argv = [command, "--help"]
+        cli_bootstrap._root_from_argv(argv, Path.cwd())
+        try:
+            cli._parse_command(argv)
+        except SystemExit as exc:
+            assert exc.code == 0
+        else:
+            raise AssertionError(command)
+print(json.dumps("factoryline.cli_first_lap" in sys.modules))
+""")
+    assert not loaded
+
+
+@pytest.mark.parametrize(
+    "argv, expected",
+    [
+        (
+            ["doctor", "--root", "first", "--root=last", "--", "--root", "ignored"],
+            "last",
+        ),
+        (["status", "--", "--root=ignored"], "."),
+        (["scan", "nested"], "nested"),
+        (["scan", "nested", "--root", "explicit"], "explicit"),
+    ],
+)
+def test_lifecycle_workspace_parity(argv, expected, tmp_path):
+    from factoryline import cli, cli_bootstrap, cli_first_lap
+
+    for module in (cli, cli_bootstrap, cli_first_lap):
+        assert module._root_from_argv(argv, tmp_path) == (tmp_path / expected).resolve()
+
+
 def test_lightweight_worker_and_pr_import_boundaries():
     report = _fresh_import_report("""
 import json, sys, factoryline
@@ -3529,6 +3571,43 @@ def test_daily_check_explains_non_python_only_index(tmp_path, monkeypatch, capsy
     assert "No Python sources" in result["actions"][0]
     assert ".ts" in result["actions"][-1]
     assert result["lanes"][0]["pattern_files"] == 1
+
+
+def test_core_only_home_and_doctor_show_optional_setup(tmp_path, capsys):
+    from factoryline import cli_setup, mission_control_status
+
+    lines = mission_control_status._daily_action_lines(
+        {}, tmp_path, (0, 4), {"receipts": 0}
+    )
+    assert any("Core ready" in line for line in lines)
+    assert not any("0 of" in line or "0 receipts" in line for line in lines)
+    checks = [(SimpleNamespace(installed=False), {"inventory": True})]
+    assert cli_setup._doctor_text(None, [], checks, False, {"ok": True}, 0) == 0
+    assert capsys.readouterr().out.startswith("Core ready.")
+
+
+def test_daily_check_preserves_verified_missed_break(monkeypatch, tmp_path):
+    from factoryline import assembly_process, cli_first_lap, compat_sha
+    import time
+
+    activation = dict(
+        schema="factory.first-proof.v1", demo=False, marker="HOLLOW_TEST_DETECTED"
+    )
+    child = dict(reason=None, cleanup_confirmed=True, exit_code=1)
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", lambda *a, **kw: child)
+
+    def read_proof():
+        child["stdout"] = json.dumps({"activation": activation}).encode()
+        return cli_first_lap._check_child(tmp_path, time.monotonic() + 5, "first-proof")
+
+    activation["receipt_sha256"] = compat_sha(activation)
+    assert read_proof()["activation"] == activation
+    activation["receipt_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="digest mismatch"):
+        read_proof()
+    activation["demo"] = True
+    with pytest.raises(ValueError, match="first-proof failed"):
+        read_proof()
 
 
 def test_daily_check_offline_and_proof_error_guidance(monkeypatch, tmp_path):
@@ -6717,6 +6796,73 @@ def test_staged_mixed_language_checks_require_separate_current_results(
         assert "php" in evidence and ("javascript" in evidence) == (not change)
 
 
+@pytest.mark.parametrize(
+    "tool,suffix,other", [("NODE", "mjs", "cjs"), ("BASH", "sh", "bash")]
+)
+def test_staged_syntax_reuse_is_local_exact_and_fail_closed(
+    tmp_path, monkeypatch, tool, suffix, other
+):
+    import time
+    from factoryline import assembly_process as proc, first_lap, sha256_hex
+    from factoryline.repo_coordination import CheckDeadline
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    exe = tmp_path / tool
+    exe.write_bytes(b"tool")
+    pin = sha256_hex(b"tool")
+    monkeypatch.setenv(f"FACTORY_STAGED_{tool}", str(exe))
+    monkeypatch.setenv(f"FACTORY_STAGED_{tool}_SHA256", pin)
+    check = (
+        first_lap._check_staged_javascript
+        if tool == "NODE"
+        else proc._check_staged_bash
+    )
+    files = {
+        f"a.{suffix}": b"true",
+        f"b.{suffix}": b"true",
+        f"c.{other}": b"true",
+        f"d.{suffix}": b"true\n",
+    }
+    calls = []
+    fail = False
+
+    def run(cli, args, cwd, **options):
+        calls.append((args, options))
+        assert 0 < options["timeout"] <= 10
+        return dict(ok=not fail, cleanup_confirmed=True, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(proc, "run_cli_detailed", run)
+    deadline = time.monotonic() + 20
+    for count in (3, 6):
+        result = check(files, root, deadline)
+        assert len(calls) == count
+        assert proc.staged_lane_matches(list(files), files, result)
+        assert result["checked"] == 4 and result["worker_credit"] is False
+    fail = True
+    with pytest.raises(ValueError):
+        check(files, root, deadline)
+    fail = False
+    assert check(files, root, deadline) == result
+    assert len(calls) == 10
+    duplicate = dict(list(files.items())[:2])
+    with monkeypatch.context() as patch:
+        pins = iter((pin, pin, "0" * 64))
+        patch.setattr(proc, "_file_sha", lambda _: next(pins))
+        with pytest.raises(ValueError, match="checker changed"):
+            check(duplicate, root, deadline)
+    budget = iter((1, 0))
+
+    def remaining(_):
+        if next(budget):
+            return 1
+        raise CheckDeadline("expired")
+
+    monkeypatch.setattr(proc, "_remaining", remaining)
+    with pytest.raises(CheckDeadline):
+        check(duplicate, root, deadline)
+
+
 def test_staged_bash_rejects_untrusted_or_incomplete_checks(tmp_path, monkeypatch):
     import time
     from factoryline import assembly_process as proc, sha256_hex
@@ -8615,3 +8761,24 @@ def test_unchanged_check_accepts_only_canonical_prior_receipt_pointers(verdict):
     assert not unchanged_check(
         '{"schema":"factory.check-unchanged.v1"', _unchanged_message
     )
+
+
+def test_render_error_consistent_for_lazy_and_daily_parsers():
+    from factoryline import cli, cli_first_lap
+    from factoryline.cli_foundations import CommandParser
+
+    message = "argument cmd: invalid choice: 'chek' (choose from 'check', 'doctor')"
+    with pytest.raises(NotImplementedError):
+        CommandParser(prog="factory").render_error(message)
+    actual = cli.FactoryParser(prog="factory").render_error(message)
+    assert actual == cli_first_lap.FactoryParser(prog="factory").render_error(message)
+    assert "unknown command 'chek'" in actual and "factory check" in actual
+
+
+def test_explicit_root_preserves_last_choice_before_terminator(tmp_path):
+    from factoryline.cli_foundations import explicit_root
+
+    args = ["--root=a", "--root", "b", "--", "--root=c"]
+    assert explicit_root(args, tmp_path) == (tmp_path / "b").resolve()
+    assert explicit_root(["--root=a", "--root"], tmp_path) == (tmp_path / "a").resolve()
+    assert explicit_root(["--", "--root=c"], tmp_path) == tmp_path.resolve()

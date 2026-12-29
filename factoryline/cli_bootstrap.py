@@ -86,7 +86,7 @@ def _scan_worker():
 
 def _root_from_argv(argv: list[str], fallback: Path) -> Path:
     """Keep the original bootstrap import available to callers."""
-    from .cli_first_lap import _root_from_argv as resolve
+    from .cli import _root_from_argv as resolve
 
     return resolve(argv, fallback)
 

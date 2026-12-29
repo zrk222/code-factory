@@ -20,6 +20,7 @@ from . import compat_sha as _sha
 from .runtime_audit_common import (
     MAX_SECURITY_SOURCE_FILES,
     RuntimeAuditError,
+    _bounded_file,
     require_digest,
 )
 from .worker_budget import _scan_auth_key, scan_progress
@@ -576,16 +577,23 @@ def _static_plan_modes(plan):
     return dict(sorted(modes.items()))
 
 
-def _bind_file_policy(workspace, result, file_inputs, max_files, source_partition):
+def _bind_file_policy(
+    workspace, result, file_inputs, max_files, source_partition, finish=None, bind=None
+):
     if source_partition:
         return
     from .deep_audit_contract import _gitleaks_disable_rule as disable
-    from .security_sensors.fast_checks import check_file_policy
+    import factoryline.security_sensors.fast_checks as checks
 
     if result["assessment"]["files_truncated"]:
         file_inputs.append({"path": ".", "reason_code": "truncated", "directory": True})
     options = dict(static=result["static_security"], disable_rule=disable)
-    report = check_file_policy(workspace, file_inputs, max_files, **options)
+    if bind:
+        report = bind(workspace, file_inputs, max_files, checks, options)
+    else:
+        report = checks.check_file_policy(workspace, file_inputs, max_files, **options)
+    if finish and report["gaps"]:
+        report = finish(workspace, report, max_files, checks, disable)
     result["file_policy"] = report
     if (report["gaps"] or report["leads"]) and result["state"] == "PASS":
         result.update(state="INCOMPLETE", verdict="INCOMPLETE")
@@ -757,8 +765,10 @@ def _polyglot_paths(inputs):
 
 def _start_polyglot(workspace, inventory, inputs, limit, partition, deep):
     """Check local language rules before expensive lanes. Only the final join grants credit."""
-    if partition or not _polyglot_paths(inputs):
+    if partition:
         return None
+    if not _polyglot_paths(inputs):
+        return {}
     from .security_sensors.fast_checks import check_file_policy
 
     scan_progress(phase="Polyglot local policy")
@@ -770,8 +780,11 @@ def _start_polyglot(workspace, inventory, inputs, limit, partition, deep):
         deep_audit={} if deep else None,
     )
     rows = _polyglot_coverage(preview, None, inputs, bind_local=True)
+    pins = {
+        r["path"]: r.get("sha256") for r in policy["files"] if not r.get("directory")
+    }
     if not rows:
-        return None
+        return pins
     launchers = _shell_launchers(inputs, policy["files"])
     if launchers:
         inventory["extensionless_shell_files"] = len(launchers)
@@ -782,23 +795,37 @@ def _start_polyglot(workspace, inventory, inputs, limit, partition, deep):
         policy_digest=policy["digest"],
         policy_leads=len(policy["leads"]),
     )
-    return {r["path"]: r["sha256"] for r in policy["files"] if r.get("sha256")}
+    return pins
 
 
 def _finish_polyglot(workspace, result, inputs, preview, supporting, error):
     """Reject changed membership and same-length replacements before sealing."""
     if preview is None:
         return error
-    current = []
-    advisor._workspace_inventory(
-        workspace, policy=current, supporting_inputs=supporting
+    # Only new names and previous candidates need fresh metadata.
+    skip = set(supporting).union(
+        r["path"] for r in inputs if not r.get("directory") and r["path"] not in preview
     )
-    changed = _polyglot_paths(current) != _polyglot_paths(inputs)
-    final = {r["path"]: r.get("sha256") for r in result["file_policy"]["files"]}
+    current = []
+    advisor._workspace_inventory(workspace, policy=current, supporting_inputs=skip)
+    changed = _polyglot_paths(current) != preview.keys()
+    if not changed and not preview:
+        return error
+    final = {
+        r["path"]: r.get("sha256")
+        for r in result["file_policy"]["files"]
+        if r["path"] in preview
+    }
     for row in inputs:
-        if digest := preview.get(row["path"]):
-            row["sha256"] = digest
-            changed |= final.get(row["path"]) != digest
+        path = row["path"]
+        if digest := preview.get(path):
+            try:
+                raw = _bounded_file(workspace / path, root=workspace)
+                valid = digest == final.get(path) == sha256(raw).hexdigest()
+            except (OSError, ValueError):
+                valid = False
+            row["sha256"] = digest if valid else None
+            changed |= not valid
     if changed:
         result.update(state="BLOCKED", verdict="BLOCKED")
         result["evidence_limits"].insert(

@@ -1,6 +1,6 @@
 """Credential-free mobile CI preflight and completed-artifact continuity.
 
-This module checks only a local ``eas.json`` profile and binds the resulting
+This module checks local build inputs and binds the resulting
 handoff packet to one release candidate.  It never reads Expo, Apple, or CI
 credentials; builds, TestFlight upload, App Store Connect submission, and
 Apple approval remain separate user-authorized actions.
@@ -18,9 +18,15 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
+import shutil
 from typing import Any
 
-from .appforge_evidence_kit import _read_candidate
+from .appforge_evidence_kit import (
+    _read_candidate,
+    _candidate_snapshot,
+    resolve_source_commit,
+)
 from .revenueforge import _artifact_local, _artifact_json
 from .revenueforge import AUTHORITY, RevenueForgeError
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
@@ -213,6 +219,149 @@ def verify_eas_preflight(
         _atomic_json(target, receipt)
         return {**receipt, "path": target.relative_to(workspace).as_posix()}
     return receipt
+
+
+def _cloud_packet(commit, digest, platform, framework):
+    """Only fixed vocabulary and hashes can cross the Codex task boundary."""
+    if not (
+        isinstance(commit, str)
+        and re.fullmatch("[0-9a-f]{40}", commit)
+        and isinstance(digest, str)
+        and re.fullmatch("[0-9a-f]{64}", digest)
+        and platform in ("ios", "android", "both")
+        and framework in ("native", "expo", "flutter", "kmp")
+    ):
+        raise RevenueForgeError(
+            "APPFORGE_CLOUD_INVALID", "Invalid mobile build identity"
+        )
+    targets = ("android", "ios") if platform == "both" else (platform,)
+    return {
+        "schema": "factory.appforge.codex-cloud.v1",
+        "source_commit": commit,
+        "candidate_sha256": digest,
+        "framework": framework,
+        "platform": platform,
+        "tasks": {
+            target: (
+                "Use the reviewed Android debug build and unit tests. Return the APK digest and test report."
+                if target == "android"
+                else "Use an unsigned simulator build and tests on macOS with Xcode. Return the build and test reports."
+            )
+            for target in targets
+        },
+    }
+
+
+def _cloud_checkout(root, commit, local_input):
+    try:
+        head, _ = resolve_source_commit(root, None, local_input=local_input)
+    except RevenueForgeError:
+        raise RevenueForgeError(
+            "APPFORGE_CLOUD_DIRTY",
+            "Use a clean checkout with local evidence outside Git inventory.",
+        ) from None
+    if head != commit:
+        raise RevenueForgeError(
+            "APPFORGE_CLOUD_DRIFT",
+            "Check out the exact candidate commit before continuing.",
+        )
+
+
+def _cloud_requirements(packet):
+    common = {"flutter": ["flutter"], "expo": ["node"], "kmp": ["java"]}.get(
+        packet["framework"], []
+    )
+    missing = {}
+    for target in packet["tasks"]:
+        tools = ["java", "adb"] if target == "android" else ["xcodebuild", "xcrun"]
+        absent = [
+            tool for tool in dict.fromkeys(common + tools) if not shutil.which(tool)
+        ]
+        if target == "ios" and sys.platform != "darwin":
+            absent.append("macOS")
+        if absent:
+            missing[target] = absent
+    return missing
+
+
+def _cloud_preflight(root, path, expected):
+    """Reconstruct the whole task before trusting any field from the handoff."""
+    source = _local(root, path)
+    data = _artifact_json(source, "APPFORGE_CLOUD", MAX_BYTES)
+    if not isinstance(data, dict) or not expected or _sha(data) != expected:
+        raise RevenueForgeError(
+            "APPFORGE_CLOUD_DRIFT", "Check the original handoff digest"
+        )
+    packet = _cloud_packet(
+        data.get("source_commit"),
+        data.get("candidate_sha256"),
+        data.get("platform"),
+        data.get("framework"),
+    )
+    if packet != data:
+        raise RevenueForgeError(
+            "APPFORGE_CLOUD_INVALID", "Unexpected cloud task content"
+        )
+    _cloud_checkout(root, packet["source_commit"], source)
+    missing = _cloud_requirements(packet)
+    return {
+        "ok": not missing,
+        "marker": "APPFORGE_CLOUD_TOOLS_MISSING"
+        if missing
+        else "APPFORGE_CLOUD_PREFLIGHT_OK",
+        "handoff_sha256": expected,
+        "missing": missing,
+        "ready": [target for target in packet["tasks"] if target not in missing],
+        "authority": {**AUTHORITY, "native_build": False, "cloud_dispatch": False},
+        "next_action": "Route missing targets to a compatible runner."
+        if missing
+        else "Run the reviewed build and tests. Preflight alone supplies no build evidence.",
+    }
+
+
+def codex_cloud_handoff(root, args):
+    """Create a portable task locally or check it in a selected cloud checkout."""
+    if args.verify:
+        if args.out or not args.sha256:
+            raise RevenueForgeError(
+                "APPFORGE_CLOUD_INVALID", "Verification needs --sha256 and no --out"
+            )
+        return _cloud_preflight(root, Path(args.verify), args.sha256)
+    if not args.out or args.sha256:
+        raise RevenueForgeError(
+            "APPFORGE_CLOUD_INVALID", "Preparation needs --out and no --sha256"
+        )
+    data, source, digest = _candidate_snapshot(root, Path(args.candidate))
+    workflow = data.get("mobile_workflow")
+    if not isinstance(workflow, dict):
+        raise RevenueForgeError(
+            "APPFORGE_CLOUD_INVALID",
+            "Run appforge init with --platform and --framework",
+        )
+    packet = _cloud_packet(
+        data["candidate"]["source_commit"],
+        digest,
+        workflow.get("platform"),
+        workflow.get("framework"),
+    )
+    _cloud_checkout(root, packet["source_commit"], source)
+    target = _local(root, Path(args.out), exists=False)
+    _atomic_json(target, packet, exclusive=True)
+    identity = _sha(packet)
+    return {
+        "marker": "APPFORGE_CLOUD_HANDOFF_PREPARED",
+        "handoff_sha256": identity,
+        "path": target.relative_to(root).as_posix(),
+        "authority": {**AUTHORITY, "native_build": False, "cloud_dispatch": False},
+        "next_action": (
+            f"Select the repository in Codex Cloud at {packet['source_commit']}. "
+            "Copy only the handoff JSON to .factory/appforge/cloud.json in the clean checkout. "
+            "Run factory appforge cloud --verify .factory/appforge/cloud.json "
+            f"--sha256 {identity} --json before building. "
+            "Use the repository's reviewed commands for ready targets. Report missing tools, "
+            "test results and artifact hashes. Do not sign, submit, deploy or access credentials."
+        ),
+    }
 
 
 def _return_error(message: str) -> RevenueForgeError:

@@ -2065,7 +2065,7 @@ def test_onboarding_checks_stay_bound_to_the_validated_bytes(tmp_path, monkeypat
 
 
 def test_onboarding_trace_bound_before_row_validation(tmp_path, monkeypatch):
-    from factoryline import appforge_quality_audit as quality
+    from factoryline import appforge_device_reality as device
 
     _, evidence, audit = _journey_case(tmp_path)
     evidence["onboarding"].append({"event": "purchase"})
@@ -2073,7 +2073,7 @@ def test_onboarding_trace_bound_before_row_validation(tmp_path, monkeypatch):
     def unexpected(*args):
         pytest.fail("Oversized trace reached per-event validation")
 
-    monkeypatch.setattr(quality, "_journey_step", unexpected)
+    monkeypatch.setattr(device, "_journey_step", unexpected)
     assert not audit()["ok"]
 
 
@@ -4519,3 +4519,206 @@ def test_vscode_marketplace_token_is_passed_through_step_environment() -> None:
     assert "VSCE_PAT: ${{ secrets.VSCE_PAT }}" in authorize
     assert 'test -n "$VSCE_PAT"' in authorize
     assert 'test -n "${{ secrets.VSCE_PAT }}"' not in authorize
+
+
+def _mobile_cloud_project(root, platform="both", framework="native"):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", *args], cwd=root, text=True, timeout=10
+        ).strip()
+
+    git("init", "-q")
+    (root / ".gitignore").write_text(".factory/\n", encoding="utf8")
+    git("add", ".gitignore")
+    git(
+        "-c",
+        "user.name=AppForge",
+        "-c",
+        "user.email=cf@example.test",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "mobile",
+    )
+    candidate = _write(
+        root / ".factory/candidate.json",
+        {
+            "schema": "factory.appforge.release-candidate.v1",
+            "candidate": CANDIDATE | {"source_commit": git("rev-parse", "HEAD")},
+            "mobile_workflow": {"platform": platform, "framework": framework},
+            "notes": "private-device-label",
+        },
+    )
+    base = ["appforge", "cloud", "--root", str(root), "--json"]
+    packet = root / ".factory/appforge/cloud.json"
+    return candidate, packet, base
+
+
+@pytest.mark.parametrize(
+    ("platform", "framework", "targets"),
+    [
+        ("android", "native", ["android"]),
+        ("ios", "expo", ["ios"]),
+        ("both", "flutter", ["android", "ios"]),
+        ("both", "kmp", ["android", "ios"]),
+    ],
+)
+def test_mobile_cloud_handoff_round_trip(
+    tmp_path, capsys, monkeypatch, platform, framework, targets
+):
+    import socket
+
+    monkeypatch.setattr(
+        socket.socket, "connect", lambda *_: pytest.fail("outbound connection")
+    )
+    candidate, packet, base = _mobile_cloud_project(tmp_path, platform, framework)
+    args = base + ["--candidate", str(candidate), "--out", str(packet)]
+    assert main(args) == 0
+    prepared = json.loads(capsys.readouterr().out)
+    digest = prepared["handoff_sha256"]
+    raw = packet.read_text(encoding="utf8")
+    assert sorted(json.loads(raw)["tasks"]) == targets
+    assert digest in prepared["next_action"]
+    for private in (
+        "private-device-label",
+        str(tmp_path),
+        CANDIDATE["bundle_identifier"],
+    ):
+        assert private not in raw and private not in str(prepared)
+    assert main(args) == 2
+    capsys.readouterr()
+    assert packet.read_text(encoding="utf8") == raw
+    monkeypatch.setattr("shutil.which", lambda exe: "/tools/" + exe)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert main(base + ["--verify", str(packet), "--sha256", digest]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["marker"] == "APPFORGE_CLOUD_PREFLIGHT_OK"
+    assert result["ready"] == targets and not result["missing"]
+    assert not any(result["authority"].values())
+    assert not any(prepared["authority"].values())
+
+
+def test_mobile_cloud_blocks_drift_and_invalid_content(tmp_path, capsys):
+    from factoryline import compat_sha
+
+    candidate, packet, base = _mobile_cloud_project(tmp_path)
+    assert main(base + ["--candidate", str(candidate), "--out", str(packet)]) == 0
+    digest = json.loads(capsys.readouterr().out)["handoff_sha256"]
+    verify = base + ["--verify", str(packet), "--sha256"]
+    data = json.loads(packet.read_text(encoding="utf8"))
+    extra = data | {"instructions": "private-device-label"}
+    _write(packet, extra)
+    for supplied in (digest, compat_sha(extra)):
+        assert main(verify + [supplied]) == 2
+        assert "private-device-label" not in capsys.readouterr().err
+    _write(packet, data)
+    (tmp_path / "unsaved.py").write_text("pass\n")
+    assert main(verify + [digest]) == 2
+    assert "APPFORGE_CLOUD_DIRTY" in capsys.readouterr().err
+    (tmp_path / "unsaved.py").unlink()
+    _write(packet, data | {"source_commit": "0" * 40})
+    assert main(verify + [compat_sha(data | {"source_commit": "0" * 40})]) == 2
+    assert "APPFORGE_CLOUD_DRIFT" in capsys.readouterr().err
+
+
+def test_mobile_cloud_partial_runner_never_claims_build(tmp_path, capsys, monkeypatch):
+    candidate, packet, base = _mobile_cloud_project(tmp_path)
+    assert main(base + ["--candidate", str(candidate), "--out", str(packet)]) == 0
+    digest = json.loads(capsys.readouterr().out)["handoff_sha256"]
+    monkeypatch.setattr(
+        "shutil.which", lambda exe: exe if exe in {"java", "adb"} else None
+    )
+    monkeypatch.setattr(sys, "platform", "linux")
+    verify = base + ["--verify", str(packet), "--sha256", digest]
+    assert main(verify) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["ready"] == ["android"]
+    assert result["missing"] == {"ios": ["xcodebuild", "xcrun", "macOS"]}
+    assert result["authority"]["native_build"] is False
+    assert main([a for a in verify if a != "--json"]) == 1
+    assert "ios needs xcodebuild" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("platform", ["windows", "android\nrun other", ["ios"]])
+def test_mobile_cloud_rejects_untrusted_target(tmp_path, capsys, platform):
+    candidate, packet, base = _mobile_cloud_project(tmp_path, platform)
+    assert main(base + ["--candidate", str(candidate), "--out", str(packet)]) == 2
+    assert "APPFORGE_CLOUD_INVALID" in capsys.readouterr().err
+    assert not packet.exists()
+
+
+def test_mobile_cloud_accepts_only_exact_untracked_packet(
+    tmp_path, capsys, monkeypatch
+):
+    candidate, packet, base = _mobile_cloud_project(tmp_path, "android")
+    assert main(base + ["--candidate", str(candidate), "--out", str(packet)]) == 0
+    digest = json.loads(capsys.readouterr().out)["handoff_sha256"]
+    receiver = tmp_path / "runner"
+    receiver.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=receiver, check=True, timeout=10)
+    (receiver / ".factory").mkdir()
+    new_path = receiver / ".factory/cloud.json"
+    new_path.write_bytes(packet.read_bytes())
+    # Exercise the untracked input check without any allowlist in .gitignore.
+    (receiver / "readme").write_text("mobile")
+    subprocess.run(["git", "add", "readme"], cwd=receiver, check=True, timeout=10)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=CF",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "init",
+        ],
+        cwd=receiver,
+        check=True,
+        timeout=10,
+    )
+    verify = [
+        "appforge",
+        "cloud",
+        "--root",
+        str(receiver),
+        "--verify",
+        str(new_path),
+        "--sha256",
+        digest,
+        "--json",
+    ]
+    assert main(verify) == 2
+    assert "APPFORGE_CLOUD_DRIFT" in capsys.readouterr().err
+    (receiver / ".factory/other").write_text("untracked")
+    assert main(verify) == 2
+    assert "APPFORGE_CLOUD_DIRTY" in capsys.readouterr().err
+
+
+def test_onboarding_evidence_requires_independent_purchase_proof(tmp_path):
+    from factoryline.appforge_device_reality import onboarding_evidence
+
+    policy, evidence, _ = _journey_case(tmp_path)
+    findings = []
+    assert onboarding_evidence(policy, evidence, set(), findings) == {}
+    assert "purchase and restore" in findings[0]["detail"]
+    valid = onboarding_evidence(policy, evidence, {"purchase_and_restore"}, [])
+    assert valid["onboarding"]["milestones"] == len(evidence["onboarding"])
+
+
+@pytest.mark.parametrize("verify", [False, True])
+def test_codex_cloud_handoff_rejects_ambiguous_direction(tmp_path, verify):
+    from argparse import Namespace
+
+    from factoryline.appforge_eas import codex_cloud_handoff
+    from factoryline.appforge_evidence_kit import RevenueForgeError
+
+    packet = tmp_path / "handoff.json"
+    args = Namespace(verify=verify, out=packet, sha256="a" * 64)
+    with pytest.raises(RevenueForgeError) as error:
+        codex_cloud_handoff(tmp_path, args)
+    assert error.value.code == "APPFORGE_CLOUD_INVALID"
+    assert not packet.exists()

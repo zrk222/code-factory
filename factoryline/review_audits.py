@@ -3955,6 +3955,9 @@ def _project_oracle_context(
                     consume_cached_security_snapshots,
                 )
 
+                integrity.prefetch_worker_model(
+                    root, files, source_bytes, _SCAN_STATS.get()
+                )
                 consume_cached_security_snapshots(
                     sys.modules[__name__],
                     root,
@@ -3967,15 +3970,14 @@ def _project_oracle_context(
                 )
             return contexts, bindings, edges, source_bytes
     from .credential_role_constructor_provider import security_source_snapshots
-    from . import review_integrity as _ras
 
     stats = _SCAN_STATS.get()
     prefetch = (
-        _ras.prefetch_python_database(root, files, source_bytes, stats)
+        integrity.prefetch_python_database(root, files, source_bytes, stats)
         if database_context_out is not None and cache_enabled
         else None
     )
-    _ras.prefetch_worker_model(root, files, source_bytes, stats, busy=prefetch)
+    integrity.prefetch_worker_model(root, files, source_bytes, stats, busy=prefetch)
     try:
         scan_progress(phase="Python syntax and fingerprints")
         snapshots, snapshot_fingerprints = security_source_snapshots(
@@ -3987,7 +3989,7 @@ def _project_oracle_context(
             model_out=producer_source_model_out,
         )
     finally:
-        _ras.finish_database_prefetch(prefetch, stats)
+        integrity.finish_database_prefetch(prefetch, stats)
     source_hashes = {root / row["path"]: row["sha256"] for row in source_bindings}
     from .context_efficiency import _populate_oracle_database_context
 

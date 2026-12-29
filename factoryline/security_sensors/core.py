@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 from ..runtime_audit_process import regular_target_within, source_language
+from ..the_janitor_core import add_js_credential_findings
+from ..the_janitor_core import scan_credentials_shared as scan_credentials_shared
 
 try:
     import msvcrt
@@ -67,7 +69,6 @@ _warning = partial(dict, severity="warning")
 _JS_TRIVIA = r"(?:\s|/\*(?:[^*\n]|\*(?!/))*\*/)*"
 _JS_JOIN = _JS_TRIVIA + r"\+" + _JS_TRIVIA
 
-# Optional unless patterns suppress matches on the same line.
 RULES: dict[str, list[dict]] = {
     "php": [
         _error(
@@ -610,6 +611,8 @@ def _scan_text(
 
     for row in scan_enterprise_source(text, lang, rel):
         findings.append(Finding(**row))
+    if lang == "ts_js":
+        add_js_credential_findings(text, rel, findings, Finding)
     return findings
 
 
@@ -826,7 +829,7 @@ def _ruleset_fingerprint() -> str:
         },
         sort_keys=True,
     )
-    rules = json.dumps([4, EXT_LANG, blob], sort_keys=True)
+    rules = json.dumps([5, EXT_LANG, blob], sort_keys=True)
     return hashlib.sha256(rules.encode()).hexdigest()
 
 
@@ -836,6 +839,7 @@ def _scanner_digest(backend):
     source = Path(__file__)
     digest = hashlib.sha256(source.read_bytes())
     digest.update((source.parents[1] / "polyglot_policy_audit.py").read_bytes())
+    digest.update((source.parents[1] / "the_janitor_core.py").read_bytes())
     if backend == "sensors-rs":
         from . import sensors_rs
 
@@ -957,7 +961,6 @@ def to_sarif(report: dict) -> dict:
 
 
 def compile_patterns() -> None:
-    """Called once at import by callers; keeps RULES declarative."""
     for rules in RULES.values():
         for r in rules:
             r["_re"] = re.compile(r["pattern"])
@@ -983,7 +986,6 @@ def _gitlab_job_has_script(job):
 
 
 def _workflow_structure(documents, gitlab):
-    """Validate CI workflow shapes without constructing YAML objects."""
     if len(documents) != 1:
         raise ValueError("expected one workflow")
     root = documents[0]

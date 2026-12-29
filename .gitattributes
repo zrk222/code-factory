@@ -67,3 +67,4 @@ specs/meta-connector-rest-v1.ssat.yaml text eol=lf
 evals/**/*.jsonl text eol=lf
 evals/**/*.json text eol=lf
 evals/*.py text eol=lf
+scripts/ci_postgres.sh text eol=lf

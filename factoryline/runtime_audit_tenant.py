@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import ast
+from dataclasses import dataclass
+import re
 from typing import Any
 
 from .runtime_audit_common import (
@@ -316,3 +319,323 @@ def evaluate_tenant(
         "Cold, warm, and post-revocation boundaries held across every signed runtime surface.",
         details={"cases": len(cases), "surface_phases": len(keyed)},
     )
+
+
+@dataclass(frozen=True, slots=True)
+class SqlSinkFinding:
+    node: ast.Call
+    rule_id: str
+    receiver_kind: str
+    driver: str
+    proven: bool
+
+    @property
+    def lineno(self):
+        return self.node.lineno
+
+
+_SQL_VERB = re.compile(r"(?i)^\s*(select|insert|update|delete|with|replace|merge)\b")
+_SQL_TEXT = {"sqlalchemy.text", "sqlalchemy.sql.text"}
+SQL_EXEC_METHODS = {"execute", "executemany", "executescript", "exec_driver_sql"}
+_SQL_DRIVERS = {"sqlite3", "psycopg", "psycopg2", "mysql.connector", "pymysql"}
+
+
+def _sql_imports(body):
+    aliases = {}
+    for stmt in body:
+        if isinstance(stmt, ast.Import):
+            for item in stmt.names:
+                name = item.asname or item.name.split(".")[0]
+                aliases[name] = item.name if item.asname else name
+        elif isinstance(stmt, ast.ImportFrom) and not stmt.level and stmt.module:
+            for item in stmt.names:
+                aliases[item.asname or item.name] = f"{stmt.module}.{item.name}"
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            aliases.pop(stmt.name, None)
+        else:
+            for node in ast.walk(stmt):
+                if isinstance(node, ast.Name) and isinstance(
+                    node.ctx, (ast.Store, ast.Del)
+                ):
+                    aliases.pop(node.id, None)
+    return aliases
+
+
+def _sql_name(node, aliases):
+    if isinstance(node, ast.Name):
+        return aliases.get(node.id, "")
+    if isinstance(node, ast.Attribute) and (base := _sql_name(node.value, aliases)):
+        return f"{base}.{node.attr}"
+    return ""
+
+
+def _sql_rebinding(node):
+    """Names that can shadow a module literal, including non-Name bindings."""
+    if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return node.id
+    if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return node.attr
+    if isinstance(node, ast.arg):
+        return node.arg
+    if isinstance(node, ast.alias):
+        return node.asname or node.name.partition(".")[0]
+    if isinstance(node, ast.MatchMapping):
+        return node.rest
+    return getattr(node, "name", None)
+
+
+def _sql_literal_fragments(tree):
+    """Accept a single unconditional string assignment with no competing binding."""
+    assignments = {
+        stmt.targets[0].id: stmt
+        for stmt in tree.body
+        if isinstance(stmt, ast.Assign)
+        and len(stmt.targets) == 1
+        and isinstance(stmt.targets[0], ast.Name)
+        and isinstance(stmt.value, ast.Constant)
+        and isinstance(stmt.value.value, str)
+    }
+    if not assignments:
+        return {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in {
+            "exec",
+            "globals",
+            "vars",
+            "setattr",
+        }:
+            return {}
+        name = _sql_rebinding(node)
+        if name == "*":
+            return {}
+        if name in assignments and assignments[name].targets[0] is not node:
+            del assignments[name]
+    return {name: stmt.value.value for name, stmt in assignments.items()}
+
+
+def _sql_expression(node, literals):
+    """Extract only the static prefix. Bind arguments never count as interpolation."""
+    if isinstance(node, ast.Name) and node.id in literals:
+        return literals[node.id], False
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value, False
+    if isinstance(node, ast.JoinedStr):
+        first = node.values[0] if node.values else None
+        prefix = first.value if isinstance(first, ast.Constant) else ""
+        return prefix, any(
+            isinstance(part, ast.FormattedValue)
+            and not isinstance(part.value, ast.Constant)
+            for part in node.values
+        )
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+        prefix, dynamic = _sql_expression(node.left, literals)
+        if (
+            isinstance(node.op, ast.Add)
+            and isinstance(node.right, ast.Name)
+            and node.right.id in literals
+        ):
+            return prefix, dynamic
+        return prefix, dynamic or not isinstance(node.right, ast.Constant)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        if node.func.attr == "format" and (node.args or node.keywords):
+            return _sql_expression(node.func.value, literals)[0], True
+    return "", False
+
+
+def _sql_statement(node, aliases, queries, literals):
+    if isinstance(node, ast.Name):
+        return queries.get(node.id)
+    wrapped = isinstance(node, ast.Call) and _sql_name(node.func, aliases) in _SQL_TEXT
+    if wrapped:
+        if len(node.args) != 1 or node.keywords:
+            return None
+        node = node.args[0]
+    prefix, dynamic = _sql_expression(node, literals)
+    if dynamic and _SQL_VERB.match(prefix):
+        return "SQLI_SQLALCHEMY_TEXT" if wrapped else "SQLI_DYNAMIC_EXECUTE"
+    return None
+
+
+def _sql_receiver(node, aliases, handles):
+    if isinstance(node, ast.Name):
+        return handles.get(node.id)
+    if not isinstance(node, ast.Call):
+        return None
+    name = _sql_name(node.func, aliases)
+    driver, _, method = name.rpartition(".")
+    if method == "connect" and driver in _SQL_DRIVERS:
+        return "connection", driver, True
+    if not isinstance(node.func, ast.Attribute) or node.func.attr != "cursor":
+        return None
+    owner = _sql_receiver(node.func.value, aliases, handles)
+    if owner and owner[0] in {"connection", "param", "local_alias"}:
+        kind = "cursor_from_connection" if owner[2] else "cursor_from_alias"
+        return kind, owner[1], owner[2]
+    return None
+
+
+def _sql_binding(target, value, aliases, handles, queries, literals):
+    if not isinstance(target, ast.Name):
+        return
+    name = target.id
+    receiver = _sql_receiver(value, aliases, handles)
+    query = _sql_statement(value, aliases, queries, literals)
+    aliases.pop(name, None)
+    handles.pop(name, None)
+    queries.pop(name, None)
+    if query:
+        queries[name] = query
+    if receiver:
+        handles[name] = receiver
+    elif isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+        if value.func.id in {"get_conn", "get_connection"} and not _sql_name(
+            value.func, aliases
+        ):
+            handles[name] = ("local_alias", "dbapi", False)
+
+
+def _sql_call(node, aliases, handles, queries, literals):
+    if (
+        not isinstance(node.func, ast.Attribute)
+        or node.func.attr not in SQL_EXEC_METHODS
+    ):
+        return None
+    if not node.args or isinstance(node.args[0], ast.Starred):
+        return None
+    receiver = _sql_receiver(node.func.value, aliases, handles)
+    if not receiver or not (
+        rule := _sql_statement(node.args[0], aliases, queries, literals)
+    ):
+        return None
+    kind, driver, proven = receiver
+    if driver == "psycopg2" and kind == "connection":
+        return None
+    if rule == "SQLI_SQLALCHEMY_TEXT":
+        driver = "sqlalchemy"
+    return SqlSinkFinding(node, rule, kind, driver, proven)
+
+
+def _sql_clear_bindings(stmt, aliases, handles, queries):
+    for node in ast.walk(stmt):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            for mapping in (handles, queries, aliases):
+                mapping.pop(node.id, None)
+
+
+def _sql_branches(stmt, aliases, handles, queries, literals):
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        for mapping in (aliases, handles, queries):
+            mapping.pop(stmt.name, None)
+        return
+    for branch in (getattr(stmt, "body", ()), getattr(stmt, "orelse", ())):
+        if isinstance(branch, list):
+            yield from _sql_block(
+                branch, aliases.copy(), handles.copy(), queries.copy(), literals
+            )
+    if isinstance(stmt, (ast.Try, ast.TryStar)):
+        for handler in stmt.handlers:
+            local = handles.copy()
+            local.pop(handler.name, None)
+            yield from _sql_block(
+                handler.body, aliases.copy(), local, queries.copy(), literals
+            )
+        _sql_clear_bindings(stmt, aliases, handles, queries)
+        yield from _sql_block(stmt.finalbody, aliases, handles, queries, literals)
+    _sql_clear_bindings(stmt, aliases, handles, queries)
+
+
+def _sql_block(body, aliases, handles, queries, literals):
+    for stmt in body:
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            for item in stmt.items:
+                _sql_binding(
+                    item.optional_vars,
+                    item.context_expr,
+                    aliases,
+                    handles,
+                    queries,
+                    literals,
+                )
+            yield from _sql_block(stmt.body, aliases, handles, queries, literals)
+            continue
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.Expr, ast.Return)):
+            value = stmt.value
+            if isinstance(value, ast.Await):
+                value = value.value
+            if isinstance(value, ast.Call) and (
+                hit := _sql_call(value, aliases, handles, queries, literals)
+            ):
+                yield hit
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                targets = (
+                    stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                )
+                for target in targets:
+                    _sql_binding(target, value, aliases, handles, queries, literals)
+        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            aliases.update(_sql_imports([stmt]))
+        else:
+            # Only straight-line bindings are eligible across a control-flow boundary.
+            yield from _sql_branches(stmt, aliases, handles, queries, literals)
+
+
+SQL_PARAMETERS = {
+    "sqlite3.Connection": ("connection", "sqlite3"),
+    "sqlite3.Cursor": ("cursor", "sqlite3"),
+    "psycopg.Connection": ("connection", "psycopg"),
+    "psycopg.Cursor": ("cursor", "psycopg"),
+    "mysql.connector.MySQLConnection": ("connection", "mysql.connector"),
+    "mysql.connector.connection.MySQLConnection": ("connection", "mysql.connector"),
+    "mysql.connector.cursor.MySQLCursor": ("cursor", "mysql.connector"),
+    "psycopg2.extensions.connection": ("connection", "psycopg2"),
+    "psycopg2.extensions.cursor": ("cursor", "psycopg2"),
+    "sqlalchemy.engine.Connection": ("connection", "sqlalchemy"),
+    "sqlalchemy.orm.Session": ("connection", "sqlalchemy"),
+    "sqlalchemy.Connection": ("connection", "sqlalchemy"),
+}
+
+
+def scan_python_sql_alias_and_orm_sinks(tree: ast.Module, *, scopes=None):
+    """Require SQL-shaped interpolation and a bounded receiver origin."""
+    imports = _sql_imports(tree.body)
+    literals = _sql_literal_fragments(tree)
+    hits = []
+    for scope in ast.walk(tree) if scopes is None else scopes:
+        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        aliases = imports.copy()
+        handles = {}
+        args = scope.args
+        for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
+            if binding := SQL_PARAMETERS.get(_sql_name(arg.annotation, imports)):
+                handles[arg.arg] = (*binding, True)
+            aliases.pop(arg.arg, None)
+            if arg.annotation is None and arg.arg in {
+                "conn",
+                "connection",
+                "cursor",
+                "cur",
+                "session",
+                "db",
+            }:
+                handles[arg.arg] = ("param", "dbapi", False)
+        hits.extend(_sql_block(scope.body, aliases, handles, {}, literals))
+    return hits, []
+
+
+def sql_alias_findings(tree, scopes, relative, make_finding):
+    hits, _ = scan_python_sql_alias_and_orm_sinks(tree, scopes=scopes)
+    for hit in hits:
+        provenance = "proven" if hit.proven else "heuristic"
+        yield make_finding(
+            "SECURITY_SQL_INJECTION",
+            relative,
+            hit.node,
+            f"Interpolated SQL reaches a {provenance} {hit.driver} sink. "
+            "Bind values separately.",
+            "HIGH" if hit.proven else "MEDIUM",
+            call=f"{hit.driver}.{hit.node.func.attr}",
+            provenance=provenance,
+            receiver_kind=hit.receiver_kind,
+            rule_id=hit.rule_id,
+        )

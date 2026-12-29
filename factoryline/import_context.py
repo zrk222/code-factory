@@ -28,6 +28,8 @@ from .test_callback_closure import (
     _security_scope_nonlocal_names as _security_scope_nonlocal_names,
 )
 from .security_effect_audit import (
+    SQL_EXEC_METHODS,
+    SQL_PARAMETERS,
     _provider_path_conflicts,
     _bind_security_parents as _bind_security_parents,
     _binding_name as _binding_name,
@@ -3943,8 +3945,8 @@ def _security_literal_loop_findings(
     return findings, exits
 
 
-_SECURITY_OBSERVED_LEAVES = frozenset(
-    "open save execute debug info warning error critical exception log".split()
+_SECURITY_OBSERVED_LEAVES = SQL_EXEC_METHODS | frozenset(
+    "open save debug info warning error critical exception log".split()
 )
 
 
@@ -4002,7 +4004,7 @@ def _security_call_observable(call, aliases, forwards):
             isinstance(n, ast.Call)
             and (
                 _security_primitive_call(n, aliases)
-                or getattr(n.func, "attr", None) == "execute"
+                or getattr(n.func, "attr", None) in SQL_EXEC_METHODS
             )
             for n in _iter_ast_nodes(fn)
         )
@@ -4579,17 +4581,7 @@ def _db_python_return_receiver_use(node, parents):
 
 
 _SQL_HANDLE_TYPES = {
-    "sqlite3.Connection": ("sql-connection", "sqlite3"),
-    "sqlite3.Cursor": ("sql-cursor", "sqlite3"),
-    "psycopg.Connection": ("sql-connection", "psycopg"),
-    "psycopg.Cursor": ("sql-cursor", "psycopg"),
-    "mysql.connector.MySQLConnection": ("sql-connection", "mysql.connector"),
-    "mysql.connector.connection.MySQLConnection": (
-        "sql-connection",
-        "mysql.connector",
-    ),
-    "mysql.connector.cursor.MySQLCursor": ("sql-cursor", "mysql.connector"),
-    "sqlalchemy.engine.Connection": ("sql-connection", "sqlalchemy"),
+    name: ("sql-" + kind, driver) for name, (kind, driver) in SQL_PARAMETERS.items()
 }
 
 
@@ -4675,7 +4667,8 @@ def _security_sql_direct_call_definition(flow, call):
     return (
         definition
         if any(
-            isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "execute"
+            isinstance(node, ast.Call)
+            and getattr(node.func, "attr", None) in SQL_EXEC_METHODS
             for node in flow._lexical_nodes(definition)
         )
         else None

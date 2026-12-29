@@ -668,9 +668,10 @@ def test_doctor_probe_sinks_preserve_verdict_and_evidence(tmp_path, mode):
 
 
 def test_doctor_hook_cached_ide_result_never_overrides_hygiene(tmp_path, monkeypatch):
-    import time
     from factoryline import cli_agent
 
+    now = 1_700_000_000_000_000_000
+    monkeypatch.setattr(policy, "time", SimpleNamespace(time_ns=lambda: now))
     cache = tmp_path / "personal" / "cache.json"
     root = tmp_path / "project"
     root.mkdir()
@@ -685,13 +686,16 @@ def test_doctor_hook_cached_ide_result_never_overrides_hygiene(tmp_path, monkeyp
     assert cli_agent._ensure_doctor(root, "codex")[0] is False
     assert cli_agent._ensure_doctor(root, "junie")[0] is True
     marker = cli_agent._doctor_marker(root)
-    future = time.time() + 1000
-    os.utime(marker, (future, future))
-    assert cli_agent._ensure_doctor(root, "cursor")[0] is False
+    assert marker.stat().st_mtime_ns == now
+    now += 300_000_000_000
+    assert cli_agent._ensure_doctor(root, "junie")[0] is False
     assert len(calls) == 2
+    os.utime(marker, ns=(now + 1_000_000,) * 2)
+    assert cli_agent._ensure_doctor(root, "cursor")[0] is False
+    assert len(calls) == 3
     (root / ".factory").write_text("invalid")
     fresh, result = cli_agent._ensure_doctor(root, "copilot")
-    assert not fresh and not result["ok"] and len(calls) == 2
+    assert not fresh and not result["ok"] and len(calls) == 3
     assert "Unsafe workspace" in result["detail"]
 
 

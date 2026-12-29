@@ -50,17 +50,22 @@ jobs:
           set -euo pipefail
           [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git -C candidate rev-parse HEAD)" = "$HEAD_SHA"
-          factory first-proof --root candidate --since "$BASE_SHA" --json > "$RUNNER_TEMP/first-proof.json"
+          status=0
+          factory first-proof --root candidate --since "$BASE_SHA" --json > "$RUNNER_TEMP/first-proof.json" || status=$?
           test "$(git -C candidate rev-parse HEAD)" = "$HEAD_SHA"
           git -C candidate diff --quiet HEAD
-          python - <<'PY'
-          import json, os
+          python - "$status" <<'PY'
+          import json, os, sys
           from pathlib import Path
 
           result = json.loads((Path(os.environ['RUNNER_TEMP']) / 'first-proof.json').read_text(encoding='utf-8'))
           activation = result.get('activation', {})
           verdict = {'TEST_CAUGHT_BREAK': 'CAUGHT', 'HOLLOW_TEST_DETECTED': 'MISSED'}.get(activation.get('marker'))
-          if activation.get('schema') == 'factory.first-proof.v1' and activation.get('demo') is False and verdict:
+          valid = activation.get('schema') == 'factory.first-proof.v1' and activation.get('demo') is False
+          status = int(sys.argv[1])
+          if status and not (status == 1 and valid and verdict == 'MISSED'):
+              raise SystemExit(status)
+          if valid and verdict:
               with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
                   output.write(f'verdict={verdict}\n')
           PY

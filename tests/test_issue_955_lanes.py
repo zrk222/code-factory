@@ -1,0 +1,484 @@
+"""Regression cases for SQL receiver provenance and JS credential evidence."""
+
+import ast
+import json
+
+import pytest
+
+from factoryline import security_effect_audit as sea
+from factoryline.review_audits import security_scan
+from factoryline.security_sensors import fast_checks as fc
+from factoryline.security_sensors.core import scan_tree, to_sarif
+
+
+def test_sql_catches_param_local_alias_psycopg2_and_sqlalchemy_text(tmp_path):
+    source = """import psycopg2
+from sqlalchemy import text
+
+def by_param(conn, uid):
+    conn.execute(f"SELECT * FROM users WHERE id = {uid}")
+
+def by_local_alias(uid):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM users WHERE id = " + uid)
+
+def by_psycopg2(uid):
+    conn = psycopg2.connect("dbname=app")
+    with conn.cursor() as cur:
+        cur.execute("SELECT * FROM users WHERE id = %s" % uid)
+
+def by_sqlalchemy_text(session, uid):
+    stmt = text(f"SELECT * FROM users WHERE id = {uid}")
+    session.execute(stmt)
+"""
+    hits, gaps = sea.scan_python_sql_alias_and_orm_sinks(ast.parse(source))
+    assert not gaps
+    assert [(h.lineno, h.rule_id, h.receiver_kind) for h in hits] == [
+        (5, "SQLI_DYNAMIC_EXECUTE", "param"),
+        (10, "SQLI_DYNAMIC_EXECUTE", "cursor_from_alias"),
+        (15, "SQLI_DYNAMIC_EXECUTE", "cursor_from_connection"),
+        (19, "SQLI_SQLALCHEMY_TEXT", "param"),
+    ]
+    assert hits[2].driver == "psycopg2"
+    (tmp_path / "app.py").write_text(source)
+    report = security_scan(tmp_path, cache_enabled=False)
+    rows = [f for f in report["findings"] if f["code"] == "SECURITY_SQL_INJECTION"]
+    assert [f["line"] for f in rows] == [5, 10, 15, 19]
+    assert [f["facts"]["provenance"] for f in rows] == [
+        "heuristic",
+        "heuristic",
+        "proven",
+        "heuristic",
+    ]
+
+
+def test_sql_skips_parameterized_queries_and_non_sql_executors():
+    source = """from concurrent.futures import ThreadPoolExecutor
+import psycopg2
+from sqlalchemy import text
+
+def safe_psycopg2(uid):
+    conn = psycopg2.connect("dbname=app")
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM users WHERE id = %s", (uid,))
+    cur = object()
+    cur.execute(f"SELECT * FROM {uid}")
+
+def safe_sqlalchemy(session, uid):
+    session.execute(text("SELECT * FROM users WHERE id = :uid"), {"uid": uid})
+    session.execute("SELECT " + "1")
+
+def safe_executor(pool: ThreadPoolExecutor, task):
+    pool.execute(f"SELECT * FROM {task}")
+    pool.execute(text(f"SELECT * FROM {task}"))
+
+def unrelated(worker, task):
+    worker.execute(f"run {task}")
+    worker.execute(f"SELECT * FROM {task}")
+
+def shadowed(conn, uid, text):
+    conn.execute(text(f"SELECT * FROM {uid}"))
+"""
+    assert sea.scan_python_sql_alias_and_orm_sinks(ast.parse(source)) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("imports", "receiver", "query", "driver"),
+    [
+        ("import psycopg2 as db", "db.connect('db').cursor()", "sql", "psycopg2"),
+        (
+            "from sqlalchemy import create_engine, text as statement\n"
+            "engine = create_engine('sqlite://')",
+            "engine.connect()",
+            "statement(sql)",
+            "sqlalchemy",
+        ),
+    ],
+)
+def test_proven_driver_passed_through_untyped_parameter(
+    tmp_path, imports, receiver, query, driver
+):
+    source = f"""{imports}
+from flask import request
+
+def lookup(handle):
+    name = request.args.get("name")
+    sql = f"SELECT name FROM records WHERE name = {{name}}"
+    handle.execute({query})
+    handle.execute("SELECT name FROM records WHERE name = %s", (name,))
+
+def caller():
+    conn = {receiver}
+    lookup(conn)
+"""
+    path = tmp_path / "app.py"
+    path.write_text(source)
+    report = security_scan(tmp_path, cache_enabled=False)
+    [hit] = [f for f in report["findings"] if f["code"] == "SECURITY_SQL_INJECTION"]
+    assert hit["facts"]["call"] == f"{driver}.execute"
+    assert hit["line"] == source.splitlines().index(f"    handle.execute({query})") + 1
+
+
+@pytest.mark.parametrize("suffix", ["js", "mjs", "ts", "tsx"])
+def test_js_lane_flags_aws_key_and_ignores_comments_and_placeholders(tmp_path, suffix):
+    access = "AK" + "IAIOSFODNN7EXAMPLE"
+    secret = "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY"
+    stripe = "sk_" + "live_51N9x8K2mPqR7vT4wXz9AbCdEf"
+    source = f"""// Example only: {access}
+/* {stripe}
+   {access} */
+const safeKey = "your_placeholder_secret_value_12345";
+const cfg = {{
+  accessKeyId: "{access}", eval: eval(input),
+  secretAccessKey: "{secret}",
+}};
+const key = `{stripe}`;
+"""
+    hits = fc.scan_credentials_shared(source, language=suffix)
+    assert [(h.rule_id, h.lineno) for h in hits] == [
+        ("CRED_AWS_ACCESS_KEY_ID", 6),
+        ("CRED_AWS_SECRET_ACCESS_KEY", 7),
+        ("CRED_STRIPE_LIVE_KEY", 9),
+    ]
+    path = tmp_path / f"app.{suffix}"
+    path.write_text(source)
+    cache = tmp_path / "observations.json"
+    report = scan_tree(tmp_path, files=[path], cache_path=cache)
+    assert {f["rule_id"] for f in report["findings"]} == {
+        *(h.rule_id for h in hits),
+        "TSJS-EVAL-001",
+    }
+    warm = scan_tree(tmp_path, files=[path], cache_path=cache)
+    assert warm["cache_hits"] == 1 and warm["findings"] == report["findings"]
+    for value in (access, secret, stripe):
+        assert value not in repr((hits, report, to_sarif(report), cache.read_text()))
+
+
+def test_nested_sql_and_typed_receivers_preserve_locations(tmp_path):
+    source = """from psycopg2.extensions import cursor as Cursor
+async def run(db: Cursor, value):
+    if value:
+        await db.executemany("UPDATE item SET value = " + value, batches)
+    try:
+        db.executescript(f"DELETE FROM item WHERE name = {value}")
+    except ValueError:
+        db.execute("SELECT value FROM item WHERE name = ?", [value])
+"""
+    (tmp_path / "app.py").write_text(source)
+    report = security_scan(tmp_path, cache_enabled=False)
+    rows = [f for f in report["findings"] if f["code"] == "SECURITY_SQL_INJECTION"]
+    assert [(f["line"], f["facts"]["provenance"]) for f in rows] == [
+        (4, "proven"),
+        (6, "proven"),
+    ]
+
+
+def test_js_later_assignment_redacted_even_with_empty_cached_indices():
+    from factoryline.security_sensors.core import _scan_text
+
+    value = "Q7" * 13
+    source = (
+        f'const apiKey = "your_placeholder_value"; cfg.apiKey = "{value}"; eval(input)'
+    )
+    for cache in (None, []):
+        hits = _scan_text(source, "ts_js", "app.js", cached=cache)
+        assert any(f.rule_id == "CRED_GENERIC_SECRET_ASSIGN" for f in hits)
+        assert value not in repr(hits)
+
+
+@pytest.mark.parametrize("strict, expected", [(False, 4), (True, 2)])
+def test_coverage_separates_file_count_from_partial_semantic_lane_and_exits_nonzero(
+    strict, expected
+):
+    from argparse import Namespace
+    from factoryline import runtime_audit_stateful as ras
+    from factoryline.cli_first_lap import _apply_scan_gate
+
+    summary = ras.summarize_scan_coverage(
+        language="Python",
+        files_audited=3,
+        files_total=3,
+        lane_statuses={"sql_injection": "partial static checks"},
+        blocking_findings=0,
+        database_context="INCOMPLETE",
+        strict=strict,
+    )
+    assert "complete" not in summary.files_line.lower()
+    assert summary.semantic_status == "partial" and summary.exit_code == expected
+    for mixed in (False, True):
+        py = {
+            "audit_coverage": {
+                "files_audited": 3,
+                "files_discovered": 3,
+                "complete": True,
+            },
+            "database_context": {
+                "status": "INCOMPLETE",
+                "gaps": ["python_execute_receiver_unproven:app.py"],
+            },
+            "findings": [],
+        }
+        scan = {
+            "state": "INCOMPLETE",
+            "verdict": "INCOMPLETE",
+            "static_security": {"python_ast_security": py, "findings": []}
+            if mixed
+            else py,
+        }
+        assert (
+            _apply_scan_gate(scan, Namespace(require_complete=strict), None, True)
+            == expected
+        )
+        gate = scan["gate"]
+        assert gate["decision"] == "BLOCKED" and "semantic_coverage" in gate["reasons"]
+        assert gate["semantic_coverage"]["status"] == "partial"
+        assert "3/3" in gate["semantic_coverage"]["files"]
+
+
+def test_untraced_database_cli_and_json_agree(tmp_path, capsys):
+    from factoryline.cli import main
+
+    (tmp_path / "source.py").write_text(
+        "import sqlite3\n\ndef run(store):\n    return store.execute('SELECT id FROM accounts').fetchall()\n"
+    )
+    args = ["scan", str(tmp_path), "--static-only"]
+    assert main(args) == 4
+    text = capsys.readouterr().out
+    assert "Semantic coverage: partial" in text
+    assert "Python audited 1/1, complete" not in text
+    assert main([*args, "--json", "--strict"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["gate"]["semantic_coverage"]["status"] == "partial"
+    assert result["gate"]["decision"] == "BLOCKED"
+
+
+def test_daily_check_keeps_bound_semantic_rejection_blocking(
+    tmp_path, capsys, monkeypatch
+):
+    from argparse import Namespace
+    from factoryline import assembly_process, cli_first_lap as lap
+    from factoryline.cli import main
+
+    (tmp_path / "source.py").write_text(
+        "import sqlite3\ndef read(store):\n    return store.execute('SELECT id FROM accounts').fetchall()\n"
+    )
+    assert main(["scan", str(tmp_path), "--static-only", "--json"]) == 4
+    child = dict(
+        exit_code=4, stdout=capsys.readouterr().out, reason=None, cleanup_confirmed=True
+    )
+    monkeypatch.setattr(assembly_process, "_spawn_check_child", lambda *_: child)
+    args = Namespace(
+        run_bricks=False, since="HEAD", worker_config=None, check_deps=False
+    )
+    report = dict(
+        policy="block", required_security=[], missions=["feature"], actions=[], lanes=[]
+    )
+    assert lap._daily_coverage(args, tmp_path, 123, report, {"paths": ["source.py"]})
+    [lane] = report["lanes"]
+    assert lane["state"] == "BLOCK"
+    assert "database_context" in lane["semantic_coverage"]["partial_lanes"]
+    assert lane["semantic_coverage"]["summary"] in report["actions"]
+    child["exit_code"] = 2
+    with pytest.raises(ValueError, match="scan failed"):
+        lap._check_child(tmp_path, 123, "scan", "--static-only")
+    lap._check_child(tmp_path, 123, "scan", "--static-only", "--strict")
+    child["exit_code"] = 4
+    original = json.loads(child["stdout"])
+    for key in ("gate", "run_receipt_sha256"):
+        child["stdout"] = json.dumps({**original, key: None})
+        with pytest.raises(ValueError):
+            lap._check_child(tmp_path, 123, "scan", "--static-only")
+
+
+def test_inferred_sql_is_not_silent_success(tmp_path, capsys):
+    from factoryline.cli import main
+
+    (tmp_path / "app.py").write_text(
+        'def lookup(conn, value):\n    conn.execute(f"SELECT * FROM users WHERE id={value}")\n'
+    )
+    assert main(["scan", str(tmp_path), "--static-only", "--json"]) == 4
+    report = json.loads(capsys.readouterr().out)
+    assert "sql_injection" in report["gate"]["semantic_coverage"]["partial_lanes"]
+
+
+def test_bind_semantic_coverage_preserves_blockers_and_ignores_absent_evidence():
+    from factoryline.cli_scan_delta import bind_semantic_coverage
+
+    gate = {"decision": "PASS", "reasons": [], "failing": 0}
+    bind_semantic_coverage({"static_security": {}}, gate, False)
+    assert "semantic_coverage" not in gate
+    py = {
+        "audit_coverage": {
+            "files_discovered": 1,
+            "files_audited": 1,
+            "complete": False,
+        },
+        "database_context": {"status": "COMPLETE", "gaps": ["unresolved receiver"]},
+        "findings": [{"code": "SECURITY_SQL_INJECTION", "severity": "MEDIUM"}],
+    }
+    result = {"static_security": {"python_ast_security": py}}
+    bind_semantic_coverage(result, gate, True)
+    assert gate["decision"] == "BLOCKED"
+    assert gate["semantic_coverage"]["partial_lanes"] == [
+        "database_context",
+        "python_ast_security",
+        "sql_injection",
+    ]
+    bind_semantic_coverage(result, gate, True)
+    assert gate["reasons"] == ["semantic_coverage"]
+
+
+def test_print_semantic_coverage_only_emits_bound_summary(capsys):
+    from factoryline.cli_scan_delta import print_semantic_coverage
+
+    print_semantic_coverage({})
+    print_semantic_coverage({"gate": None})
+    print_semantic_coverage({"gate": {"semantic_coverage": {"summary": "Partial"}}})
+    assert capsys.readouterr().out == "Partial\n"
+
+
+def test_flag_private_configs_matches_only_local_config_and_atomic_temp_paths():
+    from factoryline.cli_scan_scope import flag_private_configs
+
+    private = [".factory/mcp.json", "nested/.FACTORY/.mcp.json.123.tmp"]
+    integrity = {"findings": []}
+    flag_private_configs(
+        {*private, "mcp.json", ".factory/mcp.json.example", ".factory/mcp.json.tmp"},
+        integrity,
+    )
+    assert [
+        (row["path"], row["code"], row["severity"], row["line"])
+        for row in integrity["findings"]
+    ] == [(path, "PRIVATE_MCP_CONFIG", "error", 1) for path in private]
+
+
+def test_sql_single_literal_columns_are_static_with_bound_values():
+    from factoryline.runtime_audit_tenant import scan_python_sql_alias_and_orm_sinks
+
+    tree = ast.parse("""
+_COLUMNS = "name, status"
+def store(db, updates):
+    db.executemany("INSERT OR REPLACE INTO entries(" + _COLUMNS + ") VALUES(?,?)", updates)
+    statement = "SELECT " + _COLUMNS + " FROM entries WHERE name=?"
+    db.execute(statement, (updates[0][0],))
+""")
+    assert scan_python_sql_alias_and_orm_sinks(tree) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("module", "params", "local", "expr"),
+    [
+        ("_COLS = user", "", "", "_COLS"),
+        ("if flag: _COLS = user", "", "", "_COLS"),
+        ("from app import *", "", "", "_COLS"),
+        ("globals()['_COLS'] = user", "", "", "_COLS"),
+        ("", ", _COLS", "", "_COLS"),
+        ("", ", *, _COLS", "", "_COLS"),
+        ("", "", "_COLS = user", "_COLS"),
+        ("", "", "global _COLS; _COLS = user", "_COLS"),
+        ("", "", "from app import cols as _COLS", "_COLS"),
+        ("", "", "if user: _COLS = user", "_COLS"),
+        ("", "", "", "_COLS + user"),
+        ("", "", "", "user + _COLS"),
+    ],
+)
+def test_sql_module_fragments_reject_rebinding_and_dynamic_terms(
+    module, params, local, expr
+):
+    from factoryline.runtime_audit_tenant import scan_python_sql_alias_and_orm_sinks
+
+    tree = ast.parse(f"""
+_COLS = "id"
+{module}
+def store(db, user{params}):
+    {local}
+    db.executemany("INSERT INTO entries(" + {expr} + ") VALUES(?)", [(user,)])
+""")
+    hits, gaps = scan_python_sql_alias_and_orm_sinks(tree)
+    assert not gaps
+    assert len(hits) == 1
+    assert hits[0].node.lineno == 6
+
+
+def test_sql_alias_findings_respects_scope_and_distinguishes_proven_sinks():
+    from factoryline.review_audits import _security_finding
+    from factoryline.runtime_audit_tenant import sql_alias_findings
+
+    tree = ast.parse("""import sqlite3
+def lookup(db, value):
+    db.execute(f"SELECT id FROM users WHERE id={value}")
+    sqlite3.connect(":memory:").execute(f"SELECT id FROM users WHERE id={value}")
+    db.execute("SELECT id FROM users WHERE id=?", (value,))
+def ignored(db, value):
+    db.execute(f"SELECT id FROM users WHERE id={value}")
+""")
+    rows = list(sql_alias_findings(tree, [tree.body[1]], "app.py", _security_finding))
+    assert [
+        (row["line"], row["severity"], row["facts"]["provenance"]) for row in rows
+    ] == [
+        (3, "MEDIUM", "heuristic"),
+        (4, "HIGH", "proven"),
+    ]
+    assert all(
+        row["path"] == "app.py" and row["code"] == "SECURITY_SQL_INJECTION"
+        for row in rows
+    )
+
+
+def test_add_js_credential_findings_rebinds_only_affected_lines():
+    from factoryline.security_sensors.core import Finding
+    from factoryline.the_janitor_core import add_js_credential_findings
+
+    value = "Q7" * 13
+    source = (
+        f'const apiKey = "{value}"; eval(input)\nconst key = "AKIAIOSFODNN7EXAMPLE";'
+    )
+    hits = [
+        Finding("eval", "error", "95", "Eval", "app.ts", 1, value, "old"),
+        Finding("other", "note", "0", "Other", "app.ts", 3, "safe", "unchanged"),
+    ]
+    add_js_credential_findings(source, "app.ts", hits, Finding)
+    assert [(hit.line, hit.level) for hit in hits[2:]] == [(1, "warning"), (2, "error")]
+    assert hits[1].snippet == "safe" and hits[1].sha256 == "unchanged"
+    for hit in (hits[0], *hits[2:]):
+        assert hit.snippet == "[redacted]" and hit.sha256 == hit.evidence_digest()
+    assert value not in repr(hits)
+
+
+def test_staged_check_reports_semantic_rejection_and_validates_receipt(
+    tmp_path, capsys, monkeypatch
+):
+    from argparse import Namespace
+    import subprocess
+    from factoryline import assembly_process, cli_first_lap as lap
+    from factoryline.cli import main
+
+    (tmp_path / "db.py").write_text(
+        "import sqlite3\ndef read(store):\n    return store.execute('SELECT id FROM accounts').fetchall()\n"
+    )
+    for command in (["init", "-q"], ["add", "db.py"]):
+        subprocess.run(["git", *command], cwd=tmp_path, check=True)
+    assert main(["scan", str(tmp_path), "--staged", "--json"]) == 4
+    raw = capsys.readouterr().out
+    scan = json.loads(raw)
+    child = dict(exit_code=4, stdout=raw, reason=None, cleanup_confirmed=True)
+    monkeypatch.setattr(assembly_process, "_spawn_check_child", lambda *_: child)
+    args = Namespace(run_bricks=False, since=None, worker_config=None, check_deps=False)
+    report = dict(
+        policy="warn", required_security=[], missions=[], actions=[], lanes=[]
+    )
+    snapshot = dict(
+        paths=["db.py"], change_sha256=scan["staged_scope"]["change_sha256"]
+    )
+    assert lap._daily_coverage(args, tmp_path, 123, report, snapshot)
+    [lane] = report["lanes"]
+    assert lane["state"] == "BLOCK"
+    assert lane["semantic_coverage"]["partial_lanes"] == ["database_context"]
+    assert lane["semantic_coverage"]["summary"] in report["actions"]
+    child.update(stdout=json.dumps(dict(scan, run_receipt_sha256="0" * 64)))
+    with pytest.raises(ValueError):
+        lap._check_child(tmp_path, 123, "scan", "--staged")
+    child.update(stdout=raw, exit_code=2)
+    with pytest.raises(ValueError, match="scan failed"):
+        lap._check_child(tmp_path, 123, "scan", "--staged")

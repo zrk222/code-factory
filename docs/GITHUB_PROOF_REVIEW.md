@@ -41,14 +41,13 @@ jobs:
       - run: python -m pip install -e . pytest
       - run: >-
           pipx run --spec factoryline-code-factory factory first-proof
-          --since "origin/${{ github.base_ref }}" --python "$(command -v python)"
+          --strict --since "origin/${{ github.base_ref }}" --python "$(command -v python)"
 ```
 
-The result appears in the job summary. It is advisory: the step passes whether
-the test caught the break or not, so a hollow test never blocks a merge on its
-own. When no test calls a changed function, it says so and passes. It fails only
-when the check cannot run, for example when the base branch was not fetched or
-the tests fail on the unchanged code. It needs read access only and no secrets.
+The result appears in the job summary. A missed break exits 1 and fails the step.
+The example includes `--strict` to catch uncovered changed functions and enforce
+misses on older releases. Without it, an uncovered function alone exits 0. A missing base branch
+or failing baseline exits 2. The job needs read access only and no secrets.
 Run the same check locally with `factory first-proof --since origin/main`.
 
 ### Add an advisory PR comment

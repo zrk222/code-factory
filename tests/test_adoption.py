@@ -762,31 +762,39 @@ def test_polyglot_precedes_python_and_survives_interruption(
     assert failed["state"] == "INVALID"
 
 
-@pytest.mark.parametrize("change", ["replace", "add", "delete"])
+@pytest.mark.parametrize(
+    "change", ["replace", "add", "delete", "first", "late", "launcher"]
+)
 def test_polyglot_preview_rejects_drift_during_python(tmp_path, monkeypatch, change):
     from factoryline import adoption
 
     source = tmp_path / "a.js"
-    source.write_bytes(b"let x=1")
+    first = change in {"first", "launcher"}
+    if not first:
+        source.write_bytes(b"let x=1")
     (tmp_path / "a.py").write_bytes(b"x=1")
-    analyze = adoption._scan_security_and_deep_audit
+    stage = "_bind_file_policy" if change == "late" else "_scan_security_and_deep_audit"
+    analyze = getattr(adoption, stage)
 
     def drift(*args):
         result = analyze(*args)
         if change == "delete":
             source.unlink()
+        elif change == "launcher":
+            (tmp_path / "launch").write_bytes(b"#!/bin/sh\n")
         else:
-            (source if change == "replace" else tmp_path / "b.js").write_bytes(
-                b"let x=2"
-            )
+            (tmp_path / "b.js" if change == "add" else source).write_bytes(b"let x=2")
         return result
 
-    monkeypatch.setattr(adoption, "_scan_security_and_deep_audit", drift)
+    monkeypatch.setattr(adoption, stage, drift)
     report = run_repo_scan(tmp_path, deep=False)
     assert report["verdict"] == "BLOCKED"
     assert "E_POLYGLOT_DRIFT" in report["static_security_error"]
-    assert report["worker_missing"] == {"javascript": 1}
-    if change == "replace":
+    if first:
+        assert "worker_coverage" not in report
+    else:
+        assert report["worker_missing"] == {"javascript": 1}
+    if change in {"replace", "late"}:
         assert report["worker_coverage"][0]["local_checked"] == 0
 
 
@@ -1752,16 +1760,216 @@ def test_adoption_event_rejects_unknown_milestones_and_bad_evidence(
         )
 
 
-def test_first_proof_cli_is_successful_because_detection_is_the_demo_outcome(
+def test_first_proof_cli_returns_one_for_the_deliberately_missed_demo(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code = main(["first-proof", "--root", str(tmp_path), "--json"])
     output = json.loads(capsys.readouterr().out)
 
-    assert code == 0
+    assert code == 1
     assert output["activation"]["demo"] is True
     assert output["activation"]["marker"] == "HOLLOW_TEST_DETECTED"
     assert output["activation"]["assessment"]["state"] == "INCOMPLETE"
+
+
+def test_default_file_policy_batches_keep_explicit_and_aggregate_limits(
+    tmp_path, monkeypatch
+):
+    from factoryline import review_audits
+    from factoryline.security_sensors import fast_checks
+
+    monkeypatch.setattr(review_audits, "MAX_SECURITY_SOURCE_FILES", 2)
+    for i in range(5):
+        (tmp_path / f"doc{i}.md").write_bytes(b"hello")
+    (tmp_path / "last.json").write_bytes(b'{"password": "sample-123456789"}')
+    limited = run_repo_scan(tmp_path, deep=False, max_files=2)["file_policy"]
+    assert limited["counts"]["budget"] == 4
+    complete = run_repo_scan(tmp_path, deep=False)["file_policy"]
+    assert complete["total"] == 6 and complete["gaps"] == 0
+    assert complete["leads"][0]["path"] == "last.json"
+    assert fast_checks.policy_receipt(complete["files"], complete["leads"]) == complete
+    monkeypatch.setattr(fast_checks, "_POLICY_TOTAL", 15)
+    capped = run_repo_scan(tmp_path, deep=False)["file_policy"]
+    assert capped["state"] == "INCOMPLETE"
+    assert capped["counts"]["byte_budget"] == 3
+    assert sum(r["bytes"] for r in capped["files"] if r.get("sha256")) == 15
+
+
+@pytest.mark.parametrize(
+    "asset",
+    [
+        "docs/assets/marketplace/graph-ops-live-annotated.png",
+        "deploy/huggingface/cf-operations-pr354-105s.mp4",
+    ],
+)
+def test_streamed_media_binds_only_stable_verified_containers(
+    tmp_path, monkeypatch, asset
+):
+    from hashlib import sha256
+    from factoryline import adoption
+    from factoryline.security_sensors import fast_checks
+
+    source = Path(__file__).resolve().parents[1] / asset
+    data = source.read_bytes()
+    path = tmp_path / source.name
+    path.write_bytes(data)
+
+    def inspect():
+        return run_repo_scan(tmp_path, deep=False)["file_policy"]
+
+    report = inspect()
+    assert report["state"] == "OBSERVED"
+    assert report["files"][0]["sha256"] == sha256(data).hexdigest()
+    assert report["files"][0]["media_scope"] == "container_structure"
+    assert not report["independent_review"]
+    assert inspect() == report
+    with monkeypatch.context() as scope:
+        scope.setattr(fast_checks, "_POLICY_TOTAL", len(data) - 1)
+        assert inspect()["gaps"] == 1
+    path.write_bytes(data[:-1])
+    assert inspect()["state"] == "INCOMPLETE"
+    path.write_bytes(data[:32] + bytes(len(data) - 32))
+    assert inspect()["gaps"] == 1
+    path.write_bytes(data)
+    original = adoption._janitor_inside
+    calls = []
+
+    def changed(root, candidate):
+        calls.append(candidate)
+        if len(calls) == 2:
+            path.write_bytes(b"x" * len(data))
+            os.utime(path, (1234567890, 1234567890))
+        return original(root, candidate)
+
+    monkeypatch.setattr(adoption, "_janitor_inside", changed)
+    assert inspect()["gaps"] == 1
+    assert len(calls) == 2
+
+
+def test_bounded_policy_container_formats_and_truncation(tmp_path):
+    from hashlib import sha256
+
+    expected = {}
+    for asset in (
+        "deploy/huggingface/cf-story-v5-poster.jpg",
+        "docs/assets/first-proof-live-demo.gif",
+        "videos/code-factory-proof-of-survival/assets/audio/narration-deepgram.mp3",
+        "docs/assets/prestige-design-review.pdf",
+        "docs/evidence/study435-record/original-blind-score.json.gz",
+        "editors/intellij/gradle/wrapper/gradle-wrapper.jar",
+    ):
+        source = Path(__file__).resolve().parents[1] / asset
+        data = source.read_bytes()
+        (tmp_path / source.name).write_bytes(data)
+        expected[source.name] = sha256(data).hexdigest()
+    report = run_repo_scan(tmp_path, deep=False)["file_policy"]
+    assert report["state"] == "OBSERVED"
+    assert {r["path"]: r["sha256"] for r in report["files"]} == expected
+    assert all(r["media_scope"] == "container_structure" for r in report["files"])
+    assert not report["independent_review"]
+    for name in expected:
+        path = tmp_path / name
+        # Strip the PDF terminal marker as well as its optional newline.
+        path.write_bytes(path.read_bytes()[:-8])
+    report = run_repo_scan(tmp_path, deep=False)["file_policy"]
+    assert report["state"] == "INCOMPLETE"
+    assert report["gaps"] == len(expected)
+    assert all("media_scope" not in r for r in report["files"])
+
+
+def test_bounded_policy_rejects_unverified_archives(tmp_path):
+    import gzip
+    import zipfile
+
+    (tmp_path / "large.json.gz").write_bytes(gzip.compress(b" " * 1048577 + b"{}"))
+    (tmp_path / "multi.json.gz").write_bytes(gzip.compress(b"{}") * 2)
+    (tmp_path / "invalid.json.gz").write_bytes(gzip.compress(b"{not json}"))
+    with zipfile.ZipFile(tmp_path / "bad.jar", "w") as archive:
+        archive.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
+        archive.writestr("../Test.class", b"\xca\xfe\xba\xbe" + bytes(12))
+    report = run_repo_scan(tmp_path, deep=False)["file_policy"]
+    assert report["state"] == "INCOMPLETE"
+    assert report["gaps"] == 4
+    assert all("media_scope" not in r for r in report["files"])
+
+
+def test_generated_output_policy_requires_untracked_ignored_peers(
+    tmp_path, monkeypatch
+):
+    from hashlib import sha256
+    from factoryline import adoption
+    from factoryline.security_sensors import fast_checks as checks
+
+    code = b"x = 1\n"
+    digest = sha256(code).hexdigest()
+    source = f"registry_store/project-{digest[:12]}.py"
+    sig = source + ".sig"
+    key = "registry_store/.signing.key"
+    lock = ".forge/project/store.lock"
+    files = {
+        source: code,
+        sig: b"9" * 64,
+        key: b"synthetic-private-fixture".ljust(32),
+        lock: b"",
+        ".forge/project/state.json": b"{}",
+        ".forge/project/receipts.jsonl": b"{}\n",
+    }
+    rows = []
+    for name, data in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(data)
+        rows.append(dict(path=name, bytes=len(data)))
+    ignored = set(files)
+    tracked = set()
+    monkeypatch.setattr(checks, "_tracked_names", lambda root: tracked)
+    monkeypatch.setattr(checks, "git_inventory_names", lambda *a, **k: ignored)
+    original = checks._policy_bytes
+
+    def guarded(root, name, size):
+        assert not name.endswith(".signing.key")
+        return original(root, name, size)
+
+    monkeypatch.setattr(checks, "_policy_bytes", guarded)
+    static = {"sources": [{"path": source, "sha256": digest}]}
+
+    def inspect():
+        report = adoption._inventory_policy(
+            tmp_path, rows, 2000, checks, dict(static=static)
+        )
+        assert "synthetic-private-fixture" not in str(report)
+        assert sha256(files[key]).hexdigest() not in str(report)
+        return {r["path"]: r for r in report["files"]}
+
+    result = inspect()
+    assert result[source]["handling"] == "python_lane"
+    for name in (key, sig, lock):
+        assert result[name]["handling"] == "excluded"
+        assert result[name]["reason_code"] == "ignored_tool_output"
+        assert "sha256" not in result[name]
+    tracked.update((key, lock))
+    result = inspect()
+    assert result[key]["handling"] == "sensitive"
+    assert result[lock]["handling"] != "excluded"
+    assert result[sig]["handling"] != "excluded"
+    tracked.clear()
+    ignored.remove(sig)
+    assert inspect()[key]["handling"] == "sensitive"
+    ignored.add(sig)
+    static["sources"][0]["sha256"] = "0" * 64
+    assert inspect()[key]["handling"] == "sensitive"
+    static["sources"][0]["sha256"] = digest
+    rows.append(dict(path="other/.signing.key", bytes=32))
+    assert inspect()["other/.signing.key"]["handling"] == "sensitive"
+    original_path = adoption._janitor_inside
+
+    def linked(root, path):
+        if path.as_posix() == key:
+            raise ValueError("linked")
+        return original_path(root, path)
+
+    monkeypatch.setattr(adoption, "_janitor_inside", linked)
+    assert inspect()[key]["handling"] == "sensitive"
 
 
 def test_repo_scan_is_zero_config_without_inventing_tenant_contract_advice(
@@ -4931,7 +5139,7 @@ def test_cli_mine_text_and_sample_fallback(tmp_path, capsys):
     root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
     assert (
         main(["first-proof", "--mine", "--root", str(root), "--python", sys.executable])
-        == 0
+        == 1
     )
     out = capsys.readouterr().out
     assert "Your files are not changed." in out
@@ -4994,6 +5202,35 @@ def test_cli_mine_json_error_exits_2(tmp_path, capsys):
     assert error["code"] == "E_FIRST_PROOF_NO_CANDIDATE"
 
 
+@pytest.mark.parametrize("code", [0, 2, 3])
+def test_doctor_preflight_preserves_json_error(tmp_path, capsys, monkeypatch, code):
+    from factoryline import runtime_audit_policy as policy
+
+    status = {0: "ok", 2: "fail", 3: "transient"}[code]
+    report = dict(
+        checks=[dict(status=status, summary='Check "storage"')],
+        repairs=[dict(action="restore_meter", verified=True)] if not code else [],
+    )
+    monkeypatch.setattr(
+        policy,
+        "preflight_doctor_trigger",
+        lambda *a, **kw: dict(exit_code=code, report=report),
+    )
+    args = ["first-proof", "--mine", "--root", str(tmp_path)]
+    assert main([*args, "--json"]) == (code or 2)
+    output = capsys.readouterr()
+    assert not output.out
+    error = json.loads(output.err)
+    if code:
+        assert error["code"] == "E_DOCTOR_PREFLIGHT"
+        assert 'Check "storage"' in error["message"]
+        assert not (tmp_path / ".factory").exists()
+    else:
+        assert error["code"] == "E_FIRST_PROOF_NO_CANDIDATE"
+        assert main(args) == 2
+        assert "Doctor restore_meter verified=True" in capsys.readouterr().err
+
+
 class _Tty:
     def isatty(self):
         return True
@@ -5028,7 +5265,7 @@ def test_entry_runs_the_proof_on_your_tests_after_one_keypress(
     monkeypatch.setattr(adoption, "_first_proof_path_python", lambda: old_interpreter)
     monkeypatch.setattr(adoption, "_first_proof_trace", trace_with_stale_path)
     root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
-    assert _entry(root) == 0
+    assert _entry(root) == 1
     out = capsys.readouterr().out
     assert "Found 1 test in 1 file that calls your own functions." in out
     assert "still passes when it is changed" in out
@@ -5273,8 +5510,9 @@ def test_home_json_includes_the_daily_view(tmp_path, monkeypatch, capsys):
 def test_entry_without_tests_shows_the_sample(tmp_path, capsys):
     root = tmp_path / "empty"
     root.mkdir()
-    assert _entry(root) == 0
+    assert _entry(root) == 1
     out = capsys.readouterr().out
+    assert "MISSED (built-in sample)" in out
     assert "No pytest test here calls a function defined in this folder." in out
     assert "The feature broke. The test still passed." in out
 
@@ -5466,7 +5704,7 @@ def test_since_checks_only_the_function_the_change_touched(tmp_path, monkeypatch
     monkeypatch.chdir(root)
     from factoryline.cli import main
 
-    assert main(["first-proof", "--since", "HEAD~1", "--python", sys.executable]) == 0
+    assert main(["first-proof", "--since", "HEAD~1", "--python", sys.executable]) == 1
     assert (
         main(
             ["first-proof", "--since", "HEAD~1", "--python", sys.executable, "--strict"]
@@ -5648,7 +5886,7 @@ def test_a_test_without_assertions_is_the_headline(tmp_path, capsys):
     assert activation["tried"][0]["test_has_assertion"] is False
     assert (
         main(["first-proof", "--mine", "--root", str(root), "--python", sys.executable])
-        == 0
+        == 1
     )
     out = capsys.readouterr().out
     assert "has no assertion, so it cannot fail" in out
@@ -6946,14 +7184,14 @@ def test_first_proof_writes_a_story_comment_for_the_pull_request(tmp_path, monke
     from factoryline.cli import main
 
     argv = ["first-proof", "--since", "HEAD~1", "--python", sys.executable]
-    assert main([*argv, "--json", "--comment-out", str(comment)]) == 0
+    assert main([*argv, "--json", "--comment-out", str(comment)]) == 1
     body = comment.read_text(encoding="utf-8")
     assert body.startswith("<!-- factoryline-first-proof -->")
     assert "1 of 1 deliberate break slipped past your tests" in body
     assert "`discount`" in body and "`test_discount`" in body
     assert "Share on LinkedIn" in body
 
-    assert main([*argv, "--comment-out", str(comment), "--no-share"]) == 0
+    assert main([*argv, "--comment-out", str(comment), "--no-share"]) == 1
     assert "Share on" not in comment.read_text(encoding="utf-8")
 
 
@@ -7043,13 +7281,16 @@ def test_first_proof_action_counts_only_real_breaks(tmp_path, outcomes, expected
         "GITHUB_OUTPUT": str(output),
         "GITHUB_STEP_SUMMARY": str(summary),
     }
-    subprocess.run(
-        [sys.executable, "-I", "-", str(out), "0"],
+    status = "1" if "hollow" in outcomes else "0"
+    result = subprocess.run(
+        [sys.executable, "-I", "-", str(out), status],
         input=script,
         text=True,
         check=True,
+        capture_output=True,
         env=env,
     )
+    assert "verdict=" + result.stdout.strip() == expected.splitlines()[0]
     assert output.read_text(encoding="utf-8").startswith(expected + "\n")
 
 

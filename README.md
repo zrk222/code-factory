@@ -9,7 +9,7 @@
 Stage an edit in a trusted Git project. Check it locally, then see whether
 a passing test would catch a deliberate change to your code.
 
-**Python 3.11 or newer is required for core 0.56.2.** Python 3.10 cannot
+**Python 3.11 or newer is required for core 0.56.4.** Python 3.10 cannot
 install this release. An unpinned install on 3.10 can select the older 0.54.0
 instead. Use the explicit Python version below and check `factory --version`.
 
@@ -19,8 +19,13 @@ factory check --staged
 factory first-proof --mine
 ```
 
-The last command runs project tests. For a self-contained example, run
-`factory first-proof`. Local checks are free and unlimited.
+The last command runs a project test in a temporary copy. In a new interactive
+workspace, `factory` asks before running a test. In CI, select the proof explicitly.
+Local checks are free and unlimited.
+
+In this checkout, a missed break exits 1. The self-contained `factory first-proof`
+demo intentionally misses a break and exits 1. Use `--mine --strict` in CI for
+compatibility with older releases.
 
 [![First Proof demo. A broken checkout still passes a Boolean check. The free-shipping assertion catches the same break.](docs/assets/first-proof-live-demo.gif)](docs/OVERVIEW.md#run-the-demo-yourself)
 
@@ -190,9 +195,9 @@ bricks. Five Python distributions provide six local bricks: the core includes
 FactoryLine and AppForge, and `[factory]` installs four companion packages.
 The [public ProofLab fixture](docs/OVERVIEW.md#run-the-five-brick-workflow)
 exercises five of the seven bricks in 0.56.1.
-**Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.56.2 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.56.2"` and check `factory --version`. The full `[factory]` install requires Python 3.11+.
+**Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.56.4 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.56.4"` and check `factory --version`. The full `[factory]` install requires Python 3.11+.
 The [offline application bundle](docs/RELEASE_CHANNELS.md#install-the-six-local-bricks-offline)
-installs the core, AppForge and four separately distributed packages. Core 0.56.2
+installs the core, AppForge and four separately distributed packages. Core 0.56.4
 pins SpecLine 0.6.1, ForgeLine 0.10.10, HSF 0.6.1 and Prestige 0.9.1 in
 [`pyproject.toml`](pyproject.toml). Their source lives in the linked repositories.
 [Compare released and source-only changes](docs/OVERVIEW.md#release-and-source-status).
