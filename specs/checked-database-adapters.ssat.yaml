@@ -1,0 +1,508 @@
+name: checked-database-adapters
+language: python
+modules:
+- name: index
+  path: api/index.py
+  language: python
+  imports: []
+  functions:
+  - name: _init_orders
+    args:
+    - core
+    returns: object
+    python_signature: core
+  - name: _reserve
+    args:
+    - core
+    - owner
+    - terms
+    returns: object
+    python_signature: core, owner, terms
+  - name: _read_order
+    args:
+    - core
+    - order
+    - 'owner: object = None'
+    returns: object
+    python_signature: core, order, owner=None
+  - name: _persist
+    args:
+    - core
+    - terms
+    - row
+    - data
+    - payment
+    - result
+    returns: object
+    python_signature: core, terms, row, data, payment, result
+  - name: _delivered
+    args:
+    - core
+    - order
+    - owner
+    returns: object
+    python_signature: core, order, owner
+  - name: _history
+    args:
+    - core
+    - owner
+    returns: object
+    python_signature: core, owner
+- name: database_context_audit
+  path: factoryline/database_context_audit.py
+  language: python
+  imports: []
+  functions:
+  - name: _db_insert_targets
+    args:
+    - target
+    - exp
+    - dialect
+    - path
+    - gaps
+    returns: object
+    python_signature: target, exp, dialect, path, gaps
+  - name: _db_query
+    args:
+    - statement
+    - exp
+    - dialect
+    - loc
+    - queries
+    - gaps
+    returns: object
+    python_signature: statement, exp, dialect, loc, queries, gaps
+  - name: _db_python_with_bindings
+    args:
+    - statement
+    - symbols
+    - shadowed
+    returns: object
+    python_signature: statement, symbols, shadowed, *, items=None, connections=None
+  - name: _db_collect_call_functions
+    args:
+    - rows
+    - symbols_fn
+    - connect_fn
+    - resource_fn
+    returns: object
+    python_signature: rows, symbols_fn, connect_fn, resource_fn
+- name: entitlement_http_server
+  path: factoryline/entitlement_http_server.py
+  language: python
+  imports: []
+  functions:
+  - name: _verify_billing_driver
+    args:
+    - 'driver: object = ...'
+    returns: object
+    python_signature: driver=...
+  - name: _billing_session
+    args:
+    - 'dsn: object = '''''
+    returns: object
+    python_signature: dsn='', **options
+  - name: checked_connection
+    args:
+    - handle
+    returns: object
+    python_signature: handle
+  - name: _require_billing_transaction
+    args:
+    - driver
+    - db
+    returns: object
+    python_signature: driver, db
+  - name: _activation_row
+    args:
+    - db
+    - key
+    returns: object
+    python_signature: db, key
+- name: hosted_control
+  path: factoryline/hosted_control.py
+  language: python
+  imports: []
+  functions:
+  - name: _hosted_repair_lock_key
+    args:
+    - 'tenant_id: ''str'''
+    - 'repair_id: ''str'''
+    returns: '''tuple[int, int]'''
+    python_signature: 'tenant_id: str, repair_id: str'
+  - name: _service_snapshot
+    args:
+    - cursor
+    - tenant_id
+    returns: object
+    python_signature: cursor, tenant_id
+  - name: hosted_repair_session_lock
+    args:
+    - self
+    - 'tenant_id: ''str'''
+    - 'repair_id: ''str'''
+    returns: object
+    python_signature: 'self, tenant_id: str, repair_id: str'
+    owner: PostgresControlStore
+- name: hosted_storage
+  path: factoryline/hosted_storage.py
+  language: python
+  imports: []
+  functions:
+  - name: _postgres_driver
+    args: []
+    returns: object
+    python_signature: ''
+  - name: _checked_connection
+    args:
+    - db
+    returns: object
+    python_signature: db, *, idle
+  - name: _open_postgres
+    args:
+    - dsn
+    - adapter
+    returns: object
+    python_signature: dsn, adapter
+  - name: _checked_bindings
+    args:
+    - sql
+    - params
+    returns: object
+    python_signature: sql, params
+  - name: checked_cursor
+    args:
+    - cursor
+    returns: object
+    python_signature: cursor
+  - name: postgres_cursor
+    args:
+    - db
+    returns: object
+    python_signature: db
+  - name: initialize_schema
+    args:
+    - 'store: ''PostgresAssuranceStore'''
+    returns: '''None'''
+    python_signature: 'store: PostgresAssuranceStore'
+- name: import_context
+  path: factoryline/import_context.py
+  language: python
+  imports: []
+  functions:
+  - name: _db_python_pg_imports
+    args:
+    - tree
+    returns: object
+    python_signature: tree
+  - name: _db_python_pg_effects
+    args:
+    - statement
+    - connections
+    returns: object
+    python_signature: statement, connections
+  - name: _db_python_call_stable
+    args:
+    - tree
+    - nodes
+    - module
+    - local
+    - function
+    - provider_module
+    - project_trees
+    - import_module
+    - stability
+    returns: object
+    python_signature: tree, nodes, module, local, function, provider_module, project_trees, import_module, stability
+  - name: _db_python_checked_call
+    args:
+    - call
+    returns: object
+    python_signature: call
+  - name: _db_python_execute_native
+    args:
+    - call
+    returns: object
+    python_signature: call, *args, parse_sql, query, read_statement
+- name: intent_quality
+  path: factoryline/intent_quality.py
+  language: python
+  imports: []
+  functions:
+  - name: database_structure
+    args:
+    - 'sources: ''dict[str, bytes]'''
+    - 'dialect: ''str'' = ''postgres'''
+    - 'snapshots: ''dict | None'' = None'
+    - 'migration_order: ''list[str] | None'' = None'
+    returns: '''dict'''
+    python_signature: 'sources: dict[str, bytes], dialect: str=''postgres'', snapshots: dict | None=None, migration_order:
+      list[str] | None=None'
+  - name: _database_structure
+    args:
+    - sources
+    - dialect
+    - migration_order
+    - 'python_trees: object = None'
+    - 'streamed: object = None'
+    - 'cache_only: object = False'
+    returns: object
+    python_signature: sources, dialect, migration_order, python_trees=None, streamed=None, cache_only=False
+  - name: _db_extract
+    args:
+    - inputs
+    - sqlglot
+    - exp
+    - dialect
+    - python_trees
+    - gaps
+    returns: object
+    python_signature: inputs, sqlglot, exp, dialect, python_trees, gaps
+  - name: _db_project_sources
+    args:
+    - inputs
+    - sqlglot
+    - exp
+    - dialect
+    - python_trees
+    - gaps
+    returns: object
+    python_signature: inputs, sqlglot, exp, dialect, python_trees, gaps
+  - name: _db_streamed_sources
+    args:
+    - root
+    - inventory
+    - read_source
+    - snapshots
+    returns: object
+    python_signature: root, inventory, read_source, snapshots, *, defer_parse=False, expected_digests=None
+  - name: _db_code_identity
+    args:
+    - inspect
+    - digest_fn
+    returns: object
+    python_signature: inspect, digest_fn
+- name: meta_connector_api
+  path: factoryline/meta_connector_api.py
+  language: python
+  imports: []
+  functions:
+  - name: _check_parameters
+    args:
+    - statement
+    - parameters
+    returns: object
+    python_signature: statement, parameters
+  - name: _postgres_statement
+    args:
+    - statement
+    returns: object
+    python_signature: statement
+  - name: checked_connection
+    args:
+    - db
+    returns: object
+    python_signature: db
+  - name: _connector_session
+    args:
+    - database
+    returns: object
+    python_signature: database
+  - name: connect
+    args:
+    - 'database: ''str'''
+    returns: '''sqlite3.Connection | PostgresConnection'''
+    python_signature: 'database: str'
+- name: runtime_audit_tenant
+  path: factoryline/runtime_audit_tenant.py
+  language: python
+  imports: []
+  functions:
+  - name: _db_sqlite_project
+    args:
+    - claims
+    - call
+    - source
+    - queries
+    - gaps
+    - parse
+    - read
+    - control
+    returns: object
+    python_signature: claims, call, source, queries, gaps, parse, read, control
+  - name: _db_sqlite_finish
+    args:
+    - claims
+    - validate
+    - gaps
+    returns: object
+    python_signature: claims, validate, gaps
+- name: service_boundaries
+  path: factoryline/service_boundaries.py
+  language: python
+  imports: []
+  functions:
+  - name: _db_adapter_sources
+    args: []
+    returns: object
+    python_signature: ''
+  - name: _db_adapter_owners
+    args: []
+    returns: object
+    python_signature: ''
+  - name: _db_adapter_trusted
+    args:
+    - modules
+    - inputs
+    returns: object
+    python_signature: modules, inputs
+  - name: _db_adapter_binding
+    args:
+    - module
+    - tree
+    - guard
+    - provider
+    - api
+    returns: object
+    python_signature: module, tree, guard, provider, api
+  - name: _db_adapter_index
+    args:
+    - modules
+    - inputs
+    - api
+    - sql
+    returns: object
+    python_signature: modules, inputs, api, sql
+  - name: _db_adapter_models
+    args:
+    - owner
+    - trusted
+    - sql
+    returns: object
+    python_signature: owner, trusted, sql
+  - name: _db_adapter_project
+    args:
+    - claim
+    - call
+    - sql
+    - location
+    - queries
+    - gaps
+    returns: object
+    python_signature: claim, call, sql, location, queries, gaps
+dependencies:
+- from: hosted_control
+  to: hosted_storage
+- from: import_context
+  to: database_context_audit
+- from: import_context
+  to: runtime_audit_tenant
+- from: index
+  to: entitlement_http_server
+- from: index
+  to: meta_connector_api
+- from: intent_quality
+  to: database_context_audit
+- from: intent_quality
+  to: import_context
+- from: intent_quality
+  to: service_boundaries
+invariants:
+- name: hosted_exact_native_types
+  forbid_pattern: \bisinstance\s*\(
+  scopes:
+  - module: hosted_storage
+    symbol: checked_cursor
+    max_lines: 120
+  - module: hosted_storage
+    symbol: _checked_connection
+    max_lines: 120
+- name: hosted_lock_checked_dispatch
+  forbid_pattern: \bcursor\.execute\s*\(
+  scopes:
+  - module: hosted_control
+    symbol: hosted_repair_session_lock
+    max_lines: 120
+  - module: hosted_control
+    symbol: _service_snapshot
+    max_lines: 120
+- name: billing_exact_owner
+  forbid_pattern: \bisinstance\s*\(
+  scopes:
+  - module: entitlement_http_server
+    symbol: checked_connection
+    max_lines: 120
+  - module: entitlement_http_server
+    symbol: _billing_session
+    max_lines: 120
+- name: connector_exact_owner
+  forbid_pattern: \bisinstance\s*\(
+  scopes:
+  - module: meta_connector_api
+    symbol: checked_connection
+    max_lines: 120
+  - module: meta_connector_api
+    symbol: _connector_session
+    max_lines: 120
+- name: orders_checked_dispatch
+  forbid_pattern: \bdb\.execute\s*\(
+  scopes:
+  - module: index
+    symbol: _init_orders
+    max_lines: 120
+  - module: index
+    symbol: _reserve
+    max_lines: 120
+  - module: index
+    symbol: _read_order
+    max_lines: 120
+  - module: index
+    symbol: _persist
+    max_lines: 120
+  - module: index
+    symbol: _delivered
+    max_lines: 120
+  - module: index
+    symbol: _history
+    max_lines: 120
+- name: captured_source_only
+  forbid_pattern: \b(?:open|eval|exec|__import__|import_module)\s*\(
+  scopes:
+  - module: service_boundaries
+    symbol: _db_adapter_trusted
+    max_lines: 120
+  - module: service_boundaries
+    symbol: _db_adapter_binding
+    max_lines: 120
+  - module: service_boundaries
+    symbol: _db_adapter_project
+    max_lines: 120
+test_files:
+- tests/test_commercial_packaging.py
+- tests/test_context_efficiency.py
+- tests/test_database_config_source_binding.py
+- tests/test_ddl_schema_index.py
+- tests/test_hosted_control.py
+- tests/test_hosted_postgres.py
+- tests/test_issue_955_lanes.py
+- tests/test_meta_connector_api.py
+requirements:
+- id: REJECTED
+  description: Reject invalid owners, callbacks, native handles and argument bindings before SQL dispatch.
+  checks:
+  - checked_cursor
+  - _checked_bindings
+  - checked_connection
+- id: VERIFIED
+  description: Bind each operation to its captured source, owner, native dialect and complete statement and schema
+    evidence.
+  checks:
+  - _db_adapter_trusted
+  - _db_adapter_project
+  - _db_insert_targets
+- id: INCOMPLETE
+  description: Keep ambiguous, unsupported, unbound and stale evidence visible as coverage gaps.
+  checks:
+  - _database_structure
+  - _db_sqlite_finish
+  - _db_python_checked_call

@@ -204,6 +204,7 @@ def test_doctor_cli_api_defaults_and_legacy_upgrade(tmp_path, capsys):
     original = b"#!/bin/sh\necho user-hook\n"
     legacy = cli_setup_plan._doctor_block("pre-commit", command, 0o755)
     pre.write_bytes(original.replace(b"echo", legacy + b"echo"))
+    pre.chmod(0o755)  # Match the original permissions recorded in the legacy block.
     old = pre.read_bytes()
     assert cli.main([*cmd, "--install-hooks"]) == 2
     assert "--uninstall-hooks" in json.loads(capsys.readouterr().out)["remediation"]
@@ -265,9 +266,6 @@ def test_doctor_managed_hook_keeps_real_blocks(tmp_path, monkeypatch, capsys, ev
     checks = [(check, dict(ok=False, transient=event == "transient"))] * 4
     monkeypatch.setattr(cli, "_doctor_checks", lambda **_: ([], checks))
     monkeypatch.setattr(cli_setup, "_doctor_probes", lambda *_: [])
-    from factoryline import cli_studio
-
-    monkeypatch.setattr(cli_studio, "live_readiness", lambda: {"ok": True})
     if event == "unsafe":
         (tmp_path / ".factory").write_bytes(b"unsafe")
     cmd = ["doctor", "--strict", "--root", str(tmp_path), "--managed-hook"]
@@ -312,8 +310,6 @@ def test_doctor_meter_native_cache(tmp_path, monkeypatch, platform, relative):
 
 @pytest.mark.parametrize("additional", [None, "janitor", "scan_survivability"])
 def test_doctor_git_hook_missing_runner_only(tmp_path, monkeypatch, capsys, additional):
-    from factoryline import cli_studio
-
     def advice(*args):
         rows = [probes._probe("runner_and_lanes", "warn", "pytest missing", {})]
         if additional:
@@ -327,7 +323,6 @@ def test_doctor_git_hook_missing_runner_only(tmp_path, monkeypatch, capsys, addi
     monkeypatch.setattr(policy, "_advice", advice)
     monkeypatch.setattr(cli, "_doctor_checks", lambda **_: ([], []))
     monkeypatch.setattr(cli_setup, "_doctor_probes", lambda *_: [])
-    monkeypatch.setattr(cli_studio, "live_readiness", lambda: {"ok": True})
     cmd = ["doctor", "--strict", "--no-auto-repair", "--root", str(tmp_path)]
     assert cli.main([*cmd, "--managed-hook"]) == int(bool(additional))
     assert "Doctor" in capsys.readouterr().err

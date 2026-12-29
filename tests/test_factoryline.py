@@ -2160,10 +2160,14 @@ def test_cli_version_has_machine_readable_provenance(capsys):
     assert payload["build_hash"]
 
 
-def test_doctor_requires_live_even_when_all_companions_pass(capsys, monkeypatch):
+def test_doctor_requires_live_even_when_all_companions_pass(
+    tmp_path, capsys, monkeypatch
+):
     import factoryline.cli as cli
     from factoryline import live_activity
 
+    # Isolate the viewer probe from local database health.
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "_doctor_checks", lambda **_: ([], []))
     assert cli.main(["doctor", "--strict", "--json"]) == 0
     ready = json.loads(capsys.readouterr().out)
