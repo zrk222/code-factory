@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import gzip
 import subprocess
+import tarfile
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
 
@@ -76,7 +78,36 @@ class build_py(_build_py):
             )
 
 
+def _source_header(member: tarfile.TarInfo) -> tarfile.TarInfo:
+    """Keep file modes and content, without per-file PAX timestamps or host IDs."""
+    member.mtime = member.uid = member.gid = 0
+    member.uname = member.gname = ""
+    return member
+
+
 class sdist(_sdist):
+    def make_archive(
+        self, base_name, format, root_dir=None, base_dir=None, owner=None, group=None
+    ):
+        """Build the default source archive with stable tar and gzip headers."""
+        if (
+            format != "gztar"
+            or root_dir
+            or not base_dir
+            or owner
+            or group
+            or self.dry_run
+        ):
+            return super().make_archive(
+                base_name, format, root_dir, base_dir, owner, group
+            )
+        output = Path(f"{base_name}.tar.gz")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.GzipFile(output, "wb", compresslevel=9, mtime=0) as stream:
+            with tarfile.open(fileobj=stream, mode="w") as archive:
+                archive.add(base_dir, filter=_source_header)
+        return str(output)
+
     def make_release_tree(self, base_dir: str, files: list[str]) -> None:
         super().make_release_tree(base_dir, files)
         write_provenance(

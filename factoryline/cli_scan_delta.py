@@ -260,9 +260,8 @@ def _db_stage_rows(root, commits, names, deadline=None):
 
 
 def _db_stage_paths(names):
-    if sum(map(len, names)) > 23_000 or len(set(map(str.casefold, names))) != len(
-        names
-    ):
+    folded = set(map(str.casefold, names))
+    if sum(map(len, names)) > 23_000 or len(folded) != len(names):
         raise ValueError("Duplicate database migration path")
     for name in names:
         if not (
@@ -308,6 +307,7 @@ def staged_database_scope(root, commits, target, packets, ops):
 
 
 def verify_database_snapshot(root, result, diff, raw):
+    """Reject revision or migration drift during database snapshot capture."""
     if head := result.get("supporting_head"):
         if (
             run_workspace_git(root, *diff) != raw

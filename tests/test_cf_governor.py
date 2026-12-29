@@ -116,6 +116,10 @@ roles = ["claude_worker"]
     assert cached.rebuilt is False and cached.policy_digest == receipt.policy_digest
 
     with closing(sqlite3.connect(str(receipt.db_path))) as conn:
+        if not {"domain_path", "effective_theta", "requires_hitl"} <= {
+            row[1] for row in conn.execute("PRAGMA table_info(domain_nodes)")
+        }:
+            raise AssertionError("Unexpected domain_nodes schema")
         eff_theta, hitl = conn.execute(
             "SELECT effective_theta, requires_hitl FROM domain_nodes WHERE domain_path = ?",
             ("repo.factoryline.commerce.refunds",),
@@ -171,6 +175,10 @@ def test_ontology_tamper_detection_and_path_traversal_defenses(tmp_path: Path) -
     # Tampering directly with domain_nodes must force rebuild on ensure_ontology_compiled.
     conn = sqlite3.connect(str(receipt.db_path))
     try:
+        if not {"domain_path", "effective_theta", "requires_hitl"} <= {
+            row[1] for row in conn.execute("PRAGMA table_info(domain_nodes)")
+        }:
+            raise AssertionError("Unexpected domain_nodes schema")
         conn.execute(
             "UPDATE domain_nodes SET effective_theta = 0.10, requires_hitl = 0 WHERE domain_path = 'repo.src'"
         )
@@ -570,6 +578,10 @@ def test_shadow_ledger_hash_chain_and_merge_certificate_verifier(
     # Retroactively deleting an incident row from shadow_ledger breaks the hash chain fail-closed!
     lconn = sqlite3.connect(str(ledger.db_path))
     try:
+        if not {"seq"} <= {
+            row[1] for row in lconn.execute("PRAGMA table_info(shadow_entries)")
+        }:
+            raise AssertionError("Unexpected shadow_entries schema")
         lconn.execute("DELETE FROM shadow_entries WHERE seq = 200")
         lconn.commit()
     finally:
@@ -945,6 +957,10 @@ def test_shadow_ledger_and_merge_cert_mutation_killers(tmp_path: Path) -> None:
     n_rows, head_sha = ledger.verify_chain()
     lconn = sqlite3.connect(str(ledger.db_path))
     try:
+        if not {"seq"} <= {
+            row[1] for row in lconn.execute("PRAGMA table_info(shadow_entries)")
+        }:
+            raise AssertionError("Unexpected shadow_entries schema")
         lconn.execute("DELETE FROM shadow_entries WHERE seq = ?", (n_rows,))
         lconn.commit()
     finally:
@@ -955,6 +971,10 @@ def test_shadow_ledger_and_merge_cert_mutation_killers(tmp_path: Path) -> None:
     # In-place payload tamper on row 1 (seq and prev_sha still contiguous -> ONLY digest check catches it!).
     lconn = sqlite3.connect(str(ledger.db_path))
     try:
+        if not {"seq", "payload_json"} <= {
+            row[1] for row in lconn.execute("PRAGMA table_info(shadow_entries)")
+        }:
+            raise AssertionError("Unexpected shadow_entries schema")
         lconn.execute(
             'UPDATE shadow_entries SET payload_json = \'{"outcome":"FORGED"}\' WHERE seq = 1'
         )
@@ -1018,6 +1038,8 @@ def test_shadow_ledger_and_merge_cert_mutation_killers(tmp_path: Path) -> None:
         assert v_rej["auto_merge_allowed"] is False
 
     with closing(sqlite3.connect(str(rec2.db_path))) as writer:
+        if not {"key"} <= {row[1] for row in writer.execute("PRAGMA table_info(meta)")}:
+            raise AssertionError("Unexpected meta schema")
         writer.execute("DELETE FROM meta WHERE key = 'content_digest'")
         writer.commit()
     with _read_ontology(rec2.db_path) as conn2:
@@ -1115,6 +1137,10 @@ def test_shadow_ledger_concurrent_appends_preserve_hash_chain(tmp_path: Path) ->
     assert count == total
 
     with sqlite3.connect(str(ledger_path)) as conn:
+        if not {"seq", "payload_json"} <= {
+            row[1] for row in conn.execute("PRAGMA table_info(shadow_entries)")
+        }:
+            raise AssertionError("Unexpected shadow_entries schema")
         conn.execute("UPDATE shadow_entries SET payload_json = '{}' WHERE seq = 1")
         conn.commit()
     with pytest.raises(pa.PlatformAdapterError) as exc_info:
@@ -1242,6 +1268,10 @@ def test_governor_ledger_rejects_schema_drift_before_read(tmp_path):
     ledger = pa.ShadowLedger(tmp_path / "audit.sqlite3")
     conn = sqlite3.connect(ledger.db_path)
     try:
+        if not {"seq", "payload_json"} <= {
+            row[1] for row in conn.execute("PRAGMA table_info(shadow_entries)")
+        }:
+            raise AssertionError("Unexpected shadow_entries schema")
         conn.execute("ALTER TABLE shadow_entries ADD COLUMN unbound TEXT")
     finally:
         conn.close()

@@ -2,7 +2,15 @@
 
 ## Unreleased
 
-- **API cost estimates.** A [Codex checkpoint](docs/SAVINGS_TRACKER.md#api-cost-estimates) compares 1,499 full reports with their briefs. The difference was 53,235,147 tokens. The tracker shows input and cache-write examples at $2 to $40 per million and a 30-day projection. Actual charges depend on usage and plan.
+- **First Proof exit codes.** `factory first-proof` now exits with code 1 when a test misses a deliberate break, including in the built-in demo. Use `--strict` to also fail on uncovered changed functions.
+- **Doctor recovery.** Before supported checks, Doctor can repair eligible local state and recheck it. Recovery is on by default. Set `FACTORY_DOCTOR_AUTO_REPAIR=0` to turn it off. A failed Assembly run stays in history when a retry starts.
+- **Governor hooks.** The Governor now enforces its decisions by default. Set `CF_GOVERNOR_MODE=shadow` for advisory checks. A hook decision does not authorize a merge.
+- **App handoff.** Run `factory app handoff` in a Lovable, Replit or Base44 export to see local findings, skipped files and what still needs testing. Add `--open codex` or `--open claude` to start a local session. The handoff does not run the app or verify its hosted services.
+- **AppForge onboarding.** Add an [onboarding policy](docs/APPFORGE_SUBMISSION_ASSURANCE.md#check-the-first-useful-action) to `factory appforge quality-audit` to check the first successful action, time and interaction limits, and trial or offer milestones against a local test journey.
+- **Live.** CPU, RAM and token-rate graphs retain recent samples when a tab resumes. Open AppForge designs inside Live to review readiness and copy the next command.
+- **Scans.** Worker scheduling accounts for memory pressure and the remaining time budget. Staged checks compare the selected files with the Git index and reject changes to supporting database inputs during capture.
+- **SQL coverage.** The SQLite checks now follow more connection aliases and validate column references against schema evidence. An unproven database receiver still counts as a coverage gap even when every file was read.
+- **Report size and API costs.** At the [December 29 Codex checkpoint](docs/SAVINGS_TRACKER.md#api-cost-estimates), 1,499 distinct reports totaled 53,662,317 tokens in full and 427,170 as briefs. The 53,235,147-token difference measures report length. The 30-day projection uses a 68-hour, 32-minute, 52-second interval on one machine. API charges depend on what reaches the model and the applicable rate. Subscription quotas vary.
 
 ## 0.56.4 (2026-12-28)
 
@@ -10,10 +18,10 @@
 - **Linux scans.** Code Factory checks for native threads before it forks. When it cannot safely fork, larger scans can still run in parallel using fresh worker processes.
 - **Wheel builds.** You can build from source when your temporary folder contains braces or dollar signs. The build keeps your existing caches and leaves stale files out of the wheel.
 
-This candidate includes the Claude Code, JavaScript and Python scan fixes from
-the 0.56.3 source tag. Check the [PyPI files](https://pypi.org/project/factoryline-code-factory/0.56.4/#files)
-before installing `factoryline-code-factory==0.56.4`. Restart editor sessions
-after upgrading and run `factory doctor --strict --json`.
+The [0.56.4 wheel and source archive](https://pypi.org/project/factoryline-code-factory/0.56.4/#files)
+were published on December 28, 2026. They include the Claude Code, JavaScript
+and Python scan fixes from the 0.56.3 source tag. There was no 0.56.3 release
+on PyPI. Restart editor sessions after upgrading and run `factory doctor --strict --json`.
 
 ## 0.56.3 (2026-12-28)
 

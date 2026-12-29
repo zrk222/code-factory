@@ -412,6 +412,10 @@ def test_relink_requires_fresh_oauth_grant(tmp_path):
     )
     with sqlite3.connect(tmp_path / "meta.sqlite") as db:
         revoked_at = (int(time.time()) - 5,)
+        if not {"tenant", "subject", "revoked_at"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(meta_accounts)")
+        }:
+            raise AssertionError("meta_accounts is missing required columns")
         db.execute("UPDATE meta_accounts SET revoked_at=?", revoked_at)
     fresh = _claims(scopes="cf.audit.link")
     fresh["auth_time"] = fresh["iat"]
@@ -562,7 +566,15 @@ def test_onboarding_discloses_connector_availability_and_privacy_boundary(tmp_pa
     assert _call(app, "POST", "/v1/audits", _snapshot())[0] == "201 Created"
     assert _call(app, "DELETE", "/v1/account")[0] == "200 OK"
     with sqlite3.connect(tmp_path / "meta.sqlite") as db:
+        if not {"id", "tenant", "subject", "created", "payload"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(meta_audits)")
+        }:
+            raise AssertionError("meta_audits is missing required columns")
         assert db.execute("SELECT count(*) FROM meta_audits").fetchone() == (0,)
+        if not {"tenant", "subject", "revoked_at"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(meta_accounts)")
+        }:
+            raise AssertionError("meta_accounts is missing required columns")
         row = db.execute(
             "SELECT tenant, subject, revoked_at FROM meta_accounts"
         ).fetchone()
@@ -1056,6 +1068,10 @@ def test_retention_purges_expired_rows_without_new_upload(tmp_path):
     )
     now = int(time.time())
     with sqlite3.connect(database) as db:
+        if not {"id", "tenant", "subject", "created", "payload"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(meta_audits)")
+        }:
+            raise AssertionError("meta_audits is missing required columns")
         for row in [
             ("old", "t", "s", now - 8 * 86400, "{}"),
             ("new", "t", "s", now, "{}"),
@@ -1066,6 +1082,10 @@ def test_retention_purges_expired_rows_without_new_upload(tmp_path):
             )
     assert api.purge_expired() == 1
     with sqlite3.connect(database) as db:
+        if not {"id", "tenant", "subject", "created", "payload"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(meta_audits)")
+        }:
+            raise AssertionError("meta_audits is missing required columns")
         assert db.execute("SELECT id FROM meta_audits").fetchall() == [("new",)]
 
 
