@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from factoryline import security_effect_audit as sea
+from factoryline import runtime_audit_tenant as tenant
 from factoryline.review_audits import security_scan
 from factoryline.security_sensors import fast_checks as fc
 from factoryline.security_sensors.core import scan_tree, to_sarif
@@ -32,7 +32,7 @@ def by_sqlalchemy_text(session, uid):
     stmt = text(f"SELECT * FROM users WHERE id = {uid}")
     session.execute(stmt)
 """
-    hits, gaps = sea.scan_python_sql_alias_and_orm_sinks(ast.parse(source))
+    hits, gaps = tenant.scan_python_sql_alias_and_orm_sinks(ast.parse(source))
     assert not gaps
     assert [(h.lineno, h.rule_id, h.receiver_kind) for h in hits] == [
         (5, "SQLI_DYNAMIC_EXECUTE", "param"),
@@ -80,7 +80,7 @@ def unrelated(worker, task):
 def shadowed(conn, uid, text):
     conn.execute(text(f"SELECT * FROM {uid}"))
 """
-    assert sea.scan_python_sql_alias_and_orm_sinks(ast.parse(source)) == ([], [])
+    assert tenant.scan_python_sql_alias_and_orm_sinks(ast.parse(source)) == ([], [])
 
 
 @pytest.mark.parametrize(
@@ -401,6 +401,56 @@ def store(db, user{params}):
     assert hits[0].node.lineno == 6
 
 
+def test_sqlite_candidate_uses_executable_imports_not_fixture_text():
+    from factoryline.intent_quality import _sqlite_only_sources
+
+    source = b"import sqlite3\ndb = sqlite3.connect(':memory:')\ndb.execute('SELECT 1')"
+    assert _sqlite_only_sources(
+        {"db.py": source, "fixture.py": b"example = 'import psycopg'"}
+    ) == {"db.py"}
+    for extra in (
+        b"import psycopg",
+        b"from alembic import op",
+        b"__import__('sqlalchemy')",
+        b"__import__(name)",
+        b"import importlib; importlib.import_module(name, __package__)",
+    ):
+        assert not _sqlite_only_sources({"db.py": source + b"\n" + extra})
+
+
+def test_sqlite_class_schema_is_bound_to_its_own_super_receiver():
+    from factoryline.intent_quality import _database_structure
+
+    source = """import sqlite3
+class Store(sqlite3.Connection):
+    def initialize(self):
+        ddl = "CREATE TABLE records (key TEXT, value BLOB)"
+        super().execute(ddl)
+    def read(self):
+        return super().execute("SELECT value FROM records WHERE key=?", ("a",))
+"""
+
+    def analyze(code):
+        return _database_structure({"store.py": code.encode()}, "sqlite", None)
+
+    result = analyze(source)
+    assert result["gaps"] == []
+    assert result["tables"] == []
+    assert "records" in result["queries"][0]["scoped_tables"]
+    for variant in (
+        source.replace("super().execute(ddl)", "if False: super().execute(ddl)"),
+        source.replace("super().execute(ddl)", "ddl = other(); super().execute(ddl)"),
+        source
+        + """class Other(sqlite3.Connection):
+    def read(self):
+        return super().execute("SELECT value FROM records")
+""",
+    ):
+        assert "query_table_unresolved:records" in analyze(variant)["gaps"]
+    invalid = analyze(source.replace("SELECT value", "SELECT nonexistent"))
+    assert "query_column_unresolved:records.nonexistent" in invalid["gaps"]
+
+
 def test_sql_alias_findings_respects_scope_and_distinguishes_proven_sinks():
     from factoryline.review_audits import _security_finding
     from factoryline.runtime_audit_tenant import sql_alias_findings
@@ -482,3 +532,63 @@ def test_staged_check_reports_semantic_rejection_and_validates_receipt(
     child.update(stdout=raw, exit_code=2)
     with pytest.raises(ValueError, match="scan failed"):
         lap._check_child(tmp_path, 123, "scan", "--staged")
+
+
+@pytest.mark.parametrize("strict, expected", [(False, 4), (True, 2)])
+def test_measured_partial_python_is_not_a_legacy_scan_flag(strict, expected):
+    from argparse import Namespace
+    from factoryline.cli_first_lap import _apply_scan_gate
+
+    counts = dict(complete=False, files_discovered=3, files_audited=2)
+    scan = dict(
+        state="INCOMPLETE",
+        verdict="INCOMPLETE",
+        static_security=dict(audit_coverage=counts, findings=[]),
+    )
+    assert (
+        _apply_scan_gate(scan, Namespace(require_complete=strict), None, True)
+        == expected
+    )
+    partial = scan["gate"]["semantic_coverage"]
+    assert "python_ast_security" in partial["partial_lanes"]
+    assert "2/3" in partial["files"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "python_execute_receiver_unproven:a.py",
+        "python_connection_method_unsupported:b.py",
+        "unsupported:a.py",
+    ],
+)
+def test_table_note_never_excuses_other_gaps_or_block_policy(extra):
+    from factoryline.cli_scan_delta import _semantic_block
+
+    db = dict(
+        gaps=["query_table_unresolved:missing"],
+        queries=[dict(source=dict(path="a.py"), local_schema_miss=True)],
+    )
+    semantic = dict(summary="partial", partial_lanes=["database_context"])
+    gate = dict(reasons=["semantic_coverage"], semantic_coverage=semantic)
+    scan = dict(gate=gate, static_security=dict(database_context=db))
+    assert _semantic_block(scan, {}, ["review"], "block")
+    db["gaps"].append(extra)
+    assert _semantic_block(scan, {}, ["review"], "warn")
+
+
+def test_inline_sqlite_requires_unshadowed_driver_without_custom_factory():
+    from factoryline.intent_quality import _database_structure
+
+    def project(code):
+        return _database_structure({"db.py": code.encode()}, "sqlite", None)
+
+    source = "import sqlite3\nsqlite3.connect('a').execute('SELECT id FROM users')\n"
+    direct = project(source)
+    assert direct["gaps"] == ["query_table_unresolved:users"]
+    assert direct["queries"][0]["source"]["line"] == 2
+    for altered in (
+        source.replace("('a')", "('a', factory=external)"),
+        source.replace("sqlite3.connect", "sqlite3 = other\nsqlite3.connect"),
+    ):
+        assert "python_execute_receiver_unproven:db.py" in project(altered)["gaps"]

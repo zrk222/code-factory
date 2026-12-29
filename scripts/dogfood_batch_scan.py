@@ -84,7 +84,7 @@ def _git_environment():
     return env
 
 
-def _python_result(payload, node):
+def _python_result(payload, node, code):
     act = payload["activation"]
     _check_digest(act, "receipt_sha256")
     proof = cf.validate_e2e_proof_receipt(payload["proof"])
@@ -97,6 +97,7 @@ def _python_result(payload, node):
         act.get("demo") is not False
         or act["schema"] != cf.FIRST_PROOF_SCHEMA
         or act["marker"] != expected[proof["marker"]]
+        or act["marker"] != {0: "TEST_CAUGHT_BREAK", 1: "HOLLOW_TEST_DETECTED"}[code]
         or subject["test"] != node
         or act["proof_receipt_sha256"] != proof["receipt_sha256"]
     ):
@@ -107,7 +108,7 @@ def _python_result(payload, node):
     if type(line) is not int or line < 1 or item["original"] == item["broken"]:
         raise ValueError("invalid mutation")
     return dict(
-        result="MISSED" if act["marker"] == "HOLLOW_TEST_DETECTED" else "CAUGHT",
+        result="MISSED" if code else "CAUGHT",
         file=source,
         line=line,
         proof_sha256=proof["receipt_sha256"],
@@ -173,11 +174,11 @@ def _run_probe(root, deadline, args):
     if child["reason"] or not child["cleanup_confirmed"]:
         raise ValueError("proof interrupted")
     code = child["exit_code"]
-    if code not in (0, 1) or (args.test and code != 0):
+    if type(code) is not int or code not in (0, 1):
         raise ValueError("invalid proof exit")
     payload = json.loads(child["stdout"])
     if args.test:
-        return _python_result(payload, args.test)
+        return _python_result(payload, args.test, code)
     return _typescript_result(root, payload, args.typescript_manifest, code)
 
 

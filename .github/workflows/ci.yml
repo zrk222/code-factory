@@ -502,6 +502,7 @@ jobs:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
         run: >-
           python -m pytest -p pytest_asyncio.plugin -p xdist.plugin -p pytest_cov.plugin
+          -p scripts.write_ci_runtime_coverage
           -q -n 3 --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=113
           --junitxml=.factory/test-reports/pytest.xml --durations=20
           --cov=factoryline --cov-branch --cov-report=
@@ -615,7 +616,8 @@ jobs:
           echo "$checksums" >> "$GITHUB_PATH"
       - name: Test macOS shard without runtime coverage
         run: >-
-          python -m pytest -n 4 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=237
+          python -m pytest -p scripts.write_ci_runtime_coverage
+          -n 4 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=237
           --junitxml=pytest-results.xml --durations=20
       - name: Validate shard test results
         run: python scripts/write_ci_runtime_coverage.py validate-junit pytest-results.xml
@@ -718,7 +720,8 @@ jobs:
           tests/test_context_efficiency.py::test_security_scan_reparses_a_tree_changed_by_an_intermediate_consumer
       - name: Test shard
         run: >-
-          python -m pytest -n 3 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/2 --factory-ci-shard-seed=166
+          python -m pytest -p scripts.write_ci_runtime_coverage
+          -n 3 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/2 --factory-ci-shard-seed=166
           --junitxml=pytest-results.xml --durations=20
       - name: Validate shard test results
         run: python scripts/write_ci_runtime_coverage.py validate-junit pytest-results.xml
@@ -783,7 +786,8 @@ jobs:
           tests/test_context_efficiency.py::test_security_scan_reparses_a_tree_changed_by_an_intermediate_consumer
       - name: Test shard
         run: >-
-          python -m pytest -n 3 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=64
+          python -m pytest -p scripts.write_ci_runtime_coverage
+          -n 3 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=64
           --junitxml=pytest-results.xml --durations=20
       - name: Validate shard test results
         run: python scripts/write_ci_runtime_coverage.py validate-junit pytest-results.xml

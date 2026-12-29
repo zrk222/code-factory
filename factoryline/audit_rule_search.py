@@ -1748,6 +1748,13 @@ _NON_REJECTION_MARKERS = {
     "NO_SOURCES",  # Static scan summary state.
     "QUALITY_PRODUCTION_MOCK",  # Advisory finding for human review.
     "MEDIUM",  # Finding severity.
+    "HIGH",
+    "COMPLETE",  # Semantic coverage states.
+    "NOT_APPLICABLE",
+    "CONSTANT",  # Value-flow origin.
+    "SECURITY_SQL_INJECTION",  # Static SQL findings outside the tenant matrix.
+    "SQLI_SQLALCHEMY_TEXT",
+    "SQLI_DYNAMIC_EXECUTE",
     "UNKNOWN_REVIEW_REQUIRED",  # Finding intent.
     "ABSTAIN",
     "BOUND_LOCAL_EVIDENCE",

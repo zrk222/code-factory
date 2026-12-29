@@ -8229,6 +8229,81 @@ def test_scan_workers_respects_pressure_even_with_explicit_cap(
     assert scan_pool.scan_workers(6) == 1
 
 
+@pytest.mark.parametrize(
+    "memory,busy,tasks,cap,expected,reasons",
+    [
+        (16384, 0, 100, 64, (16, 8), []),
+        (16384, 0, 5, 64, (2, 1), ["tasks"]),
+        (16384, 0, 0, 64, (1, 1), ["tasks"]),
+        (16384, 0, None, 3, (3, 3), []),
+        (16384, 96, None, 64, (1, 1), ["cpu"]),
+        (1024, 0, None, 64, (1, 1), ["memory"]),
+        (None, None, None, 64, (1, 1), ["memory"]),
+    ],
+)
+def test_machine_guidance_matches_fork_spawn_and_native_caps(
+    monkeypatch, tmp_path, memory, busy, tasks, cap, expected, reasons
+):
+    from factoryline import worker_budget as budget
+
+    _single_threaded(monkeypatch)
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", str(cap))
+    monkeypatch.setattr(budget, "_effective_cpu_count", lambda: (32, 16, True))
+    monkeypatch.setattr(budget, "_cgroup_free", {"pids": tasks}.__getitem__)
+    monkeypatch.setattr(budget, "_running_workers", 0)
+    samples = []
+    monkeypatch.setattr(
+        budget, "_pressure", lambda: samples.append(1) or (memory, busy)
+    )
+    disk = _Namespace_refactor(free=512 << 20)
+    monkeypatch.setattr(budget.shutil, "disk_usage", lambda root: disk)
+    advice = budget.machine_guidance(tmp_path)
+    assert samples == [1]
+    assert advice["reasons"] == reasons
+    assert advice["state"] == ("CONSTRAINED" if reasons else "READY")
+    assert len(advice["recommendations"]) == len(reasons)
+    assert (advice["process_pool"], advice["subprocess"]) == expected
+    assert advice["task_slots"] == tasks and advice["disk_free_mib"] == 512
+    assert str(tmp_path) not in json.dumps(advice)
+    monkeypatch.setattr(scan_pool, "_can_fork", lambda: True)
+    assert scan_pool.scan_workers(50) == expected[0]
+    monkeypatch.setattr(scan_pool, "_can_fork", lambda: False)
+    assert scan_pool.spawn_scan_workers(50, 2 << 20) == min(8, expected[0])
+    assert (
+        budget.optimal_worker_count("subprocess", env_var="FACTORY_SCAN_WORKERS")
+        == expected[1]
+    )
+
+
+def test_machine_guidance_cgroup_recovery_and_unavailable_disk(monkeypatch, tmp_path):
+    from factoryline import worker_budget as budget
+
+    monkeypatch.setattr(budget, "sys", _Namespace_refactor(platform="linux"))
+    monkeypatch.setattr(budget, "Path", lambda path: tmp_path / path.lstrip("/"))
+    monkeypatch.setattr(budget, "_effective_cpu_count", lambda: (16, 16, False))
+    monkeypatch.setattr(budget, "_pressure", lambda: (16384, 0))
+    monkeypatch.setenv("FACTORY_CPU_QUOTA", "4")
+    monkeypatch.setenv("FACTORY_WORKERS", "16")
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "8")
+    group = tmp_path / "sys/fs/cgroup"
+    group.mkdir(parents=True)
+    (group / "pids.current").write_text("21")
+    for limit, expected in [("20", 0), ("max", None), ("bad", None), ("45", 24)]:
+        (group / "pids.max").write_text(limit)
+        assert budget._cgroup_free("pids") == expected
+    disk = _Namespace_refactor(free=511 << 20)
+    monkeypatch.setattr(budget.shutil, "disk_usage", lambda root: disk)
+    assert budget.machine_guidance(tmp_path)["reasons"] == ["disk"]
+
+    def unavailable(root):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(budget.shutil, "disk_usage", unavailable)
+    report = budget.machine_guidance(tmp_path)
+    assert report["disk_free_mib"] is None and report["process_pool"] == 4
+    assert budget.os.environ["FACTORY_SCAN_WORKERS"] == "8"
+
+
 def _run_in_scan_process(check):
     with pytest.MonkeyPatch.context() as patches:
         _single_threaded(patches)

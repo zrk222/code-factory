@@ -25,6 +25,7 @@ class CommandParser(ArgumentParser):
         return super().parse_known_args(args, namespace)
 
     def render_error(self, message: str) -> str:
+        """Return a user-facing message for an invalid command line."""
         raise NotImplementedError
 
     def error(self, message: str):

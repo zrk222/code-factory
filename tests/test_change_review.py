@@ -8467,3 +8467,28 @@ Scenario: Preserve proof
     assert result["marker"] == "GRAPH_LINEAGE_MISSION_LEDGER_EXPORTED"
     assert result["mission_id"] == mission["id"]
     assert verify_graph_lineage(out)["valid"] is True
+
+
+@pytest.mark.parametrize(
+    "cpus,capacity,expected", [(16, 8, 2), (32, 8, 3), (8, 8, 1), (16, 1, 1)]
+)
+def test_native_machine_budget(monkeypatch, cpus, capacity, expected):
+    from factoryline import deep_audit_attestation as att, worker_budget
+
+    options = ("--jobs", "6", "--timeout", "30", "--time")
+    guide = dict(effective_cpus=cpus, subprocess=capacity)
+    monkeypatch.setattr(worker_budget, "machine_guidance", lambda root: guide)
+    width = att._native_batch_width(options, ".")
+    assert width == expected
+    seen = []
+
+    def observe(index, barrier):
+        seen.append(barrier.parties)
+        barrier.wait(timeout=5)
+        return index
+
+    assert att._ordered_rule_runs(
+        list(range(7)), observe, True, None, width=width
+    ) == list(range(7))
+    assert max(seen) == expected and len(seen) == 7
+    assert options[1] == "6"

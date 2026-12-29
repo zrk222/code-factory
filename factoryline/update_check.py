@@ -635,25 +635,27 @@ def _can_fork():
         return False
 
 
-def _scan_capacity(count, fork, scan_workers_fn):
+def _scan_capacity(count, fork, scan_workers_fn, guide):
     if scan_workers_fn:
         return int(scan_workers_fn(count))
-    if not fork or count < 4:
+    if fork:
+        return min(guide["process_pool"], count) if count >= 4 else 1
+    if count < 64 or worker_budget.spawn_pool_failure() is not None:
         return 1
-    return worker_budget.optimal_worker_count(
-        "process_pool", items=count, env_var="FACTORY_SCAN_WORKERS", cap=16
-    )
+    return min(guide["process_pool"], 4)
 
 
 def probe_scan_survivability(root, *, can_fork_fn=None, scan_workers_fn=None):
     """Estimate scan worker capacity and partition needs from local resources."""
     ram, source = _effective_ram_mib()
-    cpus = worker_budget._effective_cpu_count()[1]
+    guide = worker_budget.machine_guidance(root)
+    cpus = guide["effective_cpus"]
     fork = bool((can_fork_fn or _can_fork)())
     details = dict(
         ram_mib=ram,
         ram_source=source,
         cpu_count=cpus,
+        machine_guidance=guide,
         can_fork=fork,
         tracked_py_files=None,
         effective_scan_workers=None,
@@ -674,9 +676,9 @@ def probe_scan_survivability(root, *, can_fork_fn=None, scan_workers_fn=None):
         return _probe(
             "scan_survivability", "info", "No tracked Python files available", details
         )
-    workers = _scan_capacity(count, fork, scan_workers_fn)
+    workers = _scan_capacity(count, fork, scan_workers_fn, guide)
     details.update(tracked_py_files=count, effective_scan_workers=workers)
-    summary = f"{count} Python files, {cpus} CPUs, {ram or 'unknown'} MiB ({source}), {workers} workers"
+    summary = f"{count} Python files, {cpus} CPUs, {ram or 'unknown'} MiB ({source}), up to {workers} workers"
     if ram is not None and ram <= 2560 and count >= 150:
         parts = (count + 69) // 70
         details["recommended_partitions"] = parts

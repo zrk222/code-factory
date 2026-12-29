@@ -80,20 +80,6 @@ def pytest_collection_modifyitems(config, items):
     items[:] = selected
 
 
-def pytest_sessionfinish(session, exitstatus):
-    """xdist sets the controller count from the selected worker collection."""
-    config = session.config
-    env_file = os.environ.get("GITHUB_ENV")
-    if (
-        env_file
-        and exitstatus == 0
-        and not hasattr(config, "workerinput")
-        and config.getoption("--factory-ci-shard")
-    ):
-        with open(env_file, "a", encoding="utf-8") as stream:
-            stream.write(f"FACTORY_SHARD_COLLECTED={session.testscollected}\n")
-
-
 class NodeIntakeWorkerError(RuntimeError):
     """The shared Node intake worker exited or violated its line protocol."""
 

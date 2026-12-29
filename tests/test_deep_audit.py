@@ -202,6 +202,160 @@ def test_local_failure_verification_reason_is_closed(message, reason):
     assert _local_failure_diagnostic(RuntimeAuditError("OTHER", message)) == {}
 
 
+@pytest.mark.parametrize("case", ["complete", "missing", "non_script", "other_rule"])
+def test_local_script_scope_preflight_before_version_probe(tmp_path, monkeypatch, case):
+    from factoryline import deep_audit_io as io
+    from factoryline.deep_audit_contract import script_evaluation_rule
+    from factoryline.runtime_audit_recovery import semgrep_verification_diagnostic
+
+    scripts = ["launch", "setup.ps1", "scripts/ci_postgres.sh"]
+    files = [
+        dict(path=path, language=lang, sha256="a" * 64)
+        for path, lang in zip(
+            [*scripts, "app.py"],
+            ["shell", "powershell", "shell", "python"],
+            strict=True,
+        )
+    ]
+    paths = scripts[:-1] if case == "missing" else scripts
+    rule = script_evaluation_rule(paths + (["app.py"] if case == "non_script" else []))
+    if case == "other_rule":
+        rule = dict(id="python.control", languages=["python"], pattern="print(...)")
+    config = tmp_path / "rules.yml"
+    config.write_bytes(json.dumps({"rules": [rule]}).encode())
+    lane = dict(
+        engine="semgrep",
+        native_artifact_roles=[],
+        rule_ids=[rule["id"]],
+        ruleset_sha256=sha256_bytes(config.read_bytes()),
+        timeout_seconds=190,
+    )
+    calls = []
+
+    def probe(*args, **kwargs):
+        calls.append("probe")
+        raise AssertionError("version probe reached")
+
+    monkeypatch.setattr(io, "_native_version", probe)
+
+    def run():
+        io._run_native_profile(
+            {},
+            {},
+            tmp_path,
+            tmp_path,
+            {"files": files},
+            lane,
+            [],
+            execution_context={"rules_path": config, "scratch_root": tmp_path},
+        )
+
+    if case in ("complete", "other_rule"):
+        with pytest.raises(AssertionError, match="version probe reached"):
+            run()
+        assert calls == ["probe"]
+    else:
+        with pytest.raises(
+            RuntimeAuditError, match="script inventory differs"
+        ) as caught:
+            run()
+        assert not calls and caught.value.code == "E_SEMGREP_EXECUTION"
+        assert semgrep_verification_diagnostic(caught.value.message) == {
+            "command_diagnostic": {
+                "stage": "semgrep_verification",
+                "reason": "script_inventory",
+            }
+        }
+        assert (
+            semgrep_verification_diagnostic("script inventory differs: private") == {}
+        )
+
+
+@pytest.mark.parametrize("stale", [True, False])
+def test_local_semgrep_mutation_preflight_checks_only_owned_targets(
+    tmp_path, monkeypatch, stale
+):
+    from factoryline import deep_audit_io as io
+    from factoryline.deep_audit_contract import script_evaluation_rule
+
+    baseline = dict(id="python.control", languages=["python"], pattern="print(...)")
+
+    def config(paths):
+        return json.dumps({"rules": [baseline, script_evaluation_rule(paths)]}).encode()
+
+    raw = config(["old.sh", "new.sh"])
+    path = tmp_path / "rules.yml"
+    path.write_bytes(raw)
+    detector = baseline["id"]
+    mode = "pattern"
+    pinned = io._semgrep_disable_rule(
+        config(["old.sh"]) if stale else raw, detector, mode=mode
+    )
+    lane = dict(
+        engine="semgrep",
+        family="static",
+        mode=mode,
+        native_artifact_roles=[],
+        rule_ids=[detector, "script.dynamic-evaluation"],
+        ruleset_sha256=sha256_bytes(raw),
+        mutation_config_sha256={
+            detector: sha256_bytes(pinned),
+            "script.dynamic-evaluation": "a" * 64,
+        },
+        timeout_seconds=190,
+    )
+    files = [
+        dict(path=name, language="shell", sha256="b" * 64)
+        for name in ("old.sh", "new.sh")
+    ]
+    obligation = dict(
+        engine="semgrep",
+        family="static",
+        detector_rule_id=detector,
+        challenges=[{"kind": "mutation"}],
+    )
+    other = dict(obligation, detector_rule_id="script.dynamic-evaluation")
+    contract = {
+        "obligations": [
+            obligation,
+            obligation,
+            dict(other, engine="other"),
+            dict(other, challenges=[{"kind": "positive"}]),
+        ]
+    }
+    calls = []
+    disable = io._semgrep_disable_rule
+
+    def observed(config, rule, *, mode):
+        calls.append((rule, mode))
+        return disable(config, rule, mode=mode)
+
+    def probe(*args, **kwargs):
+        raise AssertionError("version probe reached")
+
+    monkeypatch.setattr(io, "_semgrep_disable_rule", observed)
+    monkeypatch.setattr(io, "_native_version", probe)
+    expected = (
+        pytest.raises(RuntimeAuditError, match="signed target removal differs")
+        if stale
+        else pytest.raises(AssertionError, match="version probe reached")
+    )
+    with expected as caught:
+        io._run_native_profile(
+            {},
+            contract,
+            tmp_path,
+            tmp_path,
+            {"files": files},
+            lane,
+            [],
+            execution_context={"rules_path": path, "scratch_root": tmp_path},
+        )
+    if stale:
+        assert caught.value.code == "E_SEMGREP_MUTATION"
+    assert calls == [(detector, mode)]
+
+
 def test_semgrep_verification_diagnostic_rejects_untrusted_values():
     from factoryline.runtime_audit_recovery import semgrep_verification_diagnostic
 
@@ -12799,3 +12953,38 @@ def test_score_lines_stays_fast_on_a_dense_file():
     middle = next(row for row in rows if row["line"] == 100)
     assert middle["reasons"] == ["7-rule-agreement", "busy-file"]
     assert middle["score"] == pytest.approx(4 - 0.5 * math.log2(20_000), abs=1e-3)
+
+
+def test_live_atomic_write_preserves_worker_inventory_during_replace(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    live = tmp_path / ".factory" / ("live-" + "a" * 24)
+    live.mkdir(parents=True)
+    (tmp_path / "app.py").write_text("a = 1")
+    base = inventory_candidate(tmp_path)["candidate_sha256"]
+    replace = live_activity.os.replace
+    witnessed = []
+
+    def observe(src, dest):
+        with monkeypatch.context() as context:
+            context.setattr(live_activity.os, "replace", replace)
+            snap = inventory_candidate(tmp_path)
+            assert not snap["gaps"] and snap["candidate_sha256"] == base
+        witnessed.append(Path(src).name)
+        replace(src, dest)
+
+    monkeypatch.setattr(live_activity.os, "replace", observe)
+    live_activity.write_live_record(live / "viewer.json", {"ready": True})
+    [name] = witnessed
+    for extra in ("tmp12345678", name + ".py", name):
+        candidate = live / extra
+        candidate.write_text("unrelated")
+        if extra == name:
+            subprocess.run(
+                ["git", "add", "-f", str(candidate)], cwd=tmp_path, check=True
+            )
+        assert inventory_candidate(tmp_path)["candidate_sha256"] != base
+        candidate.unlink()

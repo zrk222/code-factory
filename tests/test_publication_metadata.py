@@ -88,6 +88,13 @@ def test_public_audit_condition_count_is_recomputed_from_source():
         "CLEAN",
         "NO_SOURCES",
         "QUALITY_PRODUCTION_MOCK",
+        "COMPLETE",
+        "NOT_APPLICABLE",
+        "CONSTANT",
+        "HIGH",
+        "SQLI_SQLALCHEMY_TEXT",
+        "SQLI_DYNAMIC_EXECUTE",
+        "SECURITY_SQL_INJECTION",
         "MEDIUM",
         "UNKNOWN_REVIEW_REQUIRED",
     }
@@ -142,8 +149,9 @@ def test_public_audit_condition_count_is_recomputed_from_source():
         "E_PROOF_RECEIPT_DRIFT",
         "E_PROOF_SCOPE",
     } <= set(result["crosscutting_condition_codes"])
-    assert result["crosscutting_rejection_conditions"] == 111
-    assert result["total_coded_rejection_conditions"] == 199
+    assert "E_DOCTOR_PREFLIGHT" in result["crosscutting_condition_codes"]
+    assert result["crosscutting_rejection_conditions"] == 112
+    assert result["total_coded_rejection_conditions"] == 200
     claim = module.public_claim(result)
     breakdown = module.public_breakdown(result)
     for relative in ("docs/LLM_PRODUCT_CARD.md", "docs/AUDIT_CONDITION_INVENTORY.md"):
@@ -1397,23 +1405,7 @@ def test_postgres_retry_keeps_one_pinned_image_and_the_real_integration():
             assert steps[-2]["with"]["if-no-files-found"] == "error"
 
 
-@pytest.mark.parametrize(
-    ("failed", "health", "address", "success"),
-    [
-        (0, "healthy", "127.0.0.1:41827", True),
-        (2, "healthy", "127.0.0.1:41827", True),
-        (3, "healthy", "127.0.0.1:41827", False),
-        (1, "launch-error", "127.0.0.1:41827", False),
-        (1, "unhealthy", "127.0.0.1:41827", False),
-        (1, "starting", "127.0.0.1:41827", False),
-        (1, "healthy", "0.0.0.0:41827", False),
-        (1, "healthy", "127.0.0.1:65536", False),
-    ],
-)
-def test_postgres_registry_fallback_and_cleanup(
-    tmp_path, failed, health, address, success
-):
-    script = (ROOT / "scripts/ci_postgres.sh").read_text(encoding="utf-8")
+def _run_postgres_stub(tmp_path, script, failed, health, address):
     stub = """
     timeout() {
       [[ "$1 $2 $3 $4 $5" == "-k 5s 45s docker pull" ]] || exit 2
@@ -1435,7 +1427,7 @@ def test_postgres_registry_fallback_and_cleanup(
     pulls=0
     set -- factory
     """
-    result = subprocess.run(
+    return subprocess.run(
         [_workflow_bash(), "--noprofile", "--norc", "-s"],
         cwd=tmp_path,
         input=(stub + script).encode(),
@@ -1450,6 +1442,27 @@ def test_postgres_registry_fallback_and_cleanup(
         capture_output=True,
         timeout=15,
     )
+
+
+@pytest.mark.parametrize(
+    ("failed", "health", "address", "success"),
+    [
+        (0, "healthy", "127.0.0.1:41827", True),
+        (0, "healthy", "127.0.0.1:65535", True),
+        (2, "healthy", "127.0.0.1:41827", True),
+        (3, "healthy", "127.0.0.1:41827", False),
+        (1, "launch-error", "127.0.0.1:41827", False),
+        (1, "unhealthy", "127.0.0.1:41827", False),
+        (1, "starting", "127.0.0.1:41827", False),
+        (1, "healthy", "0.0.0.0:41827", False),
+        (1, "healthy", "127.0.0.1:65536", False),
+    ],
+)
+def test_postgres_registry_fallback_and_cleanup(
+    tmp_path, failed, health, address, success
+):
+    script = (ROOT / "scripts/ci_postgres.sh").read_text(encoding="utf-8")
+    result = _run_postgres_stub(tmp_path, script, failed, health, address)
     assert (result.returncode == 0) == success, result.stderr
     calls = (tmp_path / "calls").read_text().splitlines()
     image = "library/postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49"
@@ -1470,9 +1483,29 @@ def test_postgres_registry_fallback_and_cleanup(
         if health == "starting":
             assert sum(call.startswith("inspect ") for call in calls) == 45
     if success:
-        assert output.read_text() == "port=41827\n"
+        assert output.read_text() == f"port={address.rsplit(':', 1)[1]}\n"
     else:
         assert not output.exists()
+
+
+@pytest.mark.parametrize("address", ["0.0.0.0:5432", "127.0.0.1:0", "127.0.0.1:65536"])
+def test_postgres_rejects_bad_endpoints_without_implicit_errexit(tmp_path, address):
+    # A conditional function call makes Bash ignore errexit, exposing implicit
+    # arithmetic guards that older shells also let through.
+    script = (ROOT / "scripts/ci_postgres.sh").read_text(encoding="utf-8")
+    guarded = "start() {\n" + script + "\n}\nstart factory || exit $?\n"
+    result = _run_postgres_stub(tmp_path, guarded, 0, "healthy", address)
+    assert result.returncode == 1, result.stderr
+    assert (tmp_path / "calls").read_text().endswith("rm -fv cf-ci-postgres\n")
+    assert not (tmp_path / "output").exists()
+
+
+def test_postgres_rejects_missing_image_pin_before_registry_access(tmp_path):
+    script = (ROOT / "scripts/ci_postgres.sh").read_text(encoding="utf-8")
+    unpinned = script.replace("@sha256:", "@", 1)
+    result = _run_postgres_stub(tmp_path, unpinned, 0, "healthy", "127.0.0.1:5432")
+    assert result.returncode == 2, result.stderr
+    assert not (tmp_path / "calls").exists()
 
 
 def test_wheel_resources_are_specific_and_generated_bytecode_is_excluded():

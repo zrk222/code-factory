@@ -599,11 +599,7 @@ def _git_identity(root):
             if pointer.startswith("gitdir: "):
                 git = root / pointer[8:]
         head = git / "HEAD"
-        state = [
-            _stat_key(head),
-            _stat_key(git / "index"),
-            _stat_key(git / "packed-refs"),
-        ]
+        state = [_stat_key(git / name) for name in ("HEAD", "index", "packed-refs")]
         if probes._local_stat(head).st_size < 1024:
             ref = head.read_text(encoding="utf8").strip()
             if ref.startswith("ref: refs/") and ".." not in ref:
@@ -616,16 +612,9 @@ def _git_identity(root):
 def _cache_key(root, version):
     paths = [root / ".factory" / "doctor_hooks.json", Path(sys.executable)]
     variables = (
-        "PATH",
-        "VIRTUAL_ENV",
-        "FACTORY_SCAN_WORKERS",
-        "PYTHONPATH",
-        "NODE_PATH",
-        "FACTORY_AUTO_USAGE",
-        "FACTORY_JANITOR_PUBLIC_KEY",
-        "TIKTOKEN_CACHE_DIR",
-        "DATA_GYM_CACHE_DIR",
-    )
+        "PATH VIRTUAL_ENV FACTORY_SCAN_WORKERS PYTHONPATH NODE_PATH FACTORY_AUTO_USAGE "
+        "FACTORY_JANITOR_PUBLIC_KEY TIKTOKEN_CACHE_DIR DATA_GYM_CACHE_DIR"
+    ).split()
     env = [os.environ.get(name) for name in variables]
     facts = (
         str(root),
@@ -672,13 +661,18 @@ def _valid_advice(row):
     )
 
 
-def _store_advice(path, key, rows):
+def _cache_parent(path):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return probes._local_root(path.parent)
+
+
+def _cache_bytes(path, data):
     try:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        probes._local_root(path.parent)
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-            f.write(json.dumps(dict(key=key, time=time.time(), rows=rows)).encode())
+        with tempfile.NamedTemporaryFile(dir=_cache_parent(path), delete=False) as f:
+            f.write(data)
         try:
+            # Windows file write times can lead the wall clock used by IDE hooks.
+            os.utime(f.name, ns=(time.time_ns(),) * 2)
             os.replace(f.name, path)
         finally:
             Path(f.name).unlink(missing_ok=True)
@@ -697,7 +691,7 @@ def _advice(root, version, ttl):
     if rows is not None:
         return rows, True
     rows, _ = _advice(root, version, 0)
-    _store_advice(path, key, rows)
+    _cache_bytes(path, json.dumps(dict(key=key, time=time.time(), rows=rows)).encode())
     return rows, False
 
 
@@ -893,19 +887,12 @@ def automatic_doctor(root, command, dispatch, evidence=None, *, as_json=False):
     """Check state before starting a scan and confine changes to this command."""
     automatic = recovery_enabled(root)
     with doctor_environment(automatic):
-        for attempt in range(1 + int(automatic)):
-            result = preflight_doctor_trigger(
-                root,
-                command_name=command,
-                auto_repair=automatic,
-                extra=evidence or (),
-            )
-            if result["exit_code"] != 3 or attempt:
-                break
-            if not recovery_enabled(root):
-                break
+        opts = dict(command_name=command, auto_repair=automatic, extra=evidence or ())
+        result = preflight_doctor_trigger(root, **opts)
+        if automatic and result["exit_code"] == 3 and recovery_enabled(root):
+            result = preflight_doctor_trigger(root, **opts)
         if result["exit_code"] in (2, 3):
-            state = "fail" if result["exit_code"] == 2 else "transient"
+            state = {2: "fail", 3: "transient"}[result["exit_code"]]
             checks = result["report"]["checks"]
             reason = next(c["summary"] for c in checks if c["status"] == state)
             message = f"Doctor preflight: {reason}. Run factory doctor --strict."
@@ -962,42 +949,44 @@ def _ide_marker(root, version):
     return probes.user_cache_path().with_name("doctor-ide-" + seed.hexdigest() + ".ok")
 
 
-def _check_ide_health(root, marker, verify, coordination):
-    """Refresh hygiene on each edit even if companion workflow results are fresh."""
-    hygiene = probes.probe_factory_hygiene(root)
-    if hygiene["status"] != "ok":
-        return False, dict(
-            ok=False,
-            url=None,
-            detail=hygiene["summary"] + ". " + hygiene["remediation"],
-        )
+def _ide_state(marker, seconds):
     try:
         probes._local_root(marker.parent)
         info = probes._local_stat(marker)
-        if (
-            0 <= time.time_ns() - info.st_mtime_ns < 300_000_000_000
-            and info.st_size == 2
-            and marker.read_bytes() == b"ok"
-        ):
-            for row in coordination(root):
-                if row["status"] in {"warn", "fail", "transient"}:
-                    return False, dict(ok=False, url=None, detail=row["remediation"])
-            return True, dict(ok=True, url=None)
+        age = time.time_ns() - info.st_mtime_ns
+        if info.st_size <= 5 and 0 <= age < seconds * 10**9:
+            return marker.read_bytes()
     except (OSError, ValueError):
         pass
-    result = verify()
+
+
+def _store_ide_result(marker, result, recent, automatic):
+    """Store the strict verdict separately from short-lived recovery state."""
+    pulse = marker.with_suffix(".pulse")
     if result["ok"] is True:
-        try:
-            marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            probes._local_root(marker.parent)
-            with tempfile.NamedTemporaryFile(dir=marker.parent, delete=False) as tmp:
-                tmp.write(b"ok")
-            try:
-                # Windows file write times can lead the wall clock used above.
-                os.utime(tmp.name, ns=(time.time_ns(),) * 2)
-                os.replace(tmp.name, marker)
-            finally:
-                Path(tmp.name).unlink(missing_ok=True)
-        except (OSError, ValueError):
-            pass
+        _cache_bytes(marker, b"live" if result.get("url") else b"ok")
+        _cache_bytes(pulse, b"ok")
+    elif automatic:
+        _cache_bytes(pulse, b"wait" if recent == b"retry" else b"retry")
     return False, result
+
+
+def _check_ide_health(root, marker, verify, coordination, *, refresh):
+    """A brief heartbeat never extends the strict result or replaces trust checks."""
+    hygiene = probes.probe_factory_hygiene(root)
+    if hygiene["status"] != "ok":
+        detail = hygiene["summary"] + ". " + hygiene["remediation"]
+        return False, dict(ok=False, url=None, detail=detail)
+    automatic = recovery_enabled(root)
+    state = _ide_state(marker, 300)
+    pulse = marker.with_suffix(".pulse")
+    recent = _ide_state(pulse, 30) if automatic else None
+    if recent == b"wait":
+        return False, dict(ok=False, url=None, detail="Doctor failed. Retry in 30s")
+    if state in (b"ok", b"live"):
+        for row in coordination(root):
+            if row["status"] in {"warn", "fail", "transient"}:
+                return False, dict(ok=False, url=None, detail=row["remediation"])
+        if not automatic or b"ok" in (state, recent):
+            return True, dict(ok=True, url=None)
+    return refresh(root, marker, verify, state, recent, automatic)

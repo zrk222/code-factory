@@ -143,6 +143,7 @@ def _generated_factory_path(name: str) -> bool:
             _LIVE_DIR
             + r"(?:(?:viewer(?:-builds)?|panel|fleet-counts|bridge-report)\.json|"
             + r"context/[0-9a-f]{64}\.json|popup-[0-9]{1,5}\.once|"
+            + r"(?:(?:checks|context)/)?\.cf-live-[a-z0-9_]{8}\.tmp|"
             + r"telemetry\.sqlite3(?:-wal|-shm|-journal)?|"
             + rf"(?:viewer|recheck)\.lock|{_LIVE_OPERATION}\.(?:json|daily))",
             name,

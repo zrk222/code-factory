@@ -27,9 +27,12 @@ from .test_callback_closure import (
     _security_scope_declared_names as _security_scope_declared_names,
     _security_scope_nonlocal_names as _security_scope_nonlocal_names,
 )
-from .security_effect_audit import (
+from .runtime_audit_tenant import (
     SQL_EXEC_METHODS,
     SQL_PARAMETERS,
+    sql_alias_findings as sql_alias_findings,
+)
+from .security_effect_audit import (
     _provider_path_conflicts,
     _bind_security_parents as _bind_security_parents,
     _binding_name as _binding_name,
@@ -5926,10 +5929,14 @@ def _db_python_execute_native(
         return
     argument = call.args[0]
     query_text = _db_python_sql_literal(argument, symbols, shadowed, literal_texts)
-    if name is None or name not in connections:
+    if name is None and _db_python_sqlite_connect(receiver, symbols, shadowed):
+        name = f"<direct:{receiver.lineno}:{receiver.col_offset}>"
+        driver = "sqlite_memory" if _db_python_private_memory(receiver) else "sqlite"
+    elif name not in connections:
         gaps.append("python_execute_receiver_unproven:" + path)
         return
-    driver = connections[name]
+    else:
+        driver = connections[name]
     if query_text is None or (
         driver == "sqlalchemy"
         and (not _db_python_contains_text(argument, symbols, shadowed, literal_texts))

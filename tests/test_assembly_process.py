@@ -1110,6 +1110,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     )
     assert runtime["run"] == (
         "python -m pytest -p pytest_asyncio.plugin -p xdist.plugin -p pytest_cov.plugin "
+        "-p scripts.write_ci_runtime_coverage "
         "-q -n 3 --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=113 "
         "--junitxml=.factory/test-reports/pytest.xml --durations=20 "
         "--cov=factoryline --cov-branch --cov-report="
@@ -1171,7 +1172,8 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert 'echo "$checksums" >> "$GITHUB_PATH"' in checksum_setup["run"]
     assert "if" not in macos_tests[0]
     assert macos_tests[0]["run"].strip() == (
-        "python -m pytest -n 4 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/4 "
+        "python -m pytest -p scripts.write_ci_runtime_coverage "
+        "-n 4 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/4 "
         "--factory-ci-shard-seed=237 --junitxml=pytest-results.xml --durations=20"
     )
     upload = _validated_shard_upload(macos_shards["steps"], macos_tests[0])
@@ -1629,6 +1631,7 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
         "matrix.shard == 2" if os == "ubuntu" else "matrix.shard == 1"
     )
     assert "--factory-ci-shard=${{ matrix.shard }}/" + str(count) in command
+    assert command.count("-p scripts.write_ci_runtime_coverage ") == 1
     seed = {"ubuntu": 166, "windows": 64}[os]
     assert command.split().count(f"--factory-ci-shard-seed={seed}") == 1
     assert "--deselect" not in command and "--ignore" not in command
@@ -1700,7 +1703,7 @@ def test_ci_shards_assign_every_node_exactly_once(count, seed) -> None:
 
 def test_ci_shard_exports_only_the_successful_controller_count(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from conftest import pytest_sessionfinish
+    from scripts.write_ci_runtime_coverage import pytest_sessionfinish
 
     env = tmp_path / "env"
     monkeypatch.setenv("GITHUB_ENV", str(env))

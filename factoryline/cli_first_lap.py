@@ -1862,11 +1862,7 @@ def _daily_coverage(args, root, deadline, report, snapshot):
         row["full_scan_state"],
         row["static_state"],
     )
-    gate = scan.get("gate") or {}
-    if gate.get("reasons") == ["semantic_coverage"]:
-        row["semantic_coverage"] = gate["semantic_coverage"]
-        scan_actions.append(row["semantic_coverage"]["summary"])
-        blocked = True
+    blocked |= cli_scan_delta._semantic_block(scan, row, scan_actions, report["policy"])
     blocked |= bool(row.get("pattern_blocks"))
     blocked |= extra_check_blocks(args, row, scan, scan_actions)
     if coverage := _worker_coverage(scan):
@@ -3332,12 +3328,12 @@ def _print_repo_scan(
 
 class FactoryParser(CommandParser):
     def render_error(self, message: str) -> str:
+        """Format a parse error with suggestions from the active command."""
         return friendly_parse_error(self, message)
 
 
 def friendly_parse_error(parser: Any, message: str) -> str:
     """Point a typo at the closest command or flag instead of listing every choice."""
-
     prog = parser.prog
     choice = re.search(
         r"argument (\S+): invalid choice: '([^']*)' \(choose from (.*)\)", message, re.S

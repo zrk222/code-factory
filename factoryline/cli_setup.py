@@ -2,6 +2,7 @@
 
 import ast
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 import json
 import hashlib
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from pathlib import Path
 
 from . import __version__, mcp_setup
 from . import cli_setup_plan, runtime_audit_policy as policy, update_check as probes
+from .runtime_audit_policy import automatic_doctor as _gate
 from .protocol import (
     compatibility,
     POLYGLOT_SUFFIXES,
@@ -397,9 +399,7 @@ def _coordination(root):
 
 def command_preflight(root, command, dispatch, *, as_json=False):
     """Share local diagnosis and process repairs across CLI and editor hosts."""
-    return policy.automatic_doctor(
-        root, command, dispatch, lambda: _coordination(root), as_json=as_json
-    )
+    return _gate(root, command, dispatch, partial(_coordination, root), as_json=as_json)
 
 
 def _doctor_probes(root, cli, options):

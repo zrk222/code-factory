@@ -732,6 +732,7 @@ def scan_credentials_shared(source: str, *, language="javascript"):
 
 
 def add_js_credential_findings(text, rel, findings, make_finding):
+    """Report credential matches and redact every finding on the same line."""
     hits = scan_credentials_shared(text)
     lines = {hit.lineno for hit in hits}
     for hit in hits:

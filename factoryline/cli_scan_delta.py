@@ -258,11 +258,14 @@ def print_delta(result):
 def _semantic_lanes(py, counts):
     lanes = dict(py.get("lane_statuses") or {})
     if any(
-        row.get("code") == "SECURITY_SQL_INJECTION" and row.get("severity") == "MEDIUM"
+        row.get("code")
+        in {"SECURITY_SQL_INJECTION", "SECURITY_SQL_RECEIVER_UNRESOLVED"}
+        and row.get("severity") == "MEDIUM"
         for row in py.get("findings", [])
     ):
         lanes["sql_injection"] = "unresolved"
-    if counts.get("complete") is False:
+    # Legacy receipts can carry a scan-wide flag without a measured Python lane.
+    if counts.get("complete") is False and "files_discovered" in counts:
         lanes["python_ast_security"] = "partial"
     return lanes
 
@@ -297,6 +300,47 @@ def bind_semantic_coverage(result, gate, strict):
     }
 
 
+def _table_review(database):
+    """Keep unsupported DDL advisory only for a known local schema miss."""
+    gaps = database.get("gaps") or []
+    misses = {
+        q["source"]["path"]
+        for q in database.get("queries", [])
+        if q.get("local_schema_miss")
+    }
+    related = {
+        f"{kind}:{path}"
+        for path in misses
+        for kind in (
+            "python_executed_non_query_unsupported",
+            "python_connection_method_unsupported",
+        )
+    }
+    kinds = {gap.partition(":")[0] for gap in gaps if gap not in related}
+    return kinds - {"database_dialect_confirmation_required"} == {
+        "query_table_unresolved"
+    }
+
+
+def _semantic_block(scan, row, actions, policy):
+    """Retain daily table notes or review actions without changing the scan gate."""
+    gate = scan.get("gate") or {}
+    if gate.get("reasons") != ["semantic_coverage"]:
+        return False
+    coverage = row["semantic_coverage"] = gate["semantic_coverage"]
+    database = scan["static_security"].get("database_context") or {}
+    if (
+        policy != "block"
+        and coverage["partial_lanes"] == ["database_context"]
+        and (row.get("database_note") or actions)
+        and _table_review(database)
+    ):
+        return False
+    actions.append(coverage["summary"])
+    return True
+
+
 def print_semantic_coverage(result):
+    """Show the gate's semantic coverage summary when the scan recorded one."""
     if semantic := (result.get("gate") or {}).get("semantic_coverage"):
         print(semantic["summary"])

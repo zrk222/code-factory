@@ -645,7 +645,7 @@ def wait_for_live_change(since_gen: int, timeout: float = 15.0) -> int:
 def write_live_record(path: Path, payload: dict) -> None:
     """Replace a telemetry record atomically so readers never see partial JSON."""
     data = json.dumps(payload, separators=(",", ":")).encode()
-    fd, name = tempfile.mkstemp(dir=path.parent)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".cf-live-", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)

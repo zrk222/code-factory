@@ -4569,6 +4569,21 @@ def _assert_live_working_cards(page, snapshot, cards, expect):
         expect(card.locator(".brick-description")).to_have_text(f"src/{brick}.py")
 
 
+def test_live_pipeline_quick_actions_fit_at_534px(tmp_path):
+    with _factory_scene(tmp_path, width=534, height=760) as (page, expect):
+        toolbar = page.get_by_role("toolbar", name="Pipeline quick actions")
+        expect(toolbar).to_be_visible()
+        buttons = toolbar.get_by_role("button")
+        expect(buttons).to_have_count(6)
+        sizes = buttons.evaluate_all("""buttons => buttons.map(button => {
+          const rect = button.getBoundingClientRect();
+          const hit = getComputedStyle(button, "::before");
+          return [rect.top, rect.height, rect.height-parseFloat(hit.top)-parseFloat(hit.bottom)];
+        })""")
+        assert len({top for top, _, _ in sizes}) == 1
+        assert all(height == 27 and target >= 44 for _, height, target in sizes)
+
+
 def test_live_arrows_stay_between_bricks_at_all_breakpoints():
     from factoryline.studio import _activity_html
 
@@ -14942,6 +14957,30 @@ def test_live_reconnect_replaces_pending_request_and_recovers(tmp_path):
         expect(page.locator("#reconnect-help")).to_be_hidden()
         expect(page.locator("#foundry-status-pill")).not_to_have_text("Disconnected")
         assert page.evaluate("latestLive.restored && !failures && !inFlight && !!timer")
+
+
+def test_live_factory_header_keeps_two_aligned_rows_at_534px(tmp_path):
+    with _factory_scene(tmp_path, width=534, height=686) as (page, expect):
+        expect(page.locator("#pause")).to_have_accessible_name("Pause updates")
+        for theme, state in (("dark", "Connected"), ("light", "Disconnected")):
+            result = page.evaluate(
+                """([theme, state]) => {
+              const h=document.querySelector("header.bar");
+              document.documentElement.dataset.theme=theme;
+              document.querySelector("#connection").textContent=state;
+              document.querySelector("#reconnect").hidden=state!=="Disconnected";
+              document.querySelector("#workflow-label").textContent="Long workspace label ".repeat(5);
+              const rows=[...h.querySelectorAll("button,a,#connection")].filter(b=>b.offsetWidth)
+                .map(b=>Math.round(b.getBoundingClientRect().top+b.offsetHeight/2));
+              const top=id=>document.getElementById(id).getBoundingClientRect().top;
+              return [h.offsetHeight,h.scrollWidth<=h.clientWidth,Math.max(...rows)-Math.min(...rows),
+                top("factory-tools")===top("share-report-btn") && top("factory-tools")===top("theme-toggle")];
+            }""",
+                [theme, state],
+            )
+            assert result[0] <= 100 and result[1] and result[2] <= 50 and result[3], (
+                result
+            )
 
 
 def test_live_compact_factory_header_and_visible_next_step(tmp_path):

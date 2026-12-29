@@ -3969,25 +3969,53 @@ def _db_streamed_sources(
     return streamed, None if inventory is None else rows
 
 
+def _sqlite_import_safe(call, imports, drivers):
+    name = getattr(call.func, "id", None) or getattr(call.func, "attr", None)
+    dynamic = name == "import_module" and "importlib" in imports
+    if name != "__import__" and not dynamic:
+        return True
+    arg = call.args[0] if call.args else None
+    if isinstance(arg, ast.JoinedStr) and arg.values:
+        prefix = getattr(arg.values[0], "value", "")
+        return str(prefix).endswith(".") and not str(prefix).startswith(drivers)
+    if isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Add):
+        return getattr(arg.left, "value", None) == "."
+    value = getattr(arg, "value", None)
+    return isinstance(value, str) and not value.startswith(drivers)
+
+
 def _sqlite_only_sources(sources):
-    """Conservative candidate set. The projection must still prove each driver."""
     files = set()
+    drivers = ("sqlalchemy", "psycopg", "alembic")
     for path, raw in sources.items():
-        if any(name in raw for name in _DB_SIGNALS if name != b"sqlite3"):
+        if not any(name in raw for name in _DB_SIGNALS):
+            continue
+        try:
+            tree = ast.parse(raw)
+        except (SyntaxError, ValueError, RecursionError):
             return set()
-        if b"sqlite3" in raw:
-            files.add(path)
+        imports = {n.name for n in ast.walk(tree) if isinstance(n, ast.alias)}
+        imports.update(
+            n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+        )
+        if any(name and name.startswith(drivers) for name in imports):
+            return set()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if not _sqlite_import_safe(node, imports, drivers):
+                return set()
+            if "sqlite3" in imports and getattr(node.func, "attr", "") == "execute":
+                files.add(path)
     return files
 
 
 def _sqlite_projection_confirmed(result, candidates):
-    if not candidates or result.get("status") != "COMPLETE":
+    if not candidates or result.get("status") != "COMPLETE" or result["operations"]:
         return False
     queries = [item["source"] for item in result["queries"]]
     return (
         result["dialect"] == "sqlite"
-        and not result["operations"]
-        and not result["tables"]
         and all(source["kind"] == "sqlite_execute" for source in queries)
         and {source["path"] for source in queries} == candidates
     )
@@ -4335,15 +4363,16 @@ def _db_code_identity(inspect, digest_fn):
         _db_python_fk,
         _db_python_query,
         _db_python_query_native,
+        _sqlite_import_safe,
+        _sqlite_class_schemas,
+        _sqlite_schema_statement,
+        _sqlite_super_exec,
+        _guarded_schema_call,
         _db_python_escaped_receivers,
-        _db_python_scope,
         _db_python_scope_native,
-        _db_python_scope_calls,
         _db_python_scope_calls_native,
         _db_python_control_flow_branches,
-        _db_python_isolated_control_flow_calls,
         _db_python_isolated_control_flow_calls_native,
-        _db_python_with_scope,
         _db_python_with_scope_native,
         _db_python_with_bindings,
         _db_python_invalidate_names,
@@ -4794,11 +4823,9 @@ def _db_read_python(
         symbols.update(_db_python_guarded_contextmanagers(tree, symbols, shadowed))
     project_exports = project_exports or {}
     symbols.update(
-        {
-            name: value
-            for name, value in project_exports.get("symbols", {}).items()
-            if name not in shadowed
-        }
+        (name, value)
+        for name, value in project_exports.get("symbols", {}).items()
+        if name not in shadowed
     )
     _db_python_check_calls(tree, path, symbols, shadowed, gaps)
     bases = _db_python_base_names(tree, symbols, shadowed) | {
@@ -4829,13 +4856,23 @@ def _db_read_python(
     _db_python_query(
         tree, path, digest, symbols, shadowed, dialect, sqlglot, exp, queries, gaps
     )
+    _sqlite_class_schemas(
+        tree,
+        queries,
+        path,
+        digest,
+        symbols,
+        shadowed,
+        (sqlglot, exp),
+        _db_read_sql,
+        _ic,
+    )
     if _db_python_has_unimplemented_migration(tree):
         gaps.append("python_migration_unimplemented:" + path)
 
 
 def _db_python_has_unimplemented_migration(tree):
     """Detect migration calls that remain outside the supported projection."""
-
     scope = _DB_PROJECTION.get()
     if scope is not None and isinstance(tree, ast.Module):
         return _db_tree_meta(tree)[3]
@@ -4982,190 +5019,154 @@ def _db_query_candidate(tree, path=None):
     return False
 
 
-def _db_python_query(
-    tree, path, digest, symbols, shadowed, dialect, sqlglot, exp, queries, gaps
+def _db_python_query(tree, path, digest, symbols, *args, **kwargs):
+    if symbols or _db_query_candidate(tree, path):
+        args = (tree, path, digest, symbols, *args)
+        return _db_python_query_native(*args, execute=_db_python_execute, **kwargs)
+
+
+def _sqlite_super_exec(node):
+    match node:
+        case ast.Call(
+            func=ast.Attribute(
+                value=ast.Call(func=ast.Name(id="super"), args=[], keywords=[]),
+                attr="execute",
+            ),
+            args=[_, *_],
+            keywords=[],
+        ):
+            return True
+    return False
+
+
+def _guarded_schema_call(stmt, call, variable):
+    """Require a missing-schema branch and a terminating mismatch branch."""
+    match stmt:
+        case ast.If(
+            test=ast.Compare(
+                left=ast.Name(id=name),
+                ops=[ast.Is()],
+                comparators=[ast.Constant(value=None)],
+            ),
+            body=[branch],
+            orelse=[
+                ast.If(
+                    test=ast.Compare(
+                        left=ast.Name(id=other),
+                        ops=[ast.NotEq()],
+                        comparators=[ast.Tuple(elts=[ast.Name(id=key)])],
+                    ),
+                    body=[ast.Raise()],
+                )
+            ],
+        ) if name == other and key == variable:
+            if isinstance(branch, ast.Try) and len(branch.body) == 1:
+                branch = branch.body[0]
+            return isinstance(branch, ast.Expr) and branch.value is call
+    return False
+
+
+def _sqlite_schema_statement(method):
+    """Recover one literal schema from the initializer, never arbitrary strings."""
+    if method.decorator_list or not method.args.args:
+        return None
+    calls = [node for node in ast.walk(method) if _sqlite_super_exec(node)]
+    for call in calls:
+        if len(call.args) != 1:
+            continue
+        arg = call.args[0]
+        if not any(
+            (isinstance(stmt, ast.Expr) and stmt.value is call)
+            or (isinstance(arg, ast.Name) and _guarded_schema_call(stmt, call, arg.id))
+            for stmt in method.body
+        ):
+            continue
+        if isinstance(arg, ast.Name):
+            bindings = [
+                node
+                for node in ast.walk(method)
+                if isinstance(node, ast.Name)
+                and isinstance(node.ctx, (ast.Store, ast.Del))
+                and node.id == arg.id
+            ]
+            if len(bindings) != 1:
+                continue
+            arg = next(
+                (
+                    stmt.value
+                    for stmt in method.body
+                    if isinstance(stmt, ast.Assign)
+                    and stmt.targets == bindings
+                    and stmt.lineno < call.lineno
+                ),
+                None,
+            )
+        if (
+            isinstance(arg, ast.Constant)
+            and isinstance(arg.value, str)
+            and re.match(r"(?i)^\s*CREATE\s+TABLE\b", arg.value)
+        ):
+            return arg.value
+    return None
+
+
+def _sqlite_class_schemas(
+    tree, queries, path, digest, symbols, shadowed, engine, parser, native
 ):
-    if not symbols and not _db_query_candidate(tree, path):
+    local = [
+        q
+        for q in queries
+        if q["source"]["path"] == path
+        and q["source"]["sha256"] == digest
+        and q["source"]["kind"] == "sqlite_execute"
+        and not q.get("schema_unknown")
+        and not q.get("private_schema_only")
+    ]
+    if not local or not any(isinstance(n, ast.ClassDef) for n in tree.body):
         return
-    return _db_python_query_native(
-        tree,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        queries,
-        gaps,
-        execute=_db_python_execute,
-    )
+    safety = native._db_python_sqlite_module_safety(tree)
+    bindings = {
+        ("sqlite_safety",): safety,
+        ("sqlite_conn_modules",): {
+            n for n, v in symbols.items() if v == "sqlite3" and n not in shadowed
+        },
+        ("sqlite_conn_classes",): {
+            n
+            for n, v in symbols.items()
+            if v == "sqlite3.Connection" and n not in shadowed
+        },
+    }
+    for cls in tree.body:
+        if not native._db_python_is_sqlite_connection_class(cls, bindings):
+            continue
+        methods = [m for m in cls.body if isinstance(m, ast.FunctionDef)]
+        sources = [m for m in methods if m.name in ("initialize", "__init__")]
+        if len(sources) != 1 or not (text := _sqlite_schema_statement(sources[0])):
+            continue
+        tables, gaps = {}, []
+        parser(path, text, digest, *engine, "sqlite", tables, [], [], gaps)
+        if gaps or len(tables) != 1:
+            continue
+        lines = {
+            n.lineno
+            for method in methods
+            if not method.decorator_list
+            for n in ast.walk(method)
+            if _sqlite_super_exec(n)
+        }
+        for query in local:
+            if query["source"]["line"] in lines:
+                for name in tables.keys() & set(query["tables"]):
+                    query.setdefault("scoped_tables", {}).setdefault(name, tables[name])
 
 
-def _db_python_scope(
-    statements,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    queries,
-    gaps,
-    sql_bindings=None,
-    nested_scope_checks=True,
-):
-    return _db_python_scope_native(
-        statements,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        queries,
-        gaps,
-        sql_bindings,
-        nested_scope_checks,
-        execute=_db_python_execute,
-    )
-
-
-def _db_python_scope_calls(
-    node,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-):
-    return _db_python_scope_calls_native(
-        node,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        sql_bindings,
-        queries,
-        gaps,
-        execute=_db_python_execute,
-    )
-
-
-def _db_python_isolated_control_flow_calls(
-    node,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-):
-    return _db_python_isolated_control_flow_calls_native(
-        node,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        sql_bindings,
-        queries,
-        gaps,
-        execute=_db_python_execute,
-    )
-
-
-def _db_python_with_scope(
-    statement,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    queries,
-    gaps,
-    sql_bindings,
-):
-    return _db_python_with_scope_native(
-        statement,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        queries,
-        gaps,
-        sql_bindings,
-        execute=_db_python_execute,
-    )
-
-
-def _db_python_execute(
-    call,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    connections,
-    literal_texts,
-    queries,
-    gaps,
-):
+def _db_python_execute(*args, **kwargs):
     return _db_python_execute_native(
-        call,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        connections,
-        literal_texts,
-        queries,
-        gaps,
+        *args,
         parse_sql=_db_parse_sql,
         query=_db_query,
         read_statement=_db_read_statement,
+        **kwargs,
     )
 
 

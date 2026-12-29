@@ -67,12 +67,11 @@ def _checked_language_paths(row, scan):
 
 
 def _scan_merge_base(git):
-    default_ref = git(
-        "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", optional=True
-    ).strip()
+    ref = "refs/remotes/origin/HEAD"
+    default_ref = git("symbolic-ref", "--quiet", ref, optional=True).strip()
     if not default_ref:
         default_ref = git(
-            "rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}", optional=True
+            "rev-parse", "--verify", ref + "^{commit}", optional=True
         ).strip()
     fallback_refs = ("origin/main", "origin/master", "main", "master")
     for ref in (default_ref.decode("utf-8"),) if default_ref else fallback_refs:
@@ -89,13 +88,8 @@ def changed_scan_paths(root: Path, *, base_ref=None):
 
     def git(*args, optional=False):
         try:
-            return run_workspace_git(
-                root,
-                "-c",
-                "core.fsmonitor=false",
-                *args,
-                env=git_environment_without_overrides(),
-            )
+            env = git_environment_without_overrides()
+            return run_workspace_git(root, "-c", "core.fsmonitor=false", *args, env=env)
         except subprocess.TimeoutExpired as exc:
             raise ValueError(
                 "Git inventory timed out. Retry factory scan --full."
@@ -201,27 +195,16 @@ class _VerdictConnection(sqlite3.Connection):
             raise ValueError("Unexpected scan cache schema")
 
     def _definition(self):
-        return (
-            super()
-            .execute(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name='scan_verdicts_v1'"
-            )
-            .fetchone()
-        )
+        query = "SELECT sql FROM sqlite_master WHERE type='table' AND name='scan_verdicts_v1'"
+        return super().execute(query).fetchone()
 
     def cached_rows(self, key, scope, paths):
         hits = {}
         if not key:
             return hits
+        query = "SELECT body,tag FROM scan_verdicts_v1 WHERE path=? AND scope=?"
         for name in paths:
-            row = (
-                super()
-                .execute(
-                    "SELECT body,tag FROM scan_verdicts_v1 WHERE path=? AND scope=?",
-                    (name, scope),
-                )
-                .fetchone()
-            )
+            row = super().execute(query, (name, scope)).fetchone()
             if row and all(isinstance(x, bytes) for x in row):
                 body, tag = row
                 mac = hmac.digest(
@@ -746,11 +729,7 @@ def _shell_launchers(inputs, files):
         and not Path(row["path"]).suffix
         and not row.get("directory")
     }
-    if launchers:
-        launchers.intersection_update(
-            r["path"] for r in inputs if not r.get("directory")
-        )
-    return launchers
+    return launchers.intersection(r["path"] for r in inputs if not r.get("directory"))
 
 
 def _polyglot_paths(inputs):

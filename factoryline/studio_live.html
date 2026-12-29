@@ -216,8 +216,8 @@
       align-items: center; gap: 6px;
     }
     .pipe-key-btn {
-      display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
-      min-height: 28px; padding: 3px 9px; border-radius: 8px;
+      display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+      min-height: 24px; padding: 2px 5px; border-radius: 6px;
       border: 1px solid var(--border); background: var(--surface);
       color: var(--text); font-size: .75rem; font-weight: 650; cursor: pointer;
     }
@@ -229,7 +229,7 @@
     }
     .pipe-key-btn .kbd {
       font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-      font-size: .7rem; font-weight: 800; padding: 1px 5px; border-radius: 5px;
+      font-size: .7rem; font-weight: 800; padding: 0 3px; border-radius: 4px;
       background: var(--panel); border: 1px solid var(--border-strong); color: var(--cyan);
     }
     .handoff-banner {
@@ -2364,10 +2364,12 @@
         header.bar #cf-home::after {inset:-14px -8px}
         #foundry-floor #foundry-jump {min-height:35px;padding:1px 8px}
         #foundry-floor #foundry-jump::after {inset:-6px -2px}
-        .game-hud button,.pipe-key-btn {position:relative;height:auto;min-height:36px}
-        .live-flow-tag {row-gap:8px}
+        .game-hud button {position:relative;height:auto;min-height:36px}
+        .pipe-key-btn {position:relative;height:auto;min-height:27px}
+        .live-flow-tag {row-gap:17px}
         #foundry-mode-switch {overflow:visible}
-        :is(footer.bar button,.game-hud button,.pipe-key-btn)::before {content:"";position:absolute;inset:-5px 0}
+        :is(footer.bar button,.game-hud button)::before {content:"";position:absolute;inset:-5px 0}
+        .pipe-key-btn::before {content:"";position:absolute;inset:-9px 0}
         #prior-checks::after {inset:0 0 -24px}
         #meter-open {position:relative}
         #meter-open::after {content:"";position:absolute;inset:-13px -4px -11px}
@@ -2446,6 +2448,31 @@
         footer.bar p {font-size:max(12px,.76rem);line-height:1.5}
         .cf-support {gap:0 10px;font-size:max(12px,.78rem)}
         .cf-support a {font-size:inherit}
+      }
+      @media(max-width:579px) {
+        header.bar {padding:7px 8px;column-gap:4px;row-gap:8px}
+        header.bar .brand {order:-3;flex:1 1 0;min-width:0;gap:6px}
+        header.bar .brand>div {min-width:0}
+        header.bar .brand h1 {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        header.bar .brand #workflow-label:not(:empty) {display:inline;margin:0 0 0 6px;white-space:nowrap}
+        header.bar .controls :is(#connection,#pause,#reconnect) {order:-2;margin:0}
+        header.bar::after {content:"";order:-1;flex-basis:100%;height:0}
+        header.bar .controls :is(#theme-toggle,#appforge-gallery,#share-report-btn,#check-settings,#optimize-cpu) {
+          order:0;width:28px;min-width:28px;padding:2px;justify-content:center;
+        }
+        header.bar .controls :is(#turbo-settings-bar,#foundry-mode-switch) {margin:0;padding:0;gap:1px}
+        header.bar .controls :is(#turbo-settings-bar,#foundry-mode-switch) button {min-height:27px;padding-inline:3px}
+        header.bar .controls #factory-tools {padding-inline:5px}
+        header.bar #pause span {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+        @media(max-width:440px) {
+          header.bar .controls :is(#appforge-gallery,#share-report-btn,#theme-toggle) {order:1}
+          header.bar .controls #factory-tools {order:1}
+          header.bar .controls #turbo-settings-bar {margin-right:auto}
+        }
+        @media(max-width:349px) {
+          header.bar .brand {flex-basis:100%}
+          header.bar .controls #connection {margin-right:auto}
+        }
       }
       @media(max-width:520px) {
         /* Tool keys on one row each: narrow label face, drawn at 36 px and answering a 44 px tap. */

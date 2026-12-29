@@ -6,14 +6,6 @@ import re
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
-from .runtime_audit_tenant import (
-    SQL_EXEC_METHODS as SQL_EXEC_METHODS,
-    SQL_PARAMETERS as SQL_PARAMETERS,
-    SqlSinkFinding as SqlSinkFinding,
-    scan_python_sql_alias_and_orm_sinks as scan_python_sql_alias_and_orm_sinks,
-    sql_alias_findings as sql_alias_findings,
-)
-
 _ORIG_ITER_CHILD_NODES = ast.iter_child_nodes
 _ORIG_ITER_FIELDS = ast.iter_fields
 # CPython reuses these leaves across parses. They can never own a file's metadata.

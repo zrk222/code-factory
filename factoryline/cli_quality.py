@@ -909,7 +909,7 @@ def _print_scan_gaps(result: dict) -> None:
     """Explain missing evidence without implying that a rerun alone proves coverage."""
     if (result.get("timing") or {}).get("python_files_scanned"):
         print(
-            "SQL injection: static analysis covers recognized calls. Review untraced receivers and unsupported ORM methods separately."
+            "SQL injection: static analysis covers recognized calls. Review unresolved receivers and unsupported ORM methods separately."
         )
     deep = result.get("deep_audit")
     if not deep:

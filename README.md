@@ -23,6 +23,13 @@ The last command runs a project test in a temporary copy. In a new interactive
 workspace, `factory` asks before running a test. In CI, select the proof explicitly.
 Local checks are free and unlimited.
 
+**Keep your editor responsive during checks** (source preview). Code Factory
+limits parallel work when CPU, memory or container capacity is tight.
+Run `factory doctor --strict --json` and look for `machine_guidance` to see
+what’s limiting your scan. Set `FACTORY_SCAN_WORKERS=2` to cap scan workers
+at two while you code. Editor hooks recheck the Live connection and back off
+after repeated failures. They leave your editor settings and other apps alone.
+
 In this checkout, a missed break exits 1. The self-contained `factory first-proof`
 demo intentionally misses a break and exits 1. Use `--mine --strict` in CI for
 compatibility with older releases.

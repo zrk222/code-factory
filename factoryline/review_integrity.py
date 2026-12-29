@@ -3057,7 +3057,7 @@ def security_precondition_providers_confirmed(module):
 def _security_source_sink_findings_bound(relative, tree, nodes, aliases):
     """Analyze one bound tree while its private alias memo is active."""
     from .audit_log_flow import audit_log_source_findings
-    from .security_effect_audit import SQL_EXEC_METHODS, sql_alias_findings
+    from .import_context import SQL_EXEC_METHODS, sql_alias_findings
 
     tree._security_precondition_providers_stable = None
 
@@ -3083,16 +3083,16 @@ def _security_source_sink_findings_bound(relative, tree, nodes, aliases):
     findings.extend(audit_log_source_findings(relative, tree, nodes, aliases))
     if any(isinstance(n, ast.Attribute) and n.attr in SQL_EXEC_METHODS for n in nodes):
         eligible = (s for s in scopes if observable is None or id(s) in observable)
-        findings.extend(
-            sql_alias_findings(
-                tree, eligible, relative, _mod("review_audits")._security_finding
-            )
-        )
+        make_finding = _mod("review_audits")._security_finding
+        findings.extend(sql_alias_findings(tree, eligible, relative, make_finding))
     unique = {}
     for finding in findings:
         key = tuple(finding.get(field) for field in ("code", "path", "line", "column"))
         if key not in unique or finding.get("facts", {}).get("security_precondition"):
             unique[key] = finding
+            # Retain the original key so proven caller facts take precedence.
+            if finding.get("facts", {}).get("receiver_kind") == "generic_db":
+                finding["code"] = "SECURITY_SQL_RECEIVER_UNRESOLVED"
     return list(unique.values())
 
 

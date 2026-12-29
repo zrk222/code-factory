@@ -36,6 +36,20 @@ ARTIFACTS = {
 }
 
 
+def pytest_sessionfinish(session, exitstatus):
+    """Export the successful xdist controller's selected count for CI validation."""
+    config = session.config
+    env_file = os.environ.get("GITHUB_ENV")
+    if (
+        env_file
+        and exitstatus == 0
+        and not hasattr(config, "workerinput")
+        and config.getoption("--factory-ci-shard")
+    ):
+        with open(env_file, "a", encoding="utf-8") as stream:
+            stream.write(f"FACTORY_SHARD_COLLECTED={session.testscollected}\n")
+
+
 def _git(root: Path, *arguments: str) -> str:
     return subprocess.run(
         ["git", *arguments], cwd=root, check=True, capture_output=True, text=True

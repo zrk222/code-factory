@@ -833,6 +833,8 @@ def test_polyglot_worker_rechecks_signed_plan_after_python(tmp_path, monkeypatch
     lanes._revalidate_worker_plan(tmp_path, None, pins, rows)
     assert all(row["state"] == "BLOCKED" for row in rows)
     assert all(row["result"]["verification"] == "STALE" for row in rows)
+    reason = "SOURCE_CHANGED" if pin == "source" else pin
+    assert all(row["result"]["binding_failure"] == reason for row in rows)
     rows.extend(
         dict(measurement_id=target, result={})
         for target in ("dependencies_and_supply_chain", "runtime_coverage")
@@ -5202,6 +5204,106 @@ def test_cli_mine_json_error_exits_2(tmp_path, capsys):
     assert error["code"] == "E_FIRST_PROOF_NO_CANDIDATE"
 
 
+@pytest.fixture
+def ide_health(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import cli_agent, runtime_audit_policy as policy
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    state = SimpleNamespace(root=root, now=1_700_000_000, calls=0, ok=True)
+    monkeypatch.setattr(
+        policy, "time", SimpleNamespace(time_ns=lambda: state.now * 10**9)
+    )
+    monkeypatch.setattr(policy.probes, "user_cache_path", lambda: tmp_path / "cache")
+    monkeypatch.setattr(cli_agent, "_ide_coordination", lambda root: ())
+    monkeypatch.delenv("FACTORY_DOCTOR_AUTO_REPAIR", raising=False)
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+
+    def doctor(root, host):
+        state.calls += 1
+        return dict(ok=state.ok, url="http://127.0.0.1:9/activity", detail="locked")
+
+    monkeypatch.setattr(cli_agent, "_run_cf_doctor", doctor)
+    state.check = lambda: cli_agent._ensure_doctor(root, "codex")
+    return state
+
+
+def test_ide_hook_recovers_live_once_after_wake(ide_health, monkeypatch):
+    from factoryline import cli_studio, live_activity
+
+    state = ide_health
+    directory = live_activity.live_directory(state.root, create=True)
+    live_activity.publish_viewer(directory, 9)
+    identity = live_activity.activity_identity(state.root)
+    probes = []
+
+    def available(port, expected):
+        assert (port, expected) == (9, identity)
+        probes.append(state.now)
+        return state.calls == 2
+
+    monkeypatch.setattr(cli_studio, "_viewer_matches", available)
+    assert state.check()[1]["ok"]
+    assert state.check()[0] and not probes
+    state.now += 31
+    cached, result = state.check()
+    assert not cached and result["ok"] and state.calls == 2
+    assert len(probes) == 2
+    state.now += 31
+    assert state.check()[0] and state.check()[0]
+    assert len(probes) == 3 and state.calls == 2
+    state.now += 269
+    assert not state.check()[0] and state.calls == 3
+
+
+def test_ide_hook_unverified_reconnect_never_passes(ide_health, monkeypatch):
+    from factoryline import cli_studio
+
+    state = ide_health
+    assert state.check()[1]["ok"]
+    state.now += 31
+    with monkeypatch.context() as paused:
+        paused.setenv("FACTORY_DOCTOR_AUTO_REPAIR", "off")
+        paused.setattr(cli_studio, "_activity_url", lambda *_: pytest.fail("paused"))
+        assert state.check()[0] and state.calls == 1
+    for _ in range(8):
+        cached, result = state.check()
+        assert not cached and not result["ok"]
+    assert state.calls <= 3
+
+
+def test_ide_hook_failed_build_retries_are_bounded(ide_health):
+    state = ide_health
+    state.ok = False
+    for _ in range(20):
+        cached, result = state.check()
+        assert not cached and not result["ok"]
+    assert state.calls == 2 and "retry" in result["detail"].lower()
+    state.ok = True
+    state.now += 31
+    assert state.check()[1]["ok"] and state.calls == 3
+    assert state.check()[0] and state.calls == 3
+
+
+def test_ide_hook_overlapping_edits_share_one_doctor(ide_health, monkeypatch):
+    from factoryline import cli_agent
+
+    state = ide_health
+    doctor = cli_agent._run_cf_doctor
+
+    def during_check(*args):
+        monkeypatch.setattr(cli_agent, "_run_cf_doctor", doctor)
+        cached, result = state.check()
+        assert not cached and not result["ok"] and "progress" in result["detail"]
+        return doctor(*args)
+
+    monkeypatch.setattr(cli_agent, "_run_cf_doctor", during_check)
+    assert state.check()[1]["ok"] and state.calls == 1
+    assert state.check()[0] and state.calls == 1
+
+
 @pytest.mark.parametrize("code", [0, 2, 3])
 def test_doctor_preflight_preserves_json_error(tmp_path, capsys, monkeypatch, code):
     from factoryline import runtime_audit_policy as policy
@@ -8990,7 +9092,7 @@ def test_parallel_scan_packing_keeps_every_binding_and_byte(tmp_path, monkeypatc
     assert all(
         bindings[p] == (len(b), hashlib.sha256(b).digest()) for p, b in sources.items()
     )
-    assert all(compressed[p] == zlib.compress(b, 1) for p, b in sources.items())
+    assert all(compressed[p] == zlib.compress(b, 4) for p, b in sources.items())
     assert provider._restore_scan_sources(payload) == sources
     assert provider._spawn_sources({tmp_path / "small.py": b"pass"}, 4)[0] == 4
     assert len(calls) == 1

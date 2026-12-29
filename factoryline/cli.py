@@ -514,6 +514,7 @@ _ALWAYS_JSON = "accepted for compatibility; output is always JSON"
 
 class FactoryParser(CommandParser):
     def render_error(self, message: str) -> str:
+        """Load command suggestions only when a parse error occurs."""
         return _lazy_import("cli_first_lap", "friendly_parse_error")(self, message)
 
 

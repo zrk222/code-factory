@@ -2364,7 +2364,18 @@ def _windows_rule_options(context):
     return _WINDOWS_RULE_OPTIONS
 
 
-def _ordered_rule_runs(groups, execute, parallel, cancelled):
+def _native_batch_width(options, root):
+    """Bound concurrent local commands without rewriting their signed arguments."""
+    if not options:
+        return 1
+    from .worker_budget import machine_guidance
+
+    guide = machine_guidance(root)
+    jobs = int(options[options.index("--jobs") + 1])
+    return max(1, min(3, guide["subprocess"], guide["effective_cpus"] // jobs))
+
+
+def _ordered_rule_runs(groups, execute, parallel, cancelled, *, width=3):
     """Bound in-flight native calls and keep signed order even on fast completions."""
     if not parallel or len(groups) < 2:
         return [execute(item, None) for item in groups]
@@ -2380,11 +2391,12 @@ def _ordered_rule_runs(groups, execute, parallel, cancelled):
 
     # Batches cap resource usage and prevent new work after a failed batch.
     results = []
-    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="cf-rule") as pool:
-        for offset in range(0, len(groups), 3):
+    width = max(1, min(3, width))
+    with ThreadPoolExecutor(max_workers=width, thread_name_prefix="cf-rule") as pool:
+        for offset in range(0, len(groups), width):
             if cancelled is not None and cancelled.is_set():
                 raise RuntimeAuditError("E_LOCAL_CANCELLED", "local lane cancelled")
-            batch = groups[offset : offset + 3]
+            batch = groups[offset : offset + width]
             barrier = Barrier(len(batch))
             results.extend(pool.map(guarded, batch))
     return results
@@ -2492,7 +2504,13 @@ def _semgrep_rule_runs(
             "raw_report_base64": base64.b64encode(raw).decode("ascii"),
         }
 
-    observations = _ordered_rule_runs(groups, execute, bool(scheduling), cancelled)
+    observations = _ordered_rule_runs(
+        groups,
+        execute,
+        bool(scheduling),
+        cancelled,
+        width=_native_batch_width(scheduling, scratch),
+    )
     version = 3 if timed else 2 if len(groups) < len(rules) else 1
     return {
         "schema": f"factory.semgrep-rule-execution.v{version}",

@@ -11,6 +11,7 @@ import re
 import shlex
 import subprocess
 from functools import partial
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 import sys
@@ -639,12 +640,15 @@ def _run_cf_doctor(root: Path, host: str = "claude") -> dict[str, Any]:
     return {"ok": ok, "url": found and found.group(0), "detail": "" if ok else detail}
 
 
+def _ide_studio():
+    return import_module(".cli_studio", __package__)
+
+
 def _ensure_doctor(root: Path, *hosts: str) -> tuple[bool, dict[str, Any]]:
+    verify = partial(_run_cf_doctor, root, *hosts)
+    refresh = partial(cli_wrap._refresh_ide, _ide_studio)
     return _check_ide_health(
-        root,
-        _doctor_marker(root),
-        lambda: _run_cf_doctor(root, *hosts),
-        _ide_coordination,
+        root, _doctor_marker(root), verify, _ide_coordination, refresh=refresh
     )
 
 

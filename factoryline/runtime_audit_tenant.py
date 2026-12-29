@@ -331,6 +331,7 @@ class SqlSinkFinding:
 
     @property
     def lineno(self):
+        """Return the original sink line for the captured SQL call."""
         return self.node.lineno
 
 
@@ -468,7 +469,7 @@ def _sql_receiver(node, aliases, handles):
     if not isinstance(node.func, ast.Attribute) or node.func.attr != "cursor":
         return None
     owner = _sql_receiver(node.func.value, aliases, handles)
-    if owner and owner[0] in {"connection", "param", "local_alias"}:
+    if owner and owner[0] in {"connection", "param", "generic_db", "local_alias"}:
         kind = "cursor_from_connection" if owner[2] else "cursor_from_alias"
         return kind, owner[1], owner[2]
     return None
@@ -512,6 +513,8 @@ def _sql_call(node, aliases, handles, queries, literals):
         return None
     if rule == "SQLI_SQLALCHEMY_TEXT":
         driver = "sqlalchemy"
+        if kind == "generic_db":
+            kind = "param"
     return SqlSinkFinding(node, rule, kind, driver, proven)
 
 
@@ -618,14 +621,55 @@ def scan_python_sql_alias_and_orm_sinks(tree: ast.Module, *, scopes=None):
                 "session",
                 "db",
             }:
-                handles[arg.arg] = ("param", "dbapi", False)
+                # A generic name alone establishes no connection or cursor role.
+                kind = "generic_db" if arg.arg in {"db", "session"} else "param"
+                handles[arg.arg] = (kind, "dbapi", False)
         hits.extend(_sql_block(scope.body, aliases, handles, {}, literals))
     return hits, []
 
 
+def _sql_literal_suffix(call, escaped):
+    """Accept only a direct local string literal proven at this invocation."""
+    match call.args[0]:
+        case ast.BinOp(ast.Constant(str()), ast.Add(), ast.Name(name)):
+            pass
+        case _:
+            return False
+    scope = getattr(call, "_security_lexical_scope", None)
+    statement = getattr(call, "_security_flow_statement", None)
+    # A loop can visit this call more than once. An inline receiver can rebind
+    # the suffix after the statement's entry facts were captured.
+    if (
+        name in escaped
+        or name not in getattr(scope, "_security_local_names", ())
+        or getattr(statement, "_security_parent", None) is not scope
+        or getattr(statement, "value", None) is not call
+        or not isinstance(call.func.value, ast.Name)
+    ):
+        return False
+    value = (getattr(call, "_security_structural_values", None) or {}).get(name)
+    return (
+        value is not None
+        and value.scalar_kind == "text"
+        and not (
+            value.unknown or value.content_unknown or value.roots or value.class_roots
+        )
+        and len(value.trace) == 1
+        and value.trace[0][0] == "CONSTANT"
+    )
+
+
 def sql_alias_findings(tree, scopes, relative, make_finding):
+    """Project scoped SQL sinks into findings with explicit receiver provenance."""
     hits, _ = scan_python_sql_alias_and_orm_sinks(tree, scopes=scopes)
+    if not hits:
+        return
+    escaped = {
+        name for n in ast.walk(tree) if isinstance(n, ast.Nonlocal) for name in n.names
+    }
     for hit in hits:
+        if _sql_literal_suffix(hit.node, escaped):
+            continue
         provenance = "proven" if hit.proven else "heuristic"
         yield make_finding(
             "SECURITY_SQL_INJECTION",

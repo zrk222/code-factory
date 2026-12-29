@@ -1086,3 +1086,34 @@ def test_run_doctor_reports_broken_process_without_disclosure(
     )
     report = json.loads(capsys.readouterr().out)
     assert report["error"] == "SubprocessError" and "private-output" not in str(report)
+
+
+@pytest.mark.parametrize(
+    "fork,count,limit,failed,expected",
+    [
+        (False, 426, 7, None, 4),
+        (False, 426, 2, None, 2),
+        (False, 426, 4, "startup", 1),
+        (False, 3, 4, None, 1),
+        (True, 426, 7, None, 7),
+        (True, 4, 1, None, 1),
+    ],
+)
+def test_doctor_reports_machine_admission(
+    tmp_path, monkeypatch, fork, count, limit, failed, expected
+):
+    guide = dict(effective_cpus=8, process_pool=limit, state="READY")
+    monkeypatch.setattr(
+        probes.worker_budget,
+        "machine_guidance",
+        lambda path: guide if path == tmp_path else None,
+    )
+    monkeypatch.setattr(probes.worker_budget, "spawn_pool_failure", lambda: failed)
+    monkeypatch.setattr(probes, "_effective_ram_mib", lambda: (16384, "host"))
+    monkeypatch.setattr(probes, "_count_tracked_python_files", lambda path: count)
+    result = probes.probe_scan_survivability(tmp_path, can_fork_fn=lambda: fork)
+    details = result["details"]
+    assert details["machine_guidance"] == guide
+    assert details["effective_scan_workers"] == expected
+    assert details["cpu_count"] == 8
+    assert "up to" in result["summary"]
