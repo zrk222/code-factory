@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from time import monotonic
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -11,7 +13,8 @@ from .runtime_audit_stateful import summarize_scan_coverage
 from . import compat_sha, is_sha256_hex
 from .context_protocol_audit import _scan_auth_key
 from .proof_delta import _new_evidence
-from .repo_coordination import _make_scan_shard, _static_scan_cache_dir
+from .security_sensors.fast_checks import _text_kind, _TEXT_KINDS, _pattern_inputs
+from .repo_coordination import _check_snapshot, _make_scan_shard, _static_scan_cache_dir
 from .repo_scan_lanes import _read_python_scan, _seal_python_scan
 
 
@@ -551,6 +554,226 @@ def print_delta(result):
                     print("No edits to shared measured inputs since the prior scan.")
                 if "python_files_rechecked" in changes:
                     print("Python files rechecked:", changes["python_files_rechecked"])
+
+
+def record_live_scan(args, result, code, live, verify_blobs):
+    """Use Git-index proof only for an explicit staged scan with a passing exit."""
+
+    def staged(path, result):
+        operation = live.live_record(path.with_suffix(".json"))
+        return staged_live_clean(Path.cwd(), operation, result, live, verify_blobs)
+
+    live.record_scan_result(
+        result,
+        static_only=(args.staged or not args.deep)
+        and not (args.require_complete or code),
+        staged=staged if args.staged else None,
+    )
+
+
+def _same_count(value, expected=0):
+    return type(value) is int and value == expected
+
+
+def _staged_source_proof(result):
+    core = {
+        k: v
+        for k, v in result.items()
+        if k not in ("scan_sha256", "run_receipt_sha256", "timing")
+    }
+    return result["scan_sha256"] == compat_sha(core)
+
+
+def _staged_observer(root, expected, patterns):
+    names = _pattern_inputs(root, expected)
+    pins = {sha256(name.encode()).hexdigest(): expected[name] for name in names}
+    observer = patterns["observer"]
+    rows = observer["files"]
+    return (
+        observer["state"] == "OK"
+        and _same_count(observer["omitted_count"])
+        and _same_count(patterns["files_matched"], len(names))
+        and _same_count(patterns["files_scanned"], len(names))
+        and len(rows) == len(names)
+        and {r["path_sha256"]: r["source_sha256"] for r in rows} == pins
+        and all(r["leads"] == [] for r in rows)
+    )
+
+
+def _staged_language_proof(root, deadline, result, paths):
+    from .first_lap import staged_language_gaps
+
+    unsupported = sorted(
+        {
+            Path(p).suffix.lower() or "(no extension)"
+            for p in paths
+            if _text_kind(p) in (None, "source") and not p.lower().endswith(".py")
+        }
+    )
+    if unsupported != result["text_integrity"]["unsupported_extensions"]:
+        return False
+    patterns = result["fast_checks"]["patterns"]
+    row = dict(
+        omitted=0,
+        pattern_state=patterns["state"],
+        pattern_files=patterns["files_scanned"],
+    )
+    return not unsupported or not staged_language_gaps(
+        unsupported, paths, row, result, (root, deadline)
+    )
+
+
+def _staged_live_checks(result, live):
+    scope = result["staged_scope"]
+    packets = scope["captured"]
+    if not (
+        scope["kind"] == "git_index"
+        and 0 < len(packets) <= 2000
+        and all(
+            scope[k] == []
+            for k in ("excluded", "excluded_factory_paths", "deleted_or_nonregular")
+        )
+        and result["gate"]["decision"] == "PASS"
+        and result["text_integrity"]["findings"] == []
+    ):
+        return None
+    if (
+        not _staged_source_proof(result)
+        or not live._static_scope_clean(result)
+        or result.get("commit_scope") is not None
+    ):
+        return None
+    gate = result["gate"]
+    if (
+        not _same_count(gate["failing"])
+        or gate["block"] != []
+        or gate["reasons"] != []
+        or gate["advisory"] != []
+        or not _same_count(gate["accepted"])
+        or gate["semantic_coverage"]["status"] != "complete"
+        or gate["semantic_coverage"]["partial_lanes"] != []
+    ):
+        return None
+    if result["assessment"]["files_truncated"] is not False:
+        return None
+    fast = result["fast_checks"]
+    patterns, launch = fast["patterns"], fast["launch"]
+    if not (
+        patterns["state"] == launch["state"] == "OK"
+        and _same_count(patterns["finding_count"])
+        and _same_count(launch["finding_count"])
+        and patterns["omitted"] == []
+        and _same_count(launch["omitted_count"])
+        and fast["findings"] == []
+    ):
+        return None
+    text = result["text_integrity"]
+    if text["omitted"] != []:
+        return None
+    if set(text["coverage"]) != {
+        *_TEXT_KINDS.values(),
+        "workflow",
+        "sql",
+    } or not _same_count(text["omitted_count"]):
+        return None
+    names = [row["path"] for row in packets]
+    expected = Counter(_text_kind(name) for name in names if _text_kind(name))
+    for kind, row in text["coverage"].items():
+        if (
+            not _same_count(row["matched"], expected.pop(kind, 0))
+            or not _same_count(row["checked"], row["matched"])
+            or not _same_count(row["failed"])
+        ):
+            return None
+    return None if expected else packets
+
+
+def _staged_live_bindings(result, packets):
+    expected = {row["path"]: row["sha256"] for row in packets}
+    if len(expected) != len(packets) or not all(map(is_sha256_hex, expected.values())):
+        return None
+    policy = result["file_policy"]
+    if (
+        policy["leads"] != []
+        or not _same_count(policy["total"], len(expected))
+        or not _same_count(policy["gaps"])
+    ):
+        return None
+    files = policy["files"]
+    if (
+        len(files) != len(expected)
+        or {row["path"]: row["sha256"] for row in files} != expected
+    ):
+        return None
+    audit = result["static_security"]
+    coverage = audit["audit_coverage"]
+    python = {name: digest for name, digest in expected.items() if name.endswith(".py")}
+    sources = audit["sources"]
+    if (
+        any(
+            not _same_count(coverage[k], len(python))
+            for k in ("files_discovered", "files_attempted", "files_audited")
+        )
+        or len(sources) != len(python)
+        or {row["path"]: row["sha256"] for row in sources} != python
+        or any(
+            not _same_count(audit[key])
+            for key in ("parse_errors", "unreadable_sources", "oversized_sources")
+        )
+        or audit["database_context"]["gaps"] != []
+    ):
+        return None
+    return expected
+
+
+def _staged_live_target(root, operation, live):
+    if operation.get("brick") != "factory" or operation.get("action") != "scan":
+        return False
+    forms = (
+        ["scan", "--staged"],
+        ["scan", "--root", ".", "--staged"],
+        ["scan", "--staged", "--root", "."],
+    )
+    return any(
+        operation.get("target_sha256")
+        == compat_sha(live.retry_target(root, "factory", "scan", args))
+        for args in forms
+    )
+
+
+def staged_live_clean(root, operation, result, live, verify_blobs):
+    """Credit this exact staged operation only while its verified blobs still match."""
+
+    try:
+        if not _staged_live_target(root, operation, live):
+            return False
+        packets = _staged_live_checks(result, live)
+        expected = packets and _staged_live_bindings(result, packets)
+        if not expected or not _staged_observer(
+            root, expected, result["fast_checks"]["patterns"]
+        ):
+            return False
+        rows = []
+        deadline = monotonic() + 5
+        snapshot = _check_snapshot(root, deadline, None, False, rows)
+        if snapshot["change_sha256"] != result["staged_scope"][
+            "change_sha256"
+        ] or snapshot["paths"] != sorted(expected):
+            return False
+        verify_blobs(root, deadline, rows, expected)
+        return _staged_language_proof(
+            root, deadline, result, snapshot["paths"]
+        ) and snapshot == _check_snapshot(root, deadline, None, False)
+    except (
+        KeyError,
+        TypeError,
+        ValueError,
+        OSError,
+        RuntimeError,
+        AttributeError,
+        OverflowError,
+    ):
+        return False
 
 
 def _semantic_lanes(py, counts):

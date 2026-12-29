@@ -16650,3 +16650,102 @@ def test_live_meters_resume_without_losing_or_replaying_samples(tmp_path):
         page.locator("#pause").click()
         for selector in ("#cpu-value", "#ram-value", "#output-rate b"):
             expect(page.locator(selector)).to_have_text("\u2014")
+
+
+def test_live_staged_static_only_revalidates_exact_index(tmp_path, monkeypatch, capsys):
+    import subprocess
+    from functools import partial
+    from factoryline.cli_first_lap import _watch_verify_blobs
+    from copy import deepcopy
+    from factoryline import (
+        cli_bootstrap,
+        cli_scan_delta,
+        live_activity as live,
+        compat_sha,
+    )
+
+    clean = partial(
+        cli_scan_delta.staged_live_clean, live=live, verify_blobs=_watch_verify_blobs
+    )
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-C", str(tmp_path), *args], capture_output=True, check=True
+        )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FACTORY_LIVE_HOST", "codex")
+    monkeypatch.setenv("FACTORY_LIVE_APP", "staged-scope")
+    monkeypatch.delenv("FACTORY_LIVE_OPERATION", raising=False)
+    git("init", "--template=")
+    directory = live.live_directory(tmp_path, create=True)
+    live.write_live_record(directory / "viewer.json", {"port": 4567})
+    source = tmp_path / "app.py"
+    source.write_bytes(b"def ready(): return True\n")
+    (tmp_path / "README.md").write_bytes(b"# Proof\n")
+    git("add", "--", "app.py", "README.md")
+    args = ["scan", "--root", ".", "--staged", "--json"]
+    assert cli_bootstrap.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["verdict"] == "INCOMPLETE" and result["gate"]["decision"] == "PASS"
+    operation = live.live_view_snapshot(tmp_path)["operations"][0]
+    assert (
+        operation["verdict"] == "STATIC_CLEAN"
+        and operation["full_scan_verdict"] == "INCOMPLETE"
+    )
+    assert clean(tmp_path, operation, result)
+    source.write_bytes(b"def ready(): return False\n")
+    assert clean(tmp_path, operation, result)
+    assert not clean(tmp_path, {**operation, "target_sha256": "0" * 64}, result)
+    assert not clean(tmp_path, operation, {**result, "run_receipt_sha256": "0" * 64})
+    stale = {**result, "scan_sha256": "0" * 64}
+    stale.pop("run_receipt_sha256")
+    stale["run_receipt_sha256"] = compat_sha(stale)
+    assert not clean(tmp_path, operation, stale)
+    for change in (
+        lambda r: r["staged_scope"]["excluded"].append("omitted.py"),
+        lambda r: r["static_security"]["findings"].append({}),
+        lambda r: r["file_policy"]["files"].pop(),
+        lambda r: r["fast_checks"].pop("launch"),
+        lambda r: r["fast_checks"]["patterns"].pop("observer"),
+        lambda r: r["fast_checks"]["patterns"]["observer"].update(omitted_count=1),
+        lambda r: r["fast_checks"]["patterns"].update(files_matched=False),
+        lambda r: r["text_integrity"]["coverage"].pop("json"),
+        lambda r: r["gate"].update(failing=False),
+        lambda r: r["file_policy"].update(gaps=False),
+        lambda r: r["fast_checks"]["patterns"].update(omitted=[{}]),
+        lambda r: r["text_integrity"]["coverage"]["markdown"].update(checked=0),
+        lambda r: r["text_integrity"]["unsupported_extensions"].append(".unknown"),
+        lambda r: r["gate"]["semantic_coverage"].update(partial_lanes=["database"]),
+        lambda r: r["staged_scope"]["captured"][0].update(sha256="0" * 64),
+    ):
+        bad = deepcopy(result)
+        change(bad)
+        bad.pop("run_receipt_sha256")
+        bad["scan_sha256"] = compat_sha(
+            {k: v for k, v in bad.items() if k not in ("scan_sha256", "timing")}
+        )
+        bad["run_receipt_sha256"] = compat_sha(bad)
+        assert not clean(tmp_path, operation, bad)
+    proof = cli_scan_delta._staged_language_proof
+    from factoryline import first_lap
+
+    sample = deepcopy(result)
+    sample["text_integrity"]["unsupported_extensions"] = [".mjs"]
+
+    def verify(other, paths, row, report, compiler):
+        assert other == [".mjs"] and paths == ["run.mjs"]
+        assert compiler == (tmp_path, 42) and report is sample
+        return ["failed"]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(first_lap, "staged_language_gaps", verify)
+        assert not proof(tmp_path, 42, sample, ["run.mjs"])
+        patch.setattr(first_lap, "staged_language_gaps", lambda *args: [])
+        assert proof(tmp_path, 42, sample, ["run.mjs"])
+        assert not proof(tmp_path, 42, sample, ["run.ts"])
+    git("add", "--", "app.py")
+    assert not clean(tmp_path, operation, result)
+    assert cli_bootstrap.main([*args, "--require-complete"]) == 2
+    capsys.readouterr()
+    assert live.live_view_snapshot(tmp_path)["operations"][0]["verdict"] == "INCOMPLETE"

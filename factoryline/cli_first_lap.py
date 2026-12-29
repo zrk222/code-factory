@@ -3134,11 +3134,10 @@ def _run_scan(args: Any) -> int:
         code = _write_scan_sarif_out(args, result, code)
 
     if os.environ.get("FACTORY_LIVE_OPERATION") or os.environ.get("FACTORY_LIVE_HOST"):
-        from .live_activity import record_scan_result
+        from . import live_activity
 
-        record_scan_result(
-            result,
-            static_only=not (args.deep or args.staged or args.require_complete or code),
+        cli_scan_delta.record_live_scan(
+            args, result, code, live_activity, _watch_verify_blobs
         )
     result, code = cli_scan_delta.compare_scan(args, result, code)
     return _render_scan_result(

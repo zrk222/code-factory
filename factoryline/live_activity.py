@@ -2178,8 +2178,9 @@ def _static_receipt_current(result):
     core = dict(result)
     if "staged_scope" not in core:
         core.pop("gate", None)  # only staged scans reseal the gate
+        core.pop("fast_checks", None)
     pin = core.pop("run_receipt_sha256", None)
-    fast = core.pop("fast_checks", None)
+    fast = result.get("fast_checks")
     if fast is not None and (
         fast.get("findings") != []
         or fast.get("patterns", {}).get("state") != "OK"
@@ -2188,15 +2189,15 @@ def _static_receipt_current(result):
         or fast.get("launch", {}).get("omitted_count")
     ):
         return False
-    if "staged_scope" in core and fast is not None:
-        core["fast_checks"] = fast
     return pin == compat_sha(core)
 
 
-def _scan_scope_verdict(path, result, static_only, valid):
+def _scan_scope_verdict(path, result, static_only, valid, staged=None):
     state = result.get("state")
     if valid and state == result.get("verdict") == "PASS":
         return "PASS"
+    if static_only and valid and "staged_scope" in result:
+        return "STATIC_CLEAN" if staged and staged(path, result) else "INCOMPLETE"
     scope = static_only and valid and result.get("static_scope_sha256")
     pinned = scope and live_record(path.with_suffix(".json")).get("static_scope_sha256")
     if scope and scope == pinned and _static_scope_clean(result):
@@ -2207,7 +2208,7 @@ def _scan_scope_verdict(path, result, static_only, valid):
     return "BLOCK" if state == "BLOCKED" else "INCOMPLETE"
 
 
-def record_scan_result(result: dict, *, static_only: bool = False) -> None:
+def record_scan_result(result: dict, *, static_only=False, staged=None) -> None:
     """Project only a normalized verdict, receipt digest and counts from the CLI."""
     try:
         path = _result_path(Path.cwd(), "scan")
@@ -2215,7 +2216,7 @@ def record_scan_result(result: dict, *, static_only: bool = False) -> None:
             return
         pin = result.get("run_receipt_sha256")
         valid = re.fullmatch("[0-9a-f]{64}", str(pin))
-        verdict = _scan_scope_verdict(path, result, static_only, valid)
+        verdict = _scan_scope_verdict(path, result, static_only, valid, staged)
         findings = result.get("static_security", {}).get("findings", [])
         view = dict(
             verdict=verdict,
