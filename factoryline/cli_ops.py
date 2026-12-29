@@ -3706,7 +3706,7 @@ class AutoAudit:
         mode, self.paused = policy(root) if policy else ("auto_resolve_safe", False)
         self.manual = mode == "human_approval"
         self.queued = self.busy = False
-        self.prewarm = False
+        self.prewarm = self.warm_on_change = False
         self.prewarm_task = None
         self.prewarm_retries = 2
         self.prewarm_stamp = None
@@ -3897,7 +3897,11 @@ class AutoAudit:
     def _maybe_prewarm(self):
         """A save, staged check or shutdown takes priority over preparation."""
         self._resume_prewarm()
-        if not self.prewarm or time.monotonic() - self.last_activity < 5:
+        if (
+            self.prewarm_task
+            or not self.prewarm
+            or time.monotonic() - self.last_activity < 5
+        ):
             return
 
         stamp = self.last_activity
@@ -3919,7 +3923,14 @@ class AutoAudit:
                 prewarm_python, self.root, keep_running
             )
 
+    def _rearm_prewarm(self):
+        self._touch()
+        self.prewarm = True
+        self.prewarm_retries = 2
+
     def _process_event(self, names):
+        if self.warm_on_change and names:
+            self._rearm_prewarm()
         try:
             if not self._admit(names) and self.current["state"] != "STALE":
                 self.current = {"state": "STALE"}

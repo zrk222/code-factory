@@ -8,6 +8,7 @@ approves, publishes, deploys, signs, or uses credentials.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
@@ -942,3 +943,53 @@ def verify_incident_regression(
         "deployment_revision": deployment,
         "snapshot_revision": head,
     }
+
+
+@contextmanager
+def viewer_prewarm(root, directory, background, policy, claim):
+    """Only attached IDE sessions may prepare offline observations. Never run checks."""
+    import os
+    from .repo_coordination import _static_scan_cache_dir
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    stop = Event()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        if (
+            background
+            and os.environ.get("FACTORY_LIVE_APP")
+            and os.environ.get("FACTORY_LIVE_PREWARM", "1") == "1"
+            and (root / ".git").exists()
+            and _static_scan_cache_dir() is not None
+        ):
+            pool.submit(_watch_prewarm, root, directory, policy, claim, pool, stop)
+        try:
+            yield
+        finally:
+            stop.set()
+
+
+def _watch_prewarm(root, directory, policy, claim, pool, stop):
+    from . import cli_ops as ops, live_activity as live
+
+    with claim(ops._audit_directory(root), "prewarm.lock") as owned:
+        if not owned:
+            return
+        watcher = ops.AutoAudit(root, directory, None, pool, None, policy=policy)
+        watcher.stop = stop
+        watcher.prewarm = True
+        previous = None
+        for names in ops._audit_events(root):
+            if stop.is_set():
+                break
+            mode, watcher.paused = policy(root)
+            watcher.manual = mode != "auto_resolve_safe"
+            latest = live._operation_paths(directory)[:4]
+            stamp = (
+                ops._audit_revision(*watcher.git),
+                [ops._audit_stamp(p) for p in latest],
+            )
+            if names or stamp != previous:
+                previous = stamp
+                watcher._rearm_prewarm()
+            watcher._maybe_prewarm()

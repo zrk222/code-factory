@@ -1719,13 +1719,9 @@ def _live_target(root: Path, directory: Path, options, command: list[str]) -> in
         url = _attach_activity(root, directory)
         if options.popup:
             print(url + "?view=guided&panel=1", flush=True)
+        mode = options.present or "popup"
         _show_live(
-            root,
-            directory,
-            options.present or "popup",
-            url,
-            explicit=options.popup,
-            trigger=options.trigger,
+            root, directory, mode, url, explicit=options.popup, trigger=options.trigger
         )
         return 0
     if command or options.attach:
@@ -1737,7 +1733,12 @@ def _live_target(root: Path, directory: Path, options, command: list[str]) -> in
         )
     serve_activity, _ = _viewer_server()
 
-    serve_activity(root, directory, options.port, background=options.background)
+    from .live_feedback import viewer_prewarm
+
+    with viewer_prewarm(
+        root, directory, options.background, _local_check_policy, _claim_staged_check
+    ):
+        serve_activity(root, directory, options.port, background=options.background)
     return 0
 
 
@@ -1921,7 +1922,7 @@ def _factoryd_session(root, options):
             watcher = AutoAudit(
                 root, directory, request, pool, options.assemble, policy=policy
             )
-            watcher.prewarm = options.prewarm
+            watcher.prewarm = watcher.warm_on_change = options.prewarm
             try:
                 if options.panel:
                     return _audit_panel(watcher, options)
