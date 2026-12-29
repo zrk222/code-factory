@@ -217,6 +217,7 @@ def test_prompt_injection_and_bidi_block_staged_check_and_agent_stop_hook(tmp_pa
         encoding="utf-8",
     )
     staged = check_staged_text(root, ["script.ts"], 10)
+    assert staged["unsupported_extensions"] == [".ts"]
     assert staged["findings"] and "AI-INJECT-002" in staged["findings"][0]["message"]
 
     (root / "app.py").write_text(

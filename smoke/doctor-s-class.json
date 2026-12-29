@@ -21,7 +21,7 @@
       "kind": "python",
       "must_fail_on_stub": true,
       "name": "doctor_process_boundary",
-      "run": "from pathlib import Path\nfrom hashlib import sha256\nfor module,pin in {'factoryline/cli_agent.py': 'e7bc985f8bbaf0f520b36d9d4a2098d6e73232b028d341bb62fcdf7952e4f460', 'factoryline/cli_setup.py': '33ffd04b1a84e58fedd2017ab3ef0433695fedc93b16d1d465366c3c852d86df', 'factoryline/update_check.py': '213cd43416667a84d6362b1f38f67f408a479b29a370a8ee16eed8ff165ff65c'}.items():\n    path=Path(module)\n    assert path.resolve()==Path.cwd().resolve()/path\n    if sha256(path.read_bytes().replace(b'\\r\\n',b'\\n')).hexdigest()!=pin:\n        raise ValueError(\"Process boundary requires renewed review\")\n\nprint('doctor_process_boundary passed')\n",
+      "run": "from pathlib import Path\nfrom hashlib import sha256\nfor module,pin in {'factoryline/cli_agent.py': 'e7bc985f8bbaf0f520b36d9d4a2098d6e73232b028d341bb62fcdf7952e4f460', 'factoryline/cli_setup.py': '537ca734a076a18ca08310aaa82f7c45c6308b8d3d5f942f5252a55cde06bc0f', 'factoryline/update_check.py': '213cd43416667a84d6362b1f38f67f408a479b29a370a8ee16eed8ff165ff65c'}.items():\n    path=Path(module)\n    assert path.resolve()==Path.cwd().resolve()/path\n    if sha256(path.read_bytes().replace(b'\\r\\n',b'\\n')).hexdigest()!=pin:\n        raise ValueError(\"Process boundary requires renewed review\")\n\nprint('doctor_process_boundary passed')\n",
       "timeout_s": 45
     }
   ]

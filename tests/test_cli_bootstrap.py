@@ -2831,6 +2831,7 @@ def test_scan_staged_text_uses_index_bytes_and_preserves_coverage_gaps(
 
     _git(tmp_path, "init", "-q")
     staged = {
+        "bad.sqlite.sql": b"SELECT 1;\n\xff",
         "bad.json": b'{"number": NaN}',
         "bad.toml": b"x = [",
         "bad.html": b"<p>\0</p>",
@@ -2846,6 +2847,7 @@ def test_scan_staged_text_uses_index_bytes_and_preserves_coverage_gaps(
     for name, content in staged.items():
         (tmp_path / name).write_bytes(content)
     _git(tmp_path, "add", ".")
+    (tmp_path / "bad.sqlite.sql").write_bytes(b"SELECT 1;\n")
     (tmp_path / "bad.json").write_bytes(staged["good.json"])
     (tmp_path / "good.html").write_bytes(staged["bad.html"])
     args = ["scan", "--staged", "--root", str(tmp_path), "--json"]
@@ -2859,8 +2861,10 @@ def test_scan_staged_text_uses_index_bytes_and_preserves_coverage_gaps(
     assert report["staged_scope"]["excluded"] == ["huge.json"]
     integrity = report["text_integrity"]
     assert integrity["unsupported_extensions"] == [".txt"]
+    assert integrity["coverage"]["sql"] == {"matched": 1, "checked": 1, "failed": 1}
     assert integrity["coverage"]["json"] == {"matched": 2, "checked": 2, "failed": 1}
     assert {row["path"] for row in integrity["findings"]} == {
+        "bad.sqlite.sql",
         "bad.json",
         "bad.toml",
         "bad.html",
@@ -2874,7 +2878,7 @@ def test_scan_staged_text_uses_index_bytes_and_preserves_coverage_gaps(
     )
     assert (
         len([r for r in sarif["results"] if r["ruleId"] == "STAGED_TEXT_INTEGRITY"])
-        == 5
+        == 6
     )
     assert main(["check", "--staged", "--root", str(tmp_path)]) == 2
     summary = capsys.readouterr().out

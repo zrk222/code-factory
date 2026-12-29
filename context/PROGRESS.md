@@ -1153,3 +1153,4 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-28 19:18] DONE doctor-s-class T2 verify_pass=true receipt_seal=655ea9e2c3f23259f33abccc7ca0434518d0e1d25dbcb8000529062dd94756f6
 - [2026-12-28 19:18] DONE doctor-s-class T3 verify_pass=true receipt_seal=67a6e641662b3e76aafa1cf55427ce6633e658e1733ff7ed946ae33b231caf5a
 - [2026-12-28 19:19] DONE doctor-s-class T4 verify_pass=true receipt_seal=403762a1b0f727a2ed547c2f4fb250986a19cd90b8329ec0229ddd9e6026b937
+- [2026-12-29 01:35] DONE doctor-s-class T2 verify_pass=true receipt_seal=90e7af408e248967a36f3351821184d24ac411bdfebb35f4e0daae9aa6b2f21f
