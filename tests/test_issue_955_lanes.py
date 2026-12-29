@@ -11,6 +11,53 @@ from factoryline.security_sensors import fast_checks as fc
 from factoryline.security_sensors.core import scan_tree, to_sarif
 
 
+def test_sql_call_binding_cost_and_invalidation_are_module_local(monkeypatch):
+    from hashlib import sha256
+    from factoryline import import_context as ic, intent_quality as iq
+
+    walk = ast.walk
+    walks = []
+
+    def observe(node):
+        if isinstance(node, ast.Module):
+            walks.append(node)
+        return walk(node)
+
+    monkeypatch.setattr(ast, "walk", observe)
+
+    def project(count, tail=""):
+        source = (
+            "def read(db): db.execute('SELECT 1')\n"
+            "def other(db): db.execute('SELECT 2')\n"
+            + "read(db)\n" * count
+            + "other(db)\n"
+            + tail
+        )
+        tree = ast.parse(source)
+        tree._db_source_sha256 = sha256(source.encode()).hexdigest()
+        ic._db_python_call_contexts(
+            {"app": ("app.py", tree)}, iq._db_python_import_module
+        )
+        return [
+            stmt.value._db_callee_context["line"]
+            for stmt in tree.body
+            if isinstance(stmt, ast.Expr) and hasattr(stmt.value, "_db_callee_context")
+        ], walks.count(tree)
+
+    single, before = project(1)
+    repeated, after = project(32)
+    assert single == [3, 4] and repeated == list(range(3, 36))
+    assert after == before
+    for tail in (
+        "read = fake",
+        "del read",
+        "def local(read): pass",
+        "class read: pass",
+    ):
+        assert project(2, tail)[0] == [5]
+    assert project(2)[0] == [3, 4, 5]
+
+
 def test_sql_catches_param_local_alias_psycopg2_and_sqlalchemy_text(tmp_path):
     source = """import psycopg2
 from sqlalchemy import text
@@ -577,29 +624,66 @@ def test_table_note_never_excuses_other_gaps_or_block_policy(extra):
     assert _semantic_block(scan, {}, ["review"], "warn")
 
 
-def test_inline_sqlite_requires_unshadowed_driver_without_custom_factory():
+def _project_db(code, dialect="sqlite", **files):
     from factoryline.intent_quality import _database_structure
 
-    def project(code):
-        return _database_structure({"db.py": code.encode()}, "sqlite", None)
+    return _database_structure({"db.py": code.encode(), **files}, dialect, None)
 
+
+def test_inline_sqlite_requires_unshadowed_driver_without_custom_factory():
     source = "import sqlite3\nsqlite3.connect('a').execute('SELECT id FROM users')\n"
-    direct = project(source)
+    direct = _project_db(source)
     assert direct["gaps"] == ["query_table_unresolved:users"]
     assert direct["queries"][0]["source"]["line"] == 2
     for altered in (
         source.replace("('a')", "('a', factory=external)"),
         source.replace("sqlite3.connect", "sqlite3 = other\nsqlite3.connect"),
     ):
-        assert "python_execute_receiver_unproven:db.py" in project(altered)["gaps"]
+        assert "python_execute_receiver_unproven:db.py" in _project_db(altered)["gaps"]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "sqlite"])
+def test_insert_target_columns_are_bound_to_the_destination(dialect):
+    from factoryline.intent_quality import _database_structure
+
+    def project(sql):
+        ddl = 'CREATE TABLE events (id INTEGER, "User" TEXT); CREATE TABLE other (missing TEXT);'
+        return _database_structure({"db.sql": (ddl + sql).encode()}, dialect, None)
+
+    for fields, name in (
+        ("(missing)", "missing"),
+        ('("Missing")', '"Missing"'),
+        ("AS sink (missing)", "missing"),
+    ):
+        bad = project(f"INSERT INTO events {fields} VALUES (1)")
+        assert bad["gaps"] == [f"query_column_unresolved:events.{name}"]
+    valid = project('INSERT INTO events ("id", "User") VALUES (1, \'abc\')')
+    assert valid["status"] == "COMPLETE"
+    assert {c["name"] for c in valid["queries"][0]["columns"]} == {'"id"', '"User"'}
+    mixed = project('INSERT INTO events ("user") VALUES (1)')
+    assert (mixed["status"] == "COMPLETE") == (dialect == "sqlite")
+    assert not project("INSERT INTO events VALUES (1, 'missing')")["gaps"]
+    assert not project("INSERT INTO events DEFAULT VALUES")["gaps"]
+    assert not project("INSERT INTO events AS sink (ID) VALUES (1)")["gaps"]
+    nested = project("INSERT INTO events (missing) SELECT missing FROM other")
+    assert nested["gaps"] == ["unsupported_nested_query_scope:db.sql"]
+
+
+def test_insert_targets_use_the_proven_receiver_schema():
+    from factoryline.intent_quality import _database_structure
+
+    source = b"""import sqlite3
+db = sqlite3.connect(':memory:')
+db.execute('CREATE TABLE events (id INTEGER)')
+db.execute('INSERT INTO events(missing) VALUES (?)', (1,))
+"""
+    files = {"app.py": source, "ddl.sql": b"CREATE TABLE events (missing INTEGER);"}
+    result = _database_structure(files, "sqlite", None)
+    assert result["gaps"] == ["query_column_unresolved:events.missing"]
+    assert result["queries"][0]["source"]["line"] == 4
 
 
 def test_sqlite_context_schema_stays_with_the_bound_path_and_owner():
-    from factoryline.intent_quality import _database_structure
-
-    def project(code):
-        return _database_structure({"db.py": code.encode()}, "sqlite", None)
-
     source = """import sqlite3
 from contextlib import closing, contextmanager
 def location(root):
@@ -621,7 +705,7 @@ def read(root):
     with closing(sqlite3.connect(uri, uri=True)) as db:
         return db.execute("SELECT note FROM events").fetchall()
 """
-    result = project(source)
+    result = _project_db(source)
     assert not result["gaps"]
     assert [row["operation"] for row in result["queries"]] == [
         "insert",
@@ -629,6 +713,13 @@ def read(root):
         "select",
     ]
     assert all("events" in row["scoped_tables"] for row in result["queries"])
+    ddl = {"ddl.sql": b"CREATE TABLE other(id INTEGER)"}
+    local = _project_db(source, "postgres", **ddl)
+    assert local["status"] == "COMPLETE"
+    wrong_owner = source.replace("SELECT note FROM events", "SELECT id FROM other")
+    mixed = _project_db(wrong_owner, "postgres", **ddl)
+    assert mixed["gaps"] == ["query_table_unresolved:other"]
+    assert mixed["queries"][-1]["schema_unknown"]
     for before, after, gap in (
         (
             "location(root).as_uri()",
@@ -675,7 +766,7 @@ def read(root):
             "python_connection_method_unsupported:db.py",
         ),
     ):
-        assert gap in project(source.replace(before, after))["gaps"], before
+        assert gap in _project_db(source.replace(before, after))["gaps"], before
 
 
 def test_lazy_cli_import_keeps_both_targets_relative():
@@ -686,17 +777,12 @@ def test_lazy_cli_import_keeps_both_targets_relative():
 
 
 def test_sqlite_health_controls_require_the_proven_driver_and_bounded_check():
-    from factoryline.intent_quality import _database_structure
-
-    def project(code):
-        return _database_structure({"db.py": code.encode()}, "sqlite", None)
-
     source = (
         "import sqlite3\ndb = sqlite3.connect('local.db')\n"
         "db.execute('PRAGMA temp_store=MEMORY')\n"
         "db.execute('PRAGMA quick_check(1)')\n"
     )
-    result = project(source)
+    result = _project_db(source)
     assert not result["gaps"]
     [query] = result["queries"]
     assert query["operation"] == "quick_check" and query["source"]["line"] == 4
@@ -706,15 +792,10 @@ def test_sqlite_health_controls_require_the_proven_driver_and_bounded_check():
         source.replace("MEMORY", "FILE"),
         source.replace("quick_check(1)", "quick_check(1); DROP TABLE data"),
     ):
-        assert project(altered)["gaps"]
+        assert _project_db(altered)["gaps"]
 
 
 def test_sqlite_schema_guard_is_receiver_column_and_continuation_specific():
-    from factoryline.intent_quality import _database_structure
-
-    def project(code):
-        return _database_structure({"db.py": code.encode()}, "sqlite", None)
-
     source = """import sqlite3
 def read(conn):
     if type(conn) is not sqlite3.Connection:
@@ -723,14 +804,14 @@ def read(conn):
         return None
     return conn.execute("SELECT id FROM records")
 """
-    result = project(source)
+    result = _project_db(source)
     assert not result["gaps"]
     assert result["queries"][0]["scoped_tables"]["records"]["columns"] == [
         {"name": "id"}
     ]
     assert (
         "query_column_unresolved:records.other"
-        in project(source.replace("SELECT id", "SELECT other"))["gaps"]
+        in _project_db(source.replace("SELECT id", "SELECT other"))["gaps"]
     )
     for altered in (
         source.replace("read(conn)", "read(conn, type)"),
@@ -744,7 +825,7 @@ def read(conn):
         source.replace("if not", "conn.row_factory = forge\n    if not"),
         source.replace("return conn", "external(conn)\n    return conn"),
     ):
-        assert project(altered)["gaps"]
+        assert _project_db(altered)["gaps"]
 
 
 def test_sqlite_guarded_local_borrow_and_qualified_scopes():
@@ -877,9 +958,92 @@ def test_postgres_receiver_requires_unchanged_connect_and_cursor(driver):
     assert not injected["queries"]
 
 
-def test_guarded_index_needs_native_receiver_and_exact_table_columns():
-    from factoryline.intent_quality import _database_structure
+@pytest.mark.parametrize("driver", ["psycopg", "psycopg2"])
+def test_postgres_native_managers_preserve_driver_and_scope(driver):
+    prefix = f"import {driver} as pg\n"
+    connection = "with pg.connect(dsn, connect_timeout=5) as db:\n"
+    cursor = "    with db.cursor() as cur:\n        cur.execute('SELECT 1::int')\n"
+    manager = prefix + connection
+    nested = manager + cursor
+    local = f"""def read(dsn):
+    from {driver} import connect as open_db
+    with open_db(dsn) as db, db.cursor() as cur:
+        cur.execute('SELECT 1::int')"""
+    for code in (nested, local):
+        result = _project_db(code, "postgres")
+        assert result["status"] == "COMPLETE" and result["gaps"] == []
+        (query,) = result["queries"]
+        assert query["source"]["kind"] == "psycopg_execute"
+        assert query["source"]["line"] == 4 and query["operation"] == "select"
+    direct = manager + "    db.execute('SELECT 1::int')\n"
+    assert bool(_project_db(direct)["queries"]) == (driver == "psycopg")
+    conn = prefix + "db = pg.connect(dsn)\n"
+    cursor = conn + "cur = db.cursor()\n"
+    assigned = cursor + "cur.execute('SELECT 1::int')"
+    schema = {"app.sql": b"CREATE TABLE users (id INT)"}
+    closed = cursor + "try:\n    cur.execute('SELECT 1')\nfinally:\n    cur.close()"
+    assert _project_db(closed, "postgres")["status"] == "COMPLETE"
+    deferred = cursor + "def cleanup(cur): cur.close()\ncur.execute('SELECT 1')"
+    assert _project_db(deferred, "postgres")["status"] == "COMPLETE"
+    helper = "def change(proxy): proxy.execute = replacement\n"
+    assert (
+        _project_db(cursor + helper + "cur.execute('SELECT 1')", "postgres")["status"]
+        == "COMPLETE"
+    )
+    contexts = [nested, assigned, local]
+    if driver == "psycopg":
+        contexts.extend([direct, conn + "db.execute('SELECT 1::int')"])
+    sqlite = "import sqlite3\ndb = sqlite3.connect('app.db')\n"
+    lookup = "db.execute('SELECT id FROM users')"
+    create = "db.execute('CREATE TABLE users (id INT)')\n"
+    unresolved = ["query_table_unresolved:users"]
+    assert _project_db(sqlite + lookup, "postgres", **schema)["gaps"] == unresolved
+    assert not _project_db(sqlite + create + lookup, "postgres")["gaps"]
+    for source in contexts:
+        mixed = _project_db(source.replace("1::int", "id FROM users"), **schema)
+        assert mixed["gaps"] == unresolved
+        assert mixed["queries"][0]["schema_unknown"]
+    aliased = prefix + "db=other=pg.connect(dsn)\nother.cursor_factory=fake\n"
+    reused = manager + "    cur = db.cursor()\n" + connection
+    patched = f"patch('{driver}.connect')"
+    call = "with pg.connect(dsn) as db: db.execute('SELECT 1')"
+    for source in (
+        cursor + "db.close()\ndb = pg.connect(dsn)\ncur.execute('SELECT 1')",
+        reused + "    cur.execute('SELECT 1')",
+        f"def read():\n    with {patched}:\n        {prefix}        {call}",
+        prefix + f"@{patched}\ndef read(mock):\n    {call}",
+        f"def read():\n    import {driver} as alt\n    with patch.object(alt, 'connect', new=fake):\n        {prefix}        {call}",
+        cursor + helper + "change(cur)\ncur.execute('SELECT 1')",
+        cursor + "change(handle=cur)\ncur.execute('SELECT 1')",
+        cursor + "change([cur])\ncur.execute('SELECT 1')",
+        manager + "    cur=db.cursor()\ncur.execute('SELECT 1')",
+        manager + "    cur=x=db.cursor(); x.execute=fake; cur.execute('SELECT 1')",
+        nested.removeprefix(prefix) + prefix,
+        f"def tamper():\n    import {driver} as alt\n    alt.connect=fake\ntamper()\n"
+        + nested,
+        assigned.replace("cur.execute", "db.close()\ncur.execute"),
+        aliased + assigned.removeprefix(conn),
+        nested.replace("pg.connect", "injected"),
+        nested.replace("dsn,", "dsn, cursor_factory=custom,"),
+        nested.replace("dsn,", "**options,"),
+        nested.replace("cursor()", "cursor(cursor_factory=custom)"),
+        nested.replace("    with", "    db.cursor = injected\n    with"),
+        nested.replace("    with", "    db = injected\n    with"),
+        nested.replace("cur.execute", "cur.execute = injected\n        cur.execute"),
+        nested.replace("    with", "    setattr(db, 'cursor', fake)\n    with"),
+        nested.replace("    with", "    db.close()\n    with"),
+        prefix + "def read(pg):\n    " + connection + "        db.execute('SELECT 1')",
+        nested.replace(connection, "pg.connect = injected\n" + connection),
+        local.replace("    with", "    open_db = injected\n    with"),
+        local.replace("from ", "from ."),
+        local.replace("        cur.execute", "        pass\n    cur.execute"),
+    ):
+        result = _project_db(source, "postgres")
+        assert result["gaps"] == ["python_execute_receiver_unproven:db.py"], source
+        assert result["queries"] == [], source
 
+
+def test_guarded_index_needs_native_receiver_and_exact_table_columns():
     code = """import sqlite3
 def add(db):
     if type(db) is not sqlite3.Connection:
@@ -889,10 +1053,7 @@ def add(db):
     db.execute('CREATE INDEX IF NOT EXISTS ix ON items(id)')
 """
 
-    def project(source):
-        return _database_structure({"app.py": source.encode()}, "sqlite", None)
-
-    assert project(code)["status"] == "COMPLETE"
+    assert _project_db(code)["status"] == "COMPLETE"
     for bad in (
         code.replace("items(id)", "items(other)"),
         code.replace("items(id)", "orders(id)"),
@@ -902,12 +1063,10 @@ def add(db):
         code.replace("table_info(items)", "table_info(other)"),
         code + "    db.execute('SELECT missing FROM items')\n",
     ):
-        assert project(bad)["status"] == "INCOMPLETE", bad
+        assert _project_db(bad)["status"] == "INCOMPLETE", bad
 
 
 def test_sqlite_second_schema_guard_requires_fresh_column_evidence():
-    from factoryline.intent_quality import _database_structure
-
     def project(column):
         code = f"""import sqlite3
 def read(conn):
@@ -919,15 +1078,13 @@ def read(conn):
         return None
     return conn.execute("SELECT {column} FROM records").fetchone()
 """
-        return _database_structure({"db.py": code.encode()}, "sqlite", None)
+        return _project_db(code)
 
     assert project("note")["status"] == "COMPLETE"
     assert "query_column_unresolved:records.extra" in project("extra")["gaps"]
 
 
 def test_sqlite_borrowed_parameters_do_not_authorize_escape_or_dynamic_writes():
-    from factoryline.intent_quality import _database_structure
-
     def project(operation):
         code = f"""import sqlite3
 def helper(db: sqlite3.Connection, value):
@@ -937,7 +1094,7 @@ def write():
     db.execute("CREATE TABLE items(id INTEGER)")
     helper(db, 42)
 """
-        return _database_structure({"db.py": code.encode()}, "sqlite", None)
+        return _project_db(code)
 
     execute = 'db.execute("UPDATE items SET id=?", (value,))'
     assert (

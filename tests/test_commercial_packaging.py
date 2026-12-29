@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+import sqlite3
 import time
 from factoryline.cli_bootstrap import (
     apply_launch_default_mode,
@@ -5898,16 +5899,61 @@ class _ReportDB:
     """Exercise conflict handling locally using the same unique keys as PostgreSQL."""
 
     def __init__(self):
-        import sqlite3
+        self.db = self._open()
 
-        self.db = sqlite3.connect(":memory:")
-        self.db.execute(
+    @staticmethod
+    def _open():
+        db = sqlite3.connect(":memory:")
+        db.execute(
             "CREATE TABLE cf_billing_v1(customer TEXT PRIMARY KEY, key_hash TEXT UNIQUE, payload TEXT)"
         )
+        return db
 
     def execute(self, sql, args):
-        sql = sql.replace(" FOR UPDATE", "").replace("%s", "?").replace("::jsonb", "")
-        return self.db.execute(sql, args)
+        """Only translate the four exact report statements, retaining bound arguments."""
+        db = self.db
+        if type(db) is not sqlite3.Connection:
+            raise TypeError("expected SQLite report fixture")
+        if not {"customer", "key_hash", "payload"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(cf_billing_v1)")
+        }:
+            raise AssertionError("incomplete report schema")
+        insert = "INSERT INTO cf_billing_v1(customer,key_hash,payload) VALUES (%s,%s,%s::jsonb) "
+        if sql == insert + "ON CONFLICT(customer) DO NOTHING":
+            return db.execute(
+                "INSERT INTO cf_billing_v1(customer,key_hash,payload) VALUES (?,?,?) "
+                "ON CONFLICT(customer) DO NOTHING",
+                args,
+            )
+        if (
+            sql
+            == insert
+            + "ON CONFLICT(customer) DO UPDATE SET key_hash=NULL, payload=excluded.payload"
+        ):
+            return db.execute(
+                "INSERT INTO cf_billing_v1(customer,key_hash,payload) VALUES (?,?,?) "
+                "ON CONFLICT(customer) DO UPDATE SET key_hash=NULL, payload=excluded.payload",
+                args,
+            )
+        if sql == "SELECT payload FROM cf_billing_v1 WHERE key_hash=%s FOR UPDATE":
+            return db.execute(
+                "SELECT payload FROM cf_billing_v1 WHERE key_hash=?", args
+            )
+        if sql == "UPDATE cf_billing_v1 SET payload=%s::jsonb WHERE key_hash=%s":
+            return db.execute(
+                "UPDATE cf_billing_v1 SET payload=? WHERE key_hash=?", args
+            )
+        raise AssertionError("unexpected report SQL")
+
+    def rows(self):
+        db = self.db
+        if type(db) is not sqlite3.Connection:
+            raise TypeError("expected SQLite report fixture")
+        if not {"customer", "key_hash", "payload"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(cf_billing_v1)")
+        }:
+            raise AssertionError("incomplete report schema")
+        return db.execute("SELECT * FROM cf_billing_v1").fetchall()
 
 
 @pytest.fixture
@@ -5947,6 +5993,21 @@ def report_order(tmp_path, monkeypatch):
     return get, send, db, config
 
 
+def test_launch_report_rejects_unproven_storage(report_order, monkeypatch):
+    get, _, adapter, _ = report_order
+    with monkeypatch.context() as change:
+        change.setattr(adapter, "db", object())
+        with pytest.raises(TypeError, match="expected SQLite report fixture"):
+            get()
+    adapter.db.close()
+    adapter.db = sqlite3.connect(":memory:")
+    try:
+        with pytest.raises(AssertionError, match="incomplete report schema"):
+            get()
+    finally:
+        adapter.db.close()
+
+
 def test_launch_report_binding_and_expiry(report_order, monkeypatch):
     from factoryline import entitlement_http_server as billing
     from factoryline.enterprise_receipts import verify_signed_document_value
@@ -5972,10 +6033,7 @@ def test_launch_report_binding_and_expiry(report_order, monkeypatch):
     assert get()[0] == 200
     assert get(summary_sha256="c" * 64)[0] == 409
     assert get(report_sha256="d" * 64)[0] == 409
-    assert (
-        "buyer@"
-        not in str(db.db.execute("select * from cf_billing_v1").fetchall()).lower()
-    )
+    assert "buyer@" not in str(db.rows()).lower()
     monkeypatch.setattr(billing.time, "time", lambda: 1700604799)
     assert get()[0] == 200
     monkeypatch.setattr(billing.time, "time", lambda: 1700604800)

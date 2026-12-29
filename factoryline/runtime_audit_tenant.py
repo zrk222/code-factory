@@ -939,7 +939,7 @@ def _db_sqlite_migration(claims, call, stmt, exp):
 
 def _db_sqlite_project(claims, call, source, queries, gaps, parse, read, control):
     """Parse each closed alternative on its original receiver and source line."""
-    path, digest, dialect, sqlglot, exp = source
+    path, digest, workspace_dialect, sqlglot, exp = source
     group = claims["receivers"][call]
     texts = claims["statements"].get(call)
     if texts is None and call.args and isinstance(call.args[0], ast.Constant):
@@ -954,7 +954,7 @@ def _db_sqlite_project(claims, call, source, queries, gaps, parse, read, control
         ) or text.strip().upper() in {"COMMIT", "ROLLBACK"}:
             continue
         try:
-            batch = parse(sqlglot, text, dialect)
+            batch = parse(sqlglot, text, "sqlite")
         except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
             gaps.append("python_sql_parse_error:" + path)
             continue
@@ -977,11 +977,11 @@ def _db_sqlite_project(claims, call, source, queries, gaps, parse, read, control
             )
             queries.append(fact)
         else:
-            source = stmt, exp, path, digest, index, dialect
+            source = stmt, exp, path, digest, index, "sqlite"
             read(*source, tables, [], queries, gaps, line=call.lineno)
         for row in queries[prior:]:
             row["source"]["kind"] = "sqlite_execute"
-            claims["queries"].append((group, row))
+            claims["queries"].append((group, row, workspace_dialect))
 
 
 def _db_sqlite_finish(claims, validate, gaps):
@@ -990,7 +990,9 @@ def _db_sqlite_finish(claims, validate, gaps):
         return
     for tables in claims["models"].values():
         validate(tables, [], gaps)
-    for group, row in claims["queries"]:
+    for group, row, dialect in claims["queries"]:
+        if dialect != "sqlite":
+            row["schema_unknown"] = True
         model = claims["models"][group]
         relevant = {name: model[name] for name in row["tables"] if name in model}
         if relevant:

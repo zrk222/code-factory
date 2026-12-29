@@ -208,9 +208,12 @@ def _db_collect_call_functions(rows, symbols_fn, connect_fn, resource_fn):
         if not has_sqlite and not has_execute:
             continue
         nodes = _db_module_nodes(tree) if has_sqlite else None
+        counts = {}
         for node in funcs:
             connect = connect_fn(node, symbols, shadowed, nodes) if has_sqlite else None
-            if connect is None and (not has_execute or not resource_fn(node, tree)):
+            if connect is None and (
+                not has_execute or not resource_fn(node, tree, counts)
+            ):
                 continue
             functions[module, node.name] = (node, path, digest, tree, module, connect)
     return functions
@@ -374,23 +377,35 @@ def _db_drop_statement(statement, exp, dialect, loc, tables, operations, gaps):
         gaps.append("unsupported_drop:" + loc["path"])
 
 
+def _db_insert_targets(target, exp, dialect, path, gaps):
+    # SQLGlot stores an aliased destination's target list on its TableAlias.
+    table, names = target, ()
+    if isinstance(target, exp.Schema):
+        table, names = target.this, target.expressions
+    elif isinstance(table, exp.Table) and (alias := table.args.get("alias")):
+        names = alias.args.get("columns") or ()
+    valid = all(isinstance(n, exp.Identifier) and n.name for n in names)
+    if not valid or not isinstance(table, exp.Table) or not table.name:
+        gaps.append("unsupported_insert_target:" + path)
+        return []
+    owner = _db_table_name(table, dialect)
+    fields = (_db_ident(n, dialect) for n in names)
+    return [dict(table=owner, name=n, insert_dialect=dialect) for n in fields]
+
+
 def _db_query_wildcards(statement, exp, dialect, alias_map, path, gaps):
     columns = []
-    for projection in statement.args.get("expressions") or []:
-        target = None
-        if isinstance(projection, exp.Star):
-            columns.extend(
-                {"table": table, "name": "*", "wildcard": True}
-                for table in sorted(set(alias_map.values()))
-            )
-        elif isinstance(projection, exp.Column) and isinstance(
-            projection.this, exp.Star
-        ):
-            target = alias_map.get(projection.table)
-            if target is None:
+    for item in statement.expressions:
+        if isinstance(item, exp.Star):
+            targets = sorted(set(alias_map.values()))
+        elif isinstance(item, exp.Column) and isinstance(item.this, exp.Star):
+            if item.table not in alias_map:
                 gaps.append("unresolved_query_qualifier:" + path)
-            else:
-                columns.append({"table": target, "name": "*", "wildcard": True})
+                continue
+            targets = [alias_map[item.table]]
+        else:
+            continue
+        columns.extend(dict(table=t, name="*", wildcard=True) for t in targets)
     return columns
 
 
@@ -419,16 +434,10 @@ def _db_qualified_subquery(stmt, inner, exp):
 def _db_query_scope_gap(statement, exp, dialect):
     if statement.find(exp.CTE):
         return "unsupported_cte_scope:"
-    nested = [
-        select for select in statement.find_all(exp.Select) if select is not statement
-    ]
+    nested = [s for s in statement.find_all(exp.Select) if s is not statement]
     if isinstance(statement, exp.Delete) and len(nested) == 1:
-        relations = list(statement.find_all(exp.Table))
-        if (
-            len(relations) == 2
-            and relations[0] == relations[1]
-            and not relations[0].alias
-        ):
+        tables = list(statement.find_all(exp.Table))
+        if len(tables) == 2 and tables[0] == tables[1] and not tables[0].alias:
             return None
     if dialect == "sqlite" and len(nested) == 1:
         if _db_qualified_subquery(statement, nested[0], exp):
@@ -437,45 +446,36 @@ def _db_query_scope_gap(statement, exp, dialect):
 
 
 def _db_query(statement, exp, dialect, loc, queries, gaps):
-    row = dict(
-        operation=type(statement).__name__.lower(), tables=[], columns=[], source=loc
-    )
+    path, operation = loc["path"], type(statement).__name__.lower()
+    row = dict(operation=operation, tables=[], columns=[], source=loc)
+    queries.append(row)
     if gap := _db_query_scope_gap(statement, exp, dialect):
-        gaps.append(gap + loc["path"])
-        queries.append(row)
+        gaps.append(gap + path)
         return
     alias_map = {}
     for table in (t for t in statement.find_all(exp.Table) if t.name):
         relation = _db_table_name(table, dialect)
         if alias_map.setdefault(table.alias_or_name, relation) != relation:
-            gaps.append("ambiguous_query_alias:" + loc["path"])
-            queries.append(row)
+            gaps.append("ambiguous_query_alias:" + path)
             return
-    tables = sorted(set(alias_map.values()))
-    if (
-        isinstance(statement, exp.Insert)
-        and statement.args.get("conflict")
-        and len(tables) == 1
-    ):
-        alias_map.setdefault("excluded", tables[0])
-    columns = _db_query_wildcards(statement, exp, dialect, alias_map, loc["path"], gaps)
+    row["tables"] = tables = sorted(set(alias_map.values()))
+    single = tables[0] if len(tables) == 1 else None
+    if isinstance(statement, exp.Insert):
+        columns = _db_insert_targets(statement.this, exp, dialect, path, gaps)
+        if statement.args.get("conflict") and single:
+            alias_map.setdefault("excluded", single)
+    else:
+        columns = _db_query_wildcards(statement, exp, dialect, alias_map, path, gaps)
     for column in statement.find_all(exp.Column):
         if not column.name or isinstance(column.this, exp.Star):
             continue
-        if column.table:
-            target = alias_map.get(column.table)
-            if target is None:
-                gaps.append("unresolved_query_qualifier:" + loc["path"])
-                continue
-        elif len(tables) == 1:
-            target = tables[0]
-        else:
-            gaps.append("unresolved_query_column_scope:" + loc["path"])
+        target = alias_map.get(column.table) if column.table else single
+        if target is None:
+            reason = "qualifier" if column.table else "column_scope"
+            gaps.append(f"unresolved_query_{reason}:" + path)
             continue
         columns.append({"table": target, "name": _db_ident(column.this, dialect)})
-    row["tables"] = tables
     row["columns"] = sorted(columns, key=lambda x: (x["table"], x["name"]))
-    queries.append(row)
 
 
 def _db_python_resolve(node, symbols, shadowed):
@@ -881,8 +881,8 @@ def _db_python_guard_stable(node, symbols, shadowed, nodes):
 _SQLITE_DRIVERS = frozenset({"sqlite", "sqlite_memory", "sqlite_uncertain"})
 
 
-def _db_python_escaped_receivers(value, connections):
-    """Find SQLite receiver, bound-method or cursor escapes in finite containers."""
+def _db_python_escaped_receivers(value, connections, drivers=_SQLITE_DRIVERS):
+    """Find driver receiver, bound-method or cursor escapes in finite containers."""
     pending, escaped = [value], set()
     while pending:
         node = pending.pop()
@@ -892,7 +892,7 @@ def _db_python_escaped_receivers(value, connections):
         match node:
             case ast.Call(ast.Attribute(owner, "cursor")) | ast.Attribute(owner):
                 node = owner
-        if isinstance(node, ast.Name) and connections.get(node.id) in _SQLITE_DRIVERS:
+        if isinstance(node, ast.Name) and connections.get(node.id) in drivers:
             escaped.add(node.id)
     return escaped
 
@@ -925,7 +925,9 @@ def _db_python_control_flow_branches(node):
 
 def _db_python_invalidate_names(names, engines, connections, sql_bindings):
     """Forget tracked facts whenever a lexical name is rebound or shadowed."""
-    names = tuple(names)
+    names = set(names)
+    owners = {f"psycopg_cursor:{name}" for name in names}
+    names.update(n for n, driver in connections.items() if driver in owners)
     scoped_key = ("sqlite_receiver_schemas",)
     schemas = dict(sql_bindings.get(scoped_key, {}))
     escaped_key = ("sqlite_escaped_receivers",)
@@ -997,37 +999,27 @@ class _DBPythonWriteCollector(ast.NodeVisitor):
         self.wildcard |= any(alias.name == "*" for alias in node.names)
 
     def visit_FunctionDef(self, node):
-        """Inspect a function name and expressions evaluated in its outer scope."""
-        self._visit_function_outer_expressions(node)
-
-    def visit_AsyncFunctionDef(self, node):
-        """Inspect an async function name and outer-scope expressions."""
-        self._visit_function_outer_expressions(node)
-
-    def _visit_function_outer_expressions(self, node):
+        """Inspect the function name and expressions evaluated in its outer scope."""
         self.names.add(node.name)
         expressions = node.decorator_list + node.args.defaults
         expressions.extend(value for value in node.args.kw_defaults if value)
-        arguments = (
-            node.args.posonlyargs
-            + node.args.args
-            + node.args.kwonlyargs
-            + ([node.args.vararg] if node.args.vararg else [])
-            + ([node.args.kwarg] if node.args.kwarg else [])
-        )
-        expressions.extend(arg.annotation for arg in arguments if arg.annotation)
+        args = node.args
+        fixed = args.posonlyargs + args.args + args.kwonlyargs
+        for arg in (*fixed, args.vararg, args.kwarg):
+            if arg and arg.annotation:
+                expressions.append(arg.annotation)
         if node.returns:
             expressions.append(node.returns)
         for expression in expressions:
             self.visit(expression)
 
+    visit_AsyncFunctionDef = visit_FunctionDef
+
     def visit_ClassDef(self, node):
-        """Inspect a class name, decorators, bases, and keyword expressions."""
+        """Inspect the class name, decorators, bases and keywords."""
         self.names.add(node.name)
-        expressions = node.decorator_list + node.bases
-        expressions.extend(keyword.value for keyword in node.keywords)
-        for expression in expressions:
-            self.visit(expression)
+        for expr in (*node.decorator_list, *node.bases, *node.keywords):
+            self.visit(expr)
 
     def visit_Lambda(self, node):
         """Inspect only lambda defaults evaluated in the surrounding scope."""
@@ -1037,22 +1029,7 @@ class _DBPythonWriteCollector(ast.NodeVisitor):
                 self.visit(expression)
 
     def visit_ListComp(self, node):
-        """Inspect list-comprehension expressions evaluated in this scope."""
-        self._visit_comprehension_expressions(node)
-
-    def visit_SetComp(self, node):
-        """Inspect set-comprehension expressions evaluated in this scope."""
-        self._visit_comprehension_expressions(node)
-
-    def visit_DictComp(self, node):
-        """Inspect dict-comprehension expressions evaluated in this scope."""
-        self._visit_comprehension_expressions(node)
-
-    def visit_GeneratorExp(self, node):
-        """Inspect generator expressions evaluated in this scope."""
-        self._visit_comprehension_expressions(node)
-
-    def _visit_comprehension_expressions(self, node):
+        """Comprehension targets bind inside their own scope."""
         for generator in node.generators:
             self.visit(generator.iter)
             for condition in generator.ifs:
@@ -1063,26 +1040,17 @@ class _DBPythonWriteCollector(ast.NodeVisitor):
         for expression in expressions:
             self.visit(expression)
 
+    visit_SetComp = visit_DictComp = visit_GeneratorExp = visit_ListComp
+
     def visit_ExceptHandler(self, node):
-        """Record the exception target and inspect the handler's bound names."""
+        """Record exception and pattern targets."""
         if node.name:
             self.names.add(node.name)
         self.generic_visit(node)
 
-    def visit_MatchAs(self, node):
-        """Record a name captured by a structural pattern."""
-        if node.name:
-            self.names.add(node.name)
-        self.generic_visit(node)
-
-    def visit_MatchStar(self, node):
-        """Record a name captured by a starred structural pattern."""
-        if node.name:
-            self.names.add(node.name)
-        self.generic_visit(node)
+    visit_MatchAs = visit_MatchStar = visit_ExceptHandler
 
     def visit_MatchMapping(self, node):
-        """Record the rest name captured by a mapping pattern."""
         if node.rest:
             self.names.add(node.rest)
         self.generic_visit(node)
@@ -1113,7 +1081,9 @@ def _db_python_plain_cm_arg(value):
     )
 
 
-def _db_python_with_bindings(statement, symbols, shadowed, *, items=None):
+def _db_python_with_bindings(
+    statement, symbols, shadowed, *, items=None, connections=None
+):
     """Map simple with targets to drivers proven by their context expressions."""
     bindings = {}
     for item in statement.items if items is None else items:
@@ -1149,6 +1119,10 @@ def _db_python_with_bindings(statement, symbols, shadowed, *, items=None):
                     "memory": "sqlite_memory",
                     "unknown": "sqlite_uncertain",
                 }.get(kind, "sqlite")
+            else:
+                driver = _db_python_pg_driver(
+                    expr, symbols, shadowed, connections or {}
+                )
         for name in _db_python_target_names(target):
             bindings[name] = driver
     return bindings
@@ -1170,10 +1144,9 @@ def _db_python_register_assignment(
 ):
     engines.pop(name, None)
     connections.pop(name, None)
-    value = (
-        statement.value if isinstance(statement, (ast.Assign, ast.AnnAssign)) else None
-    )
-    if not isinstance(value, ast.Call):
+    if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
+        return
+    if not isinstance(value := statement.value, ast.Call):
         return
     if _db_python_call(value, "sqlalchemy.create_engine", symbols, shadowed):
         engines[name] = "sqlalchemy"
@@ -1181,15 +1154,31 @@ def _db_python_register_assignment(
         connections[name] = (
             "sqlite_memory" if _db_python_private_memory(value) else "sqlite"
         )
-    elif any(
-        _db_python_call(value, driver + ".connect", symbols, shadowed)
-        for driver in ("psycopg", "psycopg2")
-    ):
-        connections[name] = "psycopg"
     elif _db_python_connection_call(value, "connect", engines):
         connections[name] = "sqlalchemy"
-    elif _db_python_connection_call(value, "cursor", connections):
-        connections[name] = "psycopg"
+    elif driver := _db_python_pg_driver(value, symbols, shadowed, connections):
+        if not isinstance(statement, ast.Assign) or len(statement.targets) == 1:
+            connections[name] = driver
+
+
+def _db_python_pg_driver(value, symbols, shadowed, connections):
+    """Require an unmodified native constructor and no injected cursor factories."""
+    if not isinstance(value, ast.Call):
+        return None
+    qualified = _db_python_resolve(value.func, symbols, shadowed)
+    if qualified in {"psycopg.connect", "psycopg2.connect"}:
+        unsafe = {None, "connection_factory", "cursor_factory", "factory"}
+        if (
+            len(value.args) <= 1
+            and not any(isinstance(a, ast.Starred) for a in value.args)
+            and not any(k.arg in unsafe for k in value.keywords)
+        ):
+            return qualified.split(".")[0]
+    if _db_python_connection_call(value, "cursor", connections):
+        driver = connections[value.func.value.id]
+        if driver in {"psycopg", "psycopg2"} and not value.args and not value.keywords:
+            return "psycopg_cursor:" + value.func.value.id
+    return None
 
 
 def _db_python_connection_call(value, method, known):
@@ -3090,11 +3079,9 @@ def _db_check_column_duplicates(tables, gaps):
     for name, table in tables.items():
         seen = set()
         for column in table["columns"]:
-            if column["name"] in seen:
-                gaps.append(
-                    "duplicate_column_declaration:" + name + "." + column["name"]
-                )
-            seen.add(column["name"])
+            if (field := column["name"]) in seen:
+                gaps.append(f"duplicate_column_declaration:{name}.{field}")
+            seen.add(field)
 
 
 def _db_validate_references(tables, queries, gaps):
@@ -3125,29 +3112,34 @@ _SQLITE_CATALOG_TABLES = dict.fromkeys(
 )
 
 
+def _db_insert_key(name, dialect):
+    if dialect and name.startswith('"') and name.endswith('"'):
+        name = name[1:-1].replace('""', '"')
+        if dialect == "postgres":
+            return name
+    return re.sub("[A-Z]", lambda m: m[0].lower(), name) if dialect else name
+
+
 def _db_validate_queries(tables, queries, gaps):
     for query in queries:
         scoped = query.get("scoped_tables", {})
         if query.get("source", {}).get("kind") == "sqlite_execute":
             scoped = {**_SQLITE_CATALOG_TABLES, **scoped}
-        available = (
-            {}
-            if query.get("private_schema_only") or query.get("schema_unknown")
-            else tables
-        )
+        private = query.get("private_schema_only") or query.get("schema_unknown")
+        available = {} if private else tables
         for table in query["tables"]:
             if table not in scoped and table not in available:
                 gaps.append("query_table_unresolved:" + str(table))
-        for column in query["columns"]:
-            table = scoped.get(column["table"], available.get(column["table"]))
-            if column.get("wildcard"):
+        for col in query["columns"]:
+            owner, name = col["table"], col["name"]
+            table = scoped.get(owner, available.get(owner))
+            if table is None or col.get("wildcard"):
                 continue
-            if table is not None and column["name"] not in {
-                item["name"] for item in table["columns"]
-            }:
-                gaps.append(
-                    f"query_column_unresolved:{column['table']}.{column['name']}"
-                )
+            dialect = col.get("insert_dialect")
+            key = _db_insert_key(name, dialect)
+            names = (c["name"] for c in table["columns"])
+            if not any(key == _db_insert_key(n, dialect) for n in names):
+                gaps.append(f"query_column_unresolved:{owner}.{name}")
 
 
 def _db_python_base_names(tree, symbols, shadowed):
@@ -3867,15 +3859,25 @@ def _db_sqlite_guarded_columns(probe, columns, connections, bindings):
 
 
 def _db_python_executed_statement(
-    parsed, driver, name, bindings, output, query, read_statement
+    parsed,
+    driver,
+    name,
+    bindings,
+    output,
+    query,
+    read_statement,
+    *,
+    foreign_schema=False,
 ):
     statement, exp, dialect = parsed
     location, queries, gaps = output
     if isinstance(statement, (exp.Select, exp.Insert, exp.Update, exp.Delete)):
-        owner = "sqlite" if driver in {"sqlite_memory", "sqlite_uncertain"} else driver
+        owner = "sqlite" if driver in _SQLITE_DRIVERS else driver
         location["kind"] = owner + "_execute"
         query(statement, exp, dialect, location, queries, gaps)
         _db_python_scoped_query(queries[-1], driver, name, bindings)
+        if foreign_schema:
+            queries[-1]["schema_unknown"] = True
     elif (
         driver in _SQLITE_DRIVERS
         and isinstance(statement, exp.Create)
