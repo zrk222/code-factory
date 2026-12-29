@@ -13,7 +13,6 @@ from .runtime_audit_stateful import summarize_scan_coverage
 from . import compat_sha, is_sha256_hex
 from .context_protocol_audit import _scan_auth_key
 from .proof_delta import _new_evidence
-from .security_sensors.fast_checks import _text_kind, _TEXT_KINDS, _pattern_inputs
 from .repo_coordination import _check_snapshot, _make_scan_shard, _static_scan_cache_dir
 from .repo_scan_lanes import _read_python_scan, _seal_python_scan
 
@@ -584,8 +583,15 @@ def _staged_source_proof(result):
     return result["scan_sha256"] == compat_sha(core)
 
 
+def _staged_fast_checks():
+    from .security_sensors.fast_checks import _pattern_inputs, _text_kind, _TEXT_KINDS
+
+    return _pattern_inputs, _text_kind, _TEXT_KINDS
+
+
 def _staged_observer(root, expected, patterns):
-    names = _pattern_inputs(root, expected)
+    pattern_inputs, _, _ = _staged_fast_checks()
+    names = pattern_inputs(root, expected)
     pins = {sha256(name.encode()).hexdigest(): expected[name] for name in names}
     observer = patterns["observer"]
     rows = observer["files"]
@@ -603,11 +609,12 @@ def _staged_observer(root, expected, patterns):
 def _staged_language_proof(root, deadline, result, paths):
     from .first_lap import staged_language_gaps
 
+    _, text_kind, _ = _staged_fast_checks()
     unsupported = sorted(
         {
             Path(p).suffix.lower() or "(no extension)"
             for p in paths
-            if _text_kind(p) in (None, "source") and not p.lower().endswith(".py")
+            if text_kind(p) in (None, "source") and not p.lower().endswith(".py")
         }
     )
     if unsupported != result["text_integrity"]["unsupported_extensions"]:
@@ -670,14 +677,15 @@ def _staged_live_checks(result, live):
     text = result["text_integrity"]
     if text["omitted"] != []:
         return None
+    _, text_kind, kinds = _staged_fast_checks()
     if set(text["coverage"]) != {
-        *_TEXT_KINDS.values(),
+        *kinds.values(),
         "workflow",
         "sql",
     } or not _same_count(text["omitted_count"]):
         return None
     names = [row["path"] for row in packets]
-    expected = Counter(_text_kind(name) for name in names if _text_kind(name))
+    expected = Counter(kind for name in names if (kind := text_kind(name)))
     for kind, row in text["coverage"].items():
         if (
             not _same_count(row["matched"], expected.pop(kind, 0))
