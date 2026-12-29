@@ -20,6 +20,7 @@ from . import (
     _ORIG_ITER_FIELDS,
     _bind_source_call,
     fast_ast_nodes,
+    migration as migration,
 )
 from .atomic_review_audit import db_module_name_facts
 from .migration import (
@@ -86,15 +87,7 @@ _DB_EXPORT_UNSAFE_CALLS = frozenset(
     {"exec", "eval", "globals", "locals", "vars", "__import__", "setattr", "delattr"}
 )
 _DB_EXPORT_UNSAFE_ATTRS = frozenset(
-    {
-        "connect",
-        "Row",
-        "Path",
-        "contextmanager",
-        "ArgumentParser",
-        "parse_args",
-        "add_argument",
-    }
+    "connect Row Path contextmanager ArgumentParser parse_args add_argument".split()
 )
 
 
@@ -108,21 +101,25 @@ def _db_scan_attr_meta(node, store_del, store_del_attrs):
     return has_exec, has_refl
 
 
-def _db_scan_call_or_sub(node, store_del):
+def _db_scan_call_or_sub(node, writes):
     if isinstance(node, ast.Call):
         fn = node.func
-        if isinstance(fn, ast.Name) and fn.id in _DB_EXPORT_UNSAFE_CALLS:
+        name = getattr(fn, "id", None) or getattr(fn, "attr", None)
+        if name in {"setattr", "delattr", "object"} and len(node.args) >= 2:
+            if isinstance(key := node.args[1], ast.Constant) and isinstance(
+                key.value, str
+            ):
+                writes.add(key.value)
+        return name in _DB_MIGRATION_ATTRS and isinstance(fn, ast.Attribute), (
+            isinstance(fn, ast.Name) and name in _DB_EXPORT_UNSAFE_CALLS
+        )
+    match node:
+        case ast.Subscript(
+            ast.Attribute(_, "__dict__" | "modules"), key, ast.Store() | ast.Del()
+        ):
+            if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                writes.add(key.value)
             return False, True
-        if isinstance(fn, ast.Attribute) and fn.attr in _DB_MIGRATION_ATTRS:
-            return True, False
-        return False, False
-    if (
-        isinstance(node, ast.Subscript)
-        and isinstance(node.ctx, store_del)
-        and isinstance(node.value, ast.Attribute)
-        and node.value.attr in {"__dict__", "modules"}
-    ):
-        return False, True
     return False, False
 
 
@@ -145,7 +142,7 @@ def _db_tree_meta(tree, *, nodes=None):
             has_execute |= ex
             has_reflection |= rf
         if isinstance(node, call_or_sub):
-            mg, rf = _db_scan_call_or_sub(node, store_del)
+            mg, rf = _db_scan_call_or_sub(node, store_del_attrs)
             has_migration |= mg
             has_reflection |= rf
         if isinstance(node, imp_from_cls):
@@ -268,7 +265,6 @@ def _db_read_statement(
         if statement.kind == "INDEX" and isinstance(statement.this, exp.Index):
             index = statement.this
             index_name = _db_index_name(index, exp, path, dialect, gaps)
-
             table_name = _db_table_name(index.args.get("table"), dialect)
             if table_name not in tables:
                 gaps.append("index_table_unresolved:" + str(table_name))
@@ -355,11 +351,9 @@ def _db_drop_statement(statement, exp, dialect, loc, tables, operations, gaps):
     if kind == "TABLE":
         for target in targets:
             name = _db_table_name(target, dialect)
-            if name not in tables:
-                if not statement.args.get("exists"):
-                    gaps.append("drop_table_target_unresolved:" + loc["path"])
-            else:
-                del tables[name]
+            if name not in tables and not statement.args.get("exists"):
+                gaps.append("drop_table_target_unresolved:" + loc["path"])
+            tables.pop(name, None)
             operations.append({"op": "drop_table", "table": name, "source": loc})
     elif kind == "INDEX":
         target = _db_ident(targets[0], dialect) if targets else None
@@ -447,8 +441,7 @@ def _db_query_scope_gap(statement, exp, dialect):
 
 def _db_query(statement, exp, dialect, loc, queries, gaps):
     path, operation = loc["path"], type(statement).__name__.lower()
-    row = dict(operation=operation, tables=[], columns=[], source=loc)
-    queries.append(row)
+    queries.append(row := dict(operation=operation, tables=[], columns=[], source=loc))
     if gap := _db_query_scope_gap(statement, exp, dialect):
         gaps.append(gap + path)
         return
@@ -469,7 +462,10 @@ def _db_query(statement, exp, dialect, loc, queries, gaps):
     for column in statement.find_all(exp.Column):
         if not column.name or isinstance(column.this, exp.Star):
             continue
-        target = alias_map.get(column.table) if column.table else single
+        qualifier = column.table
+        if qualifier and dialect == "postgres" and qualifier.lower() == "excluded":
+            qualifier = _db_insert_key(column.args["table"].sql(), dialect)
+        target = alias_map.get(qualifier) if qualifier else single
         if target is None:
             reason = "qualifier" if column.table else "column_scope"
             gaps.append(f"unresolved_query_{reason}:" + path)

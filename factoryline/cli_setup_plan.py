@@ -284,7 +284,7 @@ def _apply_locked(root, files, remove, dry_run):
 
 
 _DOCTOR_HOOKS = {
-    "pre-commit": "--strict --json",
+    "pre-commit": "--strict",
     "pre-push": "--strict --probe-scan",
     "post-checkout": "--no-cache",
     "post-merge": "--no-cache",
@@ -314,7 +314,8 @@ def _doctor_command(name, py_exe, auto_repair):
     exe = Path(py_exe or sys.executable)
     if not exe.is_absolute() or any(ch in str(exe) for ch in "\r\n\0"):
         raise ValueError("Use an absolute Python executable path")
-    flags = _DOCTOR_HOOKS[name] + (" --auto-repair" if auto_repair else "")
+    flag = "--auto-repair" if auto_repair else "--no-auto-repair"
+    flags = f"{_DOCTOR_HOOKS[name]} --managed-hook {flag}"
     return f"{shlex.quote(exe.as_posix())} -I -m factoryline.cli doctor {flags}"
 
 
@@ -372,17 +373,14 @@ def _doctor_plan(name, data, mode, operation, command):
     if block is not None:
         expected = _doctor_block(name, command, original)
         if expected != block:
-            raise ValueError(f"Changed Doctor hook: {name}")
+            raise ValueError("Doctor hook command mismatch")
         return "current", data, mode
     if operation == "verify":
         raise ValueError(f"Missing Doctor hook: {name}")
     if data is not None and (not mode or (os.name != "nt" and not mode & stat.S_IXUSR)):
         raise ValueError(f"Refusing to activate a disabled hook: {name}")
-    return (
-        "installed",
-        header + _doctor_block(name, command, mode) + user,
-        (mode or 0o644) | stat.S_IXUSR,
-    )
+    content = header + _doctor_block(name, command, mode) + user
+    return "installed", content, (mode or 0o644) | stat.S_IXUSR
 
 
 def _doctor_write(root, path, before, after):
@@ -437,11 +435,8 @@ def _doctor_hooks(root, hook_names, operation, py_exe=None, auto_repair=False):
 
 def _doctor_hook_plan(root, directory, hook_names, operation, py_exe, auto_repair):
     names = tuple(hook_names)
-    if (
-        not names
-        or len(set(names)) != len(names)
-        or not set(names) <= _DOCTOR_HOOKS.keys()
-    ):
+    unique = set(names)
+    if not names or len(unique) != len(names) or not unique <= _DOCTOR_HOOKS.keys():
         raise ValueError("Invalid Doctor hook names")
     if type(auto_repair) is not bool:
         raise ValueError("Expected boolean auto_repair")
@@ -452,29 +447,25 @@ def _doctor_hook_plan(root, directory, hook_names, operation, py_exe, auto_repai
         mode = stat.S_IMODE(path.lstat().st_mode) if data is not None else 0
         if mode & 0o7000:
             raise ValueError(f"Unsafe hook mode: {name}")
-        command = (
-            _doctor_command(name, py_exe, auto_repair)
-            if operation != "uninstall"
-            else None
-        )
-        status, content, permissions = _doctor_plan(
-            name, data, mode, operation, command
-        )
-        statuses[name] = status
+        command = None
+        if operation != "uninstall":
+            command = _doctor_command(name, py_exe, auto_repair)
+        plan = _doctor_plan(name, data, mode, operation, command)
+        statuses[name], content, permissions = plan
         plans[path] = (data, mode), (content, permissions)
     _doctor_apply(root, plans)
     return statuses
 
 
 def install_doctor_git_hooks(
-    root, *, hook_names=tuple(_DOCTOR_HOOKS), py_exe=None, auto_repair=False
+    root, *, hook_names=tuple(_DOCTOR_HOOKS), py_exe=None, auto_repair=True
 ):
     """Install managed Doctor blocks before existing shell hook commands."""
     return _doctor_hooks(root, hook_names, "install", py_exe, auto_repair)
 
 
 def verify_doctor_git_hooks(
-    root, *, hook_names=tuple(_DOCTOR_HOOKS), py_exe=None, auto_repair=False
+    root, *, hook_names=tuple(_DOCTOR_HOOKS), py_exe=None, auto_repair=True
 ):
     """Check every requested Doctor block against the expected command."""
     return _doctor_hooks(root, hook_names, "verify", py_exe, auto_repair)
@@ -491,3 +482,18 @@ def _uninstall_block(header, user, block, original, data, mode):
     if not original and not user:
         return "removed", None, 0
     return "stripped_block", header + user, original or mode
+
+
+def doctor_hook_result(outcome):
+    code, report = outcome["exit_code"], outcome["report"]
+    if not code:
+        return 0
+    # A local Git hook does not run project tests. CI and --strict keep the warning.
+    problems = [c for c in report["checks"] if c["status"] not in ("ok", "info")]
+    states = {(r["probe_id"], r["status"]) for r in problems}
+    if code == 1 and states == {("runner_and_lanes", "warn")}:
+        print("Doctor: optional test runner unavailable.", file=sys.stderr)
+        return 0
+    state = report["overall_status"]
+    print(f"Doctor {state}. Run factory doctor --strict for details.", file=sys.stderr)
+    return code

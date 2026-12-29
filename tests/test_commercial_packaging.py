@@ -5,6 +5,7 @@ import hmac
 import secrets
 import sqlite3
 import time
+from factoryline.entitlement_http_server import BILLING_TABLE, checked_connection
 from factoryline.cli_bootstrap import (
     apply_launch_default_mode,
     effective_commercial_mode,
@@ -3027,9 +3028,8 @@ def test_same_second_different_invoice_cannot_replace_pending(hosted_billing):
     assert state.entitlement_for("cus_1") is None
 
 
-def test_key_cannot_switch_to_another_subscription(hosted_billing):
+def test_key_cannot_switch_to_another_subscription(hosted_billing, monkeypatch):
     from factoryline import entitlement_http_server as billing
-    from unittest.mock import Mock
 
     state, config, apply = hosted_billing
     for event in _seat_events():
@@ -3039,9 +3039,8 @@ def test_key_cannot_switch_to_another_subscription(hosted_billing):
         "subject": "other@example.invalid",
         "subscription": "sub_other",
     }
-    db = Mock()
-    db.execute.return_value.fetchone.return_value = (state._data,)
-    assert billing._billing_activate(db, config, {"license_key": "k" * 43})[0] == 409
+    monkeypatch.setattr(billing, "_activation_row", lambda db, key: (state._data,))
+    assert billing._billing_activate(None, config, {"license_key": "k" * 43})[0] == 409
 
 
 @pytest.mark.parametrize("term", ["year", "month"])
@@ -3307,7 +3306,6 @@ def _billing_request(db, data, path="/stripe-webhook", *, bad=False):
     from factoryline import entitlement_http_server as billing
     from contextlib import nullcontext
     from unittest.mock import patch
-    import psycopg
     from io import BytesIO
 
     raw = json.dumps(data).encode()
@@ -3324,7 +3322,9 @@ def _billing_request(db, data, path="/stripe-webhook", *, bad=False):
         "HTTP_STRIPE_SIGNATURE": f"t={ts},v1={signature if not bad else 'bad'}",
     }
     results = []
-    with patch.object(psycopg, "connect", return_value=nullcontext(db)):
+    with patch.object(
+        billing, "_billing_session", return_value=nullcontext(checked_connection(db))
+    ):
         body = billing.app(env, lambda status, headers: results.append(int(status[:3])))
     return results[0], json.loads(body[0])
 
@@ -3409,11 +3409,18 @@ def _billing_exercise(db, term="month"):
     assert not _billing_request(db, active)[1]["handled"]
     assert _billing_request(db, invoice("in_other", "sub_other"))[1]["handled"]
     assert (
-        db.execute("SELECT key_hash FROM pg_temp.cf_billing_v1").fetchone()[0] is None
+        checked_connection(db)
+        .execute("SELECT key_hash FROM pg_temp.cf_billing_v1")
+        .fetchone()[0]
+        is None
     )
     assert _billing_request(db, invoice("in_1"))[1]["handled"]
     assert _billing_request(db, invoice("in_1"))[1]["handled"]
-    stored = db.execute("SELECT payload FROM pg_temp.cf_billing_v1").fetchone()[0]
+    stored = (
+        checked_connection(db)
+        .execute("SELECT payload FROM pg_temp.cf_billing_v1")
+        .fetchone()[0]
+    )
     assert not stored["license_keys"] and "token_hash" not in stored
     assert (
         _billing_request(db, {**claim, "email": "other@example.invalid"}, "/claim")[0]
@@ -3422,9 +3429,11 @@ def _billing_exercise(db, term="month"):
     code, delivered = _billing_request(db, claim, "/claim")
     assert code == 200
     key = delivered["license_key"]
-    digest, stored = db.execute(
-        "SELECT key_hash,payload FROM pg_temp.cf_billing_v1"
-    ).fetchone()
+    digest, stored = (
+        checked_connection(db)
+        .execute("SELECT key_hash,payload FROM pg_temp.cf_billing_v1")
+        .fetchone()
+    )
     assert digest == hashlib.sha256(key.encode()).hexdigest()
     assert key not in json.dumps(stored)
     assert _billing_request(db, {"license_key": digest}, "/activate")[0] == 404
@@ -3494,7 +3503,7 @@ def _sandbox_receiver(db, config, checkout):
         if status != 200:
             start("400 Bad Request", [])
             return [b""]
-        with db.transaction():
+        with db.native.transaction():
             _, result = billing._billing_transaction(
                 db, "/stripe-webhook", config, event
             )
@@ -3521,7 +3530,7 @@ def _sandbox_delivery(db, config, checkout):
     def call(path, body):
         return billing._billing_transaction(db, path, config, body)
 
-    with db.transaction():
+    with db.native.transaction():
         status, key = call("/claim", checkout)
         if status == 409:
             return None
@@ -3540,7 +3549,6 @@ def verify_stripe_sandbox():
     from dataclasses import replace
     import tempfile
     from wsgiref.simple_server import WSGIRequestHandler, make_server
-    import psycopg
     from factoryline import entitlement_http_server as billing
 
     class Quiet(WSGIRequestHandler):
@@ -3560,7 +3568,7 @@ def verify_stripe_sandbox():
     checkout = {}
     with (
         tempfile.TemporaryDirectory() as tmp,
-        psycopg.connect(
+        billing._billing_session(
             host="127.0.0.1",
             hostaddr="127.0.0.1",
             port=int(os.environ["CF_TEST_PGPORT"]),
@@ -3571,12 +3579,12 @@ def verify_stripe_sandbox():
             autocommit=True,
         ) as db,
     ):
-        db.execute("SET search_path TO pg_temp")
-        db.execute(
-            billing.BILLING_TABLE.replace(
-                "CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE"
+        with db.native.transaction():
+            checked_connection(db).execute("SET search_path TO pg_temp")
+            checked_connection(db).execute(
+                "CREATE TEMP TABLE cf_billing_v1 (customer text PRIMARY KEY, "
+                "key_hash text UNIQUE, payload jsonb NOT NULL)"
             )
-        )
         config = replace(
             _service_config(Path(tmp))[0],
             sandbox=True,
@@ -3607,68 +3615,123 @@ def verify_stripe_sandbox():
                             "One-time claim and signed activation passed. Cancel the test subscription.",
                             flush=True,
                         )
-                if key and billing._billing_activate(db, config, key)[0] == 409:
-                    print("Cancellation blocked reactivation. Sandbox only.")
-                    return
+                if key:
+                    with db.native.transaction():
+                        if billing._billing_activate(db, config, key)[0] == 409:
+                            print("Cancellation blocked reactivation. Sandbox only.")
+                            return
     raise RuntimeError("Incomplete sandbox delivery or cancellation")
 
 
 def verify_postgres_billing():
     """Require a dedicated database. Never write test rows to the persistent table."""
-    import psycopg
     from urllib.parse import urlsplit
-    import os
     import certifi
-    import base64
-    from unittest.mock import patch
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from factoryline import entitlement_http_server as billing
 
     if not __debug__:
         raise RuntimeError("Database checks require assertions")
     db_url = os.environ["DATABASE_URL"]
     assert (urlsplit(db_url).hostname or "").endswith(".neon.tech")
-    private = Ed25519PrivateKey.generate().private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption(),
-    )
-    with psycopg.connect(
+    with billing._billing_session(
         db_url,
         connect_timeout=8,
         sslmode="verify-full",
         sslrootcert=certifi.where(),
         prepare_threshold=None,
     ) as db:
-        db.execute(billing.BILLING_TABLE)
-        db.execute(
+        checked_connection(db).execute(BILLING_TABLE)
+        checked_connection(db).execute(
             "CREATE INDEX IF NOT EXISTS cf_delivery_lookup ON cf_billing_v1 ((payload->'delivery'->>'digest'))"
         )
-        db.execute(
-            billing.BILLING_TABLE.replace(
-                "CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE"
-            )
-            + " ON COMMIT DROP"
-        )
-        assert db.execute(
-            "SELECT to_regclass('cf_billing_v1')=to_regclass('pg_temp.cf_billing_v1')"
-        ).fetchone()[0]
-        with patch.dict(
-            os.environ,
-            ISSUER_PEM_B64=base64.b64encode(private).decode(),
-            FULL_SUITE_LINK_ID="plink_test",
-            FULL_SUITE_PRICE_ID="price_test",
-            FULL_SUITE_ANNUAL_LINK_ID="plink_year",
-            FULL_SUITE_ANNUAL_PRICE_ID="price_year",
-            STRIPE_WEBHOOK_SECRET="whsec_smoke",
-        ):
-            _billing_exercise(db)
-            db.execute("TRUNCATE pg_temp.cf_billing_v1")
-            _billing_exercise(db, "year")
+        _verify_billing_fixture(db)
     print(
         "PASS: PostgreSQL transaction, isolated synthetic signed checkout, tip isolation, out-of-order invoice, replay, single-use delivery, activation, renewal, cancellation. Temporary table dropped."
     )
+
+
+def _verify_billing_fixture(db):
+    import base64
+    from unittest.mock import patch
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    private = Ed25519PrivateKey.generate().private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    checked_connection(db).execute(
+        "CREATE TEMP TABLE cf_billing_v1 (customer text PRIMARY KEY, "
+        "key_hash text UNIQUE, payload jsonb NOT NULL) ON COMMIT DROP"
+    )
+    assert (
+        checked_connection(db)
+        .execute(
+            "SELECT to_regclass('cf_billing_v1')=to_regclass('pg_temp.cf_billing_v1')"
+        )
+        .fetchone()[0]
+    )
+    with patch.dict(
+        os.environ,
+        ISSUER_PEM_B64=base64.b64encode(private).decode(),
+        FULL_SUITE_LINK_ID="plink_test",
+        FULL_SUITE_PRICE_ID="price_test",
+        FULL_SUITE_ANNUAL_LINK_ID="plink_year",
+        FULL_SUITE_ANNUAL_PRICE_ID="price_year",
+        STRIPE_WEBHOOK_SECRET="whsec_smoke",
+    ):
+        _billing_exercise(db)
+        checked_connection(db).execute("TRUNCATE pg_temp.cf_billing_v1")
+        _billing_exercise(db, "year")
+
+
+def test_billing_rejects_unowned_handles_and_driver_options():
+    from factoryline import entitlement_http_server as billing
+
+    for handle in (None, _ReportDB, billing._BillingConnection(object())):
+        with pytest.raises(TypeError, match="Inactive billing"):
+            billing._activation_row(handle, "k" * 43)
+    with pytest.raises(TypeError, match="connection options"):
+        with billing._billing_session(cursor_factory=object):
+            pytest.fail("custom cursor factory admitted")
+
+
+@pytest.mark.skipif(
+    not os.getenv("FACTORY_TEST_POSTGRES_DSN"), reason="requires disposable PostgreSQL"
+)
+def test_billing_native_transaction_isolation(monkeypatch):
+    from types import SimpleNamespace
+    from psycopg.conninfo import conninfo_to_dict
+    from factoryline import entitlement_http_server as billing
+
+    dsn = os.environ["FACTORY_TEST_POSTGRES_DSN"]
+    options = conninfo_to_dict(dsn)
+    assert options.get("dbname") == "cf_isolation_test"
+    assert options.get("host") in {"127.0.0.1", "localhost", "::1"}
+    assert options.get("hostaddr") in {None, "127.0.0.1", "::1"}
+    driver = billing._billing_driver()
+    for field in ("Connection", "Cursor", "connect"):
+        attrs = dict(
+            Connection=driver.Connection, Cursor=driver.Cursor, connect=driver.connect
+        )
+        attrs[field] = object
+        with pytest.raises(RuntimeError, match="Invalid billing driver"):
+            billing._verify_billing_driver(SimpleNamespace(**attrs))
+    monkeypatch.setenv("DATABASE_URL", dsn)
+    with billing._billing_session(dsn) as db:
+        assert checked_connection(db) is db
+        with billing._billing_session(dsn, autocommit=True) as other:
+            with pytest.raises(TypeError, match="Inactive billing"):
+                checked_connection(db)
+            with pytest.raises(RuntimeError, match="Unsafe billing"):
+                checked_connection(other)
+            with other.native.transaction():
+                assert checked_connection(other) is other
+        _verify_billing_fixture(db)
+    assert db.native.closed
+    with pytest.raises(TypeError, match="Inactive billing"):
+        checked_connection(db)
 
 
 def test_local_state_migrates_once_and_rejects_tampering(tmp_path):
@@ -5909,8 +5972,8 @@ class _ReportDB:
         )
         return db
 
-    def execute(self, sql, args):
-        """Only translate the four exact report statements, retaining bound arguments."""
+    def _run(self, operation, args):
+        """Exercise the report operations locally without substituting a driver."""
         db = self.db
         if type(db) is not sqlite3.Connection:
             raise TypeError("expected SQLite report fixture")
@@ -5918,32 +5981,36 @@ class _ReportDB:
             row[1] for row in db.execute("PRAGMA table_info(cf_billing_v1)")
         }:
             raise AssertionError("incomplete report schema")
-        insert = "INSERT INTO cf_billing_v1(customer,key_hash,payload) VALUES (%s,%s,%s::jsonb) "
-        if sql == insert + "ON CONFLICT(customer) DO NOTHING":
+        if operation == "insert":
             return db.execute(
                 "INSERT INTO cf_billing_v1(customer,key_hash,payload) VALUES (?,?,?) "
                 "ON CONFLICT(customer) DO NOTHING",
                 args,
             )
-        if (
-            sql
-            == insert
-            + "ON CONFLICT(customer) DO UPDATE SET key_hash=NULL, payload=excluded.payload"
-        ):
+        if operation == "revoke":
             return db.execute(
                 "INSERT INTO cf_billing_v1(customer,key_hash,payload) VALUES (?,?,?) "
                 "ON CONFLICT(customer) DO UPDATE SET key_hash=NULL, payload=excluded.payload",
                 args,
             )
-        if sql == "SELECT payload FROM cf_billing_v1 WHERE key_hash=%s FOR UPDATE":
+        if operation == "load":
             return db.execute(
                 "SELECT payload FROM cf_billing_v1 WHERE key_hash=?", args
             )
-        if sql == "UPDATE cf_billing_v1 SET payload=%s::jsonb WHERE key_hash=%s":
+        if operation == "bind":
             return db.execute(
                 "UPDATE cf_billing_v1 SET payload=? WHERE key_hash=?", args
             )
         raise AssertionError("unexpected report SQL")
+
+    def store(self, order, key, payload):
+        self._run("revoke" if key is None else "insert", (order, key, payload))
+
+    def load(self, key):
+        return self._run("load", (key,)).fetchone()
+
+    def bind(self, payload, key):
+        self._run("bind", (payload, key))
 
     def rows(self):
         db = self.db
@@ -5963,6 +6030,9 @@ def report_order(tmp_path, monkeypatch):
     monkeypatch.setenv("CF_REPORT_LINK_ID", "plink_report")
     config = billing._make_harness_config(tmp_path)
     db = _ReportDB()
+    monkeypatch.setattr(billing, "_report_store", _ReportDB.store)
+    monkeypatch.setattr(billing, "_report_load", _ReportDB.load)
+    monkeypatch.setattr(billing, "_report_bind", _ReportDB.bind)
     buyer = dict(
         session="cs_test_" + "a" * 30,
         email="Buyer@example.test",

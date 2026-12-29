@@ -1,6 +1,8 @@
+import ast
 import copy
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -340,3 +342,154 @@ def test_staged_database_reuse_detects_new_config_and_bounds_wait(staged_store):
         delta._verify_support(args.root, monotonic() + 10, snapshot, old, None)
     with pytest.raises(ValueError):
         delta._verify_support(args.root, monotonic() - 1, snapshot, old, None)
+
+
+_BILLING_PROVIDER = "factoryline/entitlement_http_server.py"
+_BILLING_CALLER = "tests/test_commercial_packaging.py"
+_GUARD_IMPORT = "from factoryline.entitlement_http_server import checked_connection\n"
+_GUARD_CALL = "checked_connection(db).execute('SELECT customer FROM cf_billing_v1')"
+
+
+def _adapter_projection(files):
+    from factoryline.intent_quality import _database_structure
+
+    graph = _database_structure(files, "postgres", None)
+    checked = [
+        row["source"]
+        for row in graph["queries"]
+        if row["source"].get("kind") == "checked_execute"
+    ]
+    return graph, checked
+
+
+def test_adapter_source_binding_rejects_changed_caller_and_relocated_provider():
+    root = Path(__file__).resolve().parents[1]
+    provider = (root / _BILLING_PROVIDER).read_bytes()
+    caller = (root / _BILLING_CALLER).read_bytes()
+    inputs = {_BILLING_PROVIDER: provider, _BILLING_CALLER: caller}
+    graph, rows = _adapter_projection(inputs)
+    assert graph["status"] == "COMPLETE" and not graph["gaps"]
+    calls = [r for r in rows if r["path"] == _BILLING_CALLER]
+    assert len(calls) == len({r["line"] for r in calls}) == 10
+    caller_hash = hashlib.sha256(caller).hexdigest()
+    provider_binding = [_BILLING_PROVIDER, hashlib.sha256(provider).hexdigest()]
+    for row in calls:
+        assert row["sha256"] == caller_hash
+        assert provider_binding in row["bindings"]
+        assert row["owner"] == "billing" and row["dialect"] == "postgres"
+    changed = caller.replace(
+        b"SELECT key_hash FROM pg_temp", b"SELECT missing FROM pg_temp"
+    )
+    assert changed != caller
+    relocated = _BILLING_PROVIDER.removesuffix(".py") + "/__init__.py"
+    for files in (
+        {**inputs, _BILLING_CALLER: changed},
+        {relocated: provider, _BILLING_CALLER: caller},
+    ):
+        report, claims = _adapter_projection(files)
+        assert report["status"] == "INCOMPLETE"
+        assert "python_execute_receiver_unproven:" + _BILLING_CALLER in report["gaps"]
+        assert all(row["path"] != _BILLING_CALLER for row in claims)
+
+
+def test_adapter_source_binding_does_not_extend_to_unreviewed_callers():
+    provider = Path(__file__).resolve().parents[1] / _BILLING_PROVIDER
+    probes = {
+        "unknown.py": _GUARD_IMPORT + _GUARD_CALL,
+        "forged.py": _GUARD_IMPORT + "db = object()\n" + _GUARD_CALL,
+        "extra.py": _GUARD_IMPORT + _GUARD_CALL + "\nraw.execute('SELECT 1')",
+        "late.py": _GUARD_CALL + "\n" + _GUARD_IMPORT,
+        "changed.py": "import factoryline.entitlement_http_server as adapter\n"
+        "adapter.checked_connection = custom\n" + _GUARD_IMPORT + _GUARD_CALL,
+        "schema.py": _GUARD_IMPORT + "BILLING_TABLE = 'SELECT missing FROM absent'\n"
+        "checked_connection(db).execute(BILLING_TABLE)",
+        "parameters.py": _GUARD_IMPORT + "args = []\n"
+        "checked_connection(db).execute('SELECT %s', args)",
+        "dialect.py": _GUARD_IMPORT + "if other.postgres: pass\nelse: " + _GUARD_CALL,
+    }
+    files = {name: code.encode() for name, code in probes.items()}
+    graph, claims = _adapter_projection(
+        {_BILLING_PROVIDER: provider.read_bytes(), **files}
+    )
+    assert graph["status"] == "INCOMPLETE"
+    assert {"python_execute_receiver_unproven:" + p for p in files} <= set(
+        graph["gaps"]
+    )
+    assert not claims
+    assert "python_execute_receiver_unproven:" + _BILLING_PROVIDER in graph["gaps"]
+
+
+def test_adapter_source_binding_requires_one_prior_unchanged_guard_import():
+    from factoryline import import_context, service_boundaries
+
+    def bound(code):
+        return service_boundaries._db_adapter_binding(
+            "tests.test_commercial_packaging",
+            ast.parse(code),
+            "checked_connection",
+            "factoryline.entitlement_http_server",
+            import_context,
+        )
+
+    assert bound(_GUARD_IMPORT + _GUARD_CALL)
+    for candidate in (
+        _GUARD_CALL + "\n" + _GUARD_IMPORT,
+        _GUARD_CALL + "; " + _GUARD_IMPORT,
+        _GUARD_IMPORT * 2 + _GUARD_CALL,
+        "import factoryline.entitlement_http_server as provider\n"
+        "provider.checked_connection = replacement\n" + _GUARD_IMPORT + _GUARD_CALL,
+        _GUARD_IMPORT + "checked_connection = custom\n" + _GUARD_CALL,
+        _GUARD_IMPORT + "def use(checked_connection): " + _GUARD_CALL,
+        _GUARD_IMPORT + "from elsewhere import checked_connection\n" + _GUARD_CALL,
+        _GUARD_IMPORT.replace(
+            "import checked_connection", "import other as checked_connection"
+        )
+        + _GUARD_CALL,
+    ):
+        assert not bound(candidate), candidate
+
+
+def test_adapter_source_binding_ignores_detached_tree_for_retained_bytes():
+    from factoryline.intent_quality import _db_python_parse_modules
+
+    raw = (Path(__file__).resolve().parents[1] / _BILLING_PROVIDER).read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    detached = ast.parse("def checked_connection(db): return db")
+    detached._oracle_source_sha256 = digest
+    inputs = [(_BILLING_PROVIDER, raw, digest, "python")]
+    _, _, parsed = _db_python_parse_modules(inputs, {_BILLING_PROVIDER: detached})
+    actual = parsed[_BILLING_PROVIDER]
+    assert actual._db_source_sha256 == digest
+    assert ast.dump(actual) == ast.dump(ast.parse(raw))
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "alias.checked_connection = fake",
+        "del alias.checked_connection",
+        "setattr(alias, 'checked_connection', fake)",
+        "delattr(alias, 'checked_connection')",
+        "alias.__dict__['checked_connection'] = fake",
+        "patch.object(alias, 'checked_connection', fake)",
+        "alias.BILLING_TABLE = 'other'",
+    ],
+)
+def test_adapter_cross_module_writes_invalidate_provider(mutation):
+    raw = (Path(__file__).resolve().parents[1] / _BILLING_PROVIDER).read_bytes()
+    caller = "from factoryline import entitlement_http_server as b\nalias = b\n"
+    inputs = {_BILLING_PROVIDER: raw, "caller.py": (caller + mutation).encode()}
+    report, claims = _adapter_projection(inputs)
+    assert "python_execute_receiver_unproven:" + _BILLING_PROVIDER in report["gaps"]
+    assert not claims
+
+
+@pytest.mark.parametrize("path", ["psycopg.py", "psycopg/__init__.py"])
+def test_adapter_workspace_driver_collision(path):
+    raw = (Path(__file__).resolve().parents[1] / _BILLING_PROVIDER).read_bytes()
+    caller = b"from factoryline import entitlement_http_server as b\nguard = b.checked_connection"
+    files = {_BILLING_PROVIDER: raw, "caller.py": caller}
+    graph, rows = _adapter_projection(files)
+    assert graph["status"] == "COMPLETE" and rows
+    report, claims = _adapter_projection({**files, path: b"connect = substitute"})
+    assert not claims and report["status"] == "INCOMPLETE"

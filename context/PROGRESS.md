@@ -1154,3 +1154,22 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-28 19:18] DONE doctor-s-class T3 verify_pass=true receipt_seal=67a6e641662b3e76aafa1cf55427ce6633e658e1733ff7ed946ae33b231caf5a
 - [2026-12-28 19:19] DONE doctor-s-class T4 verify_pass=true receipt_seal=403762a1b0f727a2ed547c2f4fb250986a19cd90b8329ec0229ddd9e6026b937
 - [2026-12-29 01:35] DONE doctor-s-class T2 verify_pass=true receipt_seal=90e7af408e248967a36f3351821184d24ac411bdfebb35f4e0daae9aa6b2f21f
+- [2026-12-29 11:42] GATE spec checked-database-adapters approver=zrk222 strict=True sha=c25e907396a1d6de
+- [2026-12-29 11:43] GATE plan checked-database-adapters approver=zrk222 tasks=8 sha=c25e907396a1d6de
+- [2026-12-29 11:43] PACKET checked-database-adapters T1 tokens=1257 sha=16aa3a51bc9f9625
+- [2026-12-29 12:13] DONE checked-database-adapters T1 verify_pass=true receipt_seal=a02fb69d5e2fac0f0253e9e25b90b83cbcaa943e7377d92facfe8178fb978396
+- [2026-12-29 12:21] PACKET checked-database-adapters T2 tokens=1308 sha=8b1031ab25b695d2
+- [2026-12-29 12:22] DONE checked-database-adapters T2 verify_pass=true receipt_seal=2d5684f6e4e61271129a938704a2fc37883d75916cd5fd934afc9d76367552e8
+- [2026-12-29 12:24] PACKET checked-database-adapters T3 tokens=1283 sha=908a8234e016e372
+- [2026-12-29 12:24] DONE checked-database-adapters T3 verify_pass=true receipt_seal=b3f1211d55229827d37593e6b50365dd9793f5298e2c54f1acfeb14257721d94
+- [2026-12-29 12:24] PACKET checked-database-adapters T4 tokens=1274 sha=2847d37151045c1c
+- [2026-12-29 12:24] DONE checked-database-adapters T4 verify_pass=true receipt_seal=3c15f0cf19f5df5c7e17ff70626ec5ca490fdc2a2431f3f86b7ea654f25ebed1
+- [2026-12-29 12:24] PACKET checked-database-adapters T5 tokens=1259 sha=0aac09f1f58fa579
+- [2026-12-29 12:25] DONE checked-database-adapters T5 verify_pass=true receipt_seal=bf36b5c550ba9247683e5b51654b420b3adf37238e6565116b783ca9720f222d
+- [2026-12-29 12:25] PACKET checked-database-adapters T6 tokens=1264 sha=e46b6da57b175143
+- [2026-12-29 12:25] DONE checked-database-adapters T6 verify_pass=true receipt_seal=09dbc0683e1fde5e30649dad63085188aef4fc39be0ecb3d974220b4fdf6e586
+- [2026-12-29 12:26] PACKET checked-database-adapters T7 tokens=1237 sha=5f6a08d07eeeb1d3
+- [2026-12-29 12:27] DONE checked-database-adapters T7 verify_pass=true receipt_seal=95def78c11e8e446ac3e7162f6923b932fa90a6967625bf7d64d40348e3ca0e6
+- [2026-12-29 12:27] PACKET checked-database-adapters T8 tokens=1351 sha=4046405d588627f5
+- [2026-12-29 12:34] VERIFY checked-database-adapters T8 status=TIMEOUT verify_pass=false
+- [2026-12-29 12:37] DONE checked-database-adapters T8 verify_pass=true receipt_seal=8f4e45e43daf7e8471ca2742c12441df8ffa582a0fab5d6734a92bc9ea7ad45d

@@ -23,6 +23,7 @@ import re
 import json
 import logging
 import threading
+import sys
 
 # Keep the original text-validation API available to existing callers.
 from .prd_grill import (
@@ -35,13 +36,14 @@ from .prd_grill import (
 )
 from . import (
     database_context_audit,
+    service_boundaries,
     import_context,
-    migration,
     runtime_audit_migration,
     test_callback_closure,
 )
 from . import fast_ast_nodes, tree_index
 from .database_context_audit import (
+    migration,
     _DB_PROJECTION,
     _db_register_clean_tree,
     _db_discard_clean_tree,
@@ -3954,12 +3956,13 @@ def _db_streamed_sources(
                     and expected_digests.get(path) != digest
                 ):
                     raise ValueError("source changed during the scan")
-                tree = (snapshots or {}).get(root / path)
+                reviewed = service_boundaries._db_adapter_path(path)
+                tree = None if reviewed else (snapshots or {}).get(root / path)
                 if isinstance(tree, ast.Module):
                     if getattr(tree, "_oracle_source_sha256", None) != digest:
                         raise ValueError("source changed during the scan")
                     streamed.trees[path] = tree
-                elif defer_parse:
+                elif defer_parse and not reviewed:
                     streamed.deferred[path] = digest
                 else:
                     tree = ast.parse(text, filename=path)
@@ -3968,6 +3971,9 @@ def _db_streamed_sources(
             except (OSError, RuntimeError, SyntaxError, ValueError, MemoryError):
                 rows.append(row)
                 continue
+            if reviewed:
+                normalized = sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+                tree._db_adapter_source = digest, normalized
             streamed.files[path] = (digest, len(raw))
             streamed.signaled |= any(signal in raw for signal in _DB_SIGNALS)
             row = {**row, "retained": True}
@@ -4391,6 +4397,7 @@ def _db_code_identity(inspect, digest_fn):
         _db_assignment_targets,
         _db_python_execute,
         _db_python_execute_native,
+        import_context._db_python_checked_call,
         _db_python_executed_statement,
         _db_python_scoped_query,
         _db_python_scoped_create,
@@ -4428,6 +4435,7 @@ def _db_code_identity(inspect, digest_fn):
         database_context_audit,
         migration,
         runtime_audit_migration,
+        service_boundaries,
         test_callback_closure,
     ):
         for name, fn in vars(owner).items():
@@ -4536,13 +4544,9 @@ def _db_project_sources(inputs, sqlglot, exp, dialect, python_trees, gaps):
         return _db_extract(inputs, sqlglot, exp, dialect, python_trees, gaps)
     finally:
         _DB_PROJECTION.reset(token)
-        scope.nodes.clear()
-        scope.symbols.clear()
-        scope.meta.clear()
-        scope.cm_cache.clear()
-        scope.has_callee_ctx.clear()
-        scope.has_field_ctx.clear()
-        scope.unique_paths.clear()
+        for cache in vars(scope).values():
+            if isinstance(cache, (dict, set)):
+                cache.clear()
         for tree in (python_trees or {}).values():
             _db_discard_clean_tree(tree)
 
@@ -4551,6 +4555,13 @@ def _db_extract(inputs, sqlglot, exp, dialect, python_trees, gaps):
     tables, operations, queries = {}, [], []
     modules, _paths, parsed_trees = _db_python_parse_modules(inputs, python_trees)
     project_exports = _db_python_project_exports(inputs, modules=modules, paths=_paths)
+    scope = _DB_PROJECTION.get()
+    if scope:
+        sql = sys.modules[__name__], sqlglot, exp
+        scope.checked = service_boundaries._db_adapter_index(
+            modules, inputs, import_context, sql
+        )
+        scope.sql = sql
     for path, raw, digest, kind in inputs:
         try:
             text = raw.decode("utf-8", errors="strict")
@@ -4559,33 +4570,14 @@ def _db_extract(inputs, sqlglot, exp, dialect, python_trees, gaps):
             continue
         if kind == "python":
             declared = {}
+            args = path, text, digest, dialect, sqlglot, exp, declared, queries, gaps
             _db_read_python(
-                path,
-                text,
-                digest,
-                dialect,
-                sqlglot,
-                exp,
-                declared,
-                queries,
-                gaps,
-                project_exports.get(path),
-                parsed_tree=parsed_trees[path],
+                *args, project_exports.get(path), parsed_tree=parsed_trees[path]
             )
             _db_merge_declarations(tables, declared, path, digest, gaps)
         else:
-            _db_read_sql(
-                path,
-                text,
-                digest,
-                sqlglot,
-                exp,
-                dialect,
-                tables,
-                operations,
-                queries,
-                gaps,
-            )
+            args = path, text, digest, sqlglot, exp, dialect
+            _db_read_sql(*args, tables, operations, queries, gaps)
     return tables, operations, queries
 
 
@@ -4596,7 +4588,8 @@ def _db_python_parse_modules(inputs, python_trees=None):
         if kind != "python":
             continue
         tree = (python_trees or {}).get(path)
-        if not isinstance(tree, ast.Module):
+        reviewed = raw and service_boundaries._db_adapter_path(path)
+        if reviewed or not isinstance(tree, ast.Module):
             try:
                 tree = ast.parse(raw.decode("utf-8", errors="strict"), filename=path)
             except (SyntaxError, UnicodeDecodeError):
@@ -5171,8 +5164,13 @@ def _sqlite_class_schemas(
                     query.setdefault("scoped_tables", {}).setdefault(name, tables[name])
 
 
-def _db_python_execute(*args, **kwargs):
+def _db_python_execute(call, *args, **kwargs):
+    if claim := import_context._db_python_checked_call(call):
+        return service_boundaries._db_adapter_project(
+            claim, call, _DB_PROJECTION.get().sql, args[:2], *args[-2:]
+        )
     return _db_python_execute_native(
+        call,
         *args,
         parse_sql=_db_parse_sql,
         query=_db_query,

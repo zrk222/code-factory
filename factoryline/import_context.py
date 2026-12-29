@@ -5901,6 +5901,11 @@ def _db_python_execute_driver(receiver, connections, symbols, shadowed):
     return name, None if driver == "psycopg2" else driver
 
 
+def _db_python_checked_call(call):
+    """Look up claims by AST identity in this projection only."""
+    return getattr(_DB_PROJECTION.get(), "checked", {}).get(call)
+
+
 def _db_python_execute_native(call, *args, parse_sql, query, read_statement):
     path, digest, symbols, shadowed, dialect, sqlglot, exp = args[:7]
     connections, literal_texts, queries, gaps = args[7:]

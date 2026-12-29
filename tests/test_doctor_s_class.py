@@ -170,13 +170,14 @@ def test_doctor_hook_lifecycle(tmp_path):
     assert verify(tmp_path) == install(tmp_path) == dict.fromkeys(names, "current")
     data = hook.read_bytes()
     assert data.index(b"-I -m factoryline.cli doctor") < data.index(b"exit 0")
-    assert b"--auto-repair" not in data
+    assert b"--auto-repair" in data
     assert remove(tmp_path)["pre-commit"] == "stripped_block"
     assert hook.read_bytes() == user and hook.stat().st_mode == original_mode
     assert list(directory.iterdir()) == [hook]
-    install(tmp_path, auto_repair=True)
+    install(tmp_path, auto_repair=False)
     assert all(
-        (directory / name).read_bytes().count(b"--auto-repair") == 1 for name in names
+        (directory / name).read_bytes().count(b"--no-auto-repair") == 1
+        for name in names
     )
     with pytest.raises(ValueError):
         verify(tmp_path)
@@ -185,6 +186,152 @@ def test_doctor_hook_lifecycle(tmp_path):
         with pytest.raises(ValueError):
             operation(tmp_path)
     assert b"--changed" in hook.read_bytes()
+
+
+def test_doctor_cli_api_defaults_and_legacy_upgrade(tmp_path, capsys):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    cmd = ["doctor", "--root", str(tmp_path), "--json"]
+    cli_setup_plan.install_doctor_git_hooks(tmp_path)
+    assert cli.main([*cmd, "--verify-hooks"]) == 0
+    capsys.readouterr()
+    pre = tmp_path / ".git/hooks/pre-commit"
+    command = (
+        cli_setup_plan._doctor_command("pre-commit", None, True).rsplit(
+            " --managed-hook", 1
+        )[0]
+        + " --json"
+    )
+    original = b"#!/bin/sh\necho user-hook\n"
+    legacy = cli_setup_plan._doctor_block("pre-commit", command, 0o755)
+    pre.write_bytes(original.replace(b"echo", legacy + b"echo"))
+    old = pre.read_bytes()
+    assert cli.main([*cmd, "--install-hooks"]) == 2
+    assert "--uninstall-hooks" in json.loads(capsys.readouterr().out)["remediation"]
+    assert pre.read_bytes() == old
+    assert cli.main([*cmd, "--uninstall-hooks"]) == 0
+    assert pre.read_bytes() == original
+    assert cli.main([*cmd, "--install-hooks"]) == 0
+    assert cli_setup_plan.verify_doctor_git_hooks(tmp_path)["pre-commit"] == "current"
+
+
+@pytest.mark.parametrize("key", ["TIKTOKEN_CACHE_DIR", "DATA_GYM_CACHE_DIR"])
+def test_doctor_empty_cache_disables_implicit_lookup(monkeypatch, key):
+    monkeypatch.delenv("TIKTOKEN_CACHE_DIR", raising=False)
+    monkeypatch.delenv("DATA_GYM_CACHE_DIR", raising=False)
+    monkeypatch.setenv(key, "")
+    monkeypatch.setattr(policy.importlib.util, "find_spec", lambda _: object())
+    monkeypatch.setattr(
+        policy.tempfile, "gettempdir", lambda: pytest.fail("cache disabled")
+    )
+    assert not policy._meter_input()
+    assert not policy._repair_meter()
+
+
+@pytest.mark.parametrize("flags", [[], ["--auto-repair"], ["--no-auto-repair"]])
+def test_doctor_cli_hook_round_trip(tmp_path, capsys, flags):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    hooks = tmp_path / ".git/hooks"
+    hooks.mkdir(exist_ok=True)
+    pre = hooks / "pre-commit"
+    original = b"#!/bin/sh\nexit 0\n"
+    pre.write_bytes(original)
+    pre.chmod(0o755)
+    cmd = ["doctor", "--root", str(tmp_path), "--json", *flags]
+    assert cli.main([*cmd, "--verify-hooks"]) == 2
+    assert json.loads(capsys.readouterr().out)["overall_status"] == "blocked"
+    for action in ("install", "verify", "install"):
+        assert cli.main([*cmd, f"--{action}-hooks"]) == 0
+        assert set(json.loads(capsys.readouterr().out)) == set(
+            cli_setup_plan._DOCTOR_HOOKS
+        )
+    for name in cli_setup_plan._DOCTOR_HOOKS:
+        data = (hooks / name).read_text()
+        assert "--managed-hook" in data and "--json" not in data
+        assert ("--no-auto-repair" in data) == ("--no-auto-repair" in flags)
+    assert cli.main([*cmd, "--uninstall-hooks"]) == 0
+    assert pre.read_bytes() == original
+    assert not (hooks / "pre-push").exists()
+
+
+@pytest.mark.parametrize("event", ["missing", "unreachable", "transient", "unsafe"])
+def test_doctor_managed_hook_keeps_real_blocks(tmp_path, monkeypatch, capsys, event):
+    check = SimpleNamespace(
+        installed=event != "missing",
+        version=None,
+        ok=False,
+        package="optional",
+        cli_reachable=event != "unreachable",
+    )
+    checks = [(check, dict(ok=False, transient=event == "transient"))] * 4
+    monkeypatch.setattr(cli, "_doctor_checks", lambda **_: ([], checks))
+    monkeypatch.setattr(cli_setup, "_doctor_probes", lambda *_: [])
+    from factoryline import cli_studio
+
+    monkeypatch.setattr(cli_studio, "live_readiness", lambda: {"ok": True})
+    if event == "unsafe":
+        (tmp_path / ".factory").write_bytes(b"unsafe")
+    cmd = ["doctor", "--strict", "--root", str(tmp_path), "--managed-hook"]
+    expected = {"missing": 0, "unreachable": 1, "transient": 3, "unsafe": 2}
+    assert cli.main(cmd) == expected[event]
+    output = capsys.readouterr()
+    if event == "missing":
+        assert not (output.out + output.err).strip()
+        assert cli_setup._addon_probe(checks, {"ok": True})["status"] == "warn"
+    else:
+        assert "Doctor" in output.out + output.err
+
+
+@pytest.mark.parametrize(
+    "platform,relative",
+    [
+        ("win32", "Local/Temp/data-gym-cache"),
+        ("darwin", "Library/Caches/data-gym-cache"),
+        ("linux", "xdg/data-gym-cache"),
+    ],
+)
+def test_doctor_meter_native_cache(tmp_path, monkeypatch, platform, relative):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(policy, "sys", SimpleNamespace(platform=platform))
+    for name in ("TIKTOKEN_CACHE_DIR", "DATA_GYM_CACHE_DIR", "FACTORY_AUTO_USAGE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    wanted = tmp_path / relative
+    wanted.mkdir(parents=True)
+    monkeypatch.setattr(
+        policy, "_meter_input", lambda: os.getenv("TIKTOKEN_CACHE_DIR") == str(wanted)
+    )
+    with policy.doctor_environment():
+        assert policy._repair_meter()
+        assert os.environ["TIKTOKEN_CACHE_DIR"] == str(wanted)
+    assert "TIKTOKEN_CACHE_DIR" not in os.environ
+    monkeypatch.setattr(policy, "_meter_input", lambda: False)
+    assert not policy._repair_meter()
+    assert "TIKTOKEN_CACHE_DIR" not in os.environ
+
+
+@pytest.mark.parametrize("additional", [None, "janitor", "scan_survivability"])
+def test_doctor_git_hook_missing_runner_only(tmp_path, monkeypatch, capsys, additional):
+    from factoryline import cli_studio
+
+    def advice(*args):
+        rows = [probes._probe("runner_and_lanes", "warn", "pytest missing", {})]
+        if additional:
+            rows.append(
+                probes._probe(
+                    additional, "warn", "another warning", {"state": "unavailable"}
+                )
+            )
+        return rows, False
+
+    monkeypatch.setattr(policy, "_advice", advice)
+    monkeypatch.setattr(cli, "_doctor_checks", lambda **_: ([], []))
+    monkeypatch.setattr(cli_setup, "_doctor_probes", lambda *_: [])
+    monkeypatch.setattr(cli_studio, "live_readiness", lambda: {"ok": True})
+    cmd = ["doctor", "--strict", "--no-auto-repair", "--root", str(tmp_path)]
+    assert cli.main([*cmd, "--managed-hook"]) == int(bool(additional))
+    assert "Doctor" in capsys.readouterr().err
+    assert cli.main([*cmd, "--json"]) == 1
 
 
 def test_doctor_hook_refuses_unsafe_targets(tmp_path):

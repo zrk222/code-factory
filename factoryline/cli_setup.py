@@ -329,7 +329,7 @@ def _addons(checks):
     return rows
 
 
-def _addon_probe(checks, live):
+def _addon_probe(checks, live, *, managed=False):
     rows = _addons(checks)
     states = {r["state"] for r in rows}
     problems = [
@@ -338,6 +338,8 @@ def _addon_probe(checks, live):
     if not live["ok"]:
         problems.append("Live unavailable")
     status = "transient" if "transient" in states else "warn" if problems else "ok"
+    if managed and live["ok"] and states == {"missing"}:
+        status = "info"
     return probes._probe(
         "addons",
         status,
@@ -369,11 +371,10 @@ def _janitor(root):
 
 def _doctor_action(options, root):
     if options.emit_ci or options.emit_ide:
-        print(
-            doctor_ci_template() if options.emit_ci else doctor_ide_template(), end=""
-        )
+        template = doctor_ci_template if options.emit_ci else doctor_ide_template
+        print(template(), end="")
         return 0
-    kwargs = dict(auto_repair=options.auto_repair)
+    kwargs = dict(auto_repair=options.auto_repair is not False)
     if options.install_hooks:
         rows = cli_setup_plan.install_doctor_git_hooks(root, **kwargs)
     elif options.verify_hooks:
@@ -382,11 +383,8 @@ def _doctor_action(options, root):
         rows = cli_setup_plan.uninstall_doctor_git_hooks(root)
     else:
         return None
-    print(
-        json.dumps(rows, indent=2)
-        if options.json
-        else "\n".join(f"{name} {state}" for name, state in rows.items())
-    )
+    lines = (f"{name} {state}" for name, state in rows.items())
+    print(json.dumps(rows, indent=2) if options.json else "\n".join(lines))
     return 0
 
 
@@ -528,40 +526,39 @@ def _doctor_output(cli, mods, checks, live, report, strict, as_json, started):
 
 
 def _automatic(options, root):
-    return getattr(
-        options, "auto_repair", None
-    ) is not False and policy.recovery_enabled(root)
+    enabled = getattr(options, "auto_repair", None) is not False
+    return enabled and policy.recovery_enabled(root)
 
 
 def _diagnose(cli, root, strict, as_json, no_cache, options):
     started = time.perf_counter()
-    automatic = _automatic(options, root)
+    repair = _automatic(options, root)
+    managed = getattr(options, "managed_hook", False)
     brief = getattr(options, "brief", False)
-    as_json = as_json or brief
-    context = {}
+    as_json, context = as_json or brief, {}
 
     def extra():
         mods, checks = cli._doctor_checks(no_cache=no_cache, inventory=not strict)
         live = cli._lazy_import("cli_studio", "live_readiness")()
         context.update(mods=mods, checks=checks, live=live)
-        return [_addon_probe(checks, live), *_doctor_probes(root, cli, options)]
+        addons = _addon_probe(checks, live, managed=managed)
+        return [addons, *_doctor_probes(root, cli, options)]
 
     outcome = policy.preflight_doctor_trigger(
         root,
         command_name="doctor",
         strict=strict,
         ttl_s=0,
-        auto_repair=automatic,
+        auto_repair=repair,
         extra=extra,
     )
+    if managed:
+        return cli_setup_plan.doctor_hook_result(outcome)
     if not context:
         failure = outcome["report"]
         failure.update(ok=False, diagnosis=_diagnosis(root, failure))
-        print(
-            json.dumps(_brief(failure) if brief else failure)
-            if as_json
-            else failure["checks"][0]["summary"]
-        )
+        message = _brief(failure) if brief else failure
+        print(json.dumps(message) if as_json else failure["checks"][0]["summary"])
         return outcome["exit_code"]
     mods, checks, live = context["mods"], context["checks"], context["live"]
     report = _doctor_details(cli, root, checks, live, outcome["report"], strict)
@@ -583,10 +580,13 @@ def run_doctor(cli, strict, as_json, no_cache, options):
         failure = dict(
             ok=False, exit_code=2, overall_status="blocked", error=type(exc).__name__
         )
+        hint = "Check workspace access and hook integrity."
+        if str(exc) == "Doctor hook command mismatch":
+            hint = "Review hook options. To upgrade, run factory doctor --uninstall-hooks then factory doctor --install-hooks."
+            failure["remediation"] = hint
+        text = f"Doctor blocked ({type(exc).__name__}). {hint}"
         print(
-            json.dumps(failure)
-            if as_json or getattr(options, "brief", False)
-            else f"Doctor blocked ({type(exc).__name__}). Check workspace access and hook integrity."
+            json.dumps(failure) if as_json or getattr(options, "brief", False) else text
         )
         return 2
 

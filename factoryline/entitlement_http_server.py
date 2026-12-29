@@ -15,6 +15,8 @@ import re
 import secrets
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -919,6 +921,95 @@ def run_service(config: ServiceConfig) -> None:
 BILLING_TABLE = """CREATE TABLE IF NOT EXISTS cf_billing_v1 (
     customer text PRIMARY KEY, key_hash text UNIQUE, payload jsonb NOT NULL
 )"""
+_billing_owner = ContextVar("billing_owner", default=None)
+
+
+def _billing_driver():
+    return _verify_billing_driver()
+
+
+def _verify_billing_driver(driver=...):
+    import psycopg
+
+    if driver is ...:
+        driver = psycopg
+    Connection, Cursor = psycopg.connection.Connection, psycopg.cursor.Cursor
+
+    if (
+        driver is not psycopg
+        or driver.Connection is not Connection
+        or driver.Cursor is not Cursor
+        or driver.connect != Connection.connect
+    ):
+        raise RuntimeError("Invalid billing driver")
+    return driver
+
+
+@contextmanager
+def _billing_session(dsn="", **options):
+    """Bind only the native connection opened for this request."""
+    if (
+        type(dsn) is not str
+        or {"cursor_factory", "row_factory", "context"} & options.keys()
+    ):
+        raise TypeError("Invalid billing connection options")
+    driver = _billing_driver()
+    db = driver.connect(dsn, **options)
+    if type(db) is not driver.Connection:
+        raise TypeError("Invalid billing connection")
+    with db:
+        handle = _BillingConnection(db)
+        token = _billing_owner.set(handle)
+        try:
+            yield handle
+        finally:
+            _billing_owner.reset(token)
+
+
+@dataclass(frozen=True, slots=True)
+class _BillingConnection:
+    native: Any
+
+    def execute(self, sql, params=None):
+        driver = _billing_driver()
+        Connection, Jsonb = driver.connection.Connection, driver.types.json.Jsonb
+
+        if type(sql) is not str or not sql.strip() or "\0" in sql:
+            raise ValueError("Invalid billing statement")
+        values = () if params is None else params
+        if (
+            type(values) is not tuple
+            or sql.count("%s") != len(values)
+            or "%" in sql.replace("%s", "")
+            or any(v is not None and type(v) not in (str, Jsonb) for v in values)
+        ):
+            raise TypeError("Invalid billing parameters")
+        return Connection.execute(checked_connection(self).native, sql, params)
+
+
+def checked_connection(handle):
+    """Reject borrowed handles and unsafe transaction states before dispatch."""
+    if type(handle) is not _BillingConnection or handle is not _billing_owner.get():
+        raise TypeError("Inactive billing connection")
+    driver = _billing_driver()
+    db = handle.native
+    if (
+        type(db) is not driver.Connection
+        or db.closed
+        or db.cursor_factory is not driver.Cursor
+        or db.row_factory is not driver.rows.tuple_row
+        or db.cursor != driver.Connection.cursor.__get__(db)
+    ):
+        raise TypeError("Invalid billing connection")
+    _require_billing_transaction(driver, db)
+    return handle
+
+
+def _require_billing_transaction(driver, db):
+    status = driver.pq.TransactionStatus
+    current = db.info.transaction_status
+    if current != status.INTRANS and (db.autocommit or current != status.IDLE):
+        raise RuntimeError("Unsafe billing transaction")
 
 
 class _PostgresState(ServiceState):
@@ -942,7 +1033,7 @@ class _PostgresState(ServiceState):
                     ).hexdigest()
             keys.clear()
         digest = self._data.get("token_hash")
-        db.execute(
+        checked_connection(db).execute(
             "INSERT INTO cf_billing_v1 (key_hash,payload,customer) VALUES (%s,%s,%s) "
             "ON CONFLICT (customer) DO UPDATE SET key_hash=EXCLUDED.key_hash,payload=EXCLUDED.payload",
             (digest, Jsonb(self._data), customer),
@@ -1252,10 +1343,14 @@ def _billing_claim(db, config, payload):
     )
     if not digest:
         return 400, {"error": "invalid_request"}
-    row = db.execute(
-        "SELECT customer FROM cf_billing_v1 WHERE payload->'delivery'->>'digest'=%s",
-        (digest,),
-    ).fetchone()
+    row = (
+        checked_connection(db)
+        .execute(
+            "SELECT customer FROM cf_billing_v1 WHERE payload->'delivery'->>'digest'=%s",
+            (digest,),
+        )
+        .fetchone()
+    )
     unavailable = (409, {"error": "unavailable"})
     if not row:
         return unavailable
@@ -1293,10 +1388,14 @@ def _billing_claim(db, config, payload):
 
 def _locked_customer(db, config, customer):
     state = _PostgresState(config.state_path)
-    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (customer,))
-    row = db.execute(
-        "SELECT payload FROM cf_billing_v1 WHERE customer=%s", (customer,)
-    ).fetchone()
+    checked_connection(db).execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (customer,)
+    )
+    row = (
+        checked_connection(db)
+        .execute("SELECT payload FROM cf_billing_v1 WHERE customer=%s", (customer,))
+        .fetchone()
+    )
     if row:
         state._data = row[0]
         if state._data["license_keys"]:
@@ -1324,21 +1423,47 @@ def _paid_report(obj, event):
     )
 
 
+def _report_store(db, order, key, payload):
+    # A null key is the permanent tombstone for a reversed payment.
+    if key is None:
+        checked_connection(db).execute(
+            "INSERT INTO cf_billing_v1(customer,key_hash,payload) VALUES (%s,%s,%s::jsonb) "
+            "ON CONFLICT(customer) DO UPDATE SET key_hash=NULL, payload=excluded.payload",
+            (order, None, payload),
+        )
+    else:
+        checked_connection(db).execute(
+            "INSERT INTO cf_billing_v1(customer,key_hash,payload) VALUES (%s,%s,%s::jsonb) "
+            "ON CONFLICT(customer) DO NOTHING",
+            (order, key, payload),
+        )
+
+
+def _report_load(db, key):
+    return (
+        checked_connection(db)
+        .execute(
+            "SELECT payload FROM cf_billing_v1 WHERE key_hash=%s FOR UPDATE", (key,)
+        )
+        .fetchone()
+    )
+
+
+def _report_bind(db, payload, key):
+    checked_connection(db).execute(
+        "UPDATE cf_billing_v1 SET payload=%s::jsonb WHERE key_hash=%s",
+        (payload, key),
+    )
+
+
 def _report_event(db, config, event, obj):
     """A reversal is terminal, even if it arrives before the paid checkout."""
     intent = obj.get("payment_intent")
     if not isinstance(intent, str) or not re.fullmatch(r"pi_[a-zA-Z0-9]+", intent):
         return False
     order = "report:" + hashlib.sha256(intent.encode()).hexdigest()
-    insert = (
-        "INSERT INTO cf_billing_v1(customer,key_hash,payload) VALUES (%s,%s,%s::jsonb) "
-    )
     if event.get("type") in {"charge.refunded", "charge.dispute.created"}:
-        db.execute(
-            insert
-            + "ON CONFLICT(customer) DO UPDATE SET key_hash=NULL, payload=excluded.payload",
-            (order, None, '{"revoked":true}'),
-        )
+        _report_store(db, order, None, '{"revoked":true}')
         return True
     if not _paid_report(obj, event):
         return False
@@ -1347,10 +1472,7 @@ def _report_event(db, config, event, obj):
     )
     if not key:
         return False
-    db.execute(
-        insert + "ON CONFLICT(customer) DO NOTHING",
-        (order, key, json.dumps({"created": event["created"]})),
-    )
+    _report_store(db, order, key, json.dumps({"created": event["created"]}))
     return True
 
 
@@ -1381,9 +1503,7 @@ def _report_claim(db, config, data):
         isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v) for v in binding.values()
     ):
         return 400, {"error": "invalid_request"}
-    row = db.execute(
-        "SELECT payload FROM cf_billing_v1 WHERE key_hash=%s FOR UPDATE", (key,)
-    ).fetchone()
+    row = _report_load(db, key)
     unavailable = (409, {"error": "unavailable"})
     if not row:
         return unavailable
@@ -1396,10 +1516,7 @@ def _report_claim(db, config, data):
         return unavailable
     if "binding" not in payload:
         payload["binding"] = binding
-        db.execute(
-            "UPDATE cf_billing_v1 SET payload=%s::jsonb WHERE key_hash=%s",
-            (json.dumps(payload), key),
-        )
+        _report_bind(db, json.dumps(payload), key)
     return _report_receipt(config, binding, created)
 
 
@@ -1456,14 +1573,22 @@ def _claimed_envelope(state, record, config):
     return None
 
 
+def _activation_row(db, key):
+    return (
+        checked_connection(db)
+        .execute(
+            "SELECT payload FROM cf_billing_v1 WHERE key_hash=%s",
+            (hashlib.sha256(key.encode()).hexdigest(),),
+        )
+        .fetchone()
+    )
+
+
 def _billing_activate(db, config, payload):
     key = payload.get("license_key")
     if not isinstance(key, str) or not 20 <= len(key) <= 128:
         return 400, {"error": "license_key_required"}
-    row = db.execute(
-        "SELECT payload FROM cf_billing_v1 WHERE key_hash=%s",
-        (hashlib.sha256(key.encode()).hexdigest(),),
-    ).fetchone()
+    row = _activation_row(db, key)
     if not row:
         return 404, {"error": "unknown_license_key"}
     state = _PostgresState(config.state_path)
@@ -1522,10 +1647,9 @@ def _billing_handle_request(env, path, config):
     status, data = _billing_payload(env, path, config)
     if status != 200:
         return status, data
-    import psycopg
     import certifi
 
-    with psycopg.connect(
+    with _billing_session(
         os.environ["DATABASE_URL"],
         connect_timeout=5,
         sslmode="verify-full",

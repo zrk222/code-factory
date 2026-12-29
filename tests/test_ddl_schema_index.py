@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 from pathlib import Path
 
+from factoryline import intent_quality as iq, service_boundaries as boundaries
 from factoryline.context_efficiency import database_workspace_context
 
 
@@ -772,3 +774,115 @@ def read(path):
             b"import store\nfrom sqlite3 import connect as open_db\n", b""
         ).replace(b"open_db(", b"sqlite3.connect(")
         assert resolve(b"", mixed) == missing
+
+
+def test_checked_sql_covers_every_migrated_site_and_binds_dialects():
+    root = Path(__file__).resolve().parents[1]
+    suppliers = boundaries._db_adapter_sources()
+    files = {name.replace(".", "/") + ".py" for name in suppliers}
+    assert len(files) == 7
+    sources = {path: (root / path).read_bytes() for path in files}
+    result = iq._database_structure(sources, "sqlite", None)
+    assert result["status"] == "COMPLETE", result["gaps"]
+    sites = {}
+    for path, raw in sources.items():
+        for node in ast.walk(ast.parse(raw)):
+            if (
+                isinstance(node, ast.Call)
+                and getattr(node.func, "attr", "") == "execute"
+            ):
+                sites[path, node.lineno] = node
+    assert len(sites) == 178
+    checked, dispatch, sqlite = set(), set(), set()
+    for row in result["queries"]:
+        where = row["source"]
+        site = where["path"], where["line"]
+        assert site in sites
+        assert where["sha256"] == hashlib.sha256(sources[site[0]]).hexdigest()
+        if where["kind"] == "sqlite_execute":
+            sqlite.add(site)
+            continue
+        assert where["kind"] == "checked_execute"
+        for path, digest in where["bindings"]:
+            assert digest == hashlib.sha256(sources[path]).hexdigest()
+        if row["operation"] == "checked_dispatch":
+            dispatch.add(site)
+        else:
+            checked.add(site)
+            assert row["private_schema_only"]
+            assert set(row["tables"]) == set(row["scoped_tables"])
+            if where["owner"] in {"billing", "hosted"}:
+                assert where["dialect"] == "postgres"
+    assert len(dispatch) == 4 and len(sqlite) == 5 and len(checked) == 166
+    controls = [sites[key] for key in sites.keys() - checked - dispatch - sqlite]
+    # SQLite reports table declaration and column checks as local schema evidence.
+    assert sorted(node.args[0].value.split()[0] for node in controls) == [
+        "CREATE",
+        "PRAGMA",
+        "PRAGMA",
+    ]
+    owners = {}
+    for row in result["queries"]:
+        where = row["source"]
+        if "dialect" in where:
+            owners.setdefault(where["owner"], set()).add(where["dialect"])
+    assert owners == {
+        "hosted": {"postgres"},
+        "billing": {"postgres"},
+        "connector": {"postgres", "sqlite"},
+        "orders": {"postgres", "sqlite"},
+    }
+
+
+def _reviewed_model(owner):
+    paths = [
+        m.replace(".", "/") + ".py" for m in boundaries._db_adapter_owners()[owner]
+    ]
+    root = Path(__file__).resolve().parents[1]
+    sources = {path: (root / path).read_bytes() for path in paths}
+    _, inputs, gaps, _ = iq._db_inventory(sources, hashlib.sha256)
+    assert not gaps
+    modules, _, _ = iq._db_python_parse_modules(inputs)
+    trusted = boundaries._db_adapter_trusted(modules, inputs)
+    sql = iq, *iq._db_load_parser()[:2]
+    model = boundaries._db_adapter_models(owner, trusted, sql)
+    assert not model["errors"]
+    return sql, model
+
+
+def test_adapter_query_rejects_malformed_migrations_placeholders_and_owner_leaks():
+    sql, model = _reviewed_model("billing")
+    source = dict(path="query.py", line=1, sha256="0" * 64, dialect="postgres")
+    for text, count, expected in (
+        ("SET search_path TO pg_temp", 1, "adapter_parameters_unbound"),
+        ("SELECT '%s'", 1, "adapter_parameters_unbound"),
+        ("SELECT %s", 0, "adapter_parameters_unbound"),
+        ("SELECT 1; SELECT 2", 0, "adapter_statement_count_invalid"),
+        ("SELECT customer FROM factory_tenant_identity", 0, "query_table_unresolved"),
+        ("SELECT absent FROM cf_billing_v1", 0, "query_column_unresolved"),
+        (
+            "CREATE TEMP TABLE cf_billing_v1 (customer text PRIMARY KEY, key_hash text, payload jsonb NOT NULL) ON COMMIT DROP",
+            0,
+            "adapter_ddl_conflict",
+        ),
+        (
+            'INSERT INTO cf_billing_v1(customer) VALUES (%s) ON CONFLICT(customer) DO UPDATE SET customer="EXCLUDED".customer',
+            1,
+            "unresolved_query_qualifier",
+        ),
+        (
+            "WITH seed AS (SELECT 1 AS x) SELECT y FROM seed CROSS JOIN LATERAL (SELECT count(*) AS y FROM absent) AS n",
+            0,
+            "query_table_unresolved",
+        ),
+    ):
+        gaps, queries = [], []
+        row = boundaries._db_adapter_row(text, source, sql, model, gaps, count)
+        if row:
+            boundaries._db_adapter_record(row, model, source, queries)
+        iq.database_context_audit._db_validate_queries(
+            {"factory_tenant_identity": {"columns": [{"name": "customer"}]}},
+            queries,
+            gaps,
+        )
+        assert any(gap.startswith(expected + ":") for gap in gaps), (text, gaps)

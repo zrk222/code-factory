@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timezone
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from io import BytesIO
@@ -9,6 +10,7 @@ from pathlib import Path
 import sqlite3
 import time
 from threading import Thread
+from types import SimpleNamespace
 from urllib.request import urlopen
 from wsgiref.simple_server import make_server
 from uuid import uuid4
@@ -1191,40 +1193,31 @@ def _postgres_fixture_query(db, statement, parameters):
     raise AssertionError("unexpected SQL in PostgreSQL adapter fixture")
 
 
+@pytest.fixture
+def replay_db():
+    with closing(sqlite3.connect(":memory:")) as database:
+        yield database
+
+
 def test_postgres_adapter_keeps_audits_across_stateless_instances(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, replay_db
 ):
-    """Use a DB-API fake to exercise SQL translation without another service."""
+    """Replay translated statements offline without substituting a native driver."""
     database = tmp_path / "pg-dialect.sqlite"
     statements = []
 
-    class FakePsycopgConnection:
-        def __init__(self):
-            self.db = sqlite3.connect(database)
+    # Observe actual connector statements, exercise the PG translator separately.
+    # The native PostgreSQL integration runs with FACTORY_META_TEST_DATABASE.
+    original = meta_connector_api._ConnectorSession.execute
 
-        def execute(self, statement, parameters=()):
-            statements.append(statement)
-            cursor = _postgres_fixture_ddl(self.db, statement, parameters)
-            return (
-                cursor
-                if cursor is not None
-                else _postgres_fixture_query(self.db, statement, parameters)
+    def observe(self, statement, parameters=()):
+        if statement != "BEGIN IMMEDIATE":
+            statements.append(
+                (meta_connector_api._postgres_statement(statement), parameters)
             )
+        return original(self, statement, parameters)
 
-        def commit(self):
-            self.db.commit()
-
-        def rollback(self):
-            self.db.rollback()
-
-        def close(self):
-            self.db.close()
-
-    import psycopg
-
-    monkeypatch.setattr(
-        psycopg, "connect", lambda *_args, **_kwargs: FakePsycopgConnection()
-    )
+    monkeypatch.setattr(meta_connector_api._ConnectorSession, "execute", observe)
     now = int(time.time())
     claims = {
         "signature_verified": True,
@@ -1237,7 +1230,7 @@ def test_postgres_adapter_keeps_audits_across_stateless_instances(
 
     def create():
         return MetaConnectorAPI(
-            "postgresql://isolated.example/cf",
+            os.getenv("FACTORY_META_TEST_DATABASE") or str(database),
             lambda _token: claims,
             authorization_url="https://id.example/authorize",
             token_url="https://id.example/token",
@@ -1286,17 +1279,61 @@ def test_postgres_adapter_keeps_audits_across_stateless_instances(
     assert status == "201 Created", created
     status, listed = call(create(), "GET", "/v1/audits")
     assert status == "200 OK" and listed["items"][0]["id"] == created["id"]
-    assert any("FOR UPDATE" in statement for statement in statements)
-    assert any("%s" in statement for statement in statements)
-    fake = FakePsycopgConnection()
-    try:
-        for invalid in ("DELETE FROM meta_audits", "SELECT 1 FOR UPDATE"):
-            with pytest.raises(AssertionError, match="unexpected SQL"):
-                _postgres_fixture_query(fake.db, invalid, ())
-    finally:
-        fake.close()
+    if os.getenv("FACTORY_META_TEST_DATABASE"):
+        assert any("FOR UPDATE" in sql for sql, _ in statements)
+    assert any("%s" in sql for sql, _ in statements)
+    for sql, params in statements:
+        if _postgres_fixture_ddl(replay_db, sql, params) is None:
+            _postgres_fixture_query(replay_db, sql, params)
+    _postgres_fixture_query(
+        replay_db,
+        "SELECT revoked_at FROM meta_accounts WHERE tenant=%s AND subject=%s FOR UPDATE",
+        ("code-factory", "owner"),
+    )
+    for invalid in ("DELETE FROM meta_audits", "SELECT 1 FOR UPDATE"):
+        with pytest.raises(AssertionError, match="unexpected SQL"):
+            _postgres_fixture_query(replay_db, invalid, ())
     with pytest.raises(TypeError, match="native SQLite"):
         _postgres_fixture_query(object(), "SELECT 1", ())
+
+
+def test_connector_checked_connection_refuses_inactive_and_substituted_handles(
+    tmp_path, monkeypatch
+):
+    guard = meta_connector_api.checked_connection
+    session = meta_connector_api._connector_session
+    path = str(tmp_path / "isolation.db")
+    with pytest.raises(StorageUnavailable):
+        guard(object())
+    with session(path) as first:
+        assert guard(first) is first
+        with session(path) as other:
+            assert guard(other) is other
+            with pytest.raises(StorageUnavailable):
+                guard(first)
+        for value in ([], {"tenant": "x"}, (object(),), (), ("one", "two")):
+            with pytest.raises(StorageUnavailable):
+                meta_connector_api._check_parameters("SELECT ?", value)
+        first.connection.isolation_level = None
+        with pytest.raises(StorageUnavailable):
+            guard(first)
+    with pytest.raises(StorageUnavailable):
+        guard(first)
+    with monkeypatch.context() as context:
+        substitute = SimpleNamespace(
+            Connection=sqlite3.Connection,
+            connect=lambda *a, **kw: pytest.fail("unexpected dispatch"),
+        )
+        context.setattr(meta_connector_api, "sqlite3", substitute)
+        with pytest.raises(StorageUnavailable, match="SQLite adapter"), session(path):
+            pytest.fail("substituted connection must not be used")
+    import psycopg
+
+    called = []
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **kw: called.append(1))
+    with pytest.raises(StorageUnavailable):
+        PostgresConnection("postgresql://example.invalid/test")
+    assert not called
 
 
 def test_postgres_connection_errors_do_not_expose_dsn(monkeypatch):

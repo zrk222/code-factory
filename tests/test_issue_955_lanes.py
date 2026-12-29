@@ -1,10 +1,13 @@
 """Regression cases for SQL receiver provenance and JS credential evidence."""
 
 import ast
+import hashlib
+from pathlib import Path
 import json
 
 import pytest
 
+from factoryline import intent_quality as iq, service_boundaries as boundaries
 from factoryline import runtime_audit_tenant as tenant
 from factoryline.review_audits import security_scan
 from factoryline.security_sensors import fast_checks as fc
@@ -1111,3 +1114,47 @@ def write():
             "python_connection_escape_schema_unknown:db.py"
             in project(operation)["gaps"]
         )
+
+
+def test_checked_adapter_requires_one_canonical_captured_provider():
+    """No import path, duplicate module or stale digest can attest a guard."""
+    path = "factoryline/entitlement_http_server.py"
+    raw = (Path(__file__).resolve().parents[1] / path).read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    mod = "factoryline.entitlement_http_server"
+    sources = [(path, raw, digest, "python")]
+    modules, _, _ = iq._db_python_parse_modules(sources)
+    assert mod in boundaries._db_adapter_trusted(modules, sources)
+    assert not boundaries._db_adapter_trusted({}, sources)
+    twin = path.removesuffix(".py") + "/__init__.py"
+    variants = [
+        sources + [(twin, raw, digest, "python")],
+        [(path, raw + b"\n", hashlib.sha256(raw + b"\n").hexdigest(), "python")],
+    ]
+    for inputs in variants:
+        candidates, _, _ = iq._db_python_parse_modules(inputs)
+        assert not boundaries._db_adapter_trusted(candidates, inputs)
+
+
+def test_checked_adapter_stream_requires_capture_bound_tree():
+    path = "factoryline/entitlement_http_server.py"
+    raw = (Path(__file__).resolve().parents[1] / path).read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    sources = [(path, b"", digest, "python")]
+    detached = ast.parse("def checked_connection(db): return db")
+    modules, _, _ = iq._db_python_parse_modules(sources, {path: detached})
+    assert not boundaries._db_adapter_trusted(modules, sources)
+    detached._oracle_source_sha256 = digest
+    streamed, _ = iq._db_streamed_sources(
+        Path("."),
+        [{"path": path, "state": "read"}],
+        lambda *_: raw,
+        {Path(path): detached},
+    )
+    assert streamed.trees[path] is not detached
+    assert ast.dump(streamed.trees[path]) == ast.dump(ast.parse(raw))
+    modules, _, _ = iq._db_python_parse_modules(sources, streamed.trees)
+    assert boundaries._db_adapter_trusted(modules, sources)
+    stale = [(path, b"", "0" * 64, "python")]
+    modules, _, _ = iq._db_python_parse_modules(stale, streamed.trees)
+    assert not boundaries._db_adapter_trusted(modules, stale)

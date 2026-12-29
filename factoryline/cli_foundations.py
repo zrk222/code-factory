@@ -1774,10 +1774,7 @@ def _doctor_parser(sub):
         ("--brief", "emit compact deterministic JSON for agents and editors"),
         ("--probe-sinks", "verify paired offline source-to-sink cases"),
         ("--fix", "show the onboarding and policy hygiene plan (dry-run by default)"),
-        (
-            "--optimize-cpu",
-            "show safe non-admin Windows CPU steps (dry-run by default)",
-        ),
+        ("--optimize-cpu", "show non-admin Windows CPU steps (dry-run by default)"),
         ("--apply", "with --fix or --optimize-cpu, apply the planned local changes"),
         ("--revert", "with --optimize-cpu, restore the saved Windows power plan"),
     ):
@@ -1797,7 +1794,7 @@ def _doctor_parser(sub):
         s.add_argument(flag, action="store_true", help=text)
     mode = s.add_mutually_exclusive_group()
     hooks = ("install-hooks", "verify-hooks", "uninstall-hooks")
-    for flag in (*hooks, "emit-ci", "emit-ide"):
+    for flag in (*hooks, "emit-ci", "emit-ide", "managed-hook"):
         mode.add_argument("--" + flag, action="store_true")
 
 

@@ -495,20 +495,14 @@ def _events(checks, status):
     if status != "ready":
         events.add("on_blocker" if status == "blocked" else "on_" + status)
     for item in checks:
-        name, state = item["probe_id"], item["status"]
+        name, state, data = item["probe_id"], item["status"], item.get("details", {})
         if state in {"warn", "fail", "transient"}:
             events.add(f"on_{name}_{state}")
-        if (
-            name == "scan_survivability"
-            and item["details"].get("recommended_partitions", 1) > 1
-        ):
+        if name == "scan_survivability" and data.get("recommended_partitions", 1) > 1:
             events.add("on_resource_pressure")
         if name == "factory_hygiene" and state == "fail":
             events.add("on_telemetry_anomaly")
-        if name == "token_meter" and item["details"].get("state") in {
-            "unavailable",
-            "stale",
-        }:
+        if name == "token_meter" and data.get("state") in {"unavailable", "stale"}:
             events.add("on_meter_unavailable")
     return sorted(events)
 
@@ -542,49 +536,44 @@ def _meter_age():
 
 def _meter_input():
     try:
-        if importlib.util.find_spec("tiktoken") is None:
-            return False
         folder = os.getenv("TIKTOKEN_CACHE_DIR", os.getenv("DATA_GYM_CACHE_DIR"))
-        base = (
-            Path(folder) if folder else Path(tempfile.gettempdir()) / "data-gym-cache"
-        )
-        path = base / "fb374d419588a4632f3f557e76b4b70aebbca790"
-        if not base.is_absolute() or probes._local_stat(path).st_size != 3613922:
+        if folder == "" or importlib.util.find_spec("tiktoken") is None:
             return False
+        base = next(_meter_caches()) if folder is None else Path(folder)
+        if not base.is_absolute() or base.as_posix().startswith("//"):
+            return False
+        probes._local_stat(base)
+        path = base / "fb374d419588a4632f3f557e76b4b70aebbca790"
+        if probes._local_stat(path).st_size != 3613922:
+            return False
+        expected = "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
         with path.open("rb") as fh:
-            return (
-                hashlib.sha256(fh.read(3613923)).hexdigest()
-                == "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
-            )
+            return hashlib.sha256(fh.read(3613923)).hexdigest() == expected
     except (OSError, ValueError, ImportError):
         return False
 
 
 def _meter():
+    info = "token_meter", "info"
     if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
-        return probes._probe(
-            "token_meter", "info", "Local usage disabled", {"state": "disabled"}
-        )
+        return probes._probe(*info, "Local usage disabled", {"state": "disabled"})
     if not _meter_input():
         return probes._probe(
-            "token_meter",
-            "info",
+            *info,
             "Token estimate unavailable. Report sizes only.",
             {"state": "unavailable"},
             "Check the optional tiktoken package and its verified offline o200k_base ranks.",
         )
     age = _meter_age()
-    stale = age is not None and age >= 900
+    details = dict(state="available", last_brief_seconds_ago=age)
+    if age is None or age < 900:
+        return probes._probe(*info, "Offline tokenizer inputs verified.", details)
+    details["state"] = "stale"
     return probes._probe(
-        "token_meter",
-        "info",
-        "No recent Live brief. Idle time is possible."
-        if stale
-        else "Offline tokenizer inputs verified.",
-        {"state": "stale" if stale else "available", "last_brief_seconds_ago": age},
-        "Run a wrapped check to refresh the sample. Repeated reports do not add savings."
-        if stale
-        else "",
+        *info,
+        "No recent Live brief. Idle time is possible.",
+        details,
+        "Run a wrapped check to refresh the sample. Repeated reports do not add savings.",
     )
 
 
@@ -700,25 +689,46 @@ def _advice(root, version, ttl):
     return rows, False
 
 
+def _meter_caches():
+    yield Path(tempfile.gettempdir()) / "data-gym-cache"
+    if sys.platform == "win32":
+        root = Path(os.getenv("LOCALAPPDATA") or Path.home() / "AppData/Local")
+        yield root / "Temp/data-gym-cache"
+        yield Path.home() / "AppData/Local/Temp/data-gym-cache"
+    elif sys.platform == "darwin":
+        root = Path.home() / "Library/Caches"
+    else:
+        root = Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache")
+    yield root / "data-gym-cache"
+    yield root / "tiktoken"
+
+
 def _repair_meter():
-    # Respect an explicit cache, including a disabled one. Never download ranks.
     var = "TIKTOKEN_CACHE_DIR"
-    if var in os.environ or "DATA_GYM_CACHE_DIR" in os.environ:
+    if {var, "DATA_GYM_CACHE_DIR"} & os.environ.keys():
         return False
-    os.environ[var] = str(Path.home() / "AppData/Local/Temp/data-gym-cache")
-    if _meter_input():
-        return True
-    os.environ.pop(var, None)
+    if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
+        return False
+    verified = False
+    try:
+        for folder in _meter_caches():
+            os.environ[var] = str(folder)
+            if verified := _meter_input():
+                return True
+    except (OSError, RuntimeError, ValueError):
+        pass
+    finally:
+        if not verified:
+            os.environ.pop(var, None)
     return False
 
 
 def _repair_names(root, event):
     # A workspace may narrow the enabled built-ins, never provide executable code.
-    allowed = {
+    action = {
         "on_resource_pressure": "limit_workers",
         "on_meter_unavailable": "restore_meter",
-    }
-    action = allowed.get(event)
+    }.get(event)
     if not action:
         return None
     path = root / ".factory" / "doctor_hooks.json"
@@ -759,16 +769,9 @@ def _janitor_repairs(root, events, checks):
                 os.environ.pop("TIKTOKEN_CACHE_DIR", None)
         else:
             continue
-        repairs.append(
-            dict(
-                action=action,
-                verified=verified,
-                scope="process",
-                before=prior,
-                after=check,
-                resolved=verified and check["status"] in ("ok", "info"),
-            )
-        )
+        result = dict(action=action, verified=verified, scope="process")
+        resolved = verified and check["status"] in ("ok", "info")
+        repairs.append(dict(result, before=prior, after=check, resolved=resolved))
     return repairs
 
 
