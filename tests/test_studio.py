@@ -14762,10 +14762,19 @@ def test_live_auto_reconnect_after_failed_polls():
       await new Promise(setImmediate);
       assert.equal(failures,3);
       await clock.shift()();
-      assert.deepEqual([resets,meters,reads,failures],[1,1,4,0]);
+      const counters = [resets,meters,reads,failures];
+      assert.deepEqual(counters,[1,1,4,0]);
+      console.log(JSON.stringify(counters));
     })();
     """
-    subprocess.run([node], input=harness + source + checks, text=True, check=True)
+    completed = subprocess.run(
+        [node],
+        input=harness + source + checks,
+        text=True,
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    assert json.loads(completed.stdout) == [1, 1, 4, 0]
 
 
 def test_live_reconnect_replaces_pending_request_and_recovers(tmp_path):

@@ -126,7 +126,7 @@ from .cli_ide import (
     _LABELS as _LABELS,
     _STYLES as _STYLES,
 )
-from . import PRIVATE_MCP_PATH, check_exit_code
+from . import PRIVATE_MCP_PATH, check_exit_code, is_sha256_hex
 from . import compat_sha
 from . import file_sha256
 from .cli_coordination import _display_value
@@ -1249,7 +1249,7 @@ def _bounded_bricks(request, deadline):
 
 def _mission_guard(root, head, base, packet):
     """Only publish the signed receipt digest and counts, never lead text or keys."""
-    from . import cli_ops, compat_sha
+    from . import cli_ops
 
     try:
         key = cli_ops._janitor_key(None)
@@ -1536,8 +1536,6 @@ def _daily_scan_lane(args, root, deadline, report, snapshot):
         scope.get(key)
         for key in ("excluded", "deleted_or_nonregular", "excluded_factory_paths")
     ):
-        from . import is_sha256_hex
-
         packets = scope["captured"]
         blobs = {
             packet["path"]: packet["sha256"]

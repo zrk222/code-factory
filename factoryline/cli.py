@@ -2185,6 +2185,10 @@ def _build_parser(
     return p
 
 
+class _PreflightRefusal(int):
+    """An operation rejected before execution cannot create workspace state."""
+
+
 _UNHANDLED = object()
 
 
@@ -3112,9 +3116,9 @@ def _dispatch_route_group_17(a, capture_command, p):
             return _lazy_import("continuation", "intent_readback")(a)
         try:
             preview = _continuation_preflight(a)
-        except ValueError:
+        except ValueError as exc:
             _lazy_import("cli_agent", "_note_not_run")()
-            raise
+            return _PreflightRefusal(_continuation_error(a, exc))
         usage = (
             json.loads(Path(a.usage_json).read_text(encoding="utf-8"))
             if a.usage_json
@@ -4747,26 +4751,39 @@ def main(argv=None) -> int:
         print(SCAN_LEGEND)
         return 0
     root = _root_from_argv(values, Path.cwd())
-    if values[:1] in (["setup"], ["doctor"]):
+    if values[:1] == ["setup"]:
         # Setup owns its reversible receipt. A lifecycle log would dirty dry runs
         # and recreate the state directory immediately after --remove.
         return int(_dispatch(values))
-    if (
-        values
-        and values[0] in {"scan", "check", "first-proof"}
-        and not {"--help", "-h"} & set(values)
-    ):
-        return _lazy_import("cli_setup", "command_preflight")(
-            root,
-            values[0],
-            partial(_run_recorded, values, root, started, is_read_only_command(values)),
+    read_only = values[:1] == ["doctor"] or is_read_only_command(values)
+    run = partial(_run_recorded, values, root, started, read_only)
+    if values[:1] == ["first-proof"] and not root.is_dir():
+        print(
+            f"first-proof: {root} is not a folder; nothing was created.",
+            file=sys.stderr,
         )
-    return _run_recorded(values, root, started, is_read_only_command(values))
+        return 2
+    if _requires_preflight(values, read_only):
+        return _lazy_import("cli_setup", "command_preflight")(root, values[0], run)
+    return run()
+
+
+def _requires_preflight(values, read_only):
+    options = values[: values.index("--")] if "--" in values else values
+    if not options or {"--help", "-h"} & set(options):
+        return False
+    if values[0] == "scan":
+        # Output contracts and generated hook examples never open the workspace.
+        return not read_only or "--" in values
+    return values[0] in {"first-proof", "check"}
 
 
 def _run_recorded(values, root, started, read_only):
     try:
-        code = int(_dispatch(values))
+        result = _dispatch(values)
+        if isinstance(result, _PreflightRefusal):
+            return int(result)
+        code = int(result)
     except BaseException as exc:
         # Help exits 0 before any command runs: nothing to record.
         if not (read_only or getattr(exc, "code", 1) in (0, None)):
@@ -4864,6 +4881,7 @@ def _interactive_update_check_allowed(
         return False
     if values[0] in {
         "check",
+        "doctor",
         "update",
         "update-check",
         "version",

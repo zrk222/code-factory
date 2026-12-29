@@ -868,10 +868,12 @@ def _copy_polyglot(root, folder, groups):
 
 
 def _polyglot_smoke(root, cli, groups):
-    if Path(tempfile.gettempdir()).resolve().is_relative_to(root):
+    # Windows TEMP can use an 8.3 alias. Bind copies and reads to the same root.
+    temp = Path(tempfile.gettempdir()).resolve(strict=True)
+    if temp.is_relative_to(root.resolve(strict=True)):
         raise ValueError("Smoke directory must be external")
     policy_check = cli._lazy_import("security_sensors.fast_checks", "check_file_policy")
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=temp) as tmp:
         sample = _copy_polyglot(root, Path(tmp), groups)
         report = policy_check(
             Path(tmp), [dict(r) for r in sample], len(groups), polyglot_only=True

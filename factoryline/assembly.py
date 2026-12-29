@@ -60,7 +60,7 @@ from .deep_audit import _read_receipt
 from .graph_lineage import verify_graph_lineage
 from .oracle_firewall import verify_oracle_contract
 from . import file_sha256 as _sha_file
-from . import CodedError
+from . import CodedError, __version__
 
 
 @dataclass
@@ -2491,7 +2491,6 @@ def dry_run_first_run(workspace: Path, feature: str, stages: list) -> dict[str, 
         if not (workspace / path).exists()
     ]
     if missing_bricks:
-        from . import __version__
         from .protocol import package_version
 
         pin = package_version("factoryline-code-factory") or __version__

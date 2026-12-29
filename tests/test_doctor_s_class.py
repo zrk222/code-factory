@@ -431,12 +431,10 @@ def test_doctor_meter_stale_read_only(tmp_path, monkeypatch):
     monkeypatch.setenv("FACTORY_LIVE_APP", "codex-local")
     db = tmp_path / ".factoryline" / "usage-v1.sqlite3"
     db.parent.mkdir()
+    session = policy.hashlib.sha256(b"codex-local").hexdigest()
     with closing(sqlite3.connect(db)) as conn:
         conn.execute("CREATE TABLE brief_latest(session TEXT, at_ms INTEGER)")
-        conn.execute(
-            "INSERT INTO brief_latest VALUES (?,1)",
-            (policy.hashlib.sha256(b"codex-local").hexdigest(),),
-        )
+        conn.execute("INSERT INTO brief_latest VALUES (?,1)", (session,))
         conn.commit()
     before = db.read_bytes()
     meter = policy._meter()
@@ -781,6 +779,31 @@ def test_doctor_hook_uses_isolated_python(tmp_path, monkeypatch):
     monkeypatch.setattr(cli_agent, "_LIVE_SCRIPT", probe_script)
     assert cli_agent._run_cf_doctor(tmp_path)["ok"] is True
     assert not (tmp_path / "shadow-loaded").exists()
+
+
+def test_doctor_polyglot_temp_alias_is_bound_before_sampling(tmp_path, monkeypatch):
+    workspace = tmp_path / "source"
+    workspace.mkdir()
+    (workspace / "example.rs").write_bytes(b"fn main() {}")
+    temp = tmp_path / "temporary"
+    temp.mkdir()
+    alias = temp / ".." / temp.name
+    monkeypatch.setattr(cli_setup.tempfile, "gettempdir", lambda: str(alias))
+    create = cli_setup.tempfile.TemporaryDirectory
+
+    def checked(*, dir):
+        assert dir == temp.resolve()
+        return create(dir=dir)
+
+    monkeypatch.setattr(cli_setup.tempfile, "TemporaryDirectory", checked)
+    samples, leads = cli_setup._polyglot_smoke(workspace, cli, {"rust": ["example.rs"]})
+    assert set(samples) == {"rust"} and not leads
+    assert not list(temp.iterdir())
+    monkeypatch.setattr(
+        cli_setup.tempfile, "gettempdir", lambda: str(alias / ".." / "source")
+    )
+    with pytest.raises(ValueError, match="external"):
+        cli_setup._polyglot_smoke(workspace, cli, {"rust": ["example.rs"]})
 
 
 def test_doctor_probe_polyglot_all_groups_offline(tmp_path, monkeypatch):
