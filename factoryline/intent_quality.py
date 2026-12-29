@@ -165,6 +165,7 @@ from .import_context import (
 from .import_context import _db_python_local_refactor_identity_functions
 from .security_configuration import _canonical
 from .security_configuration import _relative_binding
+from .semantic_credential_sensor import PROCESS_RUN_TARGET
 from .semantic_credential_sensor import literal_exec_rejected as analyze
 from .semantic_credential_sensor import literal_exec_rejected as exec_sensor
 from types import SimpleNamespace
@@ -549,11 +550,11 @@ def _is_closed_command_canary(relative, node, aliases):
 
 
 def _canary_single_secret_run(scope, node, secret_loads, aliases):
-    """Find one later JSON subprocess carrying the exact marker binding."""
+    """Find one later JSON writer process carrying the exact marker binding."""
     runs = [
         call
         for call in _canary_nodes(scope, ast.Call)
-        if _canary_call_name(call, aliases) == "subprocess.run"
+        if _canary_call_name(call, aliases) == PROCESS_RUN_TARGET
         and _canary_run_payload_contract(call, secret_loads, aliases) is not None
     ]
     return runs[0] if len(runs) == 1 and runs[0].lineno > node.lineno else None
@@ -562,7 +563,7 @@ def _canary_single_secret_run(scope, node, secret_loads, aliases):
 def _canary_run_output_is_closed(
     relative, scope, run, secret_loads, read, assertion_line, aliases
 ):
-    """Prove the subprocess writer and assertion read share a local root."""
+    """Prove the child process writer and assertion read share a local root."""
     source_context = _canary_source_context(scope)
     if source_context is None:
         return False
@@ -1010,7 +1011,7 @@ def _canary_script_binding(scope, script_name, run, items, aliases):
 
 
 def _canary_run_environment(run, aliases, scope):
-    """Bind the subprocess project root directly to the fresh fixture path."""
+    """Bind the child process project root directly to the fresh fixture path."""
     values = [item.value for item in run.keywords if item.arg == "env"]
     if len(values) != 1:
         return None
@@ -1049,7 +1050,7 @@ def _canary_environment_key(environment, aliases):
 
 
 def _canary_run_options(run):
-    """Reject shell expansion and unsupported subprocess input/output options."""
+    """Reject shell expansion and unsupported child process input/output options."""
     values = {item.arg: item.value for item in run.keywords if item.arg is not None}
     if len(values) != len(run.keywords) or set(values) - {
         "input",
@@ -1180,7 +1181,7 @@ def _canary_tmp_path_is_closed(scope, run, read):
 
 
 def _canary_environment_tmp_references(scope, run):
-    """Return fixture references in the subprocess environment expression."""
+    """Return fixture references in the child process environment expression."""
     env = next((item.value for item in run.keywords if item.arg == "env"), None)
     if isinstance(env, ast.Name):
         assignment = _canary_name_assignment(scope, env.id)
@@ -4375,7 +4376,7 @@ def _db_code_identity(inspect, digest_fn):
         _sqlite_import_safe,
         _sqlite_class_schemas,
         _sqlite_schema_statement,
-        _sqlite_super_exec,
+        _sqlite_super_execute_call,
         _guarded_schema_call,
         _db_python_escaped_receivers,
         _db_python_scope_native,
@@ -5029,7 +5030,7 @@ def _db_python_query(tree, path, digest, symbols, *args, **kwargs):
         return _db_python_query_native(*args, execute=_db_python_execute, **kwargs)
 
 
-def _sqlite_super_exec(node):
+def _sqlite_super_execute_call(node):
     match node:
         case ast.Call(
             func=ast.Attribute(
@@ -5074,7 +5075,7 @@ def _sqlite_schema_statement(method):
     """Recover one literal schema from the initializer, never arbitrary strings."""
     if method.decorator_list or not method.args.args:
         return None
-    calls = [node for node in ast.walk(method) if _sqlite_super_exec(node)]
+    calls = [node for node in ast.walk(method) if _sqlite_super_execute_call(node)]
     for call in calls:
         if len(call.args) != 1:
             continue
@@ -5156,7 +5157,7 @@ def _sqlite_class_schemas(
             for method in methods
             if not method.decorator_list
             for n in ast.walk(method)
-            if _sqlite_super_exec(n)
+            if _sqlite_super_execute_call(n)
         }
         for query in local:
             if query["source"]["line"] in lines:

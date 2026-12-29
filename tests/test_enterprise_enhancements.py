@@ -1263,3 +1263,104 @@ def test_independent_compile_requires_scan_evidence(tmp_path, monkeypatch):
     scan.pop("scan_sha256")
     monkeypatch.setattr(tc, "scan_enterprise_tree", lambda *a, **kw: scan)
     assert tc.verify_compiled_target(tmp_path)["verdict"] == "INCOMPLETE"
+
+
+@pytest.mark.parametrize(
+    "reason, clean, ok, message",
+    [
+        ("stage timed out", True, False, "exceeded 120 seconds"),
+        ("launch failed", False, False, "local tests failed"),
+        (None, False, True, "local tests failed"),
+        (None, True, False, "local tests failed"),
+    ],
+)
+def test_isolation_audit_requires_supervised_exit(
+    monkeypatch, reason, clean, ok, message
+):
+    from factoryline import assembly_process, hosted_control
+    from factoryline.enterprise_receipts import EnterpriseReceiptError
+
+    def launch(cli, args, cwd, *, env, timeout):
+        assert cli == hosted_control.sys.executable and args[0] == "-I"
+        assert cwd == Path(hosted_control.__file__).resolve().parent.parent
+        assert "--noconftest" in args and timeout == 120
+        assert env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
+        assert "PGHOST" not in env and env["PGPASSFILE"] == os.devnull
+        assert "@127.0.0.1:5432/" in env["FACTORY_TEST_POSTGRES_DSN"]
+        return {"reason": reason, "cleanup_confirmed": clean, "ok": ok}
+
+    monkeypatch.setenv("PGHOST", "untrusted.invalid")
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", launch)
+    monkeypatch.setattr(
+        hosted_control,
+        "_isolation_passes",
+        lambda *_: pytest.fail("accepted a failed child"),
+    )
+    with pytest.raises(EnterpriseReceiptError, match=message):
+        hosted_control._tenant_isolation_audit(postgres_test_port=5432)
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_checked_adapter_staged_support_uses_only_git_providers(tmp_path, committed):
+    from time import monotonic
+    from factoryline import cli_first_lap, cli_scan_delta
+
+    source = Path(__file__).resolve().parents[1]
+    provider = "factoryline/hosted_storage.py"
+    client = "factoryline/hosted_control.py"
+    supporting = (
+        provider,
+        "factory.database.json",
+        "tests/fixtures/local_stores.sqlite.sql",
+    )
+    _init_git_repo(
+        tmp_path, {key: (source / key).read_text(encoding="utf8") for key in supporting}
+    )
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path)
+
+    base = git("rev-parse", "HEAD").decode().strip()
+    originals = {key: git("show", "HEAD:" + key) for key in supporting}
+    (tmp_path / client).write_bytes((source / client).read_bytes())
+    git("add", client)
+    args = SimpleNamespace(
+        root=tmp_path,
+        worker_config=None,
+        check_deps=False,
+        no_fast_checks=False,
+        sarif=False,
+        max_files=None,
+    )
+    if committed:
+        git("commit", "-qm", "change")
+        args.commit_range = (base, git("rev-parse", "HEAD").decode().strip())
+    (tmp_path / provider).write_bytes(b"raise RuntimeError")
+    if committed:
+        git("add", provider)
+    result = cli_first_lap._scan_staged(args)
+    assert result["supporting_inputs"] == {
+        key: hashlib.sha256(blob).hexdigest() for key, blob in originals.items()
+    }
+    assert result["file_policy"]["counts"] == {"python_lane": 1}
+    db = result["static_security"]["database_context"]
+    assert db["queries"] and db["gaps"] == []
+    if not committed:
+        packets = result["staged_scope"]["captured"]
+        assert [row["path"] for row in packets] == [client]
+        assert cli_scan_delta._staged_live_bindings(result, packets) == {
+            client: packets[0]["sha256"]
+        }
+        snapshot = {"paths": [client], "head": base}
+        deadline = monotonic() + 10
+        cli_scan_delta._verify_support(
+            tmp_path, deadline, snapshot, result, cli_first_lap._watch_verify_blobs
+        )
+        git("add", provider)
+        with pytest.raises(ValueError):
+            cli_scan_delta._verify_support(
+                tmp_path, deadline, snapshot, result, cli_first_lap._watch_verify_blobs
+            )
+        result["supporting_inputs"] = {"unexpected.py": "a" * 64}
+        with pytest.raises(ValueError, match="Unsafe database migration path"):
+            cli_scan_delta._verify_support(tmp_path, deadline, snapshot, result, None)

@@ -1872,7 +1872,7 @@ def _isolation_sources(root):
 
 
 def _tenant_isolation_audit(*, postgres_test_port=None):
-    import subprocess
+    from .assembly_process import run_cli_detailed
     from pathlib import Path
     from hashlib import sha256
     from tempfile import TemporaryDirectory
@@ -1947,15 +1947,15 @@ def _tenant_isolation_audit(*, postgres_test_port=None):
             env["FACTORY_TEST_POSTGRES_DSN"] = (
                 f"postgresql://postgres@127.0.0.1:{postgres_test_port}/cf_isolation_test?connect_timeout=4"
             )
-        try:
-            result = subprocess.run(
-                command, cwd=root, env=env, capture_output=True, timeout=120
-            )
-        except subprocess.TimeoutExpired as exc:
+        result = run_cli_detailed(command[0], command[1:], root, env=env, timeout=120)
+        if result["reason"] == "stage timed out":
             raise EnterpriseReceiptError(
                 "E_ISOLATION_AUDIT", "local pytest exceeded 120 seconds"
-            ) from exc
-        if result.returncode or _isolation_sources(root) != hashes:
+            )
+        if (
+            not (result["ok"] and result["cleanup_confirmed"])
+            or _isolation_sources(root) != hashes
+        ):
             raise EnterpriseReceiptError(
                 "E_ISOLATION_AUDIT",
                 "local tests failed or source changed during execution",

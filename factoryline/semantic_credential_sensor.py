@@ -3363,7 +3363,7 @@ def bind_native_input_precondition(
         "builtins.exec",
         "os.system",
         "subprocess.call",
-        "subprocess.run",
+        PROCESS_RUN_TARGET,
         "subprocess.Popen",
         "subprocess.check_call",
         "subprocess.check_output",
@@ -4418,8 +4418,9 @@ _POSITIONAL_SECURITY_CALLS = {
     "dill.loads",
     "yaml.unsafe_load",
 }
+PROCESS_RUN_TARGET = "subprocess.run"
 _SHELL_SECURITY_CALLS = {
-    "subprocess.run",
+    PROCESS_RUN_TARGET,
     "subprocess.call",
     "subprocess.check_call",
     "subprocess.check_output",

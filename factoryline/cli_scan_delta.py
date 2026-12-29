@@ -277,16 +277,11 @@ def _db_stage_paths(names):
     return names
 
 
-def staged_database_scope(root, commits, target, packets, ops):
-    """Only unchanged regular blobs can supply context outside the changed inventory."""
+def _db_migration_support(root, commits, target, names, ops, budget):
     config = "factory.database.json"
-    names = {p["path"] for p in packets}
-    if not any(n == config or n.lower().endswith((".py", ".sql")) for n in names):
-        return None
     rows = _db_stage_rows(root, commits, [config])
     if not rows:
-        return None
-    budget = 96_000_000 - sum((target / n).stat().st_size for n in names)
+        return [], budget
     extra = [] if config in names else rows
     budget -= ops._db_stage_copy(root, target, extra, min(budget, 16_384))
     paths = _db_stage_paths(ops._db_stage_config(target))
@@ -294,7 +289,26 @@ def staged_database_scope(root, commits, target, packets, ops):
     if sorted(n for n, _ in migrations) != sorted(paths):
         raise ValueError("Missing Git database migration")
     added = [(n, oid) for n, oid in migrations if n not in names]
-    ops._db_stage_copy(root, target, added, min(budget, 16_000_000))
+    budget -= ops._db_stage_copy(root, target, added, min(budget, 16_000_000))
+    return extra + added, budget
+
+
+def staged_database_scope(root, commits, target, packets, ops):
+    """Only unchanged regular blobs can supply context outside the changed inventory."""
+    from .service_boundaries import _db_adapter_support
+
+    names = {p["path"] for p in packets}
+    if not any(
+        n == "factory.database.json" or n.lower().endswith((".py", ".sql"))
+        for n in names
+    ):
+        return None
+    budget = 96_000_000 - sum((target / n).stat().st_size for n in names)
+    extra, budget = _db_migration_support(root, commits, target, names, ops, budget)
+    providers = _db_adapter_support(names)
+    added = _db_stage_rows(root, commits, providers)
+    if added:
+        ops._db_stage_copy(root, target, added, budget)
     if not extra and not added:
         return None
     pins = {n: sha256((target / n).read_bytes()).hexdigest() for n, _ in extra + added}
@@ -319,17 +333,19 @@ def verify_database_snapshot(root, result, diff, raw):
 
 
 def _verify_support(root, deadline, snapshot, result, verify):
-    if pins := result.get("supporting_inputs"):
+    from .service_boundaries import _db_adapter_support
+
+    paths = snapshot.get("paths", [])
+    config = "factory.database.json"
+    pins = result.get("supporting_inputs") or {}
+    if pins:
         if result["supporting_head"] != snapshot["head"]:
             raise ValueError("Git HEAD changed")
-        _db_stage_paths([n for n in pins if n != "factory.database.json"])
+        allowed = set(_db_adapter_support(paths))
+        _db_stage_paths([n for n in pins if n != config and n not in allowed])
         verify(root, deadline, sorted(_db_stage_rows(root, None, pins, deadline)), pins)
-    elif result.get("staged_scope"):
-        paths = snapshot.get("paths", [])
-        config = "factory.database.json"
-        if config not in paths and any(
-            p.lower().endswith((".sql", ".py")) for p in paths
-        ):
+    if result.get("staged_scope") and config not in pins and config not in paths:
+        if any(p.lower().endswith((".sql", ".py")) for p in paths):
             if _db_stage_rows(root, None, [config], deadline):
                 raise ValueError("Database configuration changed")
 
@@ -818,6 +834,13 @@ def _staged_live_bindings(result, packets):
     audit = result["static_security"]
     coverage = audit["audit_coverage"]
     python = {name: digest for name, digest in expected.items() if name.endswith(".py")}
+    supporting = result.get("supporting_inputs", {})
+    if supporting:
+        from .service_boundaries import _db_adapter_support
+
+        python.update(
+            {p: supporting[p] for p in _db_adapter_support(expected) if p in supporting}
+        )
     sources = audit["sources"]
     if (
         any(
