@@ -278,6 +278,192 @@ def test_cli_receipt_status_is_json_and_unsigned_is_nonzero(tmp_path, capsys):
     assert "module" not in payload
 
 
+def _compare_check(scope="staged"):
+    from factoryline import compat_sha
+
+    data = {
+        "schema": "factory.check.v1",
+        "scope": scope,
+        "verdict": "PASS",
+        "release_approval": False,
+        "snapshot": {
+            "head": COMMIT,
+            "base": COMMIT if scope == "staged" else "d" * 40,
+            "change_sha256": "b" * 64,
+            "paths": ["PRIVATE/customer.txt"],
+        },
+    }
+    return {**data, "receipt_sha256": compat_sha(data)}
+
+
+def _compare_ci(aggregate=False):
+    from factoryline.signed_receipts import (
+        CI_CHECK_SCHEMA,
+        CI_RECEIPT_SCHEMA,
+        CI_COMMANDS,
+    )
+
+    commands = CI_COMMANDS if aggregate else CI_COMMANDS[:1]
+    env = {"python": "3.11 PRIVATE", "platform": "Linux PRIVATE"}
+    deps = ["package @ file:///PRIVATE/checkout"]
+    return {
+        "schema": CI_RECEIPT_SCHEMA if aggregate else CI_CHECK_SCHEMA,
+        "identity": {
+            "commit": COMMIT,
+            "repository": "PRIVATE/repo",
+            "ref": "refs/heads/main",
+            "runner_os": "Linux",
+        },
+        "commands": [
+            {"name": name, "argv": list(argv), "exit_code": 0}
+            for name, argv in commands
+        ],
+        "ok": True,
+        "environment": {n: dict(env) for n, _ in commands} if aggregate else env,
+        "dependencies": {n: deps[:] for n, _ in commands} if aggregate else deps,
+        "signature_status": "VERIFIED",
+    }
+
+
+def _run_compare(tmp_path, capsys, left, right, expected):
+    paths = [tmp_path / f"PRIVATE-{i}.json" for i in (1, 2)]
+    for path, data in zip(paths, (left, right)):
+        if data is not None:
+            path.write_bytes(
+                data if isinstance(data, bytes) else json.dumps(data).encode()
+            )
+    assert main(
+        ["receipt", "status", str(paths[0]), "--compare", str(paths[1])]
+    ) == int(expected != "MATCH")
+    captured = capsys.readouterr()
+    assert "PRIVATE" not in captured.out + captured.err
+    result = json.loads(captured.out)
+    assert result["verdict"] == expected and result["signature_status"] == "UNVERIFIED"
+    assert result["authority"] == "none" and result["release_approval"] is False
+    return result
+
+
+@pytest.mark.parametrize("aggregate", [False, True])
+def test_receipt_compare_exact_provenance_is_advisory(
+    tmp_path, capsys, monkeypatch, aggregate
+):
+    import factoryline.signed_receipts as receipts
+
+    monkeypatch.setattr(
+        receipts, "_run", lambda *a, **k: pytest.fail("unexpected signing operation")
+    )
+    left, right = _compare_ci(aggregate), _compare_ci(aggregate)
+    right["identity"]["run_id"] = "new attempt"
+    fields = _run_compare(tmp_path, capsys, left, right, "MATCH")["fields"]
+    assert set(fields.values()) == {"MATCH"}
+    assert {p.name for p in tmp_path.iterdir()} == {"PRIVATE-1.json", "PRIVATE-2.json"}
+
+
+def test_receipt_compare_local_and_ci_same_commit_different_scope(tmp_path, capsys):
+    local = _compare_check("pr")
+    fields = _run_compare(tmp_path, capsys, local, _compare_ci(), "DIFFERENT")["fields"]
+    assert fields["commit"] == "MATCH" and fields["scope"] == "DIFFERENT"
+    assert all(
+        fields[key] == "UNKNOWN_LEFT" for key in ("runtime", "tools", "environment")
+    )
+    with pytest.raises(SignedReceiptError):
+        validate_receipt(tmp_path / "PRIVATE-1.json")
+    local["snapshot"]["paths"].clear()
+    result = _run_compare(tmp_path, capsys, local, _compare_ci(), "ERROR")
+    assert result["error"]["side"] == "left"
+
+
+def test_receipt_compare_missing_provenance_and_staged_scope(tmp_path, capsys):
+    fields = _run_compare(
+        tmp_path, capsys, _compare_check(), _compare_check(), "INCOMPLETE"
+    )["fields"]
+    assert fields["tools"] == fields["runtime"] == fields["environment"] == "UNKNOWN"
+    fields = _run_compare(
+        tmp_path, capsys, _compare_check(), _compare_check("pr"), "DIFFERENT"
+    )["fields"]
+    assert fields["scope"] == fields["inputs"] == "DIFFERENT"
+
+
+@pytest.mark.parametrize(
+    ("key", "field"),
+    [
+        ("commit", "commit"),
+        ("repository", "inputs"),
+        ("ref", "inputs"),
+        ("runner_os", "environment"),
+    ],
+)
+def test_receipt_compare_ci_identity_drift(tmp_path, capsys, key, field):
+    changed = _compare_ci()
+    changed["identity"][key] = "d" * 40
+    fields = _run_compare(tmp_path, capsys, _compare_ci(), changed, "DIFFERENT")[
+        "fields"
+    ]
+    assert fields[field] == "DIFFERENT"
+
+
+def test_receipt_compare_per_job_provenance_and_commands(tmp_path, capsys):
+    changed = _compare_ci(True)
+    changed["environment"]["tests"]["python"] = "3.12"
+    changed["environment"]["quality"]["platform"] = "macOS"
+    changed["dependencies"]["tests"].append("PRIVATE==2")
+    changed["commands"][0]["argv"].append("--PRIVATE")
+    fields = _run_compare(tmp_path, capsys, _compare_ci(True), changed, "DIFFERENT")[
+        "fields"
+    ]
+    assert all(
+        fields[k] == "DIFFERENT" for k in ("scope", "tools", "runtime", "environment")
+    )
+    incomplete = _compare_ci(True)
+    incomplete["environment"].pop("tests")
+    fields = _run_compare(
+        tmp_path, capsys, _compare_ci(True), incomplete, "INCOMPLETE"
+    )["fields"]
+    assert fields["runtime"] == fields["environment"] == "UNKNOWN_RIGHT"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        None,
+        b'{"PRIVATE":1,"PRIVATE":2}',
+        b'{"schema":"PRIVATE"}',
+        b"[" * 130,
+        pytest.param(b"x" * 1_000_001, id="over-limit"),
+    ],
+)
+def test_receipt_compare_invalid_input_redacts_paths(tmp_path, capsys, raw):
+    result = _run_compare(tmp_path, capsys, _compare_ci(), raw, "ERROR")
+    assert result["error"] == {"code": "E_COMPARE_INPUT", "side": "right"}
+
+
+def test_receipt_compare_failed_or_wrong_scope_cannot_match(tmp_path, capsys):
+    failed = _compare_ci()
+    failed["commands"][0]["exit_code"] = 1
+    _run_compare(tmp_path, capsys, failed, failed, "INCOMPLETE")
+    duplicate = _compare_ci(True)
+    duplicate["commands"].append(duplicate["commands"][0])
+    _run_compare(tmp_path, capsys, duplicate, duplicate, "ERROR")
+    enterprise = {
+        "schema": "factory.receipt.v2",
+        "module": "factoryline",
+        "stage": "tests",
+        "feature": "PRIVATE",
+        "tenant_id": "one",
+        "run_id": "run",
+        "ok": True,
+        "ts": "2026-12-02T12:00:00Z",
+        "subject_sha256": "d" * 64,
+    }
+    other = {**enterprise, "tenant_id": "two"}
+    assert (
+        _run_compare(tmp_path, capsys, enterprise, other, "DIFFERENT")["fields"][
+            "scope"
+        ]
+        == "DIFFERENT"
+    )
+
+
 def test_cli_receipt_verify_requires_identity(capsys):
     from factoryline.cli import main
 

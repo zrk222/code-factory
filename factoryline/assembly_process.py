@@ -6,6 +6,10 @@ Escaped descendants may evade observation. This is not a sandbox.
 from __future__ import annotations
 
 import atexit
+from contextvars import ContextVar
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+import multiprocessing
+import tokenize
 import hashlib
 import json
 import ctypes
@@ -1459,3 +1463,225 @@ def _run_staged_node(node, pin, target, deadline, args, error, expected=None):
     child = _staged_compiler(node, pin, flags + args, target, deadline, error)
     if expected is not None and child["stdout"] != expected:
         raise ValueError(error)
+
+
+# Only file-local sensors cross this boundary. No worker receives the project
+# model, or the authority to report that a file or a workspace passed.
+_LOCAL_SENSORS = ContextVar("scan_local_sensors", default=None)
+_SENSOR_BATCH_BYTES = 256 * 1024
+_SENSOR_RESULT_BYTES = 4 * 1024 * 1024
+
+
+def _sensor_slots(profile, count, reserved, cap, model_workers=0):
+    """One CPU for the parent. Allow 192 MiB per bounded single-file child."""
+    free = profile["worker_budget_mib"] - profile["reserved_mib"]
+    # Leave the captured project and any whole-model worker their own budget.
+    memory = max(0, free - reserved * (1 + model_workers)) // 192
+    cpu = max(0, profile["effective_cpus"] - 1)
+    if (busy := profile.get("busy_percent")) is not None:
+        cpu = min(cpu, max(0, (100 - busy) * profile["effective_cpus"] // 100))
+    tasks = profile.get("task_slots")
+    if tasks is not None:
+        cpu = min(cpu, max(0, tasks - 4))
+    if profile.get("override") is not None:
+        cap = min(cap, profile["override"])
+    available = min(8, cpu, cap) - model_workers
+    return max(0, min(count // 16, available, memory))
+
+
+def _sensor_tag(digest):
+    # The callable resolves its own process's ruleset, never a supplied tag.
+    return digest("local-python-v1", [])
+
+
+def _local_sensor_batch(batch, prompts, ffi, digest):
+    """Run just the local Python checks, without retaining a second worker LRU."""
+    rows = []
+    remaining = _SENSOR_BATCH_BYTES
+    for relative, raw in batch:
+        try:
+            codec, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
+            text = raw.decode(codec)
+            hits = prompts(text, relative)
+            if len(hits) > 512:
+                continue
+            hits.extend(ffi(text, relative))
+            if len(hits) > 512:
+                continue
+            payload = json.dumps(hits, separators=(",", ":")).encode()
+            size = len(payload) + len(relative.encode()) + 32
+            if size <= remaining:
+                rows.append((relative, hashlib.sha256(text.encode()).digest(), payload))
+                remaining -= size
+        except (SyntaxError, LookupError, RecursionError, UnicodeError, ValueError):
+            continue
+    return os.getpid(), _sensor_tag(digest), rows
+
+
+def _sensor_batches(root, files):
+    batch, used = [], 0
+    for path, raw in sorted(files.items(), key=lambda kv: -len(kv[1])):
+        if not 0 < len(raw) <= 1024 * 1024:
+            continue
+        if batch and (used + len(raw) > 512 * 1024 or len(batch) == 12):
+            yield batch
+            batch, used = [], 0
+        batch.append((path.relative_to(root).as_posix(), raw))
+        used += len(raw)
+    if batch:
+        yield batch
+
+
+class _SensorWindow:
+    """A single producer retains only bounded, completed per-file payloads."""
+
+    def __init__(self, pool, slots, deadline, stop_workers):
+        self.pool, self.slots = pool, slots
+        self.deadline, self.stop_workers = deadline, stop_workers
+        self.cancel = threading.Event()
+        self.stopping = False
+        self.lock = threading.Lock()
+        self.ready, self.used = {}, set()
+        self.remaining = _SENSOR_RESULT_BYTES
+
+    def retain(self, result):
+        pid, version, batch = result
+        with self.lock:
+            for name, sha, payload in batch:
+                size = len(payload) + len(name.encode()) + 32
+                if size > self.remaining or len(self.ready) >= 4096:
+                    self.remaining = 0
+                    return
+                self.remaining -= size
+                self.ready[name] = pid, version, sha, payload
+
+    def run(self, batches, checks):
+        pending = set()
+        try:
+            while not self.cancel.is_set() and time.monotonic() < self.deadline:
+                while self.remaining and len(pending) < self.slots:
+                    batch = next(batches, None)
+                    if not batch or self.cancel.is_set():
+                        break
+                    pending.add(self.pool.submit(_local_sensor_batch, batch, *checks))
+                if not pending:
+                    break
+                done, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
+                for task in done:
+                    self.retain(task.result())
+        except Exception:  # noqa: BLE001 - abandon speculation on worker failure
+            pass
+        finally:
+            self.retire(pending)
+
+    def stop_once(self):
+        # Scope exit may race the coordinator while it is already stopping.
+        with self.lock:
+            if self.stopping:
+                return
+            self.stopping = True
+        self.stop_workers(self.pool)
+
+    def retire(self, pending):
+        for task in pending:
+            task.cancel()
+        if any(not task.done() for task in pending):
+            self.stop_once()
+        self.pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _finish_sensors(window, thread, token, stats):
+    try:
+        window.cancel.set()
+        if thread.ident is not None:
+            thread.join(timeout=0.25)
+            if thread.is_alive():
+                window.stop_once()
+        else:
+            window.retire(())
+        stats["sensor_processes"] = len(window.used)
+    finally:
+        _LOCAL_SENSORS.reset(token)
+
+
+def _local_sensor_slots(files, stats, budget):
+    if len(files) < 64 or not all(type(raw) is bytes for raw in files.values()):
+        return 0
+    if budget.spawn_pool_failure() or multiprocessing.current_process().daemon:
+        return 0
+    size = sum(map(len, files.values()))
+    if not 1024 * 1024 <= size <= 32 * 1024 * 1024:
+        return 0
+    reserved = max(512, (size + 16383) // 16384)
+    limit = budget._positive_env_int("FACTORY_SCAN_WORKERS") or 8
+    capacity = getattr(budget._SPAWN_POOL, "_max_workers", 0)
+    if stats.get("worker_prefetch") in ("pending", "ready"):
+        capacity = max(capacity, 1)
+    return _sensor_slots(
+        budget.cpu_kernel_profile(), len(files), reserved, limit, capacity
+    )
+
+
+def prepare_local_sensors(root, files, stats, owner, sensors):
+    """Overlap a bounded file-local pass with the parent's cross-file work."""
+    budget, stack = owner.worker_state.budget, owner._MODEL_TASKS.get()
+    if not stack or not stats or _LOCAL_SENSORS.get() is not None:
+        return
+    deadline = stats.get("_scan_deadline") or 0
+    if deadline - budget.monotonic() < 30:
+        return
+    try:
+        slots = _local_sensor_slots(files, stats, budget)
+        if slots < 2:
+            return
+        checks = (
+            sensors.scan_prompt_injection_and_bidi,
+            sensors.scan_python_ast_ffi,
+            sensors._cache_entry_digest,
+        )
+        stop = owner._ScanDrainTimeout().stop_workers
+        pool = ProcessPoolExecutor(
+            slots, mp_context=multiprocessing.get_context("spawn")
+        )
+        window = _SensorWindow(pool, slots, deadline, stop)
+        thread = threading.Thread(
+            target=window.run, args=(_sensor_batches(root, files), checks), daemon=True
+        )
+        token = _LOCAL_SENSORS.set(window)
+        stack.callback(_finish_sensors, window, thread, token, stats)
+        thread.start()
+        stats["sensor_slots"] = slots
+        budget.scan_progress(phase=f"Python local sensors ({slots} processes)")
+    except (RuntimeError, OSError, ValueError):
+        return
+
+
+def _take_sensor_rows(state, relative, text, sensors):
+    with state.lock:
+        result = state.ready.pop(relative, None)
+    if result is None:
+        return None
+    try:
+        pid, version, sha, payload = result
+        if version != _sensor_tag(sensors._cache_entry_digest):
+            return None
+        if sha != hashlib.sha256(text.encode()).digest():
+            return None
+        rows = json.loads(payload)
+        if isinstance(rows, list) and all(
+            sensors._valid_cached_finding(r, relative) for r in rows
+        ):
+            state.used.add(pid)
+            return rows
+    except Exception:  # noqa: BLE001 - an optional worker cannot replace a check
+        pass
+    return None
+
+
+def local_sensor_findings(path, relative, tree, text, sensors):
+    state = _LOCAL_SENSORS.get()
+    if state is not None and text is not None:
+        rows = _take_sensor_rows(state, relative, text, sensors)
+        if rows is not None:
+            return sensors._enterprise_rows(relative, rows)
+    return sensors.enterprise_security_findings(path, relative, tree, text)

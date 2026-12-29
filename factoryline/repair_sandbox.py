@@ -2492,6 +2492,50 @@ def _container_check(
     return {"result": result, "container_cleanup_confirmed": cleanup}
 
 
+def _fix_reason(directory, state, check, record):
+    if not (
+        record["process_cleanup_confirmed"]
+        and record["container_cleanup_confirmed"] is True
+        and record["worktree_unchanged"] is True
+    ):
+        return "execution_unconfirmed"
+    if record["result"] != "PASS":
+        if record["stage"] == "baseline" and record["exit_code"] == 0:
+            return "baseline_passed"
+        return "expected_result_not_confirmed"
+    if record["stage"] == "baseline":
+        return "awaiting_repaired_check"
+    rows = [row for row in state["checks"] if row["check_id"] == check["id"]]
+    if len(rows) != 1:
+        return "missing_or_duplicate_baseline"
+    baseline = rows[0]
+    name = f"baseline-{check['id']}.log"
+    if not (
+        baseline.get("stage") == "baseline"
+        and baseline.get("check_sha256") == record["check_sha256"]
+        and baseline.get("expected") == "failure"
+        and baseline.get("exit_code") == check["failure"]["exit_code"]
+        and baseline.get("result") == "PASS"
+        and baseline.get("worktree_unchanged") is True
+        and baseline.get("process_cleanup_confirmed") is True
+        and baseline.get("container_cleanup_confirmed") is True
+        and baseline.get("log") == name
+    ):
+        return "baseline_mismatch"
+    try:
+        with (directory / name).open("rb") as stream:
+            raw = stream.read(2_000_001)
+    except OSError:
+        return "baseline_log_unavailable"
+    if (
+        len(raw) > 2_000_000
+        or sha256(raw).hexdigest() != baseline.get("log_sha256")
+        or check["failure"]["signature"].encode() not in raw
+    ):
+        return "baseline_log_mismatch"
+    return "matched_failure_then_pass"
+
+
 def _record_check(
     directory: Path,
     state: dict[str, Any],
@@ -2517,7 +2561,8 @@ def _record_check(
     )
     expected = failure_matches if failing else code == 0
     passed = (
-        expected
+        type(code) is int
+        and expected
         and unchanged
         and no_runner_failure
         and bool(result.get("cleanup_confirmed"))
@@ -2535,6 +2580,15 @@ def _record_check(
         "expected": "failure" if failing else "success",
         "result": "PASS" if passed else "FAIL",
     }
+    if check["kind"] == "positive":
+        record["check_sha256"] = _sha(
+            {"approval": state["approval_sha256"], "check": check}
+        )
+        reason = _fix_reason(directory, state, check, record)
+        record["fix_reason"] = reason
+        record["fix_proof"] = (
+            "verified" if reason == "matched_failure_then_pass" else "unproven"
+        )
     state["checks"].append(record)
     _persist_attempt(directory, state)
     return bool(passed)
@@ -2780,9 +2834,10 @@ def _run_stage(
             root, worktree, image, context, check, name, heartbeat
         )
         unchanged = before == _tree_fingerprint(worktree)
-        passed = _record_check(
-            attempt, _read_attempt_state(attempt), check, stage, outcome, unchanged
-        )
+        state = _read_attempt_state(attempt)
+        passed = _record_check(attempt, state, check, stage, outcome, unchanged)
+        if stage == "repaired" and check["kind"] == "positive":
+            passed = passed and state["checks"][-1]["fix_proof"] == "verified"
         if not heartbeat():
             _require_live(heartbeat, deadline)
         if not passed:

@@ -5068,12 +5068,37 @@ def _assert_live_summary_shortcuts(page, expect):
     expect(history.locator(".tip")).to_have_count(0)
     expect(history).to_contain_text("Prestige")
     expect(history.locator("li")).to_have_count(2)
+    expect(history).to_contain_text("Original · Blocked")
+    expect(history).to_contain_text("Rerun proof unavailable")
+    page.evaluate("""() => {
+      const retry={...trailFixture.issue_history[0],action:"scan",exit_code:0,verdict:"STATIC_CLEAN",
+        receipt_sha256:"f".repeat(64),started_at:"2026-01-01T00:00:03Z",heartbeat_at:"2026-01-01T00:00:04Z"};
+      const issue={...trailFixture.issue_history[0],action:"scan",resolved:true,
+        started_at:"2026-01-01T00:00:01Z",heartbeat_at:"2026-01-01T00:00:02Z",
+        retry_started_at:retry.started_at,retry_receipt_sha256:retry.receipt_sha256,argv:"private-argument"};
+      paint({...trailFixture, operations:[retry], issue_history:[issue]});
+    }""")
+    expect(history).to_contain_text("Rerun · Static checks clean · ffffffffff")
+    expect(history).not_to_contain_text("Verified rerun")
+    expect(history).not_to_contain_text("private-argument")
+    page.evaluate("() => paint(trailFixture)")
     page.locator('[data-show="complete"]').click()
     expect(history).to_contain_text("doctor")
+    expect(history).not_to_contain_text("Awaiting rerun")
     expect(history.locator("li")).to_have_count(1)
     page.locator('[data-filter="attention"]').click()
     expect(history.locator("li")).to_have_count(6)
+    groups = page.locator("#operations > li")
+    expect(groups).to_have_count(5)
+    expect(groups.first).to_contain_text("Source · Codex")
+    expect(groups.first).to_contain_text("Awaiting rerun")
+    expect(groups.first.locator(".tip")).to_have_count(1)
+    disclosure = groups.first.get_by_text("1 other attempt")
+    disclosure.focus()
+    page.keyboard.press("Enter")
+    expect(groups.first.locator("ol li")).to_be_visible()
     page.set_viewport_size({"width": 360, "height": 820})
+    assert page.evaluate("document.body.scrollWidth <= innerWidth")
     page.locator('[data-show="open"]').click()
     assert page.evaluate("document.body.scrollWidth <= innerWidth")
     expect(page.locator("#issue-scope")).to_have_text("2 bricks · 3 open issues")
@@ -6953,6 +6978,8 @@ def test_live_external_check_retry_requires_matching_invocation(tmp_path, monkey
     project.mkdir()
     workspace.mkdir()
     monkeypatch.chdir(workspace)
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     directory = live.live_directory(workspace, create=True)
     argv = ["check", "--root", str(project), "--staged", "--strict"]
     target = live.retry_target(workspace, "factory", "check", argv)
@@ -6980,6 +7007,8 @@ def test_live_external_check_retry_requires_matching_invocation(tmp_path, monkey
     failed.record(status="finished", exit_code=2)
     assert not attempt(argv[:-1]).exists()
     assert not attempt(argv, corrupt=True).exists()
+    history = directory / "context"
+    assert not list(history.glob("*.json"))
     assert live.live_view_snapshot(workspace)["resolved_commands"] == 0
     result = attempt([*argv, "--budget", "60", "--json"])
     view = live.live_view_snapshot(workspace)
@@ -6988,6 +7017,10 @@ def test_live_external_check_retry_requires_matching_invocation(tmp_path, monkey
     assert view["issue_history"][0]["retry_receipt_sha256"]
     assert not live.live_view_snapshot(project)["operations"]
     assert "PRIVATE_TEXT" not in result.read_text()
+    (comparison,) = history.glob("*.json")
+    assert "PRIVATE_TEXT" not in comparison.read_text()
+    assert str(project) not in comparison.read_text()
+    assert live.live_record(comparison)["full"] > live.live_record(comparison)["brief"]
     assert not {"snapshot_sha256", "weekly", "review_index", "view_sha256"} & set(
         live.live_record(result)
     )
@@ -7648,7 +7681,7 @@ def test_live_meter_keeps_configured_cache_and_rejects_invalid_ranks(
     telemetry.bind_meter_cache(env)
     assert env["TIKTOKEN_CACHE_DIR"] == str(folder)
     monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(folder))
-    assert telemetry._cached_tokenizer.__wrapped__() is None
+    assert telemetry._cached_tokenizer() is None
 
 
 def test_live_meter_weekly_delta_needs_timings_and_equivalence_in_window():
@@ -14125,7 +14158,7 @@ def test_live_launch_check_endpoint_and_three_mode_senior_ui(tmp_path):
 
 
 def test_live_deadline_accepts_exact_bounds_and_discards_private_invalid_fields():
-    from factoryline.telemetry import live_deadline
+    from factoryline.meter import live_deadline
 
     row = {
         "verdict": "INCOMPLETE",
@@ -14616,7 +14649,9 @@ def test_live_ram_percent_uses_available_memory_and_rejects_missing_counters(
     assert telemetry.live_ram_percent() is None
 
 
-@pytest.mark.parametrize("case", ["pinned", "other-session", "outside-sessions"])
+@pytest.mark.parametrize(
+    "case", ["pinned", "other-session", "outside-sessions", "legacy"]
+)
 def test_live_codex_output_rate_only_reads_the_pinned_session(
     tmp_path, monkeypatch, case
 ):
@@ -14648,11 +14683,21 @@ def test_live_codex_output_rate_only_reads_the_pinned_session(
     session = "other" if case == "other-session" else "thread"
     row = (session, str(tmp_path), 512, 13, str(path))
     with closing(sqlite3.connect(tmp_path / "state_5.sqlite")) as db, db:
-        db.execute(
-            "CREATE TABLE threads(id TEXT, cwd TEXT, tokens_used INTEGER, "
-            "updated_at INTEGER, rollout_path TEXT)"
-        )
-        db.execute("INSERT INTO threads VALUES (?,?,?,?,?)", row)
+        if case == "legacy":
+            db.execute(
+                "CREATE TABLE threads(id TEXT, cwd TEXT, tokens_used INTEGER, updated_at INTEGER)"
+            )
+            legacy = row[:4]
+            db.execute("INSERT INTO threads VALUES (?,?,?,?)", legacy)
+        else:
+            schema = Path(__file__).parent / "fixtures" / "local_stores.sqlite.sql"
+            ddl = (
+                "CREATE TABLE threads(id TEXT, cwd TEXT, tokens_used INTEGER, "
+                "updated_at INTEGER, rollout_path TEXT);"
+            )
+            assert schema.read_text(encoding="utf-8").splitlines()[-1] == ddl
+            db.execute(ddl)
+            db.execute("INSERT INTO threads VALUES (?,?,?,?,?)", row)
 
     # Reopen through the meter so a rejected rollout cannot hide a failed DB read.
     monkeypatch.setattr(savings, "time", SimpleNamespace(time=lambda: 14))
@@ -14782,6 +14827,36 @@ def test_live_open_issues_include_scopes_outside_recent_commands():
     assert.equal(focusStep.dataset.earlier,"true");
     assert.match(focusStep["aria-label"],/17 failed attempts/);
     assert.deepEqual(groupAttempts(history.filter(matchesFilter)).map(r=>r.attempts),[6,6,5]);
+    const attempts=history.slice(0,6);
+    const groups=groupAttempts(attempts,true);
+    assert.deepEqual(groups.map(g=>g.attempts),[2,2,2]);
+    assert.equal(groups[0].host,"codex");
+    assert.equal(groups[0].prior[0].host,"claude");
+    assert.ok(attempts.every(r=>!r.prior && !r.attempts));
+    const issue=history[0], retry={...pass,target_sha256:issue.target_sha256,receipt_sha256:"e".repeat(64)};
+    const fixed={...issue,resolved:true,retry_started_at:retry.started_at,retry_receipt_sha256:retry.receipt_sha256};
+    assert.equal(rerunLabel(issue,[retry]),"Awaiting rerun");
+    assert.equal(rerunLabel(retry,[retry]),"");
+    assert.equal(rerunLabel(fixed,[retry]),"Rerun · Passed · eeeeeeeeee");
+    assert.equal(rerunLabel(fixed,[retry,retry]),"Rerun proof unavailable");
+    const late={...fixed,heartbeat_at:"2026-01-01T00:00:03.000001Z"};
+    assert.equal(rerunLabel(late,[retry]),"Rerun proof unavailable");
+    for(const changed of [{status:"stale"},{superseded:true},{history_only:true},{verdict:"INCOMPLETE"},
+      {receipt_sha256:undefined},{target_sha256:pass.target_sha256},{started_at:old.started_at},
+      {started_at:"2026-01-01T00:00:03.000001Z"},{status:"running"},{not_run:"usage"},
+      {resolved:true},{brick:"forge"},{intent_sha256:pass.target_sha256},{heartbeat_at:old.heartbeat_at},
+      {action:"check"},{verdict:undefined},{exit_code:1}]) {
+      assert.equal(rerunLabel(fixed,[{...retry,...changed}]),"Rerun proof unavailable");
+    }
+    assert.equal(rerunLabel(fixed,[]),"Rerun proof unavailable");
+    const overlap={...fixed,heartbeat_at:pass.heartbeat_at};
+    assert.equal(rerunLabel(groupAttempts([fixed,overlap],true)[0],[retry]),"Rerun proof unavailable");
+    assert.equal(groupAttempts([issue,fixed,{...fixed,retry_receipt_sha256:"f".repeat(64)}],true).length,3);
+    for(const changed of [{target_sha256:"bad"},{target_sha256:undefined},{history_only:true},
+      {target_sha256:undefined,intent_sha256:"e".repeat(64)},
+      {status:"stale"},{status:"interrupted"},{superseded:true}]) {
+      assert.equal(groupAttempts([{...issue,...changed},{...issue,...changed}],true).length,2);
+    }
     latestLive.latest_by_brick.factory=pass;
     latestLive.focus={situation:"IDLE",focus_brick:"factory",next_action:"CHECK_CHANGES"};
     paint();
@@ -14856,6 +14931,13 @@ def test_live_brief_meter_refreshes_changed_samples_and_marks_disconnected_total
       assert.equal(event.dataset.tone,"more");
       assert.equal(table.dataset.briefs,undefined);
     }
+    const local={...latest,workspace_only:true,repeated:false};
+    paintBriefEvent("codex",{unit:"bytes",latest:local});
+    assert.match(event.textContent,/Workspace only .*5 more bytes/);
+    paintBriefEvent("codex",{unit:"tokens",latest:local});
+    assert.match(event.textContent,/Workspace only .*5 more tokens/);
+    paint();
+    assert.doesNotMatch(event.textContent,/Workspace only/);
     paintBriefEvent("codex",null);
     assert.match(event.textContent,/waiting for a report/);
 
@@ -15073,7 +15155,7 @@ def test_live_factory_meter_restarts_reject_stale_samples(tmp_path):
 
 def test_live_factory_file_rack_and_cpu_samples(tmp_path):
     from factoryline.live_activity import _scan_summary
-    from factoryline.telemetry import live_deadline
+    from factoryline.meter import live_deadline
 
     row = {"verdict": "PASS", "receipt_sha256": "b" * 64, "observations": 0}
     coverage = dict(complete=True, files_audited=19, files_discovered=19)
@@ -16238,3 +16320,53 @@ def test_install_totals_invalid_observation_never_opens_storage(
     monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
     assert telemetry.install_totals(tmp_path, app, amount, reply=reply) is None
     assert not list(tmp_path.iterdir())
+
+
+def test_live_workspace_meter_survives_readonly_shared_store(tmp_path, monkeypatch):
+    from factoryline import live_activity as live, savings, telemetry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("CODEX_THREAD_ID", "meter-resume")
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    monkeypatch.setattr(telemetry, "_cached_tokenizer", lambda: len)
+    app = live.client_app("codex")
+    monkeypatch.setenv("FACTORY_LIVE_APP", app)
+    directory = live.live_directory(tmp_path, create=True)
+    report = {"result": "private test value"}
+    savings.record_context(directory, report, "one")
+    shared = telemetry.install_totals(tmp_path / ".factoryline", app, None)
+    assert shared["comparison"]["session"]["pairs"] == 1
+    with monkeypatch.context() as m:
+        m.setattr(
+            telemetry,
+            "_private_meter",
+            lambda _p: (_ for _ in ()).throw(OSError("read only")),
+        )
+        import time
+
+        time.sleep(0.012)
+        savings.record_context(directory, report, "other")
+    projection = savings.context_comparison(directory, 0, live.live_record)
+    views = {"context_comparison": projection}
+    telemetry.project_usage(app, views)
+    latest = views["meter_totals"]["workspace_latest"]
+    assert latest["brief"] == "5" and latest["workspace_only"]
+    assert "private" not in json.dumps(latest)
+    assert views["meter_totals"]["comparison"] == shared["comparison"]
+    savings.record_context(directory, report, "other")
+    telemetry._observed_meter.cache_clear()
+    views = {"context_comparison": projection}
+    telemetry.project_usage(app, views)
+    assert "workspace_latest" not in views["meter_totals"]
+    assert views["meter_totals"]["comparison"]["session"]["pairs"] == 2
+    monkeypatch.setenv("FACTORY_AUTO_USAGE", "off")
+    assert savings.context_comparison(directory, 0, live.live_record) is None
+
+
+def test_live_workspace_brief_ignores_damaged_and_future_samples():
+    from factoryline.meter import newest_local_brief
+
+    latest = dict(at_ms=5000)
+    row = dict(unit="tokens", brief=1, full=2)
+    for stamp in (None, "bad", "2040-01-01T00:00:00Z", "1970-01-01T00:00:04Z"):
+        assert newest_local_brief(latest, dict(row, created_at=stamp), 100) == latest

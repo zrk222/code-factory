@@ -118,6 +118,7 @@ from .runtime_audit_integrity import oracle_bound_row
 from .runtime_audit_integrity import reconcile_runtime_oracles
 from .runtime_audit_integrity import tenant_scope_read, validate_tenant_scopes
 from .security_configuration import _keyword
+from . import assembly_process as _local, security_sensors as _sensors
 from .semantic_credential_sensor import (
     configuration_and_credential_findings as configuration_findings,
 )
@@ -3973,6 +3974,7 @@ def _project_oracle_context(
         else None
     )
     integrity.prefetch_worker_model(root, files, source_bytes, stats, busy=prefetch)
+    _local.prepare_local_sensors(root, source_bytes, stats, integrity, _sensors)
     try:
         python_inventory = provider_source_inventory(
             root, source_bytes, manifest, python_inventory_out
@@ -5501,9 +5503,8 @@ def _security_scan_tree(
         )
     findings.extend(configuration_findings(tree, aliases, relative, nodes=nodes))
     findings.extend(redirect_source_findings(relative, tree, aliases, nodes))
-    from .security_sensors import enterprise_security_findings
-
-    findings.extend(enterprise_security_findings(path, relative, tree, source_text))
+    hits = _local.local_sensor_findings(path, relative, tree, source_text, _sensors)
+    findings.extend(hits)
     if consumer := context.get("product_consumer"):
         for finding in findings:
             finding["product_consumer"] = consumer
@@ -5712,9 +5713,7 @@ def _scan_security_sources_inner(
         collection_identity = {"state": "supplied", **test_file_patterns}
     if collection_identity_out is not None:
         collection_identity_out.update(collection_identity)
-    python_inventory = []
-    database_projection = {}
-    snapshot_rows = {}
+    python_inventory, database_projection, snapshot_rows = [], {}, {}
 
     scan_progress(phase="Python context", total=len(files))
     stats = _SCAN_STATS.get()

@@ -1758,7 +1758,9 @@ def test_local_store_schema_matches_live_databases(tmp_path):
     from factoryline.cli_scan_scope import _VerdictConnection
 
     contract = Path(__file__).parent / "fixtures/local_stores.sqlite.sql"
-    declared = contract.read_text(encoding="utf8").splitlines()
+    # The final read-only host contract is verified by the Codex meter test.
+    *declared, host = contract.read_text(encoding="utf8").splitlines()
+    assert host.startswith("CREATE TABLE threads(")
     with closing(sqlite3.connect(workflow_store(tmp_path).path)) as workflow:
         rows = set(workflow.iterdump())
     with closing(_VerdictConnection(":memory:")) as cache:

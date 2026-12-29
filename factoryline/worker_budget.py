@@ -839,7 +839,7 @@ def persistent_spawn_pool(workers: int, replica_bytes: int | None = None):
             return _SPAWN_POOL
         stats = _SCAN_STATS.get() or {}
         bounded = "_scan_deadline" in stats
-        limit = min(workers, 4, os.cpu_count() or 2) if bounded else 8
+        limit = min(workers, 8, os.cpu_count() or 2) if bounded else 8
         prescan = stats.get("_prescan") if bounded else None
         if replica_bytes is None:
             replica_bytes = sum(map(len, prescan[2][0].values())) if prescan else 0

@@ -10569,3 +10569,94 @@ def test_discovery_looks_each_import_path_up_once(tmp_path, monkeypatch):
     survey = adoption.first_proof_survey(tmp_path)
     assert survey["python_tests"] == 3 and survey["no_repo_function_call"] == 0
     assert looked and len(looked) == len(set(looked))
+
+
+def test_scan_invalidation_tracks_only_bound_file_changes(tmp_path, capsys):
+    from factoryline import compat_sha, cli_scan_delta as delta
+
+    history = tmp_path / "observations.bin"
+    key, scope = b"k" * 32, (b"scope",)
+
+    def scan(inputs, config, mode="full"):
+        def rows(data):
+            return [{"path": p, "sha256": v * 64} for p, v in data.items()]
+
+        result = {
+            "schema": "factory.repo-scan.v1",
+            "scope": mode,
+            "static_security": {
+                "sources": rows(inputs),
+                "audit_coverage": {"complete": True},
+                "oracle_context": {"configuration_sources": rows(config)},
+            },
+            "file_policy": {"files": [{"path": p} for p in inputs]},
+            "assessment": {"files_truncated": False},
+            "results": [],
+            "timing": {"python_files_scanned": len(inputs), "python_files_reused": 0},
+        }
+        result["run_receipt_sha256"] = compat_sha(result)
+        result["gate"] = {"decision": "FAIL"}
+        receipt = delta._update_scan_history(history, key, scope, result, True)
+        assert delta.observation(receipt) == result
+        assert receipt["gate"]["decision"] == "FAIL"
+        return receipt
+
+    first = scan({"app.py": "a", "gone.py": "b"}, {"pytest.ini": "c"})
+    assert "invalidation" not in first["delta"]
+    second = scan({"app.py": "d", "new.py": "e"}, {"pytest.ini": "f"})
+    assert second["delta"]["prior_receipt_sha256"] == first["run_receipt_sha256"]
+    explanation = second["delta"]["invalidation"]
+    assert explanation["reason"] == "inputs_changed"
+    assert explanation["python_files_rechecked"] == 2
+    assert explanation["edits"] == [
+        {"path": "app.py", "kind": "source", "change": "modified"},
+        {"path": "gone.py", "kind": "source", "change": "removed"},
+        {"path": "new.py", "kind": "source", "change": "added"},
+        {"path": "pytest.ini", "kind": "configuration", "change": "modified"},
+    ]
+    delta.print_delta(second)
+    printed = capsys.readouterr().out
+    assert "modified source: app.py" in printed and str(tmp_path) not in printed
+    assert "d" * 64 not in printed
+    same = scan({"app.py": "d", "new.py": "e"}, {"pytest.ini": "f"})
+    assert same["delta"]["invalidation"]["reason"] == "same_measured_inputs"
+    partial = scan({"app.py": "a"}, {}, "changed")
+    assert partial["delta"]["invalidation"]["edits"] == [
+        {"path": "app.py", "kind": "source", "change": "modified"}
+    ]
+    assert partial["delta"]["invalidation"]["scope"] == "overlap"
+    assert (
+        scan({"unrelated.py": "a"}, {}, "changed")["delta"]["invalidation"]["reason"]
+        == "no_shared_inputs"
+    )
+
+
+def test_scan_invalidation_rejects_unsealed_and_unsafe_inputs():
+    from factoryline import compat_sha, cli_scan_delta as delta
+
+    result = {
+        "scope": "full",
+        "static_security": {"audit_coverage": {"complete": True}, "sources": []},
+    }
+    for path in (
+        "/outside.py",
+        "C:/private.py",
+        "../escape.py",
+        "unsafe\nname.py",
+        "a\\b.py",
+    ):
+        result["static_security"]["sources"] = [{"path": path, "sha256": "a" * 64}]
+        result.pop("run_receipt_sha256", None)
+        result["run_receipt_sha256"] = compat_sha(result)
+        assert delta._input_snapshot(result) is None
+    result["static_security"]["sources"] = [{"path": "safe.py", "sha256": "a" * 64}]
+    assert delta._input_snapshot(result) is None
+    result.pop("run_receipt_sha256")
+    result["run_receipt_sha256"] = compat_sha(result)
+    assert delta._input_snapshot(result)
+    current = delta._input_snapshot(result)
+    assert (
+        delta._input_changes(None, current, {})["reason"] == "input_history_unavailable"
+    )
+    old = {"scope": "full", "inputs": {"/private.py": ["source", "a" * 64]}}
+    assert delta._input_changes(old, current, {})["edits"] == []

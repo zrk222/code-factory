@@ -267,18 +267,11 @@ def _db_read_statement(
             if table_name not in tables:
                 gaps.append("index_table_unresolved:" + str(table_name))
             else:
-                tables[table_name]["indexes"].append(
-                    _db_index_fact(
-                        index,
-                        index_name,
-                        statement,
-                        exp,
-                        dialect,
-                        tables[table_name],
-                        loc,
-                        gaps,
-                    )
+                table = tables[table_name]
+                fact = _db_index_fact(
+                    index, index_name, statement, exp, dialect, table, loc, gaps
                 )
+                table["indexes"].append(fact)
             operations.append(
                 {"op": "create_index", "table": table_name, "source": loc}
             )
@@ -330,12 +323,7 @@ def _db_alter_action(action, exp, dialect, loc, name, table, tables, operations,
                 continue
             _db_remove_column(table, column_name, tables)
             operations.append(
-                {
-                    "op": "drop_column",
-                    "table": name,
-                    "column": column_name,
-                    "source": loc,
-                }
+                dict(op="drop_column", table=name, column=column_name, source=loc)
             )
     elif isinstance(action, exp.RenameColumn):
         old = _db_ident(action.this.this, dialect)
@@ -345,15 +333,8 @@ def _db_alter_action(action, exp, dialect, loc, name, table, tables, operations,
             gaps.append("rename_column_target_invalid:" + loc["path"])
             return
         _db_rename_column(table, old, new, name, tables)
-        operations.append(
-            {
-                "op": "rename_column",
-                "table": name,
-                "from": old,
-                "to": new,
-                "source": loc,
-            }
-        )
+        change = {"op": "rename_column", "table": name, "from": old, "to": new}
+        operations.append(dict(change, source=loc))
     elif isinstance(action, exp.AlterRename) and isinstance(action.this, exp.Table):
         _db_rename_table(
             name, _db_table_name(action.this, dialect), tables, operations, loc, gaps
@@ -410,7 +391,29 @@ def _db_query_wildcards(statement, exp, dialect, alias_map, path, gaps):
     return columns
 
 
-def _db_query_scope_gap(statement, exp):
+def _db_qualified_subquery(stmt, inner, exp):
+    """Flatten only disjoint, explicitly qualified SQLite scopes."""
+    if isinstance(stmt, exp.Insert):
+        if inner.parent is not stmt or not isinstance(stmt.this, exp.Table):
+            return False
+    elif isinstance(stmt, exp.Select):
+        if not isinstance(inner.parent.parent, exp.In) or len(inner.expressions) != 1:
+            return False
+    else:
+        return False
+    tables = list(stmt.find_all(exp.Table))
+    owners = {t.name: t.find_ancestor(exp.Select) for t in tables if not t.alias}
+    if len(owners) != len(tables) or not all(owners):
+        return False
+    if any(p.is_star for p in inner.expressions + stmt.expressions):
+        return False
+    return all(
+        owners.get(c.table, False) is c.find_ancestor(exp.Select)
+        for c in stmt.find_all(exp.Column)
+    )
+
+
+def _db_query_scope_gap(statement, exp, dialect):
     if statement.find(exp.CTE):
         return "unsupported_cte_scope:"
     nested = [
@@ -424,6 +427,9 @@ def _db_query_scope_gap(statement, exp):
             and not relations[0].alias
         ):
             return None
+    if dialect == "sqlite" and len(nested) == 1:
+        if _db_qualified_subquery(statement, nested[0], exp):
+            return None
     return "unsupported_nested_query_scope:" if nested else None
 
 
@@ -431,7 +437,7 @@ def _db_query(statement, exp, dialect, loc, queries, gaps):
     row = dict(
         operation=type(statement).__name__.lower(), tables=[], columns=[], source=loc
     )
-    if gap := _db_query_scope_gap(statement, exp):
+    if gap := _db_query_scope_gap(statement, exp, dialect):
         gaps.append(gap + loc["path"])
         queries.append(row)
         return
@@ -933,6 +939,8 @@ def _db_python_invalidate_names(names, engines, connections, sql_bindings):
         engines.pop(name, None)
         connections.pop(name, None)
         sql_bindings.pop(name, None)
+        if name in sql_bindings.get(("sqlite_conditional_ddl",), {}):
+            sql_bindings.pop(("sqlite_conditional_ddl",))
         schemas.pop(name, None)
         escaped.discard(name)
     if scoped_key in sql_bindings:
@@ -943,6 +951,7 @@ def _db_python_invalidate_names(names, engines, connections, sql_bindings):
 
 def _db_python_forget_escaped_schema(names, sql_bindings):
     """Forwarding cannot rebind the local receiver, but its schema may mutate."""
+    sql_bindings.pop(("sqlite_conditional_ddl",), None)
     schemas = dict(sql_bindings.get(("sqlite_receiver_schemas",), {}))
     escaped = set(sql_bindings.get(("sqlite_escaped_receivers",), set()))
     for name in names:
@@ -3875,17 +3884,14 @@ def _db_sqlite_guarded_columns(probe, columns, connections, bindings):
     match = re.fullmatch(r"PRAGMA table_info\(([A-Za-z_][A-Za-z_0-9]*)\)", sql, re.I)
     if not match or name in bindings.get(("sqlite_escaped_receivers",), ()):
         return
-    if not all(
-        isinstance(c, ast.Constant) and isinstance(c.value, str) for c in columns
-    ):
+    values = [c.value for c in columns if isinstance(c, ast.Constant)]
+    if len(values) != len(columns) or not all(isinstance(c, str) for c in values):
         return
     key = ("sqlite_receiver_schemas",)
     schemas = dict(bindings.get(key, {}))
-    table = match.group(1)
     local = dict(schemas.get(name, {}))
-    local.setdefault(table, {"columns": [{"name": c.value} for c in columns]})
-    schemas[name] = local
-    bindings[key] = schemas
+    local.setdefault(match[1], {"columns": [{"name": c} for c in values]})
+    bindings[key] = {**schemas, name: local}
 
 
 def _db_python_executed_statement(
@@ -3901,9 +3907,7 @@ def _db_python_executed_statement(
     elif (
         driver in _SQLITE_DRIVERS
         and isinstance(statement, exp.Create)
-        and statement.kind == "TABLE"
-        and isinstance(statement.this, exp.Schema)
-        and not statement.args.get("exists")
+        and (statement.kind == "TABLE" or statement.args.get("exists"))
     ):
         _db_python_scoped_create(parsed, name, bindings, output, read_statement)
     else:
@@ -3933,13 +3937,16 @@ def _db_python_scoped_create(parsed, name, bindings, output, read_statement):
     if name in bindings.get(("sqlite_escaped_receivers",), ()):
         gaps.append("python_connection_escaped_schema_unproven:" + path)
         return
-    key = ("sqlite_receiver_schemas",)
+    # IF NOT EXISTS documents a migration, never the live receiver's columns.
+    conditional = statement.args.get("exists")
+    key = ("sqlite_conditional_ddl" if conditional else "sqlite_receiver_schemas",)
     schemas = dict(bindings.get(key, {}))
     tables = deepcopy(schemas.get(name, {}))
     source = statement, exp, path, digest, location["statement"]
     read_statement(*source, dialect, tables, [], queries, gaps, line=location["line"])
-    schemas[name] = tables
-    bindings[key] = schemas
+    if conditional:
+        _db_validate_references(tables, [], gaps)
+    bindings[key] = {**schemas, name: tables}
 
 
 def _db_python_sql_literal(node, symbols, shadowed, bindings=None):

@@ -46,6 +46,7 @@ from .precision_memory import (
     polyglot_structural_anchor as polyglot_structural_anchor,
     micro_bundle,
     route_findings,
+    verify_dynamic_execution,
 )
 
 from .protocol import _scan_findings
@@ -567,6 +568,7 @@ def evaluate_agent_gate(
             )
         findings, suppressed = applied["kept"], applied["suppressed"]
     enriched = [_normalize_finding_for_gate(row) for row in findings]
+    verify_dynamic_execution(root, report, enriched, files)
     routed = route_findings(enriched, block_cap=max_blocks)
     blocks = [r for r in routed["findings"] if r["tier"] == "BLOCK"]
     notes = [r for r in routed["findings"] if r["tier"] == "NOTE"]

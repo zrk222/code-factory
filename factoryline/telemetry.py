@@ -45,70 +45,6 @@ def live_ram_percent():
     return None
 
 
-def _completed_scan_counts(row, coverage):
-    count = row.get("completed_files")
-    if coverage is not None:
-        counts = _deadline_counts({}, coverage)
-        if not counts or coverage.get("complete") is not True:
-            return {}
-        count = counts["audited"] if counts["audited"] == counts["total"] else None
-    if type(count) is int and 0 < count < 2**31:
-        return {"completed_files": count}
-    return {}
-
-
-def live_deadline(row, coverage=None):
-    """Only expose bounded progress fields, never worker output or paths."""
-    if row.get("verdict") == "PASS":
-        return _completed_scan_counts(row, coverage)
-    data = row.get("deadline")
-    if not isinstance(data, dict) or row.get("verdict") != "INCOMPLETE":
-        return {}
-    phase, seconds = data.get("phase"), data.get("seconds")
-    phases = (
-        "reading files",
-        "Python context",
-        "checking coverage",
-        "Python analysis",
-        "Python syntax and fingerprints",
-        "database context",
-        "Python import context",
-        "Python fixture context",
-        "Python project contracts",
-        "Python file analysis",
-        "Python spawn analysis",
-        "Python fork analysis",
-        "Python serial analysis",
-        "Polyglot local policy",
-        "Polyglot local policy complete",
-        "Native worker verification",
-        "Native worker execution",
-        "fast checks",
-    )
-    if (
-        phase not in phases
-        or type(seconds) not in (int, float)
-        or not 0 < seconds <= 86400
-    ):
-        return {}
-    progress = dict(phase=phase, seconds=seconds, **_deadline_counts(data, coverage))
-    if data.get("cleanup_confirmed") is False:
-        progress["cleanup_confirmed"] = False
-    return {"deadline": progress}
-
-
-def _deadline_counts(data, coverage):
-    if coverage is None:
-        done, total = data.get("audited"), data.get("total")
-    elif isinstance(coverage, dict):
-        done, total = coverage.get("files_audited"), coverage.get("files_discovered")
-    else:
-        return {}
-    if type(done) is type(total) is int and 0 <= done <= total < 2**31:
-        return {"audited": done, "total": total}
-    return {}
-
-
 def _language_summary(view, rows, progress=None):
     from .protocol import worker_coverage_rows
 
@@ -154,31 +90,6 @@ def _local_progress(progress, validate):
     )
 
 
-def _daily_policy_counts(lanes):
-    return Counter(
-        r.get("reason_code")
-        for lane in lanes
-        if isinstance(lane, dict)
-        for r in (lane.get("file_policy") or {}).get("files", [])
-        if isinstance(r, dict) and isinstance(r.get("reason_code"), str)
-    )
-
-
-def _audit_history(lane):
-    """Expose only the observation recorded at check time, never the report body."""
-    if not isinstance(lane, dict):
-        return None
-    pin = lane.get("receipt_sha256")
-    if not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin):
-        return None
-    if (lane.get("state"), lane.get("verdict")) not in (
-        ("PASS", "passed"),
-        ("BLOCK", "failed"),
-    ):
-        return None
-    return {key: lane[key] for key in ("state", "verdict", "receipt_sha256")}
-
-
 def _scan_judged_everything(result: dict[str, Any], rows: list[dict]) -> bool:
     """A serious finding outranks these two gaps in the audit state.
 
@@ -221,7 +132,6 @@ def bind_meter_cache(env):
         return
 
 
-@lru_cache(maxsize=1)
 def _cached_tokenizer():
     """Use only a preinstalled tokenizer with verified local ranks."""
 
@@ -231,17 +141,23 @@ def _cached_tokenizer():
     try:
         if not folder.is_absolute() or ranks.stat().st_size != 3613922:
             return None
-        if (
-            sha256(ranks.read_bytes()).hexdigest()
-            != "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
-        ):
-            return None
-        import tiktoken
-
-        enc = tiktoken.get_encoding("o200k_base")
-        return lambda text: len(enc.encode_ordinary(text))
+        stat = ranks.stat()
+        return _verified_counter(ranks, stat.st_mtime_ns, stat.st_ino)
     except (ImportError, OSError, ValueError, RuntimeError):
         return None
+
+
+@lru_cache(maxsize=1)
+def _verified_counter(ranks, modified, inode):
+    """Only cache success so a missing or repaired tokenizer can recover."""
+    if sha256(ranks.read_bytes()).hexdigest() != (
+        "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
+    ):
+        raise ValueError("Unrecognized offline ranks")
+    import tiktoken
+
+    enc = tiktoken.get_encoding("o200k_base")
+    return lambda text: len(enc.encode_ordinary(text))
 
 
 def _private_meter(folder):
@@ -260,6 +176,8 @@ def _private_meter(folder):
 
 
 def _meter_schema(db):
+    if type(db) is not sqlite3.Connection:
+        raise TypeError("Expected SQLite meter connection")
     db.execute("PRAGMA trusted_schema=OFF")
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version not in (0, 1):
@@ -276,6 +194,12 @@ def _meter_schema(db):
 
 
 def _meter_counter(db, key, amount):
+    if type(db) is not sqlite3.Connection:
+        raise TypeError("Expected SQLite meter connection")
+    if not {"session", "base", "peak"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(counters)")
+    }:
+        raise ValueError("Invalid counters meter schema")
     row = db.execute(
         "SELECT base,peak FROM counters WHERE session=?", (key,)
     ).fetchone()
@@ -291,6 +215,8 @@ def _meter_counter(db, key, amount):
 
 
 def _bind_meter_host(db, key, host):
+    if type(db) is not sqlite3.Connection:
+        raise TypeError("Expected SQLite meter connection")
     # Old sessions have only an opaque digest. Attribute them on a verified
     # observation, never by inferring the editor from the remaining rows.
     db.execute(
@@ -303,31 +229,65 @@ def _bind_meter_host(db, key, host):
         "CREATE TABLE IF NOT EXISTS brief_latest (session TEXT PRIMARY KEY, digest TEXT,"
         " sequence INTEGER, at_ms INTEGER, repeated INTEGER)"
     )
+    if not {"session", "host"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(meter_hosts)")
+    }:
+        raise ValueError("Invalid meter_hosts meter schema")
     if db.execute(
         "INSERT OR IGNORE INTO meter_hosts VALUES (?,?)", (key, host)
     ).rowcount:
+        if not {"session", "digest", "original", "brief"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(briefs)")
+        }:
+            raise ValueError("Invalid briefs meter schema")
+        if not {"session", "digest"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(brief_owners)")
+        }:
+            raise ValueError("Invalid brief_owners meter schema")
         db.execute(
-            "INSERT OR IGNORE INTO brief_owners SELECT session,digest FROM briefs WHERE session=?",
+            "INSERT OR IGNORE INTO brief_owners SELECT briefs.session,briefs.digest "
+            "FROM briefs WHERE briefs.session=?",
             (key,),
         )
 
 
 def _meter_comparison(db, key, host):
-    query = "SELECT COUNT(*),SUM(original),SUM(brief) FROM briefs WHERE digest IN "
+    if type(db) is not sqlite3.Connection:
+        raise TypeError("Expected SQLite meter connection")
+    if not {"session", "digest", "original", "brief"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(briefs)")
+    }:
+        raise ValueError("Invalid briefs meter schema")
+    if not {"session", "digest"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(brief_owners)")
+    }:
+        raise ValueError("Invalid brief_owners meter schema")
+    if not {"session", "host"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(meter_hosts)")
+    }:
+        raise ValueError("Invalid meter_hosts meter schema")
+    if not {"session", "digest", "sequence", "at_ms", "repeated"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(brief_latest)")
+    }:
+        raise ValueError("Invalid brief_latest meter schema")
     totals = {"unit": "tokens"}
-    for period, clause, value in (
-        (
-            "lifetime",
-            "(SELECT digest FROM brief_owners JOIN meter_hosts USING(session) WHERE host=?)",
-            host,
-        ),
-        ("session", "(SELECT digest FROM brief_owners WHERE session=?)", key),
-    ):
-        n, full, brief = db.execute(query + clause, (value,)).fetchone()
+    lifetime = db.execute(
+        "SELECT COUNT(*),SUM(briefs.original),SUM(briefs.brief) FROM briefs WHERE briefs.digest IN "
+        "(SELECT brief_owners.digest FROM brief_owners JOIN meter_hosts "
+        "ON brief_owners.session=meter_hosts.session WHERE meter_hosts.host=?)",
+        (host,),
+    ).fetchone()
+    session = db.execute(
+        "SELECT COUNT(*),SUM(briefs.original),SUM(briefs.brief) FROM briefs WHERE briefs.digest IN "
+        "(SELECT brief_owners.digest FROM brief_owners WHERE brief_owners.session=?)",
+        (key,),
+    ).fetchone()
+    for period, (n, full, brief) in (("lifetime", lifetime), ("session", session)):
         totals[period] = dict(pairs=n, full=str(full or 0), brief=str(brief or 0))
     latest = db.execute(
-        "SELECT sequence, at_ms, repeated, original, brief FROM brief_latest "
-        "JOIN briefs USING(digest) WHERE brief_latest.session=?",
+        "SELECT brief_latest.sequence, brief_latest.at_ms, brief_latest.repeated, "
+        "briefs.original, briefs.brief FROM brief_latest "
+        "JOIN briefs ON brief_latest.digest=briefs.digest WHERE brief_latest.session=?",
         (key,),
     ).fetchone()
     if latest:
@@ -343,6 +303,20 @@ def _meter_comparison(db, key, host):
 
 
 def _record_reports(db, key, reports, live_event):
+    if type(db) is not sqlite3.Connection:
+        raise TypeError("Expected SQLite meter connection")
+    if not {"session", "digest", "original", "brief"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(briefs)")
+    }:
+        raise ValueError("Invalid briefs meter schema")
+    if not {"session", "digest"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(brief_owners)")
+    }:
+        raise ValueError("Invalid brief_owners meter schema")
+    if not {"session", "digest", "sequence", "at_ms", "repeated"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(brief_latest)")
+    }:
+        raise ValueError("Invalid brief_latest meter schema")
     for digest, full, brief in reports:
         if not (len(digest) == 64 and bytes.fromhex(digest).hex() == digest):
             raise ValueError("Invalid report digest")
@@ -356,24 +330,36 @@ def _record_reports(db, key, reports, live_event):
         ).rowcount
         if live_event:
             # One replaceable sample per editor session. Totals stay deduplicated.
+            sample = (key, digest, time.time_ns() // 1_000_000, not added)
             db.execute(
                 "INSERT INTO brief_latest VALUES (?,?,1,?,?) ON CONFLICT(session) "
                 "DO UPDATE SET digest=excluded.digest, sequence=sequence+1, "
                 "at_ms=excluded.at_ms, repeated=excluded.repeated",
-                (key, digest, time.time_ns() // 1_000_000, not added),
+                sample,
             )
 
 
 def _observed_replies(db, key, readings):
     """Repeated chunks of the same reply update its peak only."""
+    if type(db) is not sqlite3.Connection:
+        raise TypeError("Expected SQLite meter connection")
     db.execute(
         "CREATE TABLE IF NOT EXISTS replies (session TEXT, digest TEXT, tokens INTEGER, PRIMARY KEY(session, digest))"
     )
-    db.executemany(
-        "INSERT INTO replies VALUES (?,?,?) ON CONFLICT(session,digest) "
-        "DO UPDATE SET tokens=excluded.tokens WHERE excluded.tokens > replies.tokens",
-        ((key, digest, count) for digest, count in readings),
-    )
+    if not {"session", "digest", "tokens"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(replies)")
+    }:
+        raise ValueError("Invalid replies meter schema")
+    if not {"session", "base", "peak"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(counters)")
+    }:
+        raise ValueError("Invalid counters meter schema")
+    for digest, count in readings:
+        db.execute(
+            "INSERT INTO replies VALUES (?,?,?) ON CONFLICT(session,digest) "
+            "DO UPDATE SET tokens=excluded.tokens WHERE excluded.tokens > replies.tokens",
+            (key, digest, count),
+        )
     total = db.execute(
         "SELECT SUM(tokens) FROM replies WHERE session=?", (key,)
     ).fetchone()[0]
@@ -382,10 +368,17 @@ def _observed_replies(db, key, readings):
 
 
 def _measurement(db, key, amount, reply):
+    if type(db) is not sqlite3.Connection:
+        raise TypeError("Expected SQLite meter connection")
     if reply:
-        return _observed_replies(db, key, [(reply, amount)])
+        readings = [(reply, amount)]
+        return _observed_replies(db, key, readings)
     if amount is not None:
         return _meter_counter(db, key, amount)
+    if not {"session", "base", "peak"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(counters)")
+    }:
+        raise ValueError("Invalid counters meter schema")
     row = db.execute(
         "SELECT peak-base FROM counters WHERE session=?", (key,)
     ).fetchone()
@@ -463,6 +456,12 @@ def _reply_page(stream, offset, decode):
 
 
 def _reply_cursor(db, key):
+    if type(db) is not sqlite3.Connection:
+        raise TypeError("Expected SQLite meter connection")
+    if not {"session", "file_id", "position", "tokens", "stamp", "digest"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(reply_offsets)")
+    }:
+        raise ValueError("Invalid reply_offsets meter schema")
     return db.execute(
         "SELECT file_id, position, tokens, stamp, digest FROM reply_offsets WHERE session=?",
         (key,),
@@ -470,6 +469,8 @@ def _reply_cursor(db, key):
 
 
 def _sync_replies(db, key, stream, decode):
+    if type(db) is not sqlite3.Connection:
+        raise TypeError("Expected SQLite meter connection")
     db.execute(
         "CREATE TABLE IF NOT EXISTS reply_offsets (session TEXT PRIMARY KEY, "
         "file_id TEXT, position INTEGER, tokens INTEGER, stamp REAL, digest TEXT)"
@@ -497,9 +498,14 @@ def _sync_replies(db, key, stream, decode):
     ]
     if readings:
         _observed_replies(db, key, readings)
+    if not {"session", "file_id", "position", "tokens", "stamp", "digest"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(reply_offsets)")
+    }:
+        raise ValueError("Invalid reply_offsets meter schema")
+    cursor = (key, uid, end, *latest)
     db.execute(
         "INSERT OR REPLACE INTO reply_offsets VALUES (?,?,?,?,?,?)",
-        (key, uid, end, *latest),
+        cursor,
     )
     return latest
 
@@ -540,12 +546,23 @@ def install_totals(folder, app, amount, reports=(), *, reply=None, live_event=Fa
     try:
         with closing(_private_meter(folder)) as db, db:
             _meter_schema(db)
+            if type(db) is not sqlite3.Connection:
+                raise TypeError("Expected SQLite meter connection")
             db.execute("BEGIN IMMEDIATE")
             _bind_meter_host(db, key, host)
             session = _measurement(db, key, amount, reply)
             _record_reports(db, key, reports, live_event)
+            if not {"session", "base", "peak"} <= {
+                row[1] for row in db.execute("PRAGMA table_info(counters)")
+            }:
+                raise ValueError("Invalid counters meter schema")
+            if not {"session", "host"} <= {
+                row[1] for row in db.execute("PRAGMA table_info(meter_hosts)")
+            }:
+                raise ValueError("Invalid meter_hosts meter schema")
             total = db.execute(
-                "SELECT SUM(peak-base) FROM counters JOIN meter_hosts USING(session) WHERE host=?",
+                "SELECT SUM(counters.peak-counters.base) FROM counters JOIN meter_hosts "
+                "ON counters.session=meter_hosts.session WHERE meter_hosts.host=?",
                 (host,),
             ).fetchone()[0]
             return dict(
@@ -617,6 +634,12 @@ def project_usage(app, views):
         totals = _session_reports(app)
     if not totals:
         return
+    local = (views.get("context_comparison") or {}).get("workspace_latest")
+    shared = (totals["comparison"] or {}).get("latest") or {}
+    if local and local["at_ms"] > shared.get("at_ms", 0):
+        # A restricted CLI can save its workspace report while the home DB is read-only.
+        # Never mutate cached totals or merge workspace assertions into install counts.
+        totals = dict(totals, workspace_latest=local)
     views["meter_totals"] = totals
     views["context_comparison"] = totals["comparison"]
     if native or totals["session"] is not None:

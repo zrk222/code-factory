@@ -4167,7 +4167,7 @@
       const failed=outcome({...row,resolved:false});
       const event=[names[row.brick],actionName(row),failed,row.started_at].filter(Boolean).join(" · ");
       paragraph(event);
-      const next=row.resolved ? "A later matching run cleared this"+(row.retry_started_at?" · "+row.retry_started_at:"")
+      const next=row.resolved ? (row.rerunLabel || "Recorded as resolved")
         : recoveryHint(row,latestLive?.daily_check);
       paragraph(next);
       if (!row.receipt_sha256) paragraph("No original receipt available. This is a local activity record.");
@@ -4266,7 +4266,9 @@
       item.dataset.quiet=newer || row.verdict==="NO_CHANGES";
       const meta=document.createElement("span");
       meta.className="run-meta";
-      const parts=[row.external ? "PR history" : row.assembly ? "Assembly" : host[row.host] || "Local",row.current_file];
+      const origin=row.external ? "PR history" : row.assembly ? "Assembly" : host[row.host] || "Local";
+      const parts=[row.attempts && !row.assembly ? "Source · "+origin : origin,row.current_file];
+      if (row.resolved) parts.push("Original · "+outcome({...row,resolved:false}));
       if (row.sequence_position) parts.push("Step "+row.sequence_position);
       if (row.assembly && !row.external && ["ok","failed"].includes(row.status)) {
         parts.push(Number.isSafeInteger(row.tokens_in)
@@ -4285,7 +4287,8 @@
         parts.push(observed+"/"+files+" polyglot files observed");
       }
       if (row.attempts>1) parts.push(row.attempts+(row.target_sha256 || row.assembly ? " attempts" : " unscoped attempts"));
-      if (row.attempts && row.target_sha256) parts.push("scope "+row.target_sha256.slice(0,8));
+      if (row.attempts && issuePin(row.target_sha256)) parts.push("scope "+row.target_sha256.slice(0,8));
+      if (row.rerunLabel) parts.push(row.rerunLabel);
       meta.textContent=parts.filter(Boolean).join(" · ");
       item.append(meta);
       const pins=[[row.external?"Audit receipt":"Receipt",row.receipt_sha256],["Execution intent",row.intent_sha256],
@@ -4771,7 +4774,8 @@
       document.getElementById("usage-comparison").title=unit?"Full JSON minus the CF brief in "+unit+". "+BRIEF_SOURCE_TITLE:"Without CF minus with CF. Negative means more tokens used.";
       const tracked=totals?.install!=null || Boolean(editor);
       document.getElementById("manual-pair").hidden=Boolean(editor || native);
-      paintBriefEvent(editor,context);
+      const localBrief=totals?.workspace_latest;
+      paintBriefEvent(editor,localBrief ? {latest:localBrief,unit:localBrief.unit} : context);
       document.getElementById("meter-period").textContent=tracked?"Since install":"Workspace";
       document.getElementById("meter-definition").textContent=(tracked?"Current session follows this IDE session across tabs and restarts. Since install includes only observed sessions in this editor. Codex counts increases after the first reading. Claude counts distinct replies including cached input. Earlier or missed activity is unknown. ":"Current session starts when Live opens. ")+(unit?"Used counts host tokens. Other columns compare each distinct CF brief against its full JSON in "+unit+". Smaller reports do not measure billing. The tok/s meter measures generated output between recent editor updates, including tool time. It clears after 30 seconds.":runDefinition);
       paintComparison(unit?context.lifetime:savings, "lifetime",unit);
@@ -4842,7 +4846,7 @@
         "Counts update automatically and can include work outside Code Factory. Run a local check or scan to see its summary size. Only matched runs measure end-to-end savings.";
     }
     const meterClock=new Intl.DateTimeFormat([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
-    const BRIEF_STALE_MS=30*60*1000, BRIEF_SOURCE="From CF briefs · ";
+    const BRIEF_STALE_MS=15*60*1000, BRIEF_SOURCE="From CF briefs · ";
     const BRIEF_SOURCE_TITLE="CF brief, Full and Saved count distinct reports once. Used stays live with editor updates.";
     let lastBriefPaint=null;
     function tickBriefAge(now=Date.now()) {
@@ -4866,7 +4870,8 @@
     function paintBriefEvent(editor,context) {
       lastBriefPaint={editor,context};
       const el=document.getElementById("brief-event"), table=document.getElementById("meter-table"), sample=context?.latest;
-      const valid=editor && context?.unit==="tokens" && Number.isSafeInteger(sample?.sequence) &&
+      const local=sample?.workspace_only===true;
+      const valid=editor && (context?.unit==="tokens" || (local && context?.unit==="bytes")) && Number.isSafeInteger(sample?.sequence) &&
         sample.sequence>0 && Number.isSafeInteger(sample.at_ms) && sample.at_ms>0 && sample.at_ms<8640000000000000 &&
         [sample.full,sample.brief].every(v=>typeof v==="string" && /^[1-9]\d{0,39}$/.test(v));
       el.hidden=!editor;
@@ -4882,20 +4887,20 @@
         delete el.dataset.sample;
         return;
       }
-      const key=[editor,sample.sequence,sample.at_ms,sample.full,sample.brief,sample.repeated===true].join("-")+
+      const key=[editor,local,context.unit,sample.sequence,sample.at_ms,sample.full,sample.brief,sample.repeated===true].join("-")+
         (stale?"-"+Math.floor(age/60000):"");
       if(el.dataset.sample===key) {tickBriefAge();return}
       const fresh=el.dataset.sample!==undefined && !stale;
       el.dataset.sample=key;
       const diff=BigInt(sample.full)-BigInt(sample.brief);
-      const change=diff===0n?"equal size":countFormat.format(diff>0n?diff:-diff)+(diff>0n?" fewer":" more")+" tokens";
+      const change=diff===0n?"equal size":countFormat.format(diff>0n?diff:-diff)+(diff>0n?" fewer":" more")+" "+context.unit;
       const at=meterClock.format(sample.at_ms);
       el.dataset.tone=stale?"stale":diff>0n?"saved":diff<0n?"more":"";
-      el.textContent=BRIEF_SOURCE+(stale ?
+      el.textContent=BRIEF_SOURCE+(local?"Workspace only · ":"")+(stale ?
         "none for "+briefAge(age)+" · last "+change :
         (sample.repeated?"Repeat · counted once":change));
       if(!stale) tickBriefAge();
-      el.title=stale?"Saved has not changed since "+at+". Work outside Code Factory does not create a brief. Used stays live.":
+      el.title=local?at+" · "+change+". This workspace report is separate from shared editor totals.":stale?"Saved has not changed since "+at+". Work outside Code Factory does not create a brief. Used stays live.":
         at+" · "+change+". "+(sample.repeated?"Already included in this session. Totals are unchanged.":"Full report minus CF brief. This does not estimate a bill.");
       if(fresh && !document.hidden && !paused && !matchMedia("(prefers-reduced-motion: reduce)").matches)
         el.animate([{opacity:.35},{opacity:1}],{duration:420});
@@ -5249,23 +5254,72 @@
       const failed=count-gaps;
       return failed+(failed===1?" failed check":" failed checks")+" · "+gaps+(gaps===1?" coverage gap":" coverage gaps");
     }
-    function groupAttempts(rows) {
+    const issuePin = value => typeof value==="string" && /^[a-f0-9]{64}$/.test(value);
+    function groupAttempts(rows,retain=false) {
       const groups = new Map();
       for (const row of rows) {
-        const pin=row.assembly_scope_sha256 || row.target_sha256 || row.intent_sha256;
-        const unknown=!pin && ["scan","check","command","assemble","continue"].includes(row.action);
-        const key = JSON.stringify([row.brick,row.action,row.assembly,pin,unknown ? row.id || row.started_at || groups.size : null]);
-        const first = groups.get(key);
-        if (first && !(limitedScan(first) && !limitedScan(row))) first.attempts++;
-        else groups.set(key,{...row,attempts:(first?.attempts || 0)+1});
+        const scope=[row.target_sha256,row.assembly_scope_sha256,row.intent_sha256];
+        const scoped=(row.target_sha256 || row.assembly_scope_sha256 || (row.assembly && row.intent_sha256)) &&
+          scope.every(pin=>pin==null || issuePin(pin));
+        const separate=!scoped || row.history_only || row.superseded || !["finished","failed"].includes(row.status);
+        const retry=row.resolved ? [row.retry_started_at,row.retry_receipt_sha256] : null;
+        const key=separate ? groups.size : JSON.stringify([row.brick,row.action,!!row.assembly,scope,retry]);
+        const first=groups.get(key);
+        if (!first) groups.set(key,{...row,attempts:1,prior:retain ? [] : undefined});
+        else if (limitedScan(first) && !limitedScan(row)) {
+          if (retain) {
+            const {prior,attempts,...past}=first;
+            prior.unshift(past);
+          }
+          groups.set(key,{...row,attempts:first.attempts+1,prior:first.prior});
+        } else {
+          first.attempts++;
+          first.prior?.push(row);
+        }
       }
       return [...groups.values()];
+    }
+    function retryTime(value) {
+      // Live timestamps retain microseconds. Date.parse truncates to milliseconds.
+      const match=typeof value==="string" && /T\d\d:\d\d:\d\d(?:\.(\d{1,6}))?(?:Z|[+-]\d\d:\d\d)$/.exec(value);
+      return match ? Date.parse(value)*1000+Number((match[1] || "").padEnd(6,"0").slice(3)) : NaN;
+    }
+    function rerunLabel(row,recent) {
+      if (row.assembly || row.history_only || row.superseded || row.status!=="finished" || !needsReview(row)) return "";
+      if (!row.resolved) return "Awaiting rerun";
+      const pin=row.retry_receipt_sha256, start=retryTime(row.retry_started_at);
+      const missing="Rerun proof unavailable";
+      if (!issuePin(pin) || !issuePin(row.target_sha256) ||
+          ![row,...(row.prior || [])].every(attempt=>attempt.resolved===true && pin!==attempt.receipt_sha256 &&
+            retryTime(attempt.started_at)<=retryTime(attempt.heartbeat_at) && retryTime(attempt.heartbeat_at)<=start)) return missing;
+      const matches=recent.filter(next=>
+        next.brick===row.brick && next.action===row.action && next.target_sha256===row.target_sha256 &&
+        next.assembly_scope_sha256===row.assembly_scope_sha256 && next.intent_sha256===row.intent_sha256 &&
+        next.receipt_sha256===pin && next.started_at===row.retry_started_at);
+      const retry=matches[0];
+      if (matches.length!==1 || !completedRow(retry) || notRun(retry) || retry.assembly || retry.resolved ||
+          retry.history_only || retry.superseded || !(retryTime(retry.heartbeat_at)>=start) ||
+          (["scan","check"].includes(row.action) && retry.verdict!=="PASS" &&
+            !(row.action==="scan" && retry.verdict==="STATIC_CLEAN"))) return missing;
+      return "Rerun · "+(retry.verdict==="PASS" ? "Passed" : outcome(retry))+" · "+pin.slice(0,10);
+    }
+    function attemptHistory(item,row) {
+      const details=document.createElement("details"), title=document.createElement("summary");
+      details.dataset.pin=JSON.stringify(["attempts",row.brick,row.action,row.target_sha256,row.started_at]);
+      title.textContent=row.prior.length+(row.prior.length===1?" other attempt":" other attempts");
+      const attempts=document.createElement("ol");
+      for (const past of row.prior) attempts.append(commandLine(actionName(past),past));
+      details.append(title,attempts);
+      item.append(details);
     }
     function paintOperations(rows) {
       const filtered = timelineRows(rows).filter(matchesFilter);
       const open = activeFilter === "open";
-      const daily = open && latestLive?.daily_check;
-      const key = JSON.stringify([activeFilter,searchQuery,rows.length,filtered,daily?.receipt_sha256,latestLive?.assistant?.state]);
+      const history = activeFilter === "attention" || activeFilter === "resolved";
+      const daily = (open || history) && latestLive?.daily_check;
+      const display = open || history ? groupAttempts(filtered,history) : filtered;
+      if (history || open) for (const row of display) row.rerunLabel=rerunLabel(row,rows);
+      const key = JSON.stringify([activeFilter,searchQuery,rows.length,display,daily?.receipt_sha256,daily?.review?.next_action,latestLive?.assistant?.state]);
       if (key === lastTimeline) return;
       lastTimeline = key;
       empty.hidden = filtered.length > 0;
@@ -5275,7 +5329,6 @@
       }
       const list = document.createDocumentFragment();
       const seen = new Set();
-      const display = open ? groupAttempts(filtered) : filtered;
       const scope = document.getElementById("issue-scope");
       scope.hidden = !open || !display.length;
       if (!scope.hidden) {
@@ -5286,7 +5339,8 @@
       }
       for (const row of display) {
         const item = commandLine((names[row.brick] || row.brick || "Assembly") + " · " + actionName(row), row);
-        if (open || (activeFilter === "attention" && row.history_only && !row.resolved)) {
+        if (row.prior?.length) attemptHistory(item,row);
+        if (open || (activeFilter === "attention" && !row.resolved)) {
           const tip = document.createElement("span");
           tip.className = "tip";
           tip.textContent = recoveryHint(row,daily);

@@ -1679,7 +1679,7 @@
         "tests/test_assembly_process.py::test_ci_shards_assign_every_node_exactly_once",
         "tests/test_assembly_process.py::test_ci_runs_native_python_matrix_on_all_supported_host_families",
         "tests/test_assembly_process.py::test_ci_shards_keep_all_profiles_and_existing_bounds",
-        "tests/test_assembly_process.py::test_ci_shard_seed_87_is_limited_to_ubuntu_primary_coverage",
+        "tests/test_assembly_process.py::test_ci_shard_seed_113_is_limited_to_ubuntu_primary_coverage",
         "tests/test_assembly_process.py::test_ci_preserves_all_protected_status_identities",
         "tests/test_audit_rule_search.py::test_search_inventory_matches_the_six_lane_source_count",
         "tests/test_audit_rule_search.py::test_search_inventory_includes_process_rejection_conditions",

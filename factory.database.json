@@ -1,4 +1,7 @@
 {
   "schema": "factory.database-context-config.v1",
-  "dialect": "sqlite"
+  "dialect": "sqlite",
+  "migration_order": [
+    "tests/fixtures/local_stores.sqlite.sql"
+  ]
 }

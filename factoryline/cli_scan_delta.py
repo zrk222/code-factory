@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from .runtime_audit_stateful import summarize_scan_coverage
-from . import compat_sha
+from . import compat_sha, is_sha256_hex
 from .context_protocol_audit import _scan_auth_key
 from .proof_delta import _new_evidence
 from .repo_coordination import _make_scan_shard, _static_scan_cache_dir
@@ -76,6 +76,106 @@ def _history(root):
     if not key:
         raise ValueError("Scan history authentication is unavailable.")
     return shard / "observations-delta.bin", key, (identity,)
+
+
+def _safe_input(name):
+    return (
+        isinstance(name, str)
+        and name.isprintable()
+        and not any(part in {"", ".", ".."} for part in name.split("/"))
+        and ":" not in name
+        and "\\" not in name
+    )
+
+
+def _input_snapshot(result):
+    """Only compare the measured Python and configuration inputs of a sealed scan."""
+    core = dict(result)
+    receipt = core.pop("run_receipt_sha256", None)
+    core.pop("gate", None)
+    core.pop("fast_checks", None)
+    if receipt != compat_sha(core):
+        return None
+    static = result["static_security"]
+    lane = static.get("python_ast_security", static)
+    if lane.get("audit_coverage", {}).get("complete") is not True:
+        return None
+    sources = lane.get("sources")
+    if not isinstance(sources, list):
+        return None
+    inputs = {}
+    for category, records in (
+        ("source", sources),
+        (
+            "configuration",
+            lane.get("oracle_context", {}).get("configuration_sources", []),
+        ),
+        (
+            "configuration",
+            lane.get("database_context", {}).get("configuration_sources", []),
+        ),
+    ):
+        for record in records:
+            name, digest = record.get("path"), record.get("sha256")
+            if (
+                not _safe_input(name)
+                or not is_sha256_hex(digest)
+                or name in inputs
+                or len(inputs) >= 4096
+            ):
+                return None
+            inputs[name] = [category, digest]
+    return {"scope": result["scope"], "inputs": inputs}
+
+
+def _input_changes(previous, current, timing):
+    """Explain differences, without inferring deletion from a partial inventory."""
+    if not previous or not current:
+        return {"reason": "input_history_unavailable", "scope": "unknown", "edits": []}
+    prior, now = previous["inputs"], current["inputs"]
+    if not isinstance(prior, dict) or any(
+        not _safe_input(path)
+        or not isinstance(binding, list)
+        or len(binding) != 2
+        or binding[0] not in ("configuration", "source")
+        or not is_sha256_hex(binding[1])
+        for path, binding in prior.items()
+    ):
+        return {"reason": "input_history_unavailable", "scope": "unknown", "edits": []}
+    full = previous["scope"] == current["scope"] == "full"
+    paths = prior.keys() | now.keys() if full else prior.keys() & now.keys()
+    edits = []
+    for path in sorted(paths):
+        if prior.get(path) == now.get(path):
+            continue
+        operation = (
+            "added"
+            if path not in prior
+            else "removed"
+            if path not in now
+            else "modified"
+        )
+        edits.append(
+            {
+                "path": path,
+                "kind": (now.get(path) or prior[path])[0],
+                "change": operation,
+            }
+        )
+    if not paths and not full:
+        return {"reason": "no_shared_inputs", "scope": "overlap", "edits": []}
+    result = {
+        "reason": "inputs_changed" if edits else "same_measured_inputs",
+        "scope": "full" if full else "overlap",
+        "edits": edits,
+    }
+    scanned, reused = (
+        timing.get("python_files_scanned"),
+        timing.get("python_files_reused"),
+    )
+    if type(scanned) is type(reused) is int and 0 <= reused <= scanned:
+        result["python_files_rechecked"] = scanned - reused
+    return result
 
 
 def _compare(previous, result):
@@ -170,6 +270,12 @@ def _update_scan_history(path, key, scope, result, explicit):
         if path.exists() and previous is None:
             raise ValueError("Previous scan history could not be authenticated.")
         delta, findings = _compare(previous, result)
+        snapshot = _input_snapshot(result)
+        changes = _input_changes(
+            (previous or {}).get("snapshot"), snapshot, result.get("timing", {})
+        )
+        if previous is not None:
+            delta["invalidation"] = changes
         receipt = (
             _receipt(result, delta) if explicit or previous is not None else result
         )
@@ -177,6 +283,10 @@ def _update_scan_history(path, key, scope, result, explicit):
             "findings": findings,
             "receipt_sha256": receipt["run_receipt_sha256"],
         }
+        if snapshot and _seal_python_scan(
+            path, key, scope, json.dumps({**state, "snapshot": snapshot})
+        ):
+            return receipt
         if not _seal_python_scan(path, key, scope, json.dumps(state)):
             raise ValueError("Scan history exceeds its byte budget.")
         return receipt
@@ -218,6 +328,34 @@ def output_contract(discovery):
         "properties": {
             "state": {"enum": ["compared", "first_observation"]},
             "scope": {"type": "string"},
+            "invalidation": {
+                "type": "object",
+                "required": ["reason", "scope", "edits"],
+                "properties": {
+                    "reason": {
+                        "enum": [
+                            "inputs_changed",
+                            "same_measured_inputs",
+                            "input_history_unavailable",
+                            "no_shared_inputs",
+                        ]
+                    },
+                    "scope": {"enum": ["full", "overlap", "unknown"]},
+                    "python_files_rechecked": {"type": "integer", "minimum": 0},
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["path", "kind", "change"],
+                            "properties": {
+                                "path": {"type": "string"},
+                                "kind": {"enum": ["source", "configuration"]},
+                                "change": {"enum": ["added", "modified", "removed"]},
+                            },
+                        },
+                    },
+                },
+            },
             "prior_receipt_sha256": {"anyOf": [digest, {"type": "null"}]},
             "counts": {
                 "type": "object",
@@ -253,6 +391,24 @@ def print_delta(result):
                     for name, count in delta["counts"].items()
                 ),
             )
+
+            if changes := delta.get("invalidation"):
+                if changes["reason"] == "input_history_unavailable":
+                    print("No verified input history for this comparison.")
+                elif changes["reason"] == "no_shared_inputs":
+                    print("No shared measured paths across these scans.")
+                elif changes["edits"]:
+                    print("Prior scan inputs changed:")
+                    for edit in changes["edits"][:20]:
+                        print(f"  {edit['change']} {edit['kind']}: {edit['path']}")
+                    if len(changes["edits"]) > 20:
+                        print(
+                            "See JSON for all", len(changes["edits"]), "changed inputs."
+                        )
+                else:
+                    print("No edits to shared measured inputs since the prior scan.")
+                if "python_files_rechecked" in changes:
+                    print("Python files rechecked:", changes["python_files_rechecked"])
 
 
 def _semantic_lanes(py, counts):

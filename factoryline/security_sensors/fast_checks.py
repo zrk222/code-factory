@@ -517,7 +517,7 @@ def _display_level(row):
     ):
         return "INFO"
     if row.get("source") == "pattern":
-        from ..precision_memory import file_role
+        from .. import file_role
 
         if file_role(row["path"]) in {"test", "fixture"} and row["severity"] == "error":
             return "MEDIUM"

@@ -9,7 +9,8 @@ import ast
 import hashlib
 import json as _json
 from datetime import datetime as _datetime, timezone as _timezone
-from pathlib import Path as _Path
+from pathlib import Path as _Path, PurePosixPath
+from functools import lru_cache
 
 
 SCAN_LEGEND = """Scan scope · Python static analysis, advisory local patterns and configured workers.
@@ -507,3 +508,35 @@ def _replace_with_retry(
             ):
                 raise
             time.sleep(0.01 * (attempt + 1))
+
+
+def _is_test_path(directories: set[str], name: str) -> bool:
+    return bool(
+        directories & {"test", "tests", "__tests__"}
+        or (
+            name == "conftest.py"
+            or name.startswith("test_")
+            or name.endswith("_test.py")
+            or re.search(r"\.(?:test|spec)\.[cm]?[jt]sx?\Z", name)
+        )
+    )
+
+
+@lru_cache(maxsize=4096)
+def file_role(relative: str) -> str:
+    """Classify repository paths conservatively for finding review and display."""
+    path = PurePosixPath(relative.replace("\\", "/"))
+    if path.is_absolute() or ".." in path.parts or ":" in relative:
+        return "product"
+    directories = set(path.parts[:-1])
+    if directories & {"fixture", "fixtures", "__fixtures__"}:
+        return "fixture"
+    if _is_test_path(directories, path.name):
+        return "test"
+    if directories & {"doc", "docs"} or path.suffix in {".md", ".rst"}:
+        return "docs"
+    if "generated" in directories or path.name.endswith(
+        (".generated.py", ".generated.js")
+    ):
+        return "generated"
+    return "product"

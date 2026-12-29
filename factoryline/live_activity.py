@@ -42,8 +42,8 @@ from .proof_delta_telemetry import (
     activation_binding,
     build_explain_help_recheck,
 )
-from .telemetry import live_deadline, project_usage
-from .telemetry import _audit_history, _daily_policy_counts, _language_summary
+from .telemetry import _language_summary, project_usage
+from .meter import _audit_history, _daily_policy_counts, live_deadline
 from .telemetry import reviewed_finding_count, live_ram_percent as live_ram_percent
 from .first_lap import _static_findings, _utc_today
 import stat
@@ -2373,12 +2373,17 @@ def record_daily_check(
                 view["snapshot_sha256"] = weekly["snapshot"]
                 view["base_commit"] = report["snapshot"].get("base")
                 view["summary_sha256"] = compat_sha(view)
-        write_live_record(path, view)
-        from .savings import record_context
-
-        record_context(path.parent, report, view)
+        _write_check_brief(path, report, view)
     except (OSError, ValueError, TypeError, KeyError):
         return
+
+
+def _write_check_brief(path, report, view):
+    from .savings import record_context
+
+    write_live_record(path, view)
+    if path.suffix == ".daily" and not _nothing_checked(report):
+        record_context(path.parent, report, view)
 
 
 def _valid_daily_record(data):

@@ -13391,6 +13391,8 @@ def test_sql_alias_resolver_only_visits_name_receivers():
     assert connection("42") is None
     assert cursor("connect().cursor()") == "sqlite3"
     assert cursor("42") is None
+    assert cursor("logger.info()") is None
+    assert cursor("obj.fetch()") is None
     assert lookups == []
     assert connection("db") == "django"
     assert cursor("db.cursor()") == "django"
@@ -13428,3 +13430,291 @@ def test_flow_binding_reuses_exact_projection_without_promoting_unproven_names(
     state = [flow._SecurityFlowState(), set(), {"origin"}]
     flow._security_bind_flow_targets(expression, {"target"}, state, {})
     assert "target" not in state[0] and "target" in state[2]
+
+
+@pytest.mark.parametrize(
+    "cpus,busy,headroom,cap,expected",
+    [
+        (16, 0, 4096, 8, 8),
+        (8, 50, 4096, 8, 4),
+        (16, 95, 4096, 8, 0),
+        (16, 0, 768, 8, 4),
+        (16, 0, 767, 8, 3),
+        (16, 0, 4096, 1, 1),
+        (1, 0, 4096, 8, 0),
+    ],
+)
+def test_scan_local_process_budget(cpus, busy, headroom, cap, expected):
+    from factoryline.assembly_process import _sensor_slots
+
+    profile = dict(
+        effective_cpus=cpus,
+        busy_percent=busy,
+        worker_budget_mib=4096 + headroom,
+        reserved_mib=2048,
+    )
+    assert _sensor_slots(profile, 426, 2048, cap) == expected
+    assert _sensor_slots(dict(profile, task_slots=4), 426, 2048, cap) == 0
+    assert _sensor_slots(dict(profile, override=1), 426, 2048, cap) <= 1
+
+
+def test_resident_dispatch_does_not_override_short_tails_or_repack(monkeypatch):
+    from factoryline import audit_action_refs as owner, worker_budget as budget
+    from factoryline import runtime_audit_integrity as admission
+
+    monkeypatch.setattr(owner, "spawn_scan_workers", lambda *_: 1)
+    monkeypatch.setattr(owner, "_can_fork", lambda: False)
+    monkeypatch.setattr(budget, "spawn_pool_running", lambda: True)
+    wire = "f" * 64
+    monkeypatch.setattr(admission, "ready_scan_capacity", lambda *_: wire)
+    choose = admission.scan_parallel_admission
+    for n in (1, 2, 3):
+        assert choose(owner, range(n), 1 << 20, {}) == (1, None)
+    assert choose(owner, range(4), owner._SPAWN_SCAN_WARM_BYTES - 1, {}) == (1, None)
+    assert choose(owner, range(4), 1 << 20, {}) == (2, wire)
+    monkeypatch.setattr(owner, "_can_fork", lambda: True)
+    assert choose(owner, range(4), 1 << 20, {}) == (1, None)
+
+
+def test_ready_scan_capacity_preserves_only_a_bound_resident(monkeypatch):
+    from factoryline.runtime_audit_integrity import ready_scan_capacity
+    from factoryline import worker_budget as budget
+
+    monkeypatch.setattr(budget, "_SPAWN_POOL", _Namespace_refactor(_max_workers=1))
+    monkeypatch.setattr(budget, "monotonic", lambda: 10)
+    monkeypatch.delenv("FACTORY_SCAN_WORKERS", raising=False)
+    profile = dict(
+        effective_cpus=16, worker_budget_mib=3517, reserved_mib=2048, busy_percent=34
+    )
+    monkeypatch.setattr(budget, "cpu_kernel_profile", lambda: profile)
+    stats = {"_scan_deadline": 40, "_resident_scan": ("bound",)}
+
+    def ready(match=True):
+        return ready_scan_capacity(budget, stats, {}, lambda _, n: match and n == 1)
+
+    assert ready() and not ready(False)
+    for key, value in (
+        ("override", 1),
+        ("effective_cpus", 1),
+        ("busy_percent", 85),
+        ("worker_budget_mib", 2815),
+    ):
+        with monkeypatch.context() as m:
+            m.setitem(profile, key, value)
+            assert not ready()
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "1")
+    assert not ready()
+    monkeypatch.delenv("FACTORY_SCAN_WORKERS")
+    stats["_scan_deadline"] = 39.9
+    assert not ready()
+
+
+def test_scan_local_sensor_result_parity_and_drift(tmp_path):
+    from factoryline import assembly_process as lane, security_sensors as sensors
+
+    raw = b"import ctypes as ct\ndef copy(user_buf):\n    ct.memmove(0, user_buf, 1)\n"
+    name = "bridge.py"
+    path = tmp_path / name
+    result = lane._local_sensor_batch(
+        [(name, raw)],
+        sensors.scan_prompt_injection_and_bidi,
+        sensors.scan_python_ast_ffi,
+        sensors._cache_entry_digest,
+    )
+    expected = sensors.enterprise_security_findings(path, name, None, raw.decode())
+    assert expected
+    state = lane._SensorWindow(None, 2, 0, None)
+    state.retain(result)
+    token = lane._LOCAL_SENSORS.set(state)
+    try:
+        assert (
+            lane.local_sensor_findings(path, name, None, raw.decode(), sensors)
+            == expected
+        )
+        assert state.used == {result[0]}
+        state.retain(result)
+        assert lane.local_sensor_findings(path, name, None, "x = 1", sensors) == []
+        assert (
+            lane.local_sensor_findings(path, name, None, raw.decode(), sensors)
+            == expected
+        )
+        pid, tag, ((_, digest, _),) = result
+        state.used.clear()
+        for version, payload in (("old", b"[]"), (tag, b"[{}]"), (tag, b"?")):
+            state.retain((pid, version, [(name, digest, payload)]))
+            assert (
+                lane.local_sensor_findings(path, name, None, raw.decode(), sensors)
+                == expected
+            )
+            assert not state.used
+    finally:
+        lane._LOCAL_SENSORS.reset(token)
+
+
+def test_scan_sensor_batches_bounded(tmp_path):
+    from factoryline import assembly_process as lane
+
+    files = {tmp_path / f"m{i}.py": b"a" * max(1, i * 4096) for i in range(40)}
+    batches = list(lane._sensor_batches(tmp_path, files))
+    assert len(batches) > 1
+    assert all(
+        len(b) <= 12 and sum(len(raw) for _, raw in b) <= 512 * 1024 for b in batches
+    )
+    assert {tmp_path / name: raw for b in batches for name, raw in b} == files
+
+
+def test_local_sensor_spawned_parity_and_early_retirement(tmp_path, monkeypatch):
+    import os
+    import threading
+    import time
+    from factoryline import assembly_process as lane, review_integrity as owner
+    from factoryline import security_sensors as sensors, worker_budget as budget
+
+    retired = threading.Event()
+    profile = dict(effective_cpus=8, worker_budget_mib=8192, reserved_mib=2048)
+    monkeypatch.setattr(budget, "cpu_kernel_profile", lambda: profile)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", None)
+    monkeypatch.setattr(budget, "spawn_pool_failure", lambda: None)
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "2")
+    original = ProcessPoolExecutor.shutdown
+
+    def observe(pool, *args, **kwargs):
+        original(pool, *args, **kwargs)
+        retired.set()
+
+    monkeypatch.setattr(ProcessPoolExecutor, "shutdown", observe)
+    raw = b"import ctypes as ct\ndef copy(user_buf):\n    ct.memmove(0, user_buf, 1)\n#"
+    raw += b"x" * 16384
+    files = {tmp_path / f"b{i}.py": raw for i in range(64)}
+    stats = {"_scan_deadline": time.monotonic() + 60}
+    with owner.model_warmup_scope():
+        with monkeypatch.context() as drift:
+            drift.setattr(sensors, "_ENTERPRISE_RULESET_SHA256", "parent-only")
+            lane.prepare_local_sensors(tmp_path, files, stats, owner, sensors)
+            state = lane._LOCAL_SENSORS.get()
+            assert state.slots == stats["sensor_slots"] == 2
+            assert retired.wait(20), "workers must retire before the parent exits"
+            assert len(state.ready) == len(files)
+            assert lane._take_sensor_rows(state, "b0.py", raw.decode(), sensors) is None
+            assert not state.used
+        for path in files:
+            hits = sensors.enterprise_security_findings(
+                path, path.name, None, raw.decode()
+            )
+            assert (
+                hits
+                and lane.local_sensor_findings(
+                    path, path.name, None, raw.decode(), sensors
+                )
+                == hits
+            )
+        assert state.used and os.getpid() not in state.used
+    assert lane._LOCAL_SENSORS.get() is None
+    assert stats["sensor_processes"] == len(state.used)
+
+
+def test_local_sensor_delayed_workers_stop_only_owned_pool(monkeypatch):
+    import threading
+    import time
+    from factoryline import assembly_process as lane, review_integrity as owner
+
+    spawned = threading.Event()
+    submitted, stopped = [], []
+    pool = ProcessPoolExecutor(2, mp_context=multiprocessing.get_context("spawn"))
+    submit = pool.submit
+
+    def delay(*args):
+        task = submit(time.sleep, 60)
+        submitted.append(task)
+        if len(submitted) == 2:
+            spawned.set()
+        return task
+
+    def stop(executor):
+        stopped.append(executor)
+        owner._ScanDrainTimeout().stop_workers(executor)
+
+    monkeypatch.setattr(pool, "submit", delay)
+    window = lane._SensorWindow(pool, 2, time.monotonic() + 60, stop)
+    batches = iter([[("test.py", b"x = 1")]] * 100)
+    thread = threading.Thread(target=window.run, args=(batches, ()), daemon=True)
+    token = lane._LOCAL_SENSORS.set(window)
+    try:
+        thread.start()
+        assert spawned.wait(10)
+        deadline = time.monotonic() + 5
+        while (
+            not any(job.running() for job in submitted) and time.monotonic() < deadline
+        ):
+            time.sleep(0.01)
+        assert any(job.running() for job in submitted)
+        start = time.monotonic()
+    finally:
+        lane._finish_sensors(window, thread, token, {})
+    assert time.monotonic() - start < 5
+    window.stop_once()
+    assert lane._LOCAL_SENSORS.get() is None and not window.ready
+    assert stopped == [pool] and len(submitted) == 2
+
+
+def test_local_sensor_budget_shared_with_model_workers(tmp_path, monkeypatch):
+    from factoryline import assembly_process as lane, worker_budget as budget
+
+    files = {tmp_path / f"f{i}.py": b"x" * 8192 for i in range(128)}
+    profile = dict(effective_cpus=8, worker_budget_mib=8192, reserved_mib=2048)
+    monkeypatch.setattr(budget, "cpu_kernel_profile", lambda: profile)
+    monkeypatch.setattr(budget, "spawn_pool_failure", lambda: None)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", _Namespace_refactor(_max_workers=2))
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "8")
+    assert lane._local_sensor_slots(files, {}, budget) == 5
+    profile["override"] = 4
+    assert lane._local_sensor_slots(files, {}, budget) == 2
+    profile["busy_percent"] = 75
+    assert lane._local_sensor_slots(files, {}, budget) == 0
+    profile["busy_percent"] = 0
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "2")
+    assert lane._local_sensor_slots(files, {}, budget) == 0
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "8")
+    profile["worker_budget_mib"] = 2048 + 3 * 512 + 191
+    assert lane._local_sensor_slots(files, {}, budget) == 0
+    monkeypatch.setattr(budget, "spawn_pool_failure", lambda: "failed")
+    profile["worker_budget_mib"] = 8192
+    assert lane._local_sensor_slots(files, {}, budget) == 0
+
+
+def test_local_sensor_result_budget_and_failed_batch_keep_cold_path(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import Future
+    import time
+    from factoryline import assembly_process as lane, security_sensors as sensors
+
+    name = "sample.py"
+    text = "# " + chr(0x202E) + "hidden"
+    batch = [(name, text.encode())]
+    checks = (
+        sensors.scan_prompt_injection_and_bidi,
+        sensors.scan_python_ast_ffi,
+        sensors._cache_entry_digest,
+    )
+    monkeypatch.setattr(lane, "_SENSOR_BATCH_BYTES", 80)
+    assert not lane._local_sensor_batch(batch, *checks)[2]
+    monkeypatch.setattr(lane, "_SENSOR_RESULT_BYTES", 80)
+    failed = Future()
+    failed.set_exception(RuntimeError("worker interrupted"))
+    retired = []
+    pool = _Namespace_refactor(
+        submit=lambda *args: failed, shutdown=lambda **kw: retired.append(kw)
+    )
+    window = lane._SensorWindow(pool, 2, time.monotonic() + 10, None)
+    window.run(iter([batch]), checks)
+    assert retired == [dict(wait=False, cancel_futures=True)]
+    rows = [(f"{letter}.py", b"x" * 32, b"[]") for letter in "abc"]
+    window.retain((5, "test", rows))
+    assert window.remaining == 0 and set(window.ready) == {"a.py", "b.py"}
+    token = lane._LOCAL_SENSORS.set(window)
+    try:
+        hits = lane.local_sensor_findings(tmp_path / name, name, None, text, sensors)
+        assert hits and hits[0]["code"] == "AI-BIDI-001" and not window.used
+    finally:
+        lane._LOCAL_SENSORS.reset(token)

@@ -1740,6 +1740,7 @@ _REJECTION_PREFIXES = ("E_", "RUNTIME_", "CROSS_", "HOLLOW_", "INCOMPLETE_")
 _NON_REJECTION_MARKERS = {
     "BEGIN",  # SQLite transaction boundaries.
     "COMMIT",
+    "ROLLBACK",
     "E_SCAN_DRAIN",  # Worker teardown, not a stateful contract rejection.
     "FACTORY_SCAN_WORKERS",  # Cold-scan configuration, never a rejection code.
     "FACTORY_SCAN_CACHE_DIR",  # Cache location or cold-run switch.

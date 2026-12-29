@@ -6455,11 +6455,59 @@ def test_repair_check_receipt_states_expected_result(tmp_path: Path) -> None:
         directory, state, check, "repaired", outcome, True
     )
     assert state["checks"][-1]["result"] == "PASS"
+    assert state["checks"][-1]["fix_proof"] == "unproven"
+    assert state["checks"][-1]["fix_reason"] == "missing_or_duplicate_baseline"
     outcome["result"]["exit_code"] = 1
     assert not repair_sandbox._record_check(
         directory, state, check, "repaired", outcome, True
     )
     assert state["checks"][-1]["result"] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("matched", "matched_failure_then_pass"),
+        ("green", "baseline_mismatch"),
+        ("runner", "expected_result_not_confirmed"),
+        ("changed", "baseline_mismatch"),
+        ("tampered", "baseline_log_mismatch"),
+        ("missing", "baseline_log_unavailable"),
+        ("duplicate", "missing_or_duplicate_baseline"),
+    ],
+)
+def test_repair_fix_proof(tmp_path, case, reason):
+    approval = "b" * 64
+    directory = tmp_path / ".factory" / "repair-attempts" / approval
+    state = repair_sandbox._begin_attempt(directory, approval)
+    check = _repair_checks()[0]
+    result = {
+        "stdout": b"repair not applied",
+        "exit_code": 0 if case == "green" else 1,
+        "cleanup_confirmed": True,
+        "reason": None,
+    }
+    outcome = {"result": result, "container_cleanup_confirmed": True}
+    repair_sandbox._record_check(directory, state, check, "baseline", outcome, True)
+    baseline = state["checks"][0]
+    log = directory / baseline["log"]
+    if case == "green":
+        assert baseline["fix_reason"] == "baseline_passed"
+    elif case == "changed":
+        check["argv"].append("different")
+    elif case == "tampered":
+        log.write_bytes(b"repair not applied")
+    elif case == "missing":
+        log.unlink()
+    elif case == "duplicate":
+        state["checks"].append(baseline)
+    result.update(
+        stdout=b"passed", exit_code=0, reason="timeout" if case == "runner" else None
+    )
+    repair_sandbox._record_check(directory, state, check, "repaired", outcome, True)
+    row = state["checks"][-1]
+    assert row["fix_reason"] == reason
+    assert row["fix_proof"] == ("verified" if case == "matched" else "unproven")
 
 
 def _write_lineage_run(

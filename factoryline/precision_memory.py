@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 import hashlib
 import io
@@ -33,11 +32,12 @@ import subprocess
 import sys
 import tempfile
 import tokenize
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 
 from . import CodedRuntimeError, is_sha256_hex
 from .runtime_audit_common import read_stable_json
+from . import file_role as file_role
 from .continuity import (
     CONTINUITY_RECORD_SCHEMA,
     ContinuityError,
@@ -731,38 +731,6 @@ def healthy_repo_fp_rates(false_positives: int, pull_requests: int, lines_of_cod
 # --------------------------------------------------------------------------
 
 
-def _is_test_path(directories: set[str], name: str) -> bool:
-    return bool(
-        directories & {"test", "tests", "__tests__"}
-        or (
-            name == "conftest.py"
-            or name.startswith("test_")
-            or name.endswith("_test.py")
-            or re.search(r"\.(?:test|spec)\.[cm]?[jt]sx?\Z", name)
-        )
-    )
-
-
-@lru_cache(maxsize=4096)
-def file_role(relative: str) -> str:
-    """Classify repository paths conservatively for finding review and display."""
-    path = PurePosixPath(relative.replace("\\", "/"))
-    if path.is_absolute() or ".." in path.parts or ":" in relative:
-        return "product"
-    directories = set(path.parts[:-1])
-    if directories & {"fixture", "fixtures", "__fixtures__"}:
-        return "fixture"
-    if _is_test_path(directories, path.name):
-        return "test"
-    if directories & {"doc", "docs"} or path.suffix in {".md", ".rst"}:
-        return "docs"
-    if "generated" in directories or path.name.endswith(
-        (".generated.py", ".generated.js")
-    ):
-        return "generated"
-    return "product"
-
-
 def _signature(rel_path: str, node: ast.AST) -> str:
     keyword = "class" if isinstance(node, ast.ClassDef) else "def"
     args = "" if isinstance(node, ast.ClassDef) else ast.unparse(node.args)
@@ -1307,9 +1275,170 @@ def _reviewed_calibration():
     return model if accepted else None, evidence
 
 
+def _independent_manifest(report):
+    """Validate the native source manifest without consulting its verdict."""
+    from .primitive_observation_binding import _trusted_core_source_binding
+
+    core = report if "findings" in report else report.get("static_security", {})
+    if not isinstance(core, Mapping):
+        return None
+    sources = core.get("sources")
+    digest = core.get("source_manifest_sha256")
+    if not isinstance(sources, list) or not 1 <= len(sources) <= 1024:
+        return None
+    if not isinstance(digest, str) or not is_sha256_hex(digest):
+        return None
+    keys = ("sources", "oracle_context", "database_context")
+    if any(key not in core for key in keys):
+        return None
+    manifest = {key: core[key] for key in keys}
+    if core.get("provider_analysis_profile") is not None:
+        manifest["provider_analysis_profile"] = core["provider_analysis_profile"]
+    if _sha(manifest) != digest:
+        return None
+    bindings = {}
+    for item in sources:
+        binding = _trusted_core_source_binding(item)
+        if binding is None or binding[0] in bindings:
+            return None
+        bindings[binding[0]] = item
+    return digest, bindings
+
+
+def _dynamic_call_at(tree, span):
+    """Resolve the exact call from fresh syntax, rejecting ambiguous bindings."""
+    from . import review_integrity as integrity
+
+    matches = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (node.lineno, node.col_offset, node.end_lineno, node.end_col_offset) == span
+    ]
+    if len(matches) != 1:
+        return None
+    call = matches[0]
+    if not isinstance(call.func, ast.Name) or call.func.id not in {"eval", "exec"}:
+        return None
+    name = call.func.id
+    if not call.args or not isinstance(
+        call.args[0], (ast.Name, ast.Attribute, ast.Subscript)
+    ):
+        return None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.arg) and node.arg == name:
+            return None
+        if (
+            isinstance(
+                node,
+                (
+                    ast.FunctionDef,
+                    ast.AsyncFunctionDef,
+                    ast.ClassDef,
+                    ast.ExceptHandler,
+                    ast.MatchAs,
+                    ast.MatchStar,
+                ),
+            )
+            and node.name == name
+        ):
+            return None
+        if (
+            isinstance(node, ast.alias)
+            and (node.asname or node.name.split(".")[0]) == name
+        ):
+            return None
+        if isinstance(node, ast.MatchMapping) and node.rest == name:
+            return None
+    return name if integrity._fixed_program_builtin_identity(call, tree, name) else None
+
+
+def _check_dynamic_execution(root, manifest, row, files, cache):
+    from .protocol import source_matches
+
+    path = row.get("path")
+    if not isinstance(path, str) or _normalize_rel_path(path) != path:
+        return {"reason": "invalid_path"}
+    if manifest is None or path not in manifest[1]:
+        return {"reason": "missing_or_invalid_manifest"}
+    digest, bindings = manifest
+    binding = bindings[path]
+    span = tuple(row.get(k) for k in ("line", "column", "end_line", "end_column"))
+    if not all(_is_int(v) for v in span):
+        return {"reason": "missing_or_invalid_span"}
+    source = _read_source(root, path)
+    if source is None:
+        return {"reason": "source_unavailable"}
+    raw = source.encode("utf-8")
+    actual = hashlib.sha256(raw).hexdigest()
+    if not source_matches(binding, {"bytes": len(raw), "sha256": actual}):
+        return {"reason": "source_mismatch"}
+    if files is not None and files.get(path) != source:
+        return {"reason": "capture_mismatch"}
+    key = (path, digest, actual)
+    if key not in cache:
+        cache[key] = ast.parse(source, filename=path)
+    name = _dynamic_call_at(cache[key], span)
+    if name is None:
+        return {"reason": "unsupported_or_ambiguous_call"}
+    facts = row.get("facts")
+    if not isinstance(facts, Mapping) or facts.get("call") != name:
+        return {"reason": "call_mismatch"}
+    return {
+        "status": "CONFIRMED",
+        "source_manifest_sha256": digest,
+        "source_sha256": actual,
+        "path": path,
+        "span": list(span),
+        "call": name,
+    }
+
+
+def verify_dynamic_execution(root, report, rows, files):
+    """Record a bounded second observation. Never promote it into a waiver."""
+    cache = {}
+    manifest = None
+    checked = 0
+    for row in rows:
+        row.pop("independent_detection", None)
+        if row.get("code") != "SECURITY_DYNAMIC_EXECUTION" or not row.get(
+            "static_severity_block"
+        ):
+            continue
+        evidence = {
+            "schema": "factory.independent-detection.v1",
+            "status": "UNVERIFIED",
+        }
+        if checked >= BLOCK_CAP:
+            evidence["reason"] = "verification_budget"
+        else:
+            try:
+                if checked == 0:
+                    manifest = _independent_manifest(report)
+                evidence.update(
+                    _check_dynamic_execution(
+                        Path(root).resolve(), manifest, row, files, cache
+                    )
+                )
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                SyntaxError,
+                RecursionError,
+                OverflowError,
+            ):
+                evidence["reason"] = "invalid_evidence"
+            checked += 1
+        evidence["evidence_sha256"] = _sha(evidence)
+        row["independent_detection"] = evidence
+
+
 def _tier(row: dict[str, Any], calibrated: bool) -> tuple[str, str]:
     if row.get("waived") or (row.get("z3") or {}).get("verdict") == "UNSAT":
         return "ABSTAIN", "refuted_or_waived"
+    if row.get("independent_detection") and row.get("static_severity_block"):
+        return "BLOCK", "static_severity"
     if not row.get("product_consumer") and file_role(row.get("path") or "") in {
         "test",
         "fixture",

@@ -445,3 +445,47 @@ def run(args: Any) -> int:
     """Dispatch one authority command."""
     handlers = {"proof-continuity": _handle_proof_continuity, "oracle": _handle_oracle}
     return handlers.get(args.cmd, _handle_semantic_authority)(args)
+
+
+def run_receipt(a):
+    """Report receipt provenance without granting release authority."""
+    from .signed_receipts import (
+        SignedReceiptError,
+        compare_receipts,
+        receipt_status,
+        sign_receipt,
+        verify_receipt,
+    )
+
+    try:
+        if a.receipt_cmd == "sign":
+            result = sign_receipt(
+                Path(a.path), timeout=a.timeout, overwrite=a.overwrite
+            )
+        elif a.receipt_cmd == "verify":
+            result = verify_receipt(
+                Path(a.path),
+                cert_identity=a.cert_identity,
+                cert_oidc_issuer=a.cert_oidc_issuer,
+                timeout=a.timeout,
+            )
+        elif a.compare is not None:
+            comparison = compare_receipts(Path(a.path), Path(a.compare))
+            print(json.dumps(comparison, indent=2))
+            return 0 if comparison["verdict"] == "MATCH" else 1
+        else:
+            result = receipt_status(Path(a.path))
+    except SignedReceiptError as exc:
+        print(
+            json.dumps(
+                {
+                    "schema": "factory.sigstore.result.v1",
+                    "verdict": "ERROR",
+                    "error": {"code": exc.code, "message": exc.message},
+                },
+                indent=2,
+            )
+        )
+        return 1
+    print(json.dumps(result.to_dict(), indent=2))
+    return 0 if result.verdict != "UNSIGNED" else 1

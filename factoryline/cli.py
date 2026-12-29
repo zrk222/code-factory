@@ -1068,6 +1068,11 @@ def _build_parser(
         help="report signature presence or UNSIGNED without claiming verification",
     )
     receipt_status.add_argument("path")
+    receipt_status.add_argument(
+        "--compare",
+        metavar="PATH",
+        help="compare recorded scope and provenance offline without verifying signatures",
+    )
 
     s = sub.add_parser(
         "verify-receipts", help="challenge the offline Receipt v2 verification chain"
@@ -4178,41 +4183,9 @@ def _dispatch_route_group_35(a, capture_command, p):
         )
         return 0
     if a.cmd == "receipt":
-        from .signed_receipts import (
-            SignedReceiptError,
-            receipt_status,
-            sign_receipt,
-            verify_receipt,
-        )
+        from .cli_authority import run_receipt
 
-        try:
-            if a.receipt_cmd == "sign":
-                result = sign_receipt(
-                    Path(a.path), timeout=a.timeout, overwrite=a.overwrite
-                )
-            elif a.receipt_cmd == "verify":
-                result = verify_receipt(
-                    Path(a.path),
-                    cert_identity=a.cert_identity,
-                    cert_oidc_issuer=a.cert_oidc_issuer,
-                    timeout=a.timeout,
-                )
-            else:
-                result = receipt_status(Path(a.path))
-        except SignedReceiptError as exc:
-            print(
-                json.dumps(
-                    {
-                        "schema": "factory.sigstore.result.v1",
-                        "verdict": "ERROR",
-                        "error": {"code": exc.code, "message": exc.message},
-                    },
-                    indent=2,
-                )
-            )
-            return 1
-        print(json.dumps(result.to_dict(), indent=2))
-        return 0 if result.verdict != "UNSIGNED" else 1
+        return run_receipt(a)
     return _UNHANDLED
 
 

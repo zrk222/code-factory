@@ -4820,6 +4820,7 @@ def _db_python_transfer_call(
     budget[0] += 1
     local = dict(sql_bindings)
     local[("sqlite_context_stack",)] = stack + (key,)
+    local[("sqlite_closed_calls",)] = closed = set()
     schemas = sql_bindings.get(("sqlite_receiver_schemas",), {})
     local[("sqlite_receiver_schemas",)] = {
         formal: deepcopy(schemas[actual])
@@ -4863,9 +4864,66 @@ def _db_python_transfer_call(
     readonly = table == "<constant>" or bool(
         table and all(table in schemas.get(actual, {}) for actual in actuals.values())
     )
-    if not readonly:
-        _db_python_forget_escaped_schema(actuals.values(), sql_bindings)
-    return True, readonly
+    if readonly or _db_guarded_borrow(context, actuals, local, closed):
+        # Require fresh column evidence after a writing helper.
+        sql_bindings["sqlite_receiver_schemas",] = {
+            k: v for k, v in schemas.items() if readonly or k not in actuals.values()
+        }
+        return True, True
+    _db_python_forget_escaped_schema(actuals.values(), sql_bindings)
+    return True, False
+
+
+def _db_guarded_borrow(context, actuals, local, closed):
+    fn = context["function"]
+    if context["source"] != context["callsite"] or fn.decorator_list:
+        return False
+    checked = {}
+    guard = next((s for s in fn.body if not isinstance(s, ast.Expr)), None)
+    if isinstance(guard, ast.If):
+        _dca._db_sqlite_guard(guard, checked, local)
+    if checked.keys() != actuals.keys():
+        return False
+    parents = {c: n for n in ast.walk(fn) for c in ast.iter_child_nodes(n)}
+    deferred = (
+        ast.Lambda,
+        ast.FunctionDef,
+        ast.AsyncFunctionDef,
+        ast.Yield,
+        ast.YieldFrom,
+    )
+    if not isinstance(fn, ast.FunctionDef) or any(
+        isinstance(n, deferred) for n in parents
+    ):
+        return False
+    uses = (n for n in parents if isinstance(n, ast.Name) and n.id in actuals)
+    return all(_db_consumed_receiver(n, parents, closed) for n in uses)
+
+
+def _db_consumed_receiver(node, parents, closed):
+    parent = parents[node]
+    if parent in closed:
+        return True
+    call = parents.get(parent)
+    match call:
+        case ast.Call(
+            ast.Attribute(_, "execute") as method, [ast.Constant(str() as sql), *_], []
+        ) if method is parent:
+            result = parents.get(call)
+        case _:
+            return False
+    if isinstance(result, ast.Expr):
+        return sql.startswith(("INSERT ", "DELETE ", "UPDATE ", "CREATE ", "PRAGMA "))
+    if isinstance(result, ast.comprehension):
+        return sql.startswith("PRAGMA table_info(") and isinstance(
+            parents[result], ast.SetComp
+        )
+    match result:
+        case ast.Attribute(_, "rowcount", ast.Load()):
+            return True
+        case ast.Attribute(_, "fetchone" | "fetchall"):
+            return getattr(parents.get(result), "func", None) is result
+    return False
 
 
 def _db_python_closed_select(function, receiver_names):
@@ -5260,6 +5318,9 @@ def _db_python_mark_plain_fields(contextual, fields, chains, before):
 
 def _db_python_local_refactor_identity_functions():
     return (
+        _db_guarded_borrow,
+        _db_consumed_receiver,
+        _db_python_call_effects,
         *_db_sqlite_helpers(),
         *_dca._db_witness_identity_functions(),
         *_dca._db_server_graph_identity_functions(),
@@ -5372,38 +5433,9 @@ def _db_python_scope_assignment(
             sql_bindings.pop(name, None)
 
 
-def _db_python_scope_calls_native(
-    node,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-    *,
-    execute,
-):
+def _db_python_scope_calls_native(node, *ctx, execute):
     """Visit execute calls and nested manager scopes without crossing functions."""
-    ctx = (
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        sql_bindings,
-        queries,
-        gaps,
-    )
+    connections, sql_bindings, queries, gaps = ctx[8:]
     pending = [(node, False, None)]
     while pending:
         current, evaluated, target = pending.pop()
@@ -5553,12 +5585,21 @@ def _db_python_call_effects(current, path, *rest):
     engines, connections, sql_bindings, _, gaps, _ = rest[3:]
     if not connections:
         return
+    closed = sql_bindings.get(("sqlite_closed_calls",), set())
+    match current:
+        case ast.Call(ast.Name("type"), [ast.Name()], []) if sql_bindings.get(
+            ("sqlite_guard_safe",)
+        ):
+            closed.add(current)
+            return
     arguments = list(current.args) + [keyword.value for keyword in current.keywords]
-    handled, readonly = _db_python_transfer_call(current, *rest)
+    handled, contained = _db_python_transfer_call(current, *rest)
+    if handled and contained:
+        closed.add(current)
     escaped = set().union(
         *(_db_python_escaped_receivers(arg, connections) for arg in arguments)
     )
-    if escaped and not (handled and readonly):
+    if escaped and not (handled and contained):
         contracts = sql_bindings.get(("sqlite_contracts",))
         if contracts and contracts["provider"]._db_sqlite_borrowed(
             current, escaped, contracts
@@ -5592,21 +5633,8 @@ def _db_python_call_effects(current, path, *rest):
 
 
 def _db_python_comprehension_scope(current, *rest):
-    (
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        sql_bindings,
-        queries,
-        gaps,
-        execute,
-    ) = rest
+    path = rest[0]
+    connections, sql_bindings, _, gaps, execute = rest[8:]
     escaped = set()
     first = current.generators[0].iter if current.generators else None
     nodes = tuple(_iter_ast_nodes(current))
@@ -5779,61 +5807,29 @@ def _db_python_nested_scope(
         gaps.append("python_execute_nested_scope_unsupported:" + path)
 
 
-def _db_python_isolated_control_flow_calls_native(
-    node,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-    *,
-    execute,
-):
+def _db_python_isolated_control_flow_calls_native(node, *ctx, execute):
     """Scan each alternative with a private copy of facts that cannot escape."""
-    common = (path, digest, symbols, shadowed, dialect, sqlglot, exp)
+    engines, connections, sql_bindings, queries, gaps = ctx[7:]
+    key = ("sqlite_receiver_schemas",)
+    schemas = dict(sql_bindings.get(key, {}))
+    escaped = set()
     for branch in _db_python_control_flow_branches(node):
+        local = dict(sql_bindings)
         _db_python_scope_native(
             branch,
-            *common,
+            *ctx[:7],
             dict(engines),
             dict(connections),
             queries,
             gaps,
-            dict(sql_bindings),
+            local,
             execute=execute,
         )
-    changed, escaped = (set(), set())
-    for candidate in ast.walk(node):
-        if not isinstance(candidate, ast.Call):
-            continue
-        if (
-            isinstance(candidate.func, ast.Attribute)
-            and isinstance(candidate.func.value, ast.Name)
-            and (
-                connections.get(candidate.func.value.id)
-                in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
-            )
-            and (
-                candidate.func.attr
-                in {"execute", "executemany", "executescript", "rollback", "close"}
-            )
-        ):
-            changed.add(candidate.func.value.id)
-        for argument in list(candidate.args) + [kw.value for kw in candidate.keywords]:
-            escaped.update(_db_python_escaped_receivers(argument, connections))
+        escaped.update(local.get(("sqlite_escaped_receivers",), ()))
+        schemas = {n: v for n, v in schemas.items() if local.get(key, {}).get(n) == v}
+    sql_bindings[key] = schemas
     if escaped:
         _db_python_forget_escaped_schema(escaped, sql_bindings)
-    schemas = dict(sql_bindings.get(("sqlite_receiver_schemas",), {}))
-    for name in changed:
-        schemas.pop(name, None)
-    sql_bindings["sqlite_receiver_schemas",] = schemas
 
 
 def _db_python_with_scope_native(

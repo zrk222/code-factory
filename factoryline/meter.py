@@ -19,13 +19,13 @@ the summary so no one can accuse the number of hiding its assumptions.
 """
 
 from __future__ import annotations
+from collections import Counter
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
 import ctypes
 import os
-import sqlite3
 import datetime as _dt
 import json
 import re
@@ -793,6 +793,25 @@ def _usage_time(value):
     return stamp.timestamp()
 
 
+def newest_local_brief(previous, row, now):
+    """Expose sizes only. Local observations never feed the shared editor ledger."""
+    try:
+        at = _usage_time(row["created_at"])
+        if not 0 < at <= now or int(at * 1000) <= (previous or {}).get("at_ms", 0):
+            return previous
+    except (KeyError, ValueError, TypeError, OverflowError, OSError):
+        return previous
+    stamp = int(at * 1000)
+    return dict(
+        sequence=stamp,
+        at_ms=stamp,
+        unit=row["unit"],
+        workspace_only=True,
+        full=str(row["full"]),
+        brief=str(row["brief"]),
+    )
+
+
 def _codex_output(row):
     event = row["payload"]
     if row.get("type") != "event_msg" or event.get("type") != "token_count":
@@ -864,14 +883,11 @@ def observe_output_rate(path, session, now, root=None):
     return {}
 
 
-def codex_output_rate(db, home, session, now):
+def codex_output_rate(rollout_path, home, session, now):
     """Use only the active session's own regular rollout file under CODEX_HOME."""
 
     try:
-        row = db.execute(
-            "SELECT rollout_path FROM threads WHERE id=? LIMIT 1", (session,)
-        ).fetchone()
-        path = _counter_path(row[0])
+        path = _counter_path(rollout_path)
         if (
             path.is_relative_to(home / "sessions")
             and path.name.endswith("-" + session + ".jsonl")
@@ -879,6 +895,95 @@ def codex_output_rate(db, home, session, now):
             and path.resolve() == home.resolve() / path.relative_to(home)
         ):
             return observe_output_rate(path, session, now)
-    except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError):
+    except (OSError, RuntimeError, ValueError, TypeError):
         pass
     return {}
+
+
+def _completed_scan_counts(row, coverage):
+    count = row.get("completed_files")
+    if coverage is not None:
+        counts = _deadline_counts({}, coverage)
+        if not counts or coverage.get("complete") is not True:
+            return {}
+        count = counts["audited"] if counts["audited"] == counts["total"] else None
+    if type(count) is int and 0 < count < 2**31:
+        return {"completed_files": count}
+    return {}
+
+
+def live_deadline(row, coverage=None):
+    """Only expose bounded progress fields, never worker output or paths."""
+    if row.get("verdict") == "PASS":
+        return _completed_scan_counts(row, coverage)
+    data = row.get("deadline")
+    if not isinstance(data, dict) or row.get("verdict") != "INCOMPLETE":
+        return {}
+    phase, seconds = data.get("phase"), data.get("seconds")
+    phases = (
+        "reading files",
+        "Python context",
+        "checking coverage",
+        "Python analysis",
+        "Python syntax and fingerprints",
+        "database context",
+        "Python import context",
+        "Python fixture context",
+        "Python project contracts",
+        "Python file analysis",
+        "Python spawn analysis",
+        "Python fork analysis",
+        "Python serial analysis",
+        "Polyglot local policy",
+        "Polyglot local policy complete",
+        "Native worker verification",
+        "Native worker execution",
+        "fast checks",
+    )
+    if (
+        phase not in phases
+        or type(seconds) not in (int, float)
+        or not 0 < seconds <= 86400
+    ):
+        return {}
+    progress = dict(phase=phase, seconds=seconds, **_deadline_counts(data, coverage))
+    if data.get("cleanup_confirmed") is False:
+        progress["cleanup_confirmed"] = False
+    return {"deadline": progress}
+
+
+def _deadline_counts(data, coverage):
+    if coverage is None:
+        done, total = data.get("audited"), data.get("total")
+    elif isinstance(coverage, dict):
+        done, total = coverage.get("files_audited"), coverage.get("files_discovered")
+    else:
+        return {}
+    if type(done) is type(total) is int and 0 <= done <= total < 2**31:
+        return {"audited": done, "total": total}
+    return {}
+
+
+def _daily_policy_counts(lanes):
+    return Counter(
+        r.get("reason_code")
+        for lane in lanes
+        if isinstance(lane, dict)
+        for r in (lane.get("file_policy") or {}).get("files", [])
+        if isinstance(r, dict) and isinstance(r.get("reason_code"), str)
+    )
+
+
+def _audit_history(lane):
+    """Expose only the observation recorded at check time, never the report body."""
+    if not isinstance(lane, dict):
+        return None
+    pin = lane.get("receipt_sha256")
+    if not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin):
+        return None
+    if (lane.get("state"), lane.get("verdict")) not in (
+        ("PASS", "passed"),
+        ("BLOCK", "failed"),
+    ):
+        return None
+    return {key: lane[key] for key in ("state", "verdict", "receipt_sha256")}

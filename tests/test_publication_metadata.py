@@ -81,6 +81,8 @@ def test_public_audit_condition_count_is_recomputed_from_source():
         "runtime_audit_performance.py"
     )
     assert result["lane_specific_rejection_conditions"] == 88
+    for codes in result["lane_condition_codes"].values():
+        assert {"BEGIN", "COMMIT", "ROLLBACK"}.isdisjoint(codes)
     from factoryline.audit_rule_search import _inventory
 
     advisory_metadata = {

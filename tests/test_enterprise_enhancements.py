@@ -1073,6 +1073,17 @@ def test_blood_target_binds_inputs_and_rejects_partial_builds(tmp_path, monkeypa
     with pytest.raises(tc.ScaffoldOutputExists):
         tc.compile_blood_target(out, **options)
     assert len(calls) == 3
+    outputs = tc._blood_outputs
+
+    def changed(*args):
+        generated = outputs(*args)
+        (args[4] / "module.wasm").write_bytes(wasm[:-1] + b"?")
+        return generated
+
+    monkeypatch.setattr(tc, "_blood_outputs", changed)
+    with pytest.raises(tc.TargetCompileError, match="BLOOD_DRIFT"):
+        tc.compile_blood_target(source.parent / "changed", **options)
+    assert not (source.parent / "changed").exists()
 
 
 def test_blood_janitor_parity_rejects_disagreement_and_changed_module(
@@ -1108,3 +1119,147 @@ def test_blood_janitor_parity_rejects_disagreement_and_changed_module(
     module.write_bytes(b"drift")
     with pytest.raises(tc.TargetCompileError, match="BLOOD_DRIFT"):
         cli_blueprint._blood_janitor_parity(tmp_path, compiled)
+
+
+def test_independent_compile_reopens_artifacts_and_requires_evidence(tmp_path):
+    from factoryline import target_compiler as tc
+
+    out = tmp_path / "target"
+    result = tc.create_target_from_prompt("Build a validation CLI", "cli", out)
+    pin = result["receipt_sha256"]
+    report = tc.verify_compiled_target(out, expected_receipt_sha256=pin)
+    replay = report["independent_verification"]
+    assert replay["state"] == "MATCH" and replay["compile_receipt_sha256"] == pin
+    assert not report["release_approval"] and not report["build_execution_verified"]
+    for key in ("cyclonedx", "spdx"):
+        assert report[key + "_sha256"] == tc._verification_digest(report[key])
+    assert (
+        tc.verify_compiled_target(out, expected_receipt_sha256="0" * 64)["verdict"]
+        == "INCOMPLETE"
+    )
+    doc = out / "docs" / "TARGET_WORKFLOW.md"
+    raw = doc.read_bytes()
+    doc.write_bytes(b"?" + raw[1:])
+    assert tc.verify_compiled_target(out)["verdict"] == "INCOMPLETE"
+    doc.write_bytes(raw)
+    receipt = Path(result["receipt"])
+    receipt.unlink()
+    assert tc.verify_compiled_target(out)["verdict"] == "INCOMPLETE"
+    (out / "target_manifest.json").unlink()
+    assert (
+        tc.verify_compiled_target(out, expected_receipt_sha256=pin)["verdict"]
+        == "INCOMPLETE"
+    )
+
+
+def test_independent_compile_ignores_first_verdict_and_replays_only_changes(
+    tmp_path, monkeypatch
+):
+    from factoryline import target_compiler as tc
+
+    a, b = (tmp_path / "a.py"), (tmp_path / "b.py")
+    a.write_bytes(b"value = 'one'\n")
+    b.write_bytes(b"value = 'two'\n")
+    seen = []
+    scanner = tc.scan_python_ast_ffi
+
+    def observe(text, rel):
+        seen.append(rel)
+        return scanner(text, rel)
+
+    monkeypatch.setattr(tc, "_REPLAY_CACHE", {})
+    monkeypatch.setattr(tc, "scan_python_ast_ffi", observe)
+    assert tc.verify_compiled_target(tmp_path)["verdict"] == "PASS"
+    assert seen == ["a.py", "b.py"]
+    seen.clear()
+    assert tc.verify_compiled_target(tmp_path)["verdict"] == "PASS"
+    assert seen == []
+    a.write_bytes(b"value = 'eno'\n")
+    assert tc.verify_compiled_target(tmp_path)["verdict"] == "PASS"
+    assert seen == ["a.py"]
+    scan = tc.scan_enterprise_tree
+
+    def forged(*args, **kwargs):
+        report = scan(*args, **kwargs)
+        assert report["findings"]
+        return dict(report, verdict="PASS", findings=[], finding_count=0)
+
+    a.write_text("# " + chr(0x202E) + "masked", encoding="utf8")
+    monkeypatch.setattr(tc, "scan_enterprise_tree", forged)
+    result = tc.verify_compiled_target(tmp_path)
+    assert result["verdict"] != "PASS"
+    assert result["independent_verification"]["state"] == "INCOMPLETE"
+
+
+def test_independent_compile_detects_input_change_after_scan(tmp_path, monkeypatch):
+    from factoryline import target_compiler as tc
+
+    source = tmp_path / "raw.py"
+    source.write_bytes(b"value=1\n")
+    scan = tc.scan_enterprise_tree
+
+    def changed(*args, **kwargs):
+        result = scan(*args, **kwargs)
+        source.write_bytes(b"value=2\n")
+        return result
+
+    monkeypatch.setattr(tc, "scan_enterprise_tree", changed)
+    result = tc.verify_compiled_target(tmp_path)
+    assert result["verdict"] == "INCOMPLETE"
+    assert "independent_verification_incomplete" in result["incomplete_reasons"]
+
+
+def test_independent_compile_rejects_prd_drift_before_publication(
+    tmp_path, monkeypatch
+):
+    from factoryline import target_compiler as tc
+
+    prd = tmp_path / "source.md"
+    out = tmp_path / "out"
+    prd.write_bytes(b"# Build an example CLI\r\n")
+    original = tc._write_proof_contract
+
+    def changed(*args, **kwargs):
+        proof = original(*args, **kwargs)
+        prd.write_bytes(b"# Build an example CLI\n")
+        return proof
+
+    monkeypatch.setattr(tc, "_write_proof_contract", changed)
+    with pytest.raises(tc.TargetCompileError, match="TARGET_EVIDENCE_DRIFT"):
+        tc.create_target_from_prd(prd, "cli", out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("kind", ["cyclonedx", "spdx", "license", "core"])
+def test_independent_compile_ci_rejects_evidence_drift(tmp_path, monkeypatch, kind):
+    from factoryline import target_compiler as tc
+
+    (tmp_path / "source.py").write_bytes(b"value = 2\n")
+    policy = tmp_path / ".cf-licenses.json"
+    policy.write_bytes(b"[]\n")
+    verify = tc.verify_compiled_target
+
+    def drift(*args, **kwargs):
+        report = verify(*args, **kwargs)
+        assert report["verdict"] == "PASS"
+        if kind == "license":
+            policy.write_bytes(b"[] ")
+        elif kind == "core":
+            report["declared_inputs_sha256"] = "0" * 64
+        else:
+            report[kind]["version"] = "tampered"
+        return report
+
+    monkeypatch.setattr(tc, "verify_compiled_target", drift)
+    with pytest.raises(ValueError, match="changed"):
+        tc._verify_enterprise_ci(tmp_path, tmp_path / "evidence.json")
+
+
+def test_independent_compile_requires_scan_evidence(tmp_path, monkeypatch):
+    from factoryline import target_compiler as tc
+
+    (tmp_path / "source.py").write_bytes(b"value = 2\n")
+    scan = tc.scan_enterprise_tree(tmp_path)
+    scan.pop("scan_sha256")
+    monkeypatch.setattr(tc, "scan_enterprise_tree", lambda *a, **kw: scan)
+    assert tc.verify_compiled_target(tmp_path)["verdict"] == "INCOMPLETE"

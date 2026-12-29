@@ -679,3 +679,170 @@ def test_egm_telemetry_rejects_malformed_runs():
     with pytest.raises(pa.PlatformAdapterError) as exc:
         pa.compute_enterprise_telemetry([{"platform": "devin", "blocks": None}])
     assert exc.value.code == "E_TELEMETRY_INPUT"
+
+
+def _independent_dynamic_report(tmp_path, source, call="eval"):
+    import ast
+    from factoryline.precision_memory import _sha
+
+    path = "tests/sample.py"
+    target = tmp_path / path
+    target.parent.mkdir(exist_ok=True)
+    raw = source.encode()
+    target.write_bytes(raw)
+    node = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call))
+    manifest = {
+        "sources": [
+            {"path": path, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+        ],
+        "oracle_context": {},
+        "database_context": {},
+    }
+    row = {
+        "code": "SECURITY_DYNAMIC_EXECUTION",
+        "severity": "HIGH",
+        "path": path,
+        "line": node.lineno,
+        "column": node.col_offset,
+        "end_line": node.end_lineno,
+        "end_column": node.end_col_offset,
+        "facts": {"call": call},
+        "message": "original reason",
+    }
+    return {
+        **manifest,
+        "source_manifest_sha256": _sha(manifest),
+        "audit_coverage": {"complete": True},
+        "findings": [row],
+    }
+
+
+@pytest.mark.parametrize("name", ["eval", "exec"])
+def test_independent_dynamic_execution_rechecks_exact_source(tmp_path, name):
+    from factoryline.precision_memory import _sha
+
+    source = f"def run(value):\n    {name}(value)\n"
+    report = _independent_dynamic_report(tmp_path, source, name)
+    row = report["findings"][0]
+    gate = pa.evaluate_agent_gate(report, root=tmp_path)
+    assert gate["decision"] == "BLOCK"
+    block = gate["blocks"][0]
+    assert block["message"] == "original reason"
+    evidence = block["independent_detection"]
+    assert evidence["status"] == "CONFIRMED" and evidence["call"] == name
+    assert evidence["source_sha256"] == report["sources"][0]["sha256"]
+    assert evidence["evidence_sha256"] == _sha(
+        {k: v for k, v in evidence.items() if k != "evidence_sha256"}
+    )
+    row.update(
+        verdict="PASS",
+        waived=True,
+        execution_verified=True,
+        independent_detection={"status": "FORGED"},
+    )
+    again = pa.evaluate_agent_gate(report, root=tmp_path)
+    assert again["decision"] == "BLOCK"
+    assert again["blocks"][0]["independent_detection"] == evidence
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing",
+        "digest",
+        "duplicate",
+        "changed",
+        "capture",
+        "span",
+        "call",
+        "shadow",
+        "literal",
+        "unavailable",
+        "malformed",
+    ],
+)
+def test_independent_dynamic_execution_never_clears_unverified(tmp_path, case):
+    from factoryline.precision_memory import _sha
+
+    source = {
+        "shadow": "def run(eval, x):\n    eval(x)\n",
+        "literal": "eval('1')\n",
+    }.get(case, "eval(value)\n")
+    report = _independent_dynamic_report(tmp_path, source)
+    row = report["findings"][0]
+    row["independent_detection"] = {"status": "CONFIRMED"}
+    files = None
+    if case == "missing":
+        report.pop("sources")
+    if case == "digest":
+        report["source_manifest_sha256"] = "not-a-digest"
+    if case == "duplicate":
+        report["sources"] *= 2
+        report["source_manifest_sha256"] = _sha(
+            {k: report[k] for k in ("sources", "oracle_context", "database_context")}
+        )
+    if case == "changed":
+        (tmp_path / row["path"]).write_bytes(b"exec(value)\n")
+    if case == "capture":
+        files = {row["path"]: "other(value)\n"}
+    if case == "span":
+        row["end_column"] += 1
+    if case == "call":
+        row["facts"]["call"] = "exec"
+    if case == "unavailable":
+        (tmp_path / row["path"]).unlink()
+    if case == "malformed":
+        report["sources"][0]["sha256"] = "bad"
+    gate = pa.evaluate_agent_gate(report, root=tmp_path, files=files)
+    assert gate["decision"] == "BLOCK" and gate["exit_code"] == 1
+    evidence = gate["blocks"][0]["independent_detection"]
+    assert evidence["status"] == "UNVERIFIED" and evidence["reason"]
+
+
+def test_independent_dynamic_execution_bounded_reuse(tmp_path, monkeypatch):
+    from factoryline import precision_memory as pm
+
+    report = _independent_dynamic_report(tmp_path, "eval(value)\n")
+    original = report["findings"][0]
+    report["findings"] = [
+        original,
+        dict(original),
+        {**original, "line": 2},
+        dict(original),
+    ]
+    calls = []
+    parse = pm.ast.parse
+
+    def count(*args, **kwargs):
+        calls.append(args[0])
+        return parse(*args, **kwargs)
+
+    monkeypatch.setattr(pm.ast, "parse", count)
+    gate = pa.evaluate_agent_gate({"static_security": report}, root=tmp_path)
+    assert gate["decision"] == "BLOCK"
+    assert calls == ["eval(value)\n"]
+    checks = [r["independent_detection"] for r in gate["blocks"] + gate["notes"]]
+    assert [e["status"] for e in checks] == [
+        "CONFIRMED",
+        "CONFIRMED",
+        "UNVERIFIED",
+        "UNVERIFIED",
+    ]
+    assert checks[0] == checks[1]
+    assert checks[2]["reason"] == "unsupported_or_ambiguous_call"
+    assert checks[3]["reason"] == "verification_budget"
+    assert gate["notes"][0]["block_cap_overflow"] is True
+
+
+def test_independent_dynamic_execution_skips_low_risk_rows(tmp_path, monkeypatch):
+    from factoryline import precision_memory as pm
+
+    report = _independent_dynamic_report(tmp_path, "eval(value)\n")
+    row = report["findings"][0]
+    row["severity"] = "MEDIUM"
+    row["independent_detection"] = {"status": "CONFIRMED"}
+    monkeypatch.setattr(
+        pm, "_read_source", lambda *_: pytest.fail("unexpected source read")
+    )
+    gate = pa.evaluate_agent_gate(report, root=tmp_path)
+    assert "independent_detection" not in gate["notes"][0]

@@ -409,7 +409,7 @@ def scoped_sql_driver(
     statement = getattr(node, "_security_flow_statement", None)
     scoped_aliases = {}
     match node:
-        case ast.Call(func=ast.Attribute(value=ast.Name())):
+        case ast.Call(func=ast.Attribute(value=ast.Name(), attr="cursor")):
             scoped_aliases = scope_aliases_for(scope, aliases, statement)
     driver = sql_cursor_driver(node, aliases, cursors, scoped_aliases, resolve_call)
     driver = driver or helper_call(node, "cursor", aliases, helpers)

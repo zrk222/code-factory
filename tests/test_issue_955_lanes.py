@@ -745,3 +745,51 @@ def read(conn):
         source.replace("return conn", "external(conn)\n    return conn"),
     ):
         assert project(altered)["gaps"]
+
+
+def test_sqlite_guarded_local_borrow_and_qualified_scopes():
+    from factoryline.intent_quality import _database_structure
+
+    def project(code):
+        return _database_structure({"meter.py": code.encode()}, "sqlite", None)
+
+    source = """import sqlite3
+def store(db, key):
+    if type(db) is not sqlite3.Connection:
+        raise TypeError
+    db.execute("CREATE TABLE IF NOT EXISTS pairs (id TEXT PRIMARY KEY, amount INTEGER)")
+    db.execute("CREATE INDEX IF NOT EXISTS by_amount ON pairs(amount)")
+    if not {"id","amount"} <= {r[1] for r in db.execute("PRAGMA table_info(pairs)")}:
+        raise ValueError
+    if not {"owner","id"} <= {r[1] for r in db.execute("PRAGMA table_info(owners)")}:
+        raise ValueError
+    if key:
+        db.execute("INSERT OR IGNORE INTO owners SELECT pairs.id,pairs.id FROM pairs WHERE pairs.id=?", (key,))
+    return db.execute("SELECT SUM(pairs.amount) FROM pairs WHERE pairs.id IN (SELECT owners.id FROM owners WHERE owners.owner=?)", (key,)).fetchone()
+def read(key):
+    db = sqlite3.connect(":memory:")
+    return store(db, key)
+"""
+    result = project(source)
+    assert result["status"] == "COMPLETE" and not result["gaps"]
+    assert {q["operation"] for q in result["queries"]} == {"insert", "select"}
+    assert all(
+        set(q["scoped_tables"]) == {"owners", "pairs"} for q in result["queries"]
+    )
+    for before, after in (
+        ("pairs(amount)", "pairs(missing)"),
+        ('{"id","amount"}', '{"id"}'),
+        ("SUM(pairs.amount)", "SUM(pairs.missing)"),
+        ("SELECT owners.id", "SELECT pairs.id"),
+        ("SELECT owners.id", "SELECT id"),
+        ("SELECT owners.id", "SELECT owners.*"),
+        ("owners.owner=?", "owners.unknown=?"),
+        ("if key:", "if key:\n        external(db)"),
+        ("if key:", "if key:\n        db.rollback()"),
+        ("if key:", "if key:\n        return db.execute"),
+        ("if key:", "if key:\n        yield db"),
+        (".fetchone()", ""),
+        (".fetchone()", ".fetchone"),
+        ("type(db)", "other(db)"),
+    ):
+        assert project(source.replace(before, after))["gaps"], after

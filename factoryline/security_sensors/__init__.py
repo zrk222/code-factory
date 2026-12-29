@@ -965,6 +965,10 @@ def enterprise_security_findings(
         except OSError:
             return []
     hits = scan_enterprise_source(text, "python", relative, tree=tree)
+    return _enterprise_rows(relative, hits)
+
+
+def _enterprise_rows(relative, hits):
     return [
         {
             "category": "security",

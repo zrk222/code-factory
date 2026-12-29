@@ -3425,7 +3425,7 @@ def warm_scan_pool(stats):
     if workers < 2 or size > workers * _SPAWN_WIRE_BYTES:
         return
     slots = worker_budget._scan_warmup_slots(workers, size, _SPAWN_WIRE_BYTES)
-    count = min(4, _spawn_replica_limit(retained, slots, _SPAWN_WIRE_BYTES))
+    count = min(8, _spawn_replica_limit(retained, slots, _SPAWN_WIRE_BYTES))
     executor = None
     try:
         executor = worker_budget.persistent_spawn_pool(count)
@@ -3563,16 +3563,16 @@ def map_scan_jobs_spawned(
     jobs, workspace, retained, patterns, security_only, model, scan=None
 ):
     """Run fresh per-file scans on a persistent spawn pool; None means scan serially."""
-    from .credential_role_constructor_provider import (
-        _SPAWN_WIRE_BYTES,
-        _spawn_scan_chunks,
-    )
+    from . import credential_role_constructor_provider as provider
+
+    from .runtime_audit_integrity import scan_parallel_admission
 
     work = sum(len(retained.get(job[0]) or b"") for job in jobs)
-    workers = spawn_scan_workers(len(jobs), work)
-    worker_budget.scan_progress(
-        jobs=len(jobs), slots=workers, retained_bytes=sum(map(len, retained.values()))
+    workers, pinned = scan_parallel_admission(
+        sys.modules[__name__], jobs, work, retained
     )
+    size = sum(map(len, retained.values()))
+    worker_budget.scan_progress(jobs=len(jobs), slots=workers, retained_bytes=size)
     if workers < 2:
         return None
     if (failure := worker_budget.spawn_pool_failure()) is not None:
@@ -3584,7 +3584,7 @@ def map_scan_jobs_spawned(
         source = context.get("source")
         configs = context.get("configuration_bytes", {})
         paths = None if source is None else tuple(source.snapshots)
-        replicas = _spawn_replica_limit(retained, workers, _SPAWN_WIRE_BYTES)
+        replicas = _spawn_replica_limit(retained, workers, provider._SPAWN_WIRE_BYTES)
         if not (replicas := _dispatch_capacity(replicas)):
             return _spawn_fallback("warm pool exceeds the current replica budget")
         late = _late_parent_rows(jobs, retained, scan, replicas)
@@ -3593,7 +3593,7 @@ def map_scan_jobs_spawned(
             return late
         precomputed = _spawn_precomputed_fingerprints(source)
         settings = patterns, security_only, configs, paths
-        chunks = _spawn_scan_chunks(
+        chunks = provider._spawn_scan_chunks(
             jobs,
             workers,
             workspace,
@@ -3601,7 +3601,7 @@ def map_scan_jobs_spawned(
             *settings,
             precomputed=precomputed,
             parent=scan is not None,
-            resident=_resident_scan_wire(retained, replicas),
+            resident=pinned or _resident_scan_wire(retained, replicas),
             replica_cap=replicas,
         )
         if chunks is None:

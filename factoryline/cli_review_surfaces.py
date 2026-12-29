@@ -615,7 +615,7 @@ def record_cli_check(root, report):
         ):
             return
         suffix, summary = live._external_record(report, path.exists())
-        live.write_live_record(path.with_suffix(suffix), summary)
+        live._write_check_brief(path.with_suffix(suffix), report, summary)
     except (OSError, ValueError, KeyError, TypeError):
         return
 
