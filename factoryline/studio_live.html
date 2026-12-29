@@ -4799,13 +4799,14 @@
         "Model family unavailable for recent sessions.";
       if (line.textContent!==text) line.textContent=text;
     }
-    let rateTimer, rateHistory=[];
+    let rateTimer, lastRate, rateHistory=[];
     function paintOutputRate(native) {
       const value=document.querySelector("#output-rate b");
       clearTimeout(rateTimer);
       const now=Date.now(), stamp=native?.rate_at*1000, age=now-stamp, rate=native?.output_rate;
       const recent=Number.isFinite(rate) && rate>0 && age>=0 && age<30000 &&
         !paused && !failures && !document.hidden && native.age==="current";
+      lastRate=recent?native:null;
       value.textContent=recent?rate.toLocaleString(undefined,{maximumFractionDigits:1}):"—";
       const last=rateHistory.at(-1);
       if (!recent || (last && (last.source!==native.source || stamp<last.stamp))) rateHistory=[];
@@ -4821,7 +4822,11 @@
       paintTrace("rate",points);
     }
     const runDefinition=document.getElementById("meter-definition").textContent;
-    document.addEventListener("visibilitychange",()=>{ if (document.hidden) paintOutputRate(null); });
+    // Retain the measured series while the IDE suspends this tab. Recheck its age on return.
+    document.addEventListener("visibilitychange",()=>{
+      if (document.hidden) clearTimeout(rateTimer);
+      else if (lastRate) paintOutputRate(lastRate);
+    });
     function paintTokenSavings(savings, usage, host, local, thread, native, observed, sessionPairs, projection, totals) {
       paintOutputRate(native);
       const editor=totals?.editor==="claude"?"Claude":totals?.editor==="codex"?"Codex":null;
@@ -7365,7 +7370,7 @@
     /* Game state. Every reading below comes from the current telemetry frame, never from a local counter. */
     const STAGE_KEYS=["parse","security","proof","seal"], LEVEL_STEPS=[1,3,7,15,30];
     const sceneBox=floor.querySelector(".foundry-scene"), sceneCanvas=sceneBox.querySelector("canvas");
-    const loadHistory={cpu:[],ram:[]};
+    const loadHistory={cpu:[],ram:[]}, loadTimes={cpu:0,ram:0};
     function paintTrace(metric,points) {
       // A single SVG vertex is invisible. Cap the same coordinate as a dot.
       const trace=pilotNode(metric+"-trace");
@@ -7375,13 +7380,15 @@
     function drawLoad(metric,n) {
       const history=loadHistory[metric];
       const valid=Number.isInteger(n) && n>=0 && n<=100;
-      if (!valid) history.length=0;
-      else {
-        history.push(n);
-        if (history.length>31) history.shift();
+      const now=Date.now();
+      if (!valid || now<loadTimes[metric]) history.length=0;
+      if (valid) {
+        history.push({stamp:now,value:n});
+        while (history.length>31 || now-history[0].stamp>=60000) history.shift();
       }
+      loadTimes[metric]=valid?now:0;
       pilotNode(metric+"-value").textContent=valid?n+"%":"—";
-      paintTrace(metric,history.map((v,i)=>(90-3*(history.length-1-i))+","+(22-v*.2)));
+      paintTrace(metric,history.map(s=>(90-(now-s.stamp)*.0015)+","+(22-s.value*.2)));
     }
     const cpuVisible=()=>!paused && !document.hidden && document.documentElement.dataset.cfMode==="factory";
     let loadTimer, loadRequest;
@@ -7389,8 +7396,15 @@
       clearTimeout(loadTimer);
       loadRequest?.abort();
       loadRequest=null;
-      if (cpuVisible()) sampleLoad();
-      else for (const key of ["cpu","ram"]) drawLoad(key,null);
+      if (paused) {
+        for (const key of ["cpu","ram"]) drawLoad(key,null);
+      } else if (cpuVisible()) {
+        for (const key of ["cpu","ram"]) {
+          const age=Date.now()-loadTimes[key];
+          if (age<0 || age>=8000) drawLoad(key,null);
+        }
+        sampleLoad();
+      }
     }
     async function sampleLoad() {
       const request=loadRequest=new AbortController();
@@ -7405,14 +7419,28 @@
         clearTimeout(deadline);
         if (loadRequest===request) {
           loadRequest=null;
-          if (cpuVisible()) loadTimer=setTimeout(restartLoad,sample?2000:1000);
-          for (const key of ["cpu","ram"]) drawLoad(key,cpuVisible()?sample?.[key+"_percent"]:null);
+          if (cpuVisible()) {
+            let retry=false;
+            for (const key of ["cpu","ram"]) {
+              const value=sample?.[key+"_percent"];
+              const age=Date.now()-loadTimes[key];
+              if (Number.isInteger(value) && value>=0 && value<=100) drawLoad(key,value);
+              else {
+                retry=true;
+                if (age<0 || age>=8000) drawLoad(key,null);
+              }
+            }
+            loadTimer=setTimeout(restartLoad,retry?1000:2000);
+          }
         }
       }
     }
     document.addEventListener("visibilitychange",restartLoad);
     window.addEventListener("pageshow",restartLoad);
     window.addEventListener("online",restartLoad);
+    window.addEventListener("focus",()=>{
+      if (cpuVisible() && !loadRequest) restartLoad();
+    });
     let landing=0, shelfProject;
     function finishedBatch(op) {
       return op.brick==="factory" && ["check","scan"].includes(op.action) && op.status==="finished" &&

@@ -16596,3 +16596,57 @@ def test_gallery_batch_requires_every_script_and_shell(tmp_path, monkeypatch):
     current["gallery.html"] = good
     old.pop("live.html")
     assert check() == [".html"] and "document_checks" not in row
+
+
+def test_live_meters_resume_without_losing_or_replaying_samples(tmp_path):
+    with _factory_scene(tmp_path, width=534, height=686) as (page, expect):
+        observed = page.evaluate("""async () => {
+          const originalFetch=window.fetch, originalNow=Date.now;
+          const clock=originalNow();
+          let now=clock;
+          Date.now=()=>now;
+          const pending=[];
+          window.fetch=(url,opts)=>url==="/api/live/cpu"
+            ? new Promise(resolve=>pending.push(resolve)) : originalFetch(url,opts);
+          const change=hidden=>{
+            Object.defineProperty(document,"hidden",{configurable:true,value:hidden});
+            document.dispatchEvent(new Event("visibilitychange"));
+          };
+          const digits=()=>["cpu-value","ram-value"].map(k=>pilotNode(k).textContent)
+            .concat(document.querySelector("#output-rate b").textContent);
+          const finish=async payload=>{
+            const current=loadRequest;
+            pending.shift()(Response.json(payload));
+            for(let tick=0; loadRequest===current && tick<50; tick++)
+              await new Promise(resolve=>setTimeout(resolve,5));
+            if(loadRequest===current) throw Error("meter did not settle");
+          };
+          drawLoad("cpu",18); drawLoad("ram",66);
+          paintOutputRate({source:"codex",age:"current",rate_at:clock/1000,output_rate:28});
+          change(true); now+=1000; change(false);
+          const resumed=digits();
+          await finish({ram_percent:68});
+          const partial=digits();
+          restartLoad();
+          await finish({cpu_percent:32,ram_percent:70});
+          const fresh=digits(), points=loadHistory.cpu.length;
+          change(true); now+=61000; change(false);
+          const expired=digits();
+          await finish({cpu_percent:8,ram_percent:39});
+          const recovered=digits();
+          Date.now=originalNow;
+          window.fetch=originalFetch;
+          delete document.hidden;
+          return {resumed,partial,fresh,points,expired,recovered};
+        }""")
+        assert observed == {
+            "resumed": ["18%", "66%", "28"],
+            "partial": ["18%", "68%", "28"],
+            "fresh": ["32%", "70%", "28"],
+            "points": 2,
+            "expired": ["\u2014"] * 3,
+            "recovered": ["8%", "39%", "\u2014"],
+        }
+        page.locator("#pause").click()
+        for selector in ("#cpu-value", "#ram-value", "#output-rate b"):
+            expect(page.locator(selector)).to_have_text("\u2014")
