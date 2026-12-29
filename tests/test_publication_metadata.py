@@ -1978,6 +1978,56 @@ def test_muse_prestige_input_matches_the_public_page():
     )
 
 
+def test_api_cost_examples_use_observed_deltas_and_separate_billing_modes():
+    from datetime import datetime
+
+    baseline = json.loads((ROOT / "docs/CF_EDITOR_CHECKPOINT.json").read_bytes())
+    before = baseline["editors"]["codex"]["install"]
+    page = (ROOT / "docs/SAVINGS_TRACKER.md").read_text(encoding="utf8")
+    section = page.split("## API cost estimates\n", 1)[1].split("\n## ", 1)[0]
+    stamp = "2026-12-29T08:37:36+00:00"
+    elapsed = (
+        datetime.fromisoformat(stamp) - datetime.fromisoformat(baseline["utc"])
+    ).total_seconds()
+    assert elapsed == 246772 and before[1] - before[2] == before[3]
+    count, full, brief = 1499, 53662317, 427170
+    fewer = full - brief
+    growth = fewer - before[3]
+    monthly = growth * 30 * 86400 / elapsed
+    assert (
+        f"| Dec 29, 2026 at 08:37:36 | {count:,} | {full:,} | {brief:,} | {fewer:,} |"
+        in section
+    )
+    assert f"{count - before[0]} distinct reports" in section
+    assert f"{growth:,}" in section and f"{monthly / 1e6:.1f} million" in section
+    assert f"{fewer / full:.2%} shorter" in section
+    for rate, mode in [
+        (2, "Sol, short input"),
+        (8, "Astra, short input"),
+        (16, "Astra, long input"),
+        (40, "Astra, long input written to a 12-hour cache"),
+    ]:
+        prices = " | ".join(f"${n * rate / 1e6:,.2f}" for n in (fewer, growth, monthly))
+        assert f"{mode} | ${rate} | {prices} |" in section
+    assert "https://developers.openai.com/api/docs/pricing" in section
+    assert "qualifying long-context cache writes" in section
+    assert "Subscription quotas and reset periods vary" in section
+    assert "does not read invoices" in section
+    for name in (
+        "README.md",
+        "docs/PREVIEW.md",
+        "docs/OVERVIEW.md",
+        "editors/vscode/README.md",
+        "editors/intellij/README.md",
+        "deploy/huggingface/README.md",
+    ):
+        text = (ROOT / name).read_text(encoding="utf8")
+        assert f"{fewer:,} fewer tokens" in text
+        assert f"could save **${fewer * 2 / 1e6:.2f}**" in text
+        assert "Subscription quotas vary" in text
+        assert "SAVINGS_TRACKER.md#api-cost-estimates" in text
+
+
 def test_editor_brief_sample_reconciles_shared_reports_and_public_copy():
     sample = json.loads((ROOT / "docs/CF_CONTEXT_SAMPLE.json").read_bytes())["editors"]
     assert sample["schema"] == "factory.live-report-sample.v1"

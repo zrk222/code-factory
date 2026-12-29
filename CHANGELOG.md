@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **API cost estimates.** A [Codex checkpoint](docs/SAVINGS_TRACKER.md#api-cost-estimates) compares 1,499 full reports with their briefs. The difference was 53,235,147 tokens. The tracker shows input and cache-write examples at $2 to $40 per million and a 30-day projection. Actual charges depend on usage and plan.
+
 ## 0.56.4 (2026-12-28)
 
 - **Live rechecks.** You can rerun a check without its new receipt blocking your next push. Tracked edits and unrelated files still count.

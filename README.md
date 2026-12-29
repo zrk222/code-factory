@@ -40,6 +40,16 @@ You can **audit a change**, [**assemble a feature**](https://github.com/zrk222/c
 
 [10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers) · [Choose a workflow](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md#choose-a-workflow)
 
+**Review high-stakes changes with evidence.** Run deterministic checks locally,
+challenge a passing test, and see which checks still need attention. Each
+receipt ties the verdict to the inputs your team reviewed.
+
+**Lower API costs with shorter reports.** On one Codex installation, 1,499 briefs
+contained **53,235,147 fewer tokens** than full reports. At $2 per million
+input tokens, that could save **$106.47** if every brief replaced a full report.
+[See the 30-day projection and pricing assumptions](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#api-cost-estimates).
+Subscription quotas vary and fixed fees may stay the same.
+
 <!-- cf-live-sample -->
 **Run the audit locally. Send your agent the brief.** Code Factory’s deterministic local checks use **zero model tokens**. The receipt records what ran, the inputs, the verdict and any gaps. Open the full report when you need the details.
 
@@ -145,7 +155,7 @@ Say you’re vibe coding a little online shop. Your AI assistant has built a car
 9. **Add the next feature without losing the first one.** When you add coupons, rerun the shipping examples. If a coupon takes a $55 order down to $45, check that the result matches the rule you chose.
 10. **Give a teammate a head start.** Share your prototype with its plan and test results. They can see what works and build on it without reading your entire AI chat.
 
-**How much can shorter reports save in daily use?** Over hundreds of reports on one development machine, the summaries contained [4,486,619 fewer tokens in Codex and 2,648,308 fewer in Claude Code](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#release-0561). Those are separate totals since installation. How much you save depends on what you would otherwise send to your assistant.
+**How much can shorter reports save in daily use?** Over 68½ hours of heavy testing, the difference grew by 34,188,844 tokens. At the same pace for 30 days, that would be 359.1 million fewer report tokens. [Calculate the cost for your API rate](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#api-cost-estimates).
 
 [Compare the same two reports in Codex, Claude Code and Antigravity](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint). The briefs used 3,116 tokens versus 5,247 for the full reports in a local adapter test.
 
