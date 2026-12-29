@@ -970,24 +970,28 @@ def viewer_prewarm(root, directory, background, policy, claim):
 def _watch_prewarm(root, directory, policy, claim, pool, stop):
     from . import cli_ops as ops, live_activity as live
 
-    with claim(ops._audit_directory(root), "prewarm.lock") as owned:
-        if not owned:
+    state = ops._audit_directory(root)
+    while not stop.is_set():
+        with claim(state, "prewarm.lock") as owned:
+            if not owned:
+                stop.wait(1)
+                continue
+            watcher = ops.AutoAudit(root, directory, None, pool, None, policy=policy)
+            watcher.stop = stop
+            watcher.prewarm = True
+            previous = None
+            for names in ops._audit_events(root):
+                if stop.is_set():
+                    break
+                mode, watcher.paused = policy(root)
+                watcher.manual = mode != "auto_resolve_safe"
+                latest = live._operation_paths(directory)[:4]
+                stamp = (
+                    ops._audit_revision(*watcher.git),
+                    [ops._audit_stamp(p) for p in latest],
+                )
+                if names or stamp != previous:
+                    previous = stamp
+                    watcher._rearm_prewarm()
+                watcher._maybe_prewarm()
             return
-        watcher = ops.AutoAudit(root, directory, None, pool, None, policy=policy)
-        watcher.stop = stop
-        watcher.prewarm = True
-        previous = None
-        for names in ops._audit_events(root):
-            if stop.is_set():
-                break
-            mode, watcher.paused = policy(root)
-            watcher.manual = mode != "auto_resolve_safe"
-            latest = live._operation_paths(directory)[:4]
-            stamp = (
-                ops._audit_revision(*watcher.git),
-                [ops._audit_stamp(p) for p in latest],
-            )
-            if names or stamp != previous:
-                previous = stamp
-                watcher._rearm_prewarm()
-            watcher._maybe_prewarm()

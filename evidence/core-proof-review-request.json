@@ -1791,7 +1791,7 @@
         "scripts/audit_condition_inventory.py",
         "factoryline/deep_audit_sarif.py",
         ".github/workflows/deep-audit-keyless-coordinator.yml",
-        "deploy/deep-adapters/controls/javascript-control.js",
+        "tests/fixtures/deep-adapters/javascript-control.js",
         "deploy/deep-adapters/controls/javascript-negative.js",
         "docs/DEEP_AUDIT_DECISIONS.md",
         ".gitignore",

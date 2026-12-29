@@ -7864,10 +7864,12 @@ def test_viewer_idle_prewarm_yields_and_rearms_without_duplicate_workers(
         pytest.fail("closed viewer continued prewarming")
 
     monkeypatch.setattr(cli_ops, "_audit_events", events)
-    for owned in (False, True):
-        live_feedback._watch_prewarm(
-            tmp_path, tmp_path, policy, lambda *_: nullcontext(owned), pool, stop
-        )
+    # The outgoing viewer can still own the lease during a build handoff.
+    claim = Mock(side_effect=[nullcontext(False), nullcontext(True)])
+    monkeypatch.setattr(stop, "wait", Mock(return_value=False))
+    live_feedback._watch_prewarm(tmp_path, tmp_path, policy, claim, pool, stop)
+    stop.wait.assert_called_once_with(1)
+    assert claim.call_count == 2
     assert pool.submit.call_count == 2
     assert not pool.submit.call_args.args[-1]()
 
