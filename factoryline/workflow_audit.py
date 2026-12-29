@@ -296,54 +296,65 @@ class _Presentation(HTMLParser):
 
 
 def _checked_html(names, row, scope, compiler, capture):
-    """Bind either layout-only review or an isolated script check to the index."""
+    """Bind every page or leave the entire staged HTML lane unverified."""
     policy = row.get("file_policy") or {}
-    if not scope or policy.get("state") != "OBSERVED" or len(names) != 1:
+    n = len(names)
+    if not scope or policy.get("state") != "OBSERVED" or not 0 < n <= 8:
         return False
-    name = names[0]
-    if not _document_fully_checked(row, 1, "html"):
+    if len(set(names)) != n or not _document_fully_checked(row, n, "html"):
         return False
-    raw = capture(*compiler, names, scope, None, "HTML")[name]
-    prior = capture(*compiler, names, scope, None, "HTML", prior={name}).get(name)
-    digest = sha256(raw).hexdigest()
-    if not prior or not any(
-        f.get("path") == name
-        and f.get("handling") == "html"
-        and f.get("sha256") == digest
+    blobs = capture(*compiler, names, scope, None, "HTML")
+    old = capture(*compiler, names, scope, None, "HTML", prior=set(names))
+    pins = {
+        f.get("path"): f.get("sha256")
         for f in policy.get("files", ())
-    ):
+        if f.get("handling") == "html"
+    }
+    if set(old) != set(names) or pins != {
+        p: sha256(blobs[p]).hexdigest() for p in names
+    }:
         return False
+    pages = {}
+    for p in names:
+        if not (proof := _page_proof(blobs[p], old[p], compiler)):
+            return False
+        pages[p] = proof
+    result = (
+        pages[names[0]]
+        if n == 1
+        else dict(pages=pages, checks=["all_pages"], worker_credit=False)
+    )
+    result.update(
+        files=pins,
+        prior_html={p: sha256(old[p]).hexdigest() for p in names},
+        executed=False,
+    )
+    row["document_checks"] = result
+    return True
+
+
+def _page_proof(raw, prior, compiler):
+    if not prior:
+        return None
     try:
         current, old = _Presentation(raw.decode()), _Presentation(prior.decode())
     except (AssertionError, ValueError):
-        return False
-    extra, checks = {}, ["layout_only"]
-    if current.content != old.content:
-        if len(current.scripts) != 1 or len(old.scripts) != 1:
-            return False
-        marker = b'<script type="application/x-factory-live">'
-        live = raw.count(marker) == prior.count(marker) == 1
-        if live and _html_policy(raw.decode()):
-            return False
-        extra = _verify_inline_script(raw, prior, compiler)
-        if (
-            not extra
-            or sha256(current.scripts[0].encode()).hexdigest() != extra["script_sha256"]
-        ):
-            return False
-        checks = [
-            "live_markup" if live else "unchanged_markup",
-            "javascript_patterns",
-            "javascript_syntax",
-        ]
-    row["document_checks"] = {
-        "files": {name: digest},
-        "prior_html": {name: sha256(prior).hexdigest()},
-        "checks": ["text_integrity", "html", *checks],
-        **extra,
-        "executed": False,
-    }
-    return True
+        return None
+    checks = ["text_integrity", "html"]
+    if current.content == old.content:
+        return dict(checks=[*checks, "layout_only"])
+    if len(current.scripts) != 1 or len(old.scripts) != 1 or _html_policy(raw.decode()):
+        return None
+    extra = _verify_inline_script(raw, prior, compiler)
+    if (
+        not extra
+        or sha256(current.scripts[0].encode()).hexdigest() != extra["script_sha256"]
+    ):
+        return None
+    markup = "live_markup" if b"application/x-factory-live" in raw else "checked_markup"
+    return dict(
+        checks=[*checks, markup, "javascript_patterns", "javascript_syntax"], **extra
+    )
 
 
 def _publication_text(name, raw):
@@ -560,16 +571,8 @@ def audit_action_pins(root: Path) -> dict:
 
 
 CATEGORIES = frozenset(
-    {
-        "happy_path",
-        "validation",
-        "failure_recovery",
-        "state_consistency",
-        "security_privacy",
-        "performance",
-        "accessibility",
-        "external_effects",
-    }
+    "happy_path validation failure_recovery state_consistency security_privacy "
+    "performance accessibility external_effects".split()
 )
 
 

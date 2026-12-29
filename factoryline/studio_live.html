@@ -2544,6 +2544,14 @@
       #share-modal #share-svg-preview {max-width:324px;justify-self:center}
       #share-modal :is(button,a,select) {min-height:44px}
     }
+    #gallery-dialog {width:min(1160px,100%);height:min(900px,100%);max-width:100%;max-height:100%;padding:0;border:1px solid var(--border-strong);color:var(--text);background:var(--panel);border-radius:10px}
+    #gallery-dialog[open] {display:grid;grid-template-rows:auto minmax(0,1fr)}
+    #gallery-dialog::backdrop {background:rgba(2,10,20,.65)}
+    #gallery-dialog header {display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border-strong);font-size:.88rem}
+    #gallery-status {margin-right:auto;font-weight:700}
+    #gallery-page {color:var(--text);white-space:nowrap;text-decoration:underline}
+    #gallery-dialog iframe {display:block;width:100%;height:100%;border:0}
+    html:has(#gallery-dialog[open]) {overflow:hidden}
   </style>
 </head>
 <body data-unbound>
@@ -3625,6 +3633,65 @@
         history.replaceState(null, "", url);
       } catch { /* Sandboxed IDEs may disallow history writes. */ }
     });
+    const galleryLink = document.getElementById("appforge-gallery");
+    galleryLink.title = galleryLink.getAttribute("aria-label");
+    const galleryDialog = document.createElement("dialog");
+    galleryDialog.id = "gallery-dialog";
+    galleryDialog.setAttribute("aria-label", galleryLink.title);
+    const galleryBar = document.createElement("header");
+    const galleryStatus = Object.assign(document.createElement("span"), {id:"gallery-status"});
+    galleryStatus.setAttribute("role", "status");
+    const galleryFallback = Object.assign(document.createElement("a"), {id:"gallery-page", textContent:"Full page"});
+    const galleryClose = Object.assign(document.createElement("button"), {type:"button", textContent:"Close", autofocus:true});
+    galleryClose.setAttribute("aria-label", "Close AppForge");
+    galleryBar.append(galleryStatus, galleryFallback, galleryClose);
+    galleryDialog.append(galleryBar);
+    document.body.append(galleryDialog);
+    const galleryFrame = Object.assign(document.createElement("iframe"), {
+      title:"AppForge design gallery", referrerPolicy:"no-referrer"
+    });
+    galleryLink.addEventListener("click", event => {
+      if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey ||
+          event.altKey || event.shiftKey || !galleryDialog.showModal) return;
+      const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+      if (!galleryLink.hasAttribute("aria-haspopup")) {
+        galleryLink.href = "/appforge?theme=" + theme;
+        return;
+      }
+      galleryStatus.textContent = "Opening AppForge…";
+      galleryFallback.href = "/appforge?theme=" + theme;
+      galleryDialog.showModal();
+      event.preventDefault();
+      galleryFrame.src = galleryFallback.href;
+      galleryDialog.append(galleryFrame);
+    });
+    galleryClose.addEventListener("click", () => galleryDialog.close());
+    galleryDialog.addEventListener("close", () => {
+      galleryFrame.remove();
+      galleryFrame.removeAttribute("src");
+      galleryLink.focus({preventScroll:true});
+    });
+    galleryFrame.addEventListener("load", () => {
+      if (!galleryDialog.open) return;
+      const doc = galleryFrame.contentDocument;
+      const back = doc?.querySelector('a[href="/activity"]');
+      if (!back) {
+        galleryStatus.textContent = "Gallery unavailable. Try the full page.";
+        return;
+      }
+      galleryStatus.textContent = "AppForge designs";
+      back.addEventListener("click", event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        galleryDialog.close();
+      });
+      doc.addEventListener("keydown", event => {
+        if (event.key === "Escape" && !event.defaultPrevented) {
+          event.preventDefault();
+          galleryDialog.close();
+        }
+      });
+    });
     const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
     const announcer = document.getElementById("announcer");
     const announce = text => { if (announcer.textContent !== text) announcer.textContent = text; };
@@ -3789,6 +3856,7 @@
       if (lastPaint) paintOperations(lastPaint[0]);
     });
     document.addEventListener("keydown", (event) => {
+      if (galleryDialog.open) return;
       if (event.target === searchInput) {
         if (event.key === "Escape") { searchInput.value = ""; searchQuery = ""; searchInput.blur(); if (lastPaint) paintOperations(lastPaint[0]); }
         return;
@@ -6527,6 +6595,14 @@
       }
     }
     function paint(data) {
+      // Assisted viewers deny framing. Keep direct navigation until Live reports its mode.
+      if (data.assistant || !galleryDialog.showModal) {
+        galleryLink.removeAttribute("aria-haspopup");
+        galleryLink.removeAttribute("aria-controls");
+      } else {
+        galleryLink.setAttribute("aria-haspopup", "dialog");
+        galleryLink.setAttribute("aria-controls", galleryDialog.id);
+      }
       const queued=data.assistant?.state==="CHECKING" && data.assistant.queued===true;
       if ((queued || data.assistant?.state==="PREPARING") && !data.active_by_brick.factory) {
         const factory={brick:"factory",action:queued?"Recheck staged":"Prepare staged scan",status:"running",
@@ -8921,6 +8997,7 @@
       if (launchClose) launchClose.addEventListener("click", () => setLaunchOpen(false));
       if (launchRefresh) launchRefresh.addEventListener("click", () => refreshLaunchCheck());
       document.addEventListener("keydown", (ev) => {
+        if (galleryDialog.open) return;
         if (ev.target && /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) return;
         if (ev.key === "Escape" && launchDrawer && !launchDrawer.hidden) setLaunchOpen(false);
         if ((ev.key === "l" || ev.key === "L") && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {

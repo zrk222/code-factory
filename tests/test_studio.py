@@ -16370,3 +16370,229 @@ def test_live_workspace_brief_ignores_damaged_and_future_samples():
     row = dict(unit="tokens", brief=1, full=2)
     for stamp in (None, "bad", "2040-01-01T00:00:00Z", "1970-01-01T00:00:04Z"):
         assert newest_local_brief(latest, dict(row, created_at=stamp), 100) == latest
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_live_appforge_in_place_from_resumed_session(tmp_path, theme):
+    from factoryline.live_activity import live_view_snapshot
+
+    api = pytest.importorskip("playwright.sync_api")
+    from factoryline.studio import _activity_html, _appforge_gallery_html
+    from factoryline.appforge_design import appforge_gallery_snapshot
+
+    base = "http://studio.test"
+    url = f"{base}/activity/resume/{'a' * 64}?theme={theme}&panel=1"
+    with api.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).is_file():
+            pytest.skip("Live gallery requires Chromium")
+        with pw.chromium.launch() as browser:
+            page = browser.new_page(viewport={"width": 534, "height": 686})
+            page.route("**/*", lambda r: r.abort())
+            page.route(
+                url,
+                lambda r: r.fulfill(
+                    content_type="text/html", body=_activity_html("sample-token")
+                ),
+            )
+            page.route(
+                base + "/api/live",
+                lambda r: r.fulfill(json=live_view_snapshot(tmp_path)),
+            )
+            page.route(
+                base + "/appforge?theme=" + theme,
+                lambda r: r.fulfill(
+                    content_type="text/html",
+                    body=_appforge_gallery_html("gallery-only"),
+                ),
+            )
+            page.route(
+                base + "/api/appforge/gallery",
+                lambda r: r.fulfill(json=appforge_gallery_snapshot(tmp_path))
+                if r.request.headers.get("x-factory-studio-token") == "gallery-only"
+                else r.fulfill(status=403),
+            )
+            page.goto(url)
+            link = page.get_by_role("link", name="AppForge designs")
+            dialog = page.get_by_role("dialog", name="AppForge designs")
+            frame = page.frame_locator("#gallery-dialog iframe")
+            api.expect(link).to_have_attribute("aria-haspopup", "dialog")
+            for mode in ("click", "keyboard", "close"):
+                if mode == "keyboard":
+                    link.press("Enter")
+                else:
+                    link.click()
+                api.expect(dialog).to_be_visible()
+                api.expect(frame.locator("html")).to_have_attribute("data-theme", theme)
+                api.expect(frame.locator("#status")).to_have_text("Ready to design")
+                api.expect(page.locator("#gallery-page")).to_have_attribute(
+                    "href", "/appforge?theme=" + theme
+                )
+                back = frame.get_by_role("link", name="Live activity")
+                if mode == "click":
+                    panel = frame.locator("#af-readiness-bar")
+                    api.expect(panel).to_contain_text("0 of 9 passed")
+                    api.expect(panel).to_contain_text("Set up AppForge")
+                    rows = panel.locator(".stage-row")
+                    api.expect(rows.first).to_be_hidden()
+                    summary = panel.locator("summary")
+                    api.expect(summary).to_have_text("All checks (15)")
+                    summary.press("Enter")
+                    api.expect(rows).to_have_count(15)
+                    api.expect(rows.first).to_be_visible()
+                    api.expect(panel.locator("ul").first.locator("li")).to_have_count(9)
+                    api.expect(panel.locator("ul").last.locator("li")).to_have_count(6)
+                    summary.press("Enter")
+                    api.expect(rows.first).to_be_hidden()
+                    back.click()
+                elif mode == "keyboard":
+                    back.press("Escape")
+                else:
+                    page.get_by_role("button", name="Close AppForge").click()
+                api.expect(dialog).not_to_be_visible()
+                api.expect(link).to_be_focused()
+                assert page.url == url
+                api.expect(page.locator("#gallery-dialog iframe")).to_have_count(0)
+            page.route(
+                base + "/appforge?theme=" + theme,
+                lambda r: r.fulfill(status=503, body="offline"),
+            )
+            link.click()
+            api.expect(page.locator("#gallery-status")).to_contain_text("unavailable")
+            page.keyboard.press("Escape")
+            api.expect(dialog).not_to_be_visible()
+            link.click()
+            close = page.get_by_role("button", name="Close AppForge")
+            close.focus()
+            close.press("j")
+            page.keyboard.press("Escape")
+            api.expect(dialog).not_to_be_visible()
+            api.expect(link).to_be_focused()
+
+            # The assisted viewer denies framing. Its link must navigate directly.
+            page.route(
+                base + "/api/live",
+                lambda r: r.fulfill(
+                    json=dict(live_view_snapshot(tmp_path), assistant={"state": "IDLE"})
+                ),
+            )
+            page.unroute(base + "/appforge?theme=" + theme)
+            page.route(
+                base + "/appforge?theme=" + theme,
+                lambda r: r.fulfill(
+                    content_type="text/html",
+                    body=_appforge_gallery_html("gallery-only"),
+                    headers={"X-Frame-Options": "DENY"},
+                ),
+            )
+            page.goto(url)
+            api.expect(page.locator("#ops-mode-badge")).to_contain_text("Assisted")
+            api.expect(link).not_to_have_attribute("aria-haspopup", "dialog")
+            link.click()
+            api.expect(page).to_have_url(base + "/appforge?theme=" + theme)
+            api.expect(page.locator("#status")).to_have_text("Ready to design")
+            sample = appforge_gallery_snapshot(tmp_path)
+            readiness = sample["readiness"]
+            readiness["dossier"]["done"] = 1
+            for row, state in zip(readiness["stages"], ("done", "blocked", "stale")):
+                row["state"] = state
+            readiness["top_blockers"] = [
+                {"stage": "design", "detail": "Review the layout"}
+            ]
+            page.route(
+                base + "/api/appforge/gallery",
+                lambda r: r.fulfill(json=sample),
+            )
+            page.set_viewport_size({"width": 340, "height": 660})
+            page.reload()
+            panel = page.locator("#af-readiness-bar")
+            api.expect(panel.locator("strong")).to_have_text("1 of 9 passed")
+            api.expect(panel.locator("li").first).to_be_hidden()
+            api.expect(panel.get_by_text("Design is blocked.")).to_be_visible()
+            api.expect(
+                panel.get_by_text("Review the layout", exact=False)
+            ).to_be_visible()
+            api.expect(
+                panel.get_by_text("needs a fresh check", exact=False)
+            ).to_be_visible()
+            assert panel.evaluate("(e) => e.scrollWidth <= e.clientWidth")
+            panel.locator("summary").click()
+            api.expect(panel.locator('li [data-state="stale"]')).to_have_text(
+                "Out of date"
+            )
+            assert panel.evaluate("(e) => e.scrollWidth <= e.clientWidth")
+
+
+def test_gallery_batch_requires_every_script_and_shell(tmp_path, monkeypatch):
+    import shutil
+    import time
+    from hashlib import sha256
+    from factoryline.workflow_audit import checked_markdown
+
+    runner = shutil.which("node")
+    if not runner:
+        pytest.skip("Node unavailable")
+    node = Path(runner).resolve()
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(node))
+    monkeypatch.setenv(
+        "FACTORY_STAGED_NODE_SHA256", sha256(node.read_bytes()).hexdigest()
+    )
+    old = {
+        "live.html": b'<style>p{color:red}</style><script type="application/x-factory-live">let i=0;</script>',
+        "gallery.html": b"<style>p{color:red}</style><script>let i=1;</script>",
+    }
+    current = {
+        k: v.replace(b"red", b"blue").replace(b"let", b"const") for k, v in old.items()
+    }
+    scope = {"kind": "git_index"}
+
+    def capture(root, deadline, names, seen, predicate, label, *, prior=None):
+        assert seen == scope
+        return old if prior else current
+
+    row = dict(
+        omitted=0,
+        text_integrity={"coverage": {"html": {"checked": 2, "failed": 0}}},
+        file_policy={"state": "OBSERVED", "counts": {"html": 2}},
+    )
+
+    def check():
+        row["file_policy"]["files"] = [
+            dict(path=k, handling="html", sha256=sha256(v).hexdigest())
+            for k, v in current.items()
+        ]
+        return checked_markdown(
+            [".html"],
+            list(current),
+            row,
+            "warn",
+            {"staged_scope": scope},
+            (tmp_path, time.monotonic() + 30),
+            capture,
+        )
+
+    assert check() == []
+    proof = row["document_checks"]
+    assert proof["worker_credit"] is proof["executed"] is False
+    assert proof["files"] == {k: sha256(v).hexdigest() for k, v in current.items()}
+    for key, page in proof["pages"].items():
+        assert (
+            page["script_sha256"]
+            == sha256(current[key].split(b">")[-2].split(b"<")[0]).hexdigest()
+        )
+
+    good = current["gallery.html"]
+    for bad in (
+        b"url(remote)",
+        b"@import 'external'",
+        b"</style><iframe>",
+        b"u/**/rl(x)",
+    ):
+        current["gallery.html"] = good.replace(b"blue", bad)
+        assert check() == [".html"] and "document_checks" not in row
+    current["gallery.html"] = good.replace(b"const", b"const (")
+    with pytest.raises(ValueError, match="Inline JavaScript syntax or identity"):
+        check()
+    assert "document_checks" not in row
+    current["gallery.html"] = good
+    old.pop("live.html")
+    assert check() == [".html"] and "document_checks" not in row

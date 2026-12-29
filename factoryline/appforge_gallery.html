@@ -60,26 +60,42 @@
     }
     [data-theme="light"] .panel { box-shadow: 0 6px 18px rgba(24, 44, 64, 0.08); }
 
-    /* 5-Gate Enterprise Submission Readiness Bar */
-    .readiness-bar { margin-top: 16px; display: grid; gap: 10px; }
-    .readiness-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-    .readiness-track { height: 7px; border-radius: 99px; background: var(--panel-2); overflow: hidden; border: 1px solid var(--border); }
-    .readiness-fill { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--accent)); border-radius: 99px; transition: width 260ms ease; }
-    .stage-pills { display: flex; flex-wrap: wrap; gap: 6px; }
-    .stage-pill {
-      display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 99px;
-      font-size: .74rem; font-weight: 700; border: 1px solid var(--border); background: var(--surface);
+    .readiness-bar { margin: 16px 0 14px; display: grid; gap: 12px; grid-template-columns: minmax(0,1fr); }
+    .readiness-head, .stage-row, .stage-list summary {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
     }
-    .stage-pill[data-state="done"] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
-    .stage-pill[data-state="blocked"] { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 55%, transparent); }
-    .stage-pill[data-state="stale"] { color: var(--warm); border-color: color-mix(in srgb, var(--warm) 55%, transparent); }
-    .stage-pill[data-state="missing"] { color: var(--muted); }
+    .readiness-head { flex-wrap: wrap; }
+    .readiness-head strong { font-size: .87rem; color: var(--cyan); font-variant-numeric: tabular-nums; }
+    .readiness-track { display: flex; gap: 4px; }
+    .readiness-track span { height: 6px; flex: 1; border-radius: 3px; background: var(--border-strong); }
+    .readiness-track [data-done="true"] { background: var(--accent); }
+    .readiness-note { color: var(--muted); font-size: .83rem; overflow-wrap: anywhere; }
+    .readiness-next { font-size: .92rem; overflow-wrap: anywhere; }
+    .readiness-next b { font-size: .76rem; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); margin-right: 8px; }
+    .readiness-alert { border-left: 3px solid var(--danger); padding-left: 10px; overflow-wrap: anywhere; font-size: .9rem; }
+    .stage-list { border-top: 1px solid var(--border); }
+    .stage-list summary { cursor: pointer; min-height: 40px; color: var(--text); font-weight: 600; font-size: .88rem; }
+    .stage-list summary::-webkit-details-marker { display: none; }
+    .stage-list summary::after { content: ""; width: 7px; height: 7px; margin-right: 5px;
+      border: solid var(--cyan); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+    .stage-list[open] summary::after { transform: rotate(225deg); }
+    .stage-list summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+    .stage-list h3 { color: var(--cyan); font-size: .83rem; margin-top: 8px; }
+    .stage-list ul { list-style: none; padding: 0; margin: 3px 0 14px; }
+    .stage-row { padding: 6px 0; border-bottom: 1px solid var(--border); font-size: .89rem; overflow-wrap: anywhere; }
+    .stage-row span { color: var(--muted); font-size: .85rem; white-space: nowrap; }
+    .stage-row [data-state="done"] { color: var(--accent); }
+    .stage-row [data-state="blocked"] { color: var(--danger); }
+    .stage-row [data-state="stale"] { color: var(--warm); }
     .next-cmd {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
-      padding: 8px 11px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); font-size: .8rem;
+      padding: 7px 9px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); font-size: .83rem;
     }
-    .next-cmd code { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
-
+    .next-cmd code { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
+    @media (max-width: 380px) {
+      .panel.readiness-bar { padding: 12px; }
+      .next-cmd button { width: 100%; }
+    }
     /* Interactive SVG Storyboard User-Journey Map + 6-State Matrix */
     .journey-panel { margin-top: 14px; display: grid; gap: 10px; }
     .journey-svg { width: 100%; height: auto; max-height: 112px; display: block; }
@@ -372,31 +388,71 @@
       modal.showModal();
     }
 
+    const stageName = stage => ({
+      init: "Project setup", design: "Design", "eas-preflight": "EAS preflight",
+      "fastlane-capture": "Fastlane capture", "oracle-authority": "Oracle approval",
+    })[stage] || human(stage).replace(/^./, first => first.toUpperCase());
+
+    function stageChecklist(stages) {
+      const states = {done:"Passed", blocked:"Blocked", stale:"Out of date", missing:"Missing"};
+      const list = el("details", {class:"stage-list"},
+        el("summary", {text:"All checks (" + stages.length + ")"}));
+      list.open = !!document.querySelector("#af-readiness-bar details[open]");
+      for (const [tier, title] of [["dossier", "Required for submission"], ["supporting", "Supporting checks"]]) {
+        const group = stages.filter(s => s.tier === tier);
+        if (!group.length) continue;
+        list.append(el("h3", {text:title}), el("ul", {}, ...group.map(s =>
+          el("li", {class:"stage-row"}, stageName(s.stage),
+            el("span", {dataset:{state:s.state}, text:states[s.state] || "Unknown"})))));
+      }
+      return list;
+    }
+
+    function commandRow(command) {
+      const code = el("code", {text:command});
+      const copy = el("button", {type:"button", text:"Copy", "aria-label":"Copy next command"});
+      const note = el("span", {role:"status", class:"readiness-note", hidden:""});
+      copy.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(command);
+          copy.textContent = "Copied";
+          note.textContent = "";
+        } catch {
+          const selection = window.getSelection();
+          selection?.selectAllChildren(code);
+          note.textContent = "Select the command and copy it manually.";
+        }
+        note.hidden = !note.textContent;
+      });
+      return el("div", {class:"next-cmd"}, code, copy, note);
+    }
+
     function readinessSection(data) {
       const r = data.readiness;
       if (!r?.dossier) return el("section", {id:"af-readiness-bar",class:"panel",role:"alert"},
         el("h2",{text:"Submission readiness unavailable"}),
         el("p",{text:r?.error || "No current receipt inventory."}),
         el("code",{text:"factory appforge next --root . --json"}));
-      const pct = Number(r.dossier.completion_pct || 0);
+      const {done, total} = r.dossier;
       const stages = r.stages || [];
-      const nextCmd = r.next?.argv ? r.next.argv.join(" ") : (data.next_action || "");
-      const copyBtn = nextCmd ? el("button", {type: "button", text: "Copy next command"}) : null;
-      if (copyBtn) {
-        copyBtn.addEventListener("click", async () => {
-          try { await navigator.clipboard.writeText(nextCmd); copyBtn.textContent = "Copied ✓"; setTimeout(() => { copyBtn.textContent = "Copy next command"; }, 1600); } catch {}
-        });
-      }
-      return el("section", {id: "af-readiness-bar", class: "panel readiness-bar", "aria-label": "Enterprise Submission Readiness"},
-        el("div", {class: "readiness-head"},
-          el("h2", {text: `Submission Assurance · ${r.dossier.done}/${r.dossier.total} dossier gates (${pct}%)`}),
-          el("span", {class: "muted", style: "font-size:.8rem", text: r.top_blockers?.length ? `${r.top_blockers.length} blocker(s) require resolution` : "Local readiness projection · No release auto-approval"})),
-        el("div", {class: "readiness-track"}, el("div", {class: "readiness-fill", style: `width:${pct}%`})),
-        el("div", {class: "stage-pills"}, ...stages.map(s =>
-          el("span", {class: "stage-pill", dataset: {state: s.state || "missing"}, text: `${s.stage} · ${s.state}`}))),
-        ...(r.top_blockers || []).map(row => el("p",{text:[row.stage,row.detail].join(" · ")})),
-        r.next?.why ? el("p",{class:"muted",text:r.next.why}) : null,
-        nextCmd ? el("div", {class: "next-cmd"}, el("code", {text: nextCmd}), copyBtn) : null);
+      const next = r.next || {};
+      const nextCmd = next.argv?.join(" ") || data.next_action;
+      const step = next.stage === "init" ? "Set up AppForge" : stageName(next.stage);
+      const alerts = stages.filter(s => s.state === "blocked" || s.state === "stale");
+      return el("section", {id:"af-readiness-bar", class:"panel readiness-bar", "aria-label":"Submission readiness"},
+        el("div", {class:"readiness-head"},
+          el("h2", {text:"Submission readiness"}),
+          el("strong", {text:done + " of " + total + " passed"})),
+        el("div", {class:"readiness-track", "aria-hidden":"true"},
+          ...Array.from({length:total}, (_, i) => el("span", {dataset:{done:i < done}}))),
+        ...alerts.map(s => el("p", {class:"readiness-alert", text:stageName(s.stage) +
+          (s.state === "blocked" ? " is blocked." : " needs a fresh check.")})),
+        ...(r.top_blockers || []).map(row => el("p", {class:"readiness-alert", text:stageName(row.stage) + " \u00b7 " + row.detail})),
+        step ? el("p", {class:"readiness-next"}, el("b", {text:"Next"}), step) : null,
+        next.why && next.why !== "no current valid receipt" ? el("p", {class:"readiness-note", text:next.why}) : null,
+        nextCmd ? commandRow(nextCmd) : null,
+        stages.length ? stageChecklist(stages) : null,
+        el("p", {class:"readiness-note", text:"Local checks only. Release approval is separate."}));
     }
 
     function journeySection(data) {
