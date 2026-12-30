@@ -657,7 +657,7 @@ def _jetbrains_check(workflow: str) -> dict[str, Any]:
         < workflow.index("actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6")
         and workflow.index(guard)
         < workflow.index(
-            "gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92"
+            "gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb"
         )
     )
     return _check(

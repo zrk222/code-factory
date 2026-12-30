@@ -246,7 +246,7 @@ jobs:
               test "$RELEASE_REF" = vscode-v2.1.5
               test "$(node -p "require('./editors/vscode/package.json').version")" = 2.1.5
             elif [[ "$EXCEPTION_VERSION" == "2.1.6" ]]; then
-              test "$RELEASE_REF" = vscode-v2.1.6
+              test "$RELEASE_REF" = vscode-v2.1.6+build.1
               test "$(node -p "require('./editors/vscode/package.json').version")" = 2.1.6
             elif [[ -z "$EXCEPTION_VERSION" ]]; then
               echo "A cadence exception must name its exact version." >&2
@@ -267,7 +267,7 @@ jobs:
           version_opt_in = os.environ.get("EXCEPTION_VERSION", "")
           current = version_opt_in in {"1.2.0", "1.2.1", "1.3.3", "1.3.6", "1.5.1", "2.0.0", "2.1.1", "2.1.5", "2.1.6"}
           assert current, "A cadence exception must name its exact version"
-          version, tag = version_opt_in, f"vscode-v{version_opt_in}"
+          version, tag = version_opt_in, os.environ["RELEASE_REF"]
           value = {
               "schema": "factory.release-cadence-exception.v1", "channel": "vscode", "version": version,
               "monthly_cap_exception": True,

@@ -569,10 +569,45 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
-  macos-shards:
-    name: macOS Python 3.12 shard ${{ matrix.shard }}/4
+  macos-wheel:
+    name: Prepare shared Intel Mac test dependency
     needs: registered-recall-scope
     if: ${{ !cancelled() && needs.registered-recall-scope.result == 'success' && needs.registered-recall-scope.outputs.test_scope == 'full' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      # The Intel release has no upstream wheel. Compile once outside the test budgets.
+      - name: Pin the same source archive as the release build
+        run: echo 'cryptography==51.0.1 --hash=sha256:1f763c5bcb70bd3edcf94ba085ea576de3e1f8ca77703b7c06838a67762d7483' > intel.txt
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: intel.txt
+      - id: build
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          python -m pip wheel --no-deps --require-hashes --no-binary=cryptography -r intel.txt -w intel
+          set -- intel/cryptography-*-macosx_*_x86_64.whl
+          test "$#" = 1 && test -f "$1" || exit 1
+          digest=$(shasum -a 256 "$1" | cut -d ' ' -f1)
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-intel-test-wheel-${{ github.run_attempt }}
+          path: intel/*.whl
+          if-no-files-found: error
+          retention-days: 30
+
+  macos-shards:
+    name: macOS Python 3.12 shard ${{ matrix.shard }}/4
+    needs: [registered-recall-scope, macos-wheel]
+    if: ${{ !cancelled() && needs.registered-recall-scope.result == 'success' && needs.registered-recall-scope.outputs.test_scope == 'full' && needs.macos-wheel.result == 'success' }}
     # Use the same Intel pool as native parity. Keep the required check name stable.
     runs-on: macos-15-intel
     timeout-minutes: 25
@@ -589,8 +624,22 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "22"
-      - name: Install
-        run: python -m pip install -e ".[dev,enterprise]"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.macos-wheel.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/intel
+      - name: Install verified Intel wheel and test dependencies
+        env:
+          EXPECTED_SHA256: ${{ needs.macos-wheel.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          set -- "$RUNNER_TEMP"/intel/cryptography-*-macosx_*_x86_64.whl
+          test "$#" = 1 && test -f "$1" || exit 1
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          digest=$(shasum -a 256 "$1" | cut -d ' ' -f1)
+          test "$digest" = "$EXPECTED_SHA256"
+          python -m pip install --only-binary=cryptography "$1" -e ".[dev,enterprise]"
       - name: Use GNU checksum tools for release verification tests
         timeout-minutes: 3
         run: |
