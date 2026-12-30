@@ -15353,10 +15353,11 @@ def test_live_check_profiles_copy_only_and_preserve_staged_rechecks(tmp_path):
       if (!localStorage.getItem("cf.live.checkProfile"))
         localStorage.setItem("cf.live.checkProfile", "team; invalid");"""
     with _factory_scene(tmp_path, 456, 686, before=before) as (page, expect):
-        group = page.get_by_role("group", name="Check profile")
+        header = page.locator("header.bar")
+        group = header.get_by_role("group", name="Check profile")
         solo = group.get_by_role("button", name="Solo")
         team = group.get_by_role("button", name="Team")
-        copy = page.locator("#profile-copy")
+        copy = header.locator("#profile-copy")
         scope = page.locator("#profile-scope")
         posts = []
         page.on(
@@ -15425,14 +15426,18 @@ def test_live_check_profile_fits_and_survives_unavailable_storage(tmp_path):
                 button = page.locator(f'[data-check-profile="{profile}"]')
                 button.click()
                 expect(button).to_have_attribute("aria-pressed", "true")
-                assert page.locator("#check-profile").evaluate(
-                    """bar => bar.scrollWidth <= bar.clientWidth &&
-                    bar.getBoundingClientRect().right <= innerWidth &&
+                assert page.locator("header.bar #check-profile").evaluate(
+                    """bar => {
+                    const header=bar.closest("header").getBoundingClientRect();
+                    const box=bar.getBoundingClientRect();
+                    return bar.scrollWidth <= bar.clientWidth &&
+                    box.top >= header.top && box.bottom <= header.bottom &&
+                    box.left >= header.left && box.right <= Math.min(innerWidth,header.right) &&
                     [...bar.querySelectorAll('button')].every(b => {
                       const r = b.getBoundingClientRect();
                       return [-21,21].every(dy => b.contains(document.elementFromPoint(
                         r.x+r.width/2, r.y+r.height/2+dy)));
-                    })"""
+                    })}"""
                 )
 
 
