@@ -668,13 +668,13 @@ def test_vscode_supply_chain_is_patched_and_audited_before_tests():
     assert "--omit" not in auditor
     assert package["overrides"] == {
         "brace-expansion": "5.0.12",
-        "minimatch": "11.0.10",
+        "minimatch": "11.0.25",
         "@azure/msal-node": "7.1.1",
         "tinyglobby": "$tinyglobby",
     }
-    assert lock["packages"]["node_modules/minimatch"]["version"] == "11.0.10"
+    assert lock["packages"]["node_modules/minimatch"]["version"] == "11.0.25"
     assert all(
-        package["version"] == "11.0.10"
+        package["version"] == "11.0.25"
         for path, package in lock["packages"].items()
         if path.endswith("node_modules/minimatch")
     )
@@ -1316,7 +1316,7 @@ def test_hosted_release_and_editor_versions_are_declared():
         ]
     assert project["version"] == __version__
     assert f"factoryline-code-factory=={project['version']}" in release_channels
-    assert vscode["version"] == "2.1.5"
+    assert vscode["version"] == "2.1.6"
     assert "hosted" in project["optional-dependencies"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", vscode["version"])
     assert vscode_lock["version"] == vscode["version"]
@@ -1333,7 +1333,7 @@ def test_hosted_release_and_editor_versions_are_declared():
         ROOT / "editors" / "intellij" / "build.gradle.kts", r'^version = "([^"]+)"$'
     )
     assert re.fullmatch(r"\d+\.\d+\.\d+", intellij_version)
-    assert intellij_version == "2.1.5"
+    assert intellij_version == "2.1.6"
     assert f"factoryline-intellij-{intellij_version}.zip" in release_channels
     assert f"jetbrains-v{intellij_version}" in release_channels
     assert f'version = "{intellij_version}"' in gradle
@@ -1992,21 +1992,21 @@ def test_api_cost_examples_use_observed_deltas_and_separate_billing_modes():
     before = baseline["editors"]["codex"]["install"]
     page = (ROOT / "docs/SAVINGS_TRACKER.md").read_text(encoding="utf8")
     section = page.split("## API cost estimates\n", 1)[1].split("\n## ", 1)[0]
-    stamp = "2026-12-29T08:37:36+00:00"
+    stamp = "2026-12-30T01:25:22+00:00"
     elapsed = (
         datetime.fromisoformat(stamp) - datetime.fromisoformat(baseline["utc"])
     ).total_seconds()
-    assert elapsed == 246772 and before[1] - before[2] == before[3]
-    count, full, brief = 1499, 53662317, 427170
+    assert elapsed == 307238 and before[1] - before[2] == before[3]
+    count, full, brief = 1590, 60396990, 457871
     fewer = full - brief
     growth = fewer - before[3]
     monthly = growth * 30 * 86400 / elapsed
     assert (
-        f"| Dec 29, 2026 at 08:37:36 | {count:,} | {full:,} | {brief:,} | {fewer:,} |"
+        f"| Dec 30, 2026 at 01:25:22 | {count:,} | {full:,} | {brief:,} | {fewer:,} |"
         in section
     )
     assert f"{count - before[0]} distinct reports" in section
-    assert f"{growth:,}" in section and f"{monthly / 1e6:.1f} million" in section
+    assert f"{growth:,}" in section and f"{monthly:,.0f} fewer report tokens" in section
     assert f"{fewer / full:.2%} shorter" in section
     for rate, mode in [
         (2, "Sol, short input"),

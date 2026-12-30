@@ -677,16 +677,39 @@ def _first_proof_native(args: Any) -> int:
     return {"CAUGHT": 0, "MISSED": 1, "INCOMPLETE": 2}.get(result["status"], 2)
 
 
-def _agent_hooks_payload() -> dict[str, Any]:
+def _claude_live_hooks():
+    """Keep project setup and the Live plugin on the same synchronous lifecycle."""
+    hooks = {}
+    for event, action, timeout in (
+        ("SessionStart", "claude-start", 10),
+        ("UserPromptSubmit", "claude-prompt", 25),
+        ("PreToolUse", "claude-pre-tool", 60),
+        ("PostToolUse", "claude-post-tool", 10),
+        ("Stop", "stop-gate --strict", 30),
+    ):
+        command = dict(
+            type="command", command="factory agent " + action, timeout=timeout
+        )
+        if event == "PreToolUse":
+            command["onFailure"] = "block"
+        group = {"hooks": [command]}
+        if event == "PostToolUse":
+            group["matcher"] = "^(Bash|PowerShell)$"
+        hooks[event] = [group]
+    return hooks
+
+
+def _agent_hooks_payload(*, post_edit=True) -> dict[str, Any]:
     proof = "factory first-proof --since HEAD"
 
     def hook(command):
         return {"type": "command", "command": command}
 
-    claude = {
-        "PreToolUse": [{"hooks": [hook("factory agent claude-pre-tool")]}],
-        "PostToolUse": [{"matcher": "Edit|Write", "hooks": [hook(proof)]}],
-    }
+    claude = _claude_live_hooks()
+    if post_edit:
+        claude["PostToolUse"].append(
+            {"matcher": "^(Edit|Write|MultiEdit|NotebookEdit)$", "hooks": [hook(proof)]}
+        )
     pre = "factory agent host-hook --host {} --event pre-tool"
     cursor = {
         "preToolUse": [{"command": pre.format("cursor")}],

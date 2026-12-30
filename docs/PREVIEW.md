@@ -80,9 +80,9 @@ steps without giving the connector access to your checkout.
 
 ## Follow the work in your editor
 
-**Lower API costs with shorter reports.** On one Codex installation, 1,499 briefs
-contained **53,235,147 fewer tokens** than full reports. At $2 per million
-input tokens, that could save **$106.47** if every brief replaced a full report.
+**Lower API costs with shorter reports.** On one Codex installation, 1,590 briefs
+contained **59,939,119 fewer tokens** than full reports. At $2 per million
+input tokens, that could save **$119.88** if every brief replaced a full report.
 [See the 30-day projection and pricing assumptions](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#api-cost-estimates).
 Subscription quotas vary and fixed fees may stay the same.
 

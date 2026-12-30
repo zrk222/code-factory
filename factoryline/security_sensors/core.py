@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
+import io
 import time
 from contextlib import contextmanager
 from threading import RLock
 import json
 import os
 import re
+import tokenize
 from functools import lru_cache, partial
 from itertools import chain, islice
 from dataclasses import asdict, dataclass
@@ -70,6 +73,50 @@ _JS_TRIVIA = r"(?:\s|/\*(?:[^*\n]|\*(?!/))*\*/)*"
 _JS_JOIN = _JS_TRIVIA + r"\+" + _JS_TRIVIA
 
 RULES: dict[str, list[dict]] = {
+    "python": [
+        _warning(
+            rule_id="PY-OPEN-REDIRECT-001",
+            cwe="601",
+            message="redirect target is read directly from request input",
+            pattern=(
+                r"\b(?:redirect|RedirectResponse|HttpResponseRedirect)\s*\(\s*"
+                r"request\s*\.\s*(?:args|GET|query_params)\s*"
+                r"(?:\.\s*get\s*\(|\[)"
+            ),
+            unless=r"^\s*#",
+        ),
+        _warning(
+            rule_id="PY-XSS-002",
+            cwe="79",
+            message="request input passed directly to a raw HTML marker",
+            pattern=(
+                r"\b(?:mark_safe|Markup)\s*\(\s*request\s*\.\s*"
+                r"(?:args|GET|query_params|form)\s*(?:\.\s*get\s*\(|\[)"
+            ),
+            unless=r"^\s*#",
+        ),
+        _error(
+            rule_id="PY-CMD-003",
+            cwe="78",
+            message="dynamic command string passed to a shell execution sink",
+            pattern=(
+                r"\b(?:os\.(?:system|popen)|subprocess\.(?:run|Popen|call|"
+                r"check_call|check_output))\s*\("
+            ),
+            unless=r"^\s*#",
+        ),
+        _warning(
+            rule_id="PY-TLS-004",
+            cwe="295",
+            message="Python HTTP client or SSL context disables certificate checks",
+            pattern=(
+                r"\b(?:requests|httpx)\.(?:get|post|put|patch|delete|request)"
+                r"\s*\([^)\n]*\bverify\s*=\s*(?:False|0)\b|"
+                r"\bssl\._create_unverified_context\s*\("
+            ),
+            unless=r"^\s*#",
+        ),
+    ],
     "php": [
         _error(
             rule_id="PHP-EVAL-001",
@@ -100,7 +147,8 @@ RULES: dict[str, list[dict]] = {
             rule_id="PHP-CMD-005",
             cwe="78",
             message="shell command composed from request input",
-            pattern=r"(shell_exec|system|passthru|exec)\s*\([^)]*\$_(GET|POST|REQUEST)",
+            pattern=r"\b(?:shell_exec|system|passthru|exec|proc_open|popen)\s*\([^)]*\$_(GET|POST|REQUEST)",
+            unless=r"\bescapeshellarg\s*\(",
         ),
         _error(
             rule_id="PHP-INCL-006",
@@ -119,6 +167,13 @@ RULES: dict[str, list[dict]] = {
             cwe="15",
             message="extract() on superglobal enables variable overwrite",
             pattern=r"\bextract\s*\(\s*\$_(GET|POST|REQUEST)",
+        ),
+        _warning(
+            rule_id="PHP-TLS-009",
+            cwe="295",
+            message="cURL certificate or hostname verification disabled",
+            prefilter=r"(?i)CURLOPT_SSL_(?:VERIFYPEER|VERIFYHOST)",
+            pattern=r"(?i)\bCURLOPT_SSL_(?:VERIFYPEER|VERIFYHOST)\b\s*(?:=>|,)\s*(?:false|0)\b",
         ),
     ],
     "ts_js": [
@@ -154,8 +209,20 @@ RULES: dict[str, list[dict]] = {
         _error(
             rule_id="TSJS-SHELL-003",
             cwe="78",
-            message="child_process with shell:true invites injection",
-            pattern=r"(exec|spawn)s?(Sync)?\s*\([^)]*shell\s*:\s*true",
+            unless=r"^\s*(?://|/\*|\*)",
+            message="dynamic command string passed to a shell execution sink",
+            pattern=(
+                r"\bexec(?:Sync)?\s*\(\s*(?:[A-Za-z_$][\w$]*|"
+                r"`[^`\n]*\$\{[^}]+\}|['\"][^'\"\n]*['\"]\s*\+)|"
+                r"\bspawn(?:Sync)?\s*\([^)]*\bshell\s*:\s*true"
+            ),
+        ),
+        _warning(
+            rule_id="TSJS-TLS-008",
+            cwe="295",
+            message="Node TLS verification is explicitly disabled",
+            prefilter="rejectUnauthorized",
+            pattern=r"\brejectUnauthorized\s*:\s*(?:false|0)\b",
         ),
         _warning(
             rule_id="TSJS-PROTO-004",
@@ -208,6 +275,17 @@ RULES: dict[str, list[dict]] = {
             message="TLS verification disabled on Net::HTTP",
             pattern=r"verify_mode\s*=\s*OpenSSL::SSL::VERIFY_NONE",
         ),
+        _error(
+            rule_id="RB-CMD-006",
+            cwe="78",
+            message="dynamic command string passed to a shell execution sink",
+            pattern=(
+                r"(?:^|[^\w.])(?:system|exec|spawn|IO\.popen)\s*\(\s*(?:"
+                r"[A-Za-z_]\w*|params\s*(?:\[[^\]\n]+\]|\.\w+)|"
+                r"['\"][^'\"\n]*#\{)"
+            ),
+            unless=r"^\s*#",
+        ),
     ],
     "go": [
         _error(
@@ -238,8 +316,15 @@ RULES: dict[str, list[dict]] = {
         _warning(
             rule_id="GO-EXEC-005",
             cwe="78",
-            message="sh -c composition from variables",
-            pattern=r"exec\.Command\s*\(\s*['\"]sh['\"'],\s*['\"]-c['\"]",
+            message="dynamic command passed to a shell process",
+            pattern=r"\bexec\.Command(?:Context)?\s*\(\s*sh\s*,\s*-c\s*,\s*[A-Za-z][A-Za-z0-9_]*",
+        ),
+        _warning(
+            rule_id="GO-TLS-006",
+            cwe="295",
+            message="Go TLS client skips certificate verification",
+            prefilter="InsecureSkipVerify",
+            pattern=r"\bInsecureSkipVerify\s*:\s*true\b",
         ),
     ],
 }
@@ -269,7 +354,106 @@ def _shell_command(tool, option):
 
 RULES.update(
     {
+        "java": [
+            _error(
+                rule_id="JAVA-CMD-001",
+                cwe="78",
+                message="dynamic string passed to Runtime.exec",
+                prefilter="Runtime",
+                pattern=r"\bRuntime\s*\.\s*getRuntime\s*\(\s*\)\s*\.\s*exec\s*\(\s*[A-Za-z_$][\w$]*",
+                unless=r"\.exec\s*\(\s*_\s*\)",
+            ),
+            _warning(
+                rule_id="JAVA-TLS-002",
+                cwe="295",
+                message="Java hostname verifier unconditionally accepts peers",
+                prefilter="HostnameVerifier",
+                pattern=r"\b(?:setDefaultHostnameVerifier|setHostnameVerifier)\s*\([^;\n]*->\s*true\b",
+            ),
+        ],
+        "csharp": [
+            _error(
+                rule_id="CS-CMD-001",
+                cwe="78",
+                message="dynamic process name or command passed to Process.Start",
+                prefilter="Process",
+                pattern=r"\bProcess(?:StartInfo)?\s*\.\s*Start\s*\(\s*[A-Za-z_]\w*|\bProcessStartInfo\s*\(\s*[A-Za-z_]\w*",
+                unless=r"\bProcess(?:StartInfo)?\s*\.\s*Start\s*\(\s*_|\bProcessStartInfo\s*\(\s*_",
+            ),
+            _warning(
+                rule_id="CS-TLS-002",
+                cwe="295",
+                message="C# TLS certificate callback unconditionally accepts peers",
+                prefilter="CertificateValidationCallback",
+                pattern=r"\b(?:ServerCertificateValidationCallback|ServerCertificateCustomValidationCallback)\s*=\s*(?:\([^)]*\)|[A-Za-z_]\w*)\s*=>\s*true\b",
+            ),
+        ],
+        "swift": [
+            _error(
+                rule_id="SW-CMD-001",
+                cwe="78",
+                message="dynamic command passed to a shell process",
+                prefilter="Process",
+                pattern=r"\bProcess\.launchedProcess\s*\(\s*launchPath\s*:\s*/bin/(?:sh|bash)\s*,\s*arguments\s*:\s*\[\s*-c\s*,\s*[A-Za-z][A-Za-z0-9_]*",
+            ),
+            _warning(
+                rule_id="SW-TLS-002",
+                cwe="295",
+                message="Swift trust evaluator explicitly disables certificate checks",
+                prefilter="DisabledTrustEvaluator",
+                pattern=r"\bDisabledTrustEvaluator\s*\(|\bcertificateVerification\s*=\s*\.none\b|\bkCFStreamSSLValidatesCertificateChain\s*:\s*(?:false|0)\b",
+            ),
+        ],
+        "c": [
+            _error(
+                rule_id="CC-CMD-001",
+                cwe="78",
+                message="dynamic command passed to a shell execution function",
+                prefilter=r"\b(?:system|popen)\b",
+                pattern=r"\b(?:system|popen)\s*\(\s*[A-Za-z_]\w*",
+                unless=r"\b(?:system|popen)\s*\(\s*_",
+            ),
+            _warning(
+                rule_id="CC-TLS-002",
+                cwe="295",
+                message="libcurl certificate verification disabled",
+                prefilter="CURLOPT_SSL_",
+                pattern=r"\bCURLOPT_SSL_(?:VERIFYPEER|VERIFYHOST)\s*,\s*(?:0|0L)\b",
+            ),
+        ],
+        "cpp": [
+            _error(
+                rule_id="CC-CMD-001",
+                cwe="78",
+                message="dynamic command passed to a shell execution function",
+                prefilter=r"\b(?:system|popen)\b",
+                pattern=r"\b(?:system|popen)\s*\(\s*[A-Za-z_]\w*",
+                unless=r"\b(?:system|popen)\s*\(\s*_",
+            ),
+            _warning(
+                rule_id="CC-TLS-002",
+                cwe="295",
+                message="libcurl certificate verification disabled",
+                prefilter="CURLOPT_SSL_",
+                pattern=r"\bCURLOPT_SSL_(?:VERIFYPEER|VERIFYHOST)\s*,\s*(?:0|0L)\b",
+            ),
+        ],
         "kotlin": [
+            _error(
+                rule_id="KT-CMD-003",
+                cwe="78",
+                message="dynamic string passed to Runtime.exec",
+                prefilter="Runtime",
+                pattern=r"\bRuntime\s*\.\s*getRuntime\s*\(\s*\)\s*\.\s*exec\s*\(\s*[A-Za-z_$][\w$]*",
+                unless=r"\.exec\s*\(\s*_\s*\)",
+            ),
+            _warning(
+                rule_id="KT-TLS-004",
+                cwe="295",
+                message="Kotlin hostname verifier unconditionally accepts peers",
+                prefilter="HostnameVerifier",
+                pattern=r"\b(?:HostnameVerifier|setDefaultHostnameVerifier|setHostnameVerifier)\s*(?:\([^)]*\)\s*)?(?:\{\s*[^}\n]*?->\s*true|=\s*\{[^}\n]*?->\s*true)\b",
+            ),
             _configuration_rule(
                 "KT-WEBVIEW-001",
                 "WebView debugging explicitly enabled",
@@ -287,6 +471,13 @@ RULES.update(
         ],
         "rust": [
             _configuration_rule(
+                "RS-CMD-003",
+                "dynamic command passed to a shell process",
+                "Command",
+                r"\bCommand\s*::\s*new\s*\(\s*(?:sh|bash)\s*\)\s*\.arg\s*\(\s*-c\s*\)\s*\.arg\s*\(\s*[A-Za-z][A-Za-z0-9_]*",
+                cwe="78",
+            ),
+            _configuration_rule(
                 "RS-CERT-001",
                 "HTTP client accepts invalid certificates",
                 r"\.",
@@ -301,6 +492,13 @@ RULES.update(
         ],
         "shell": [
             _configuration_rule(
+                "SH-CMD-003",
+                "dynamic command passed to eval or a shell -c invocation",
+                "eval",
+                r"(?m)(?:^|[;|&])\s*(?:eval\s+|(?:sh|bash)\s+-c\s+)(?:\$\w+|\$\{[^}]+\}|\$\()",
+                cwe="78",
+            ),
+            _configuration_rule(
                 "SH-CURL-001",
                 "curl bypasses certificate verification",
                 "curl",
@@ -314,6 +512,13 @@ RULES.update(
             ),
         ],
         "powershell": [
+            _configuration_rule(
+                "PS-CMD-002",
+                "dynamic command passed to Invoke-Expression",
+                r"(?i)invoke-expression|iex",
+                r"(?i)\b(?:Invoke-Expression|iex)\s+\$(?:[A-Za-z_]\w*|env:[A-Za-z_]\w*)\b",
+                cwe="78",
+            ),
             _configuration_rule(
                 "PS-CERT-001",
                 "PowerShell web request skips certificate checks",
@@ -330,6 +535,12 @@ RULES.update(
 EXT_LANG = {
     suffix: lang
     for lang, extensions in (
+        ("python", ".py .pyw"),
+        ("java", ".java"),
+        ("swift", ".swift"),
+        ("c", ".c"),
+        ("cpp", ".cc .cpp .cxx .c++"),
+        ("csharp", ".cs"),
         ("kotlin", ".kt .kts"),
         ("rust", ".rs"),
         ("shell", ".sh .bash .zsh"),
@@ -471,6 +682,28 @@ def _mask_config(text, lang):
             )
         ):
             parts.append(value[1:-1])
+        elif (
+            lang == "shell"
+            and value[0] == '"'
+            and re.search(r"\$(?:\w+|\{[^}]+\}|\()", value)
+        ):
+            parts.append(value[1:-1])
+        elif (
+            lang == "rust" and value[0] in "'\"" and value[1:-1] in {"sh", "bash", "-c"}
+        ):
+            parts.append(value[1:-1])
+        elif (
+            lang == "go"
+            and value[0] in "'\""
+            and value[1:-1] in {"sh", "bash", "-c", "text/template"}
+        ):
+            parts.append(value[1:-1])
+        elif (
+            lang == "swift"
+            and value[0] in "'\""
+            and value[1:-1] in {"/bin/sh", "/bin/bash", "-c"}
+        ):
+            parts.append(value[1:-1])
         else:
             parts.append(" " if value.startswith(("//", "/*", "#", "<#")) else " _ ")
         parts.append("\n" * text.count("\n", match.start(), offset))
@@ -558,7 +791,8 @@ def _config_hits(lines, lang, rules, native, cached):
             offset = hit.start()
             if index == prior or (allowed is not None and index not in allowed):
                 continue
-            if not rule["_unless"].search(visible[index]):
+            unless = rule.get("_unless")
+            if unless is None or not unless.search(visible[index]):
                 yield index, rule
                 prior = index
 
@@ -575,6 +809,100 @@ def _line_hits(lines, rules, native, cached):
                 yield index, rule
 
 
+def _dynamic_shell_call(node: ast.Call) -> bool:
+    receiver = node.func
+    if not isinstance(receiver, ast.Attribute) or not isinstance(
+        receiver.value, ast.Name
+    ):
+        return False
+    module, method = receiver.value.id, receiver.attr
+    kwargs = {kw.arg: kw.value for kw in node.keywords}
+    command = (
+        node.args[0]
+        if node.args
+        else kwargs.get("args" if module == "subprocess" else "command")
+    )
+    if command is None or isinstance(command, ast.Constant):
+        return False
+    if module == "os":
+        return method in ("system", "popen")
+    shell = kwargs.get("shell")
+    return (
+        module == "subprocess"
+        and method in ("run", "Popen", "call", "check_call", "check_output")
+        and isinstance(shell, ast.Constant)
+        and shell.value in (True, 1)
+    )
+
+
+def _python_shell_hits(text, hits):
+    """Use the actual call boundary, including keyword arguments on later lines."""
+    shell_lines = None
+    for index, rule in hits:
+        if rule["rule_id"] == "PY-CMD-003":
+            if shell_lines is None:
+                try:
+                    tree = ast.parse(text)
+                except (SyntaxError, ValueError, RecursionError):
+                    # A parse failure is handled by the Python coverage lane.
+                    shell_lines = set()
+                else:
+                    shell_lines = {
+                        call.lineno - 1
+                        for call in ast.walk(tree)
+                        if isinstance(call, ast.Call) and _dynamic_shell_call(call)
+                    }
+            if index not in shell_lines:
+                continue
+        yield index, rule
+
+
+def _mask_python_noncode(text: str) -> list[str]:
+    """Mask Python comments and strings while preserving line numbers."""
+    chars = list(text)
+    starts = [0]
+    for line in text.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            if token.type not in {tokenize.STRING, tokenize.COMMENT}:
+                continue
+            start = starts[token.start[0] - 1] + token.start[1]
+            end = starts[token.end[0] - 1] + token.end[1]
+            for index in range(start, end):
+                if chars[index] != "\n":
+                    chars[index] = " "
+    except (IndentationError, tokenize.TokenError):
+        return text.splitlines()
+    return "".join(chars).splitlines()
+
+
+def _ruby_match_is_code(line: str, position: int) -> bool:
+    quote = None
+    escaped = False
+    for char in line[:position]:
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == chr(92):
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif char == "#":
+            return False
+        elif char in {"'", '"', chr(96)}:
+            quote = char
+    return quote is None
+
+
+def _ruby_command_is_code(line: str, rule) -> bool:
+    for match in rule["_re"].finditer(line):
+        sink = re.search(r"\b(?:system|exec|spawn|IO\.popen)\b", match[0])
+        if sink and _ruby_match_is_code(line, match.start() + sink.start()):
+            return True
+    return False
+
+
 def _scan_text(
     text: str, lang: str, rel: str, native=None, cached=None
 ) -> list[Finding]:
@@ -584,12 +912,33 @@ def _scan_text(
         lines = text.splitlines()
         if cached is not None and any(i >= len(lines) for i in cached):
             cached = None
-        if lang in {"kotlin", "rust", "shell", "powershell"}:
+        if lang in {
+            "kotlin",
+            "rust",
+            "shell",
+            "powershell",
+            "java",
+            "csharp",
+            "c",
+            "cpp",
+            "swift",
+            "go",
+        }:
             hits = sorted(
                 _config_hits(lines, lang, rules, native, cached), key=lambda hit: hit[0]
             )
         else:
-            hits = _line_hits(lines, rules, native, cached)
+            pattern_lines = _mask_python_noncode(text) if lang == "python" else lines
+            hits = _line_hits(pattern_lines, rules, native, cached)
+            if lang == "python":
+                hits = _python_shell_hits(text, hits)
+            if lang == "ruby":
+                hits = [
+                    (index, rule)
+                    for index, rule in hits
+                    if rule["rule_id"] != "RB-CMD-006"
+                    or _ruby_command_is_code(lines[index], rule)
+                ]
             if lang in {"php", "ts_js"}:
                 from ..polyglot_policy_audit import contextual_pattern_hits
 

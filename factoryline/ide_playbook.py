@@ -477,7 +477,13 @@ def _merge_stop_hooks(stop: list, command: str) -> tuple[list, bool]:
             ):
                 hooks.append(hook)
             elif not present:
-                hooks.append({**hook, "command": command})
+                managed = {**hook, "command": command}
+                # A background command cannot deliver a blocking Stop decision.
+                managed.pop("async", None)
+                managed.pop("asyncRewake", None)
+                if type(managed.get("timeout")) is not int or managed["timeout"] <= 0:
+                    managed["timeout"] = 30
+                hooks.append(managed)
                 present = True
         if hooks or not group["hooks"] or len(group) > 1:
             current.append({**group, "hooks": hooks})
@@ -488,7 +494,14 @@ def _merge_stop_hooks(stop: list, command: str) -> tuple[list, bool]:
     return current, present
 
 
-def _stop_gate_plan(root: str) -> tuple:
+def _settings_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate keys in .claude/settings.json")
+    return fields
+
+
+def _stop_gate_plan(root: str, *, strict=False) -> tuple:
     """Plan adding the stop gate to .claude/settings.json once; repair a stale command."""
     settings = Path(root).resolve() / ".claude" / "settings.json"
     if (
@@ -498,12 +511,16 @@ def _stop_gate_plan(root: str) -> tuple:
     ):
         raise ValueError(".claude/settings.json must be a regular file")
     original = settings.read_bytes() if settings.exists() else None
-    data = json.loads(original.decode("utf-8-sig")) if original is not None else {}
+    data = (
+        json.loads(original.decode("utf-8-sig"), object_pairs_hook=_settings_fields)
+        if original is not None
+        else {}
+    )
     hooks = data.get("hooks", {}) if isinstance(data, dict) else None
     stop = hooks.get("Stop", []) if isinstance(hooks, dict) else None
     if not isinstance(stop, list):
         raise ValueError(".claude/settings.json hooks.Stop must be a list")
-    command = _stop_gate_command(_has_strict_stop_hook(stop))
+    command = _stop_gate_command(strict or _has_strict_stop_hook(stop))
     current, present = _merge_stop_hooks(stop, command)
     merged = {**data, "hooks": {**hooks, "Stop": current}} if current != stop else None
     return (

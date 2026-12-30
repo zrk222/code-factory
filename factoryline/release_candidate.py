@@ -484,6 +484,7 @@ def _require_cadence_exceptions_enabled(
         "2.0.0": ["VS Code/Open VSX 2.0.0", "JetBrains 2.0.0"],
         "2.1.1": ["VS Code/Open VSX 2.1.1", "JetBrains 2.1.1"],
         "2.1.5": ["VS Code/Open VSX 2.1.5", "JetBrains 2.1.5"],
+        "2.1.6": ["VS Code/Open VSX 2.1.6", "JetBrains 2.1.6"],
         "2.1.2": ["JetBrains 2.1.2"],
         **dict.fromkeys(
             ("0.49.6", "1.3.3", "1.3.4"),
@@ -520,6 +521,7 @@ def _require_cadence_exceptions_enabled(
         "0.56.3": ["core 0.56.3"],
         "0.56.4": ["core 0.56.4"],
         "0.56.5": ["core 0.56.5"],
+        "0.56.6": ["core 0.56.6"],
     }
     if version in owner_scopes:
         request = value.get("owner_request_record")
@@ -529,6 +531,7 @@ def _require_cadence_exceptions_enabled(
             "2.0.0": "Publish 2.0.0 now with a one-time editor cadence exception",
             "2.1.1": "Approve v0.56.3 core and 2.1.1 editor cadence exceptions as zrk222",
             "2.1.5": "Approve the 2.1.5 editor cadence exceptions as zrk222",
+            "2.1.6": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
             "2.1.2": "Approve JetBrains-only 2.1.2 and its one-time cadence exception as zrk222",
             "0.50.1": "apply to this one",
             "0.51.0": "bypass cadence and publish",
@@ -557,6 +560,7 @@ def _require_cadence_exceptions_enabled(
             "0.56.3": "Approve v0.56.3 core and 2.1.1 editor cadence exceptions as zrk222",
             "0.56.4": "approed",
             "0.56.5": "Approve these exact cadence exceptions as zrk222",
+            "0.56.6": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
         }.get(version, "published now")
         try:
             recorded_at = datetime.fromisoformat(
@@ -582,7 +586,7 @@ def _require_cadence_exceptions_enabled(
     if enabled:
         return (
             opted_in
-            if version in {"1.5.1", "2.0.0", "2.1.1", "2.1.2", "2.1.5"}
+            if version in {"1.5.1", "2.0.0", "2.1.1", "2.1.2", "2.1.5", "2.1.6"}
             else None
         )
     approved = {
@@ -611,18 +615,22 @@ def _require_cadence_exceptions_enabled(
         ("core", "0.56.3", "v0.56.3", "pypi"),
         ("core", "0.56.4", "v0.56.4", "pypi"),
         ("core", "0.56.5", "v0.56.5", "pypi"),
+        ("core", "0.56.6", "v0.56.6", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
         ("vscode", "1.3.6", "vscode-v1.3.6", "openvsx"),
         ("vscode", "2.1.1", "vscode-v2.1.1", "openvsx"),
         ("vscode", "2.1.5", "vscode-v2.1.5", "openvsx"),
+        ("vscode", "2.1.6", "vscode-v2.1.6", "openvsx"),
         ("vscode", "1.3.6", "vscode-v1.3.6", "vscode-marketplace"),
         ("vscode", "2.1.1", "vscode-v2.1.1", "vscode-marketplace"),
         ("vscode", "2.1.5", "vscode-v2.1.5", "vscode-marketplace"),
+        ("vscode", "2.1.6", "vscode-v2.1.6", "vscode-marketplace"),
         ("jetbrains", "1.3.6", "jetbrains-v1.3.6", "jetbrains-marketplace"),
         ("jetbrains", "2.1.1", "jetbrains-v2.1.1", "jetbrains-marketplace"),
         ("jetbrains", "2.1.5", "jetbrains-v2.1.5", "jetbrains-marketplace"),
+        ("jetbrains", "2.1.6", "jetbrains-v2.1.6", "jetbrains-marketplace"),
         ("jetbrains", "2.1.2", "jetbrains-v2.1.2", "jetbrains-marketplace"),
         ("core", "0.48.2", "v0.48.2", "pypi"),
         ("core", "0.49.5", "v0.49.5", "pypi"),
@@ -656,7 +664,7 @@ def _exception_environments(root: Path, identity: dict, value: dict) -> set[str]
     """Restrict each signed-off editor exception to its publisher and immutable tag."""
     channel, candidate_tag = identity["channel"], identity["candidate_tag"]
     version = identity["version"]
-    if version in {"1.5.1", "2.0.0", "2.1.1", "2.1.2", "2.1.5"}:
+    if version in {"1.5.1", "2.0.0", "2.1.1", "2.1.2", "2.1.5", "2.1.6"}:
         expected = (channel, version, candidate_tag, value.get("environment"))
         allowed = _manifest_allowed(root) & {
             ("vscode", version, f"vscode-v{version}", "openvsx"),
@@ -699,6 +707,7 @@ def _exception_environments(root: Path, identity: dict, value: dict) -> set[str]
         ("core", "0.56.3", "v0.56.3", "pypi"),
         ("core", "0.56.4", "v0.56.4", "pypi"),
         ("core", "0.56.5", "v0.56.5", "pypi"),
+        ("core", "0.56.6", "v0.56.6", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -810,18 +819,22 @@ def _cadence_exception_payload(
         ("core", "0.56.3", "v0.56.3", "pypi"),
         ("core", "0.56.4", "v0.56.4", "pypi"),
         ("core", "0.56.5", "v0.56.5", "pypi"),
+        ("core", "0.56.6", "v0.56.6", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
         ("vscode", "1.3.6", "vscode-v1.3.6", "openvsx"),
         ("vscode", "2.1.1", "vscode-v2.1.1", "openvsx"),
         ("vscode", "2.1.5", "vscode-v2.1.5", "openvsx"),
+        ("vscode", "2.1.6", "vscode-v2.1.6", "openvsx"),
         ("vscode", "1.3.6", "vscode-v1.3.6", "vscode-marketplace"),
         ("vscode", "2.1.1", "vscode-v2.1.1", "vscode-marketplace"),
         ("vscode", "2.1.5", "vscode-v2.1.5", "vscode-marketplace"),
+        ("vscode", "2.1.6", "vscode-v2.1.6", "vscode-marketplace"),
         ("jetbrains", "1.3.6", "jetbrains-v1.3.6", "jetbrains-marketplace"),
         ("jetbrains", "2.1.1", "jetbrains-v2.1.1", "jetbrains-marketplace"),
         ("jetbrains", "2.1.5", "jetbrains-v2.1.5", "jetbrains-marketplace"),
+        ("jetbrains", "2.1.6", "jetbrains-v2.1.6", "jetbrains-marketplace"),
         ("jetbrains", "2.1.2", "jetbrains-v2.1.2", "jetbrains-marketplace"),
         ("core", "0.48.2", "v0.48.2", "pypi"),
         ("core", "0.49.5", "v0.49.5", "pypi"),
@@ -976,15 +989,18 @@ def _cadence_admission(
                 ("core", "0.56.3", "v0.56.3"),
                 ("core", "0.56.4", "v0.56.4"),
                 ("core", "0.56.5", "v0.56.5"),
+                ("core", "0.56.6", "v0.56.6"),
                 ("core", "0.51.0", "v0.51.0"),
                 ("core", "0.50.1", "v0.50.1"),
                 ("core", "0.50.0", "v0.50.0"),
                 ("vscode", "1.3.6", "vscode-v1.3.6"),
                 ("vscode", "2.1.1", "vscode-v2.1.1"),
                 ("vscode", "2.1.5", "vscode-v2.1.5"),
+                ("vscode", "2.1.6", "vscode-v2.1.6"),
                 ("jetbrains", "1.3.6", "jetbrains-v1.3.6"),
                 ("jetbrains", "2.1.1", "jetbrains-v2.1.1"),
                 ("jetbrains", "2.1.5", "jetbrains-v2.1.5"),
+                ("jetbrains", "2.1.6", "jetbrains-v2.1.6"),
                 ("jetbrains", "2.1.2", "jetbrains-v2.1.2"),
                 ("core", "0.48.2", "v0.48.2"),
                 ("core", "0.49.5", "v0.49.5"),

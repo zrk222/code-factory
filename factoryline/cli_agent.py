@@ -173,23 +173,26 @@ _GATE_NOTE = (
 
 def _read_session(path: object) -> list[dict[str, Any]]:
     """Return the transcript rows, reading at most its last 64 MiB."""
-    transcript = Path(str(path or ""))
+    transcript = Path(str(path or "")).expanduser()
     if not transcript.is_absolute() or not transcript.is_file():
         raise OSError("no transcript")
     with transcript.open("rb") as handle:
         size = handle.seek(0, os.SEEK_END)
         handle.seek(max(0, size - _TRANSCRIPT_LIMIT))
-        lines = handle.read().decode("utf-8", "replace").splitlines()
+        lines = handle.read(_TRANSCRIPT_LIMIT).split(b"\n")
     if size > _TRANSCRIPT_LIMIT:
         lines = lines[1:]
     rows = []
     for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
+        if not line.strip():
             continue
-        if isinstance(row, dict) and not row.get("isSidechain"):
+        row = cli_wrap._hook_object(line.decode("utf-8"))
+        if type(row.get("isSidechain", False)) is not bool:
+            raise ValueError("Invalid transcript branch")
+        if not row.get("isSidechain"):
             rows.append(row)
+    if not rows:
+        raise OSError("No readable transcript")
     return rows
 
 
@@ -283,16 +286,37 @@ def _check_passed(name, output, response=None):
     return cf_verification_passed(name, output)
 
 
+def _session_tools(rows):
+    """Only credit a unique result following its matching assistant request."""
+    from .agentic_control import tool_failed
+
+    uses, results = {}, {}
+    for row in rows:
+        for block in _blocks(row):
+            kind = block.get("type")
+            if kind == "tool_use":
+                key = block.get("id")
+                if (
+                    not key
+                    or key in uses
+                    or key in results
+                    or row.get("type") != "assistant"
+                ):
+                    raise ValueError("Ambiguous tool request")
+                uses[key] = block
+            elif kind == "tool_result":
+                key = block.get("tool_use_id")
+                if not key or key in results or row.get("type") != "user":
+                    raise ValueError("Ambiguous tool response")
+                results[key] = (tool_failed(block), _result_text(block))
+    return uses.values(), results
+
+
 def _session_events(rows: list[dict[str, Any]], root=None) -> list[tuple]:
-    blocks = [block for row in rows for block in _blocks(row)]
-    results = {
-        block.get("tool_use_id"): (block.get("is_error") is True, _result_text(block))
-        for block in blocks
-        if block["type"] == "tool_result"
-    }
+    blocks, results = _session_tools(rows)
     events, last, checks = [], None, []
     for block in blocks:
-        if block["type"] != "tool_use" or not (event := _tool_event(block, results)):
+        if not (event := _tool_event(block, results)):
             continue
         if _cf_check(event) or event[0] == "clean":
             last = (len(events), results.get(block.get("id"), (True, ""))[1])
@@ -309,7 +333,15 @@ def _session_events(rows: list[dict[str, Any]], root=None) -> list[tuple]:
         if name != "factory check" or not cli_wrap._current_js_check(
             root, last[1], edits, checks[:-1]
         ):
-            events[last[0]] = (kind, name, False)
+            hint = (
+                "unsupported JSX/TSX/MTS/CTS inputs need separate verification"
+                if any(
+                    Path(p).suffix.lower() in {".jsx", ".tsx", ".mts", ".cts"}
+                    for p in edits
+                )
+                else "check staged JS/TS with trusted Node pins and the TypeScript library for .ts, then rerun factory check --staged --strict --json"
+            )
+            events[last[0]] = (kind, f"{name}: {hint}", False)
     return events
 
 
@@ -392,6 +424,18 @@ def _cf_check(event: tuple) -> bool:
     return event[0] == "verify" and event[1].split()[0] in _CF_CHECK_TOOLS
 
 
+def _unreadable_session(event, strict):
+    if strict:
+        return _strict_stop_response(
+            "session evidence is missing or ambiguous. Restore a readable Claude transcript",
+            event.get("stop_hook_active") is True,
+        )
+    return {
+        "systemMessage": "Code Factory stop gate could not read this session's "
+        "transcript, so no completion claim was checked."
+    }
+
+
 def _stop_gate_decision(event: dict[str, Any], strict: bool = False) -> dict[str, Any]:
     """Return the Claude Code Stop hook response for one Stop event."""
     if stop := _open_failure_stop(event, "claude"):
@@ -403,14 +447,13 @@ def _stop_gate_decision(event: dict[str, Any], strict: bool = False) -> dict[str
         return {}  # nothing is claimed, so the transcript need not be read
     try:
         rows = _read_session(event.get("transcript_path"))
-    except OSError:
-        return {
-            "systemMessage": "Code Factory stop gate could not read this session's "
-            "transcript, so no completion claim was checked."
-        }
-    claims = _claims(latest if isinstance(latest, str) else _final_text(rows))
-    root = Path(str(event.get("cwd") or ".")).resolve()
-    events = _session_events(rows, root if strict else None) if claims or strict else []
+        claims = _claims(latest if isinstance(latest, str) else _final_text(rows))
+        root = Path(str(event.get("cwd") or ".")).resolve()
+        events = (
+            _session_events(rows, root if strict else None) if claims or strict else []
+        )
+    except (OSError, ValueError, TypeError, LookupError, AttributeError, RuntimeError):
+        return _unreadable_session(event, strict)
     problem = (_cf_check_problem(events, root) if strict else None) or (
         (_unverified(events, root) or _hollow_survivors(root)) if claims else None
     )
@@ -604,9 +647,18 @@ def _doctor_marker(root: Path) -> Path:
 
 
 def _run_cf_doctor(root: Path, host: str = "claude") -> dict[str, Any]:
-    """Run `factory doctor --strict --json` through factory-live in ``root``."""
+    """Check managed hook readiness without requiring uninstalled optional bricks."""
     command = [sys.executable, "-I", "-c", _LIVE_SCRIPT, "--root", str(root)]
-    command += ["--host", host, "--", "factory", "doctor", "--strict", "--json"]
+    command += [
+        "--host",
+        host,
+        "--",
+        "factory",
+        "doctor",
+        "--strict",
+        "--managed-hook",
+        "--json",
+    ]
     try:
         done = subprocess.run(
             command,
@@ -690,7 +742,9 @@ def _cf_check_first(event: dict[str, Any], command: str) -> dict[str, Any]:
     if not _runs_checks_directly(command):
         return {}
     problem, root = "", Path(str(event.get("cwd") or ".")).resolve()
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(
+        OSError, ValueError, TypeError, LookupError, AttributeError, RuntimeError
+    ):
         events = _session_events(_read_session(event.get("transcript_path")))
         problem = _cf_check_problem(events, root) or ""
     if not problem.startswith(_NO_CF_CHECK):
@@ -915,8 +969,27 @@ def _install_settings(plan: tuple) -> dict[str, Any]:
     return report
 
 
-def _install_stop_gate(root: str) -> dict[str, Any]:
-    return _install_settings(_stop_gate_plan(root))
+def _install_stop_gate(root: str, *, strict=False) -> dict[str, Any]:
+    return _install_settings(_stop_gate_plan(root, strict=strict))
+
+
+def _claude_input(raw):
+    try:
+        if len(raw.encode()) > 1024 * 1024:
+            raise ValueError
+        event = cli_wrap._hook_object(raw)
+        if type(event.get("stop_hook_active", False)) is not bool:
+            raise ValueError
+        for key in ("cwd", "tool_name", "transcript_path", "session_id"):
+            value = event.get(key, "")
+            if not isinstance(value, str) or "\0" in value:
+                raise ValueError
+        if not isinstance(event.get("tool_input", {}), dict):
+            raise ValueError
+        return event
+    except (ValueError, RecursionError):
+        print("Invalid or ambiguous Claude Code hook input.", file=sys.stderr)
+        raise SystemExit(2) from None
 
 
 def _run_stop_gate(args: Any) -> dict[str, Any]:
@@ -930,13 +1003,13 @@ def _run_stop_gate(args: Any) -> dict[str, Any]:
         except (ValueError, OSError) as exc:
             raise SystemExit(str(exc)) from None
     if getattr(args, "install", False):
-        return _install_stop_gate(args.root)
+        return _install_stop_gate(args.root, strict=args.strict)
     raw = sys.stdin.read(1024 * 1024 + 1)
-    event = json.loads(raw) if len(raw) <= 1024 * 1024 else None
     if args.agent_cmd == "host-hook":
         if not args.event:
             raise ValueError("host-hook needs --event or --install")
-        return _host_hook(args, event)
+        return _host_hook(args, json.loads(raw) if len(raw) <= 1024 * 1024 else None)
+    event = _claude_input(raw)
     claude = (_claude_start, _claude_prompt, _claude_pre_tool, _claude_post_tool)
     if hook := dict(zip(_CLAUDE_COMMANDS, claude)).get(args.agent_cmd):
         return hook(event)

@@ -4432,7 +4432,7 @@ def test_cadence_exception_overrides_only_valid_cooldown() -> None:
     ],
 )
 def test_cadence_exception_does_not_override_other_blocks(cadence) -> None:
-    exception = {"candidate_tag": "v0.56.5"}
+    exception = {"candidate_tag": "v0.56.6"}
     admitted, check, blocker = candidate._cadence_admission(cadence, exception)
 
     assert admitted is False
@@ -5160,6 +5160,10 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
         ),
         ("0.56.4", "approed"),
         ("0.56.5", "Approve these exact cadence exceptions as zrk222"),
+        (
+            "0.56.6",
+            "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
+        ),
     ],
 )
 def test_core_cadence_exception_is_owner_source_and_run_bound(

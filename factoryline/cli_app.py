@@ -115,8 +115,24 @@ def _open_editor(editor, root):
 
 def _handoff_text(report):
     source = " + ".join(report["builders"]) or "Local app"
+    static = report["static_checks"]
+    labels = {
+        "js_ts": "JS/TS",
+        "cpp": "C++",
+        "csharp": "C#",
+        "php": "PHP",
+        "powershell": "PowerShell",
+    }
+    checked = [
+        f"{count} {labels.get(lang, lang.title())}"
+        for lang, count in sorted(static.items())
+        if lang != "incomplete" and count
+    ]
     summary = [
         f"{source}  /  {report['files_checked']} files checked, {report['skipped']} skipped",
+        "Static checks on captured source: "
+        + (", ".join(checked) or "none completed")
+        + f", {static['incomplete']} incomplete",
         f"{report['routes']} routes found, {report['test_files']} test files found (not run)",
         f"{report['blockers']} blockers, {report['warnings']} warnings",
     ]

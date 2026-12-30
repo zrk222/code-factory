@@ -12323,16 +12323,33 @@ def test_scan_prep_corruption_is_rejected_and_rebuilt(tmp_path):
 
     db = sync().db_path
     with closing(sqlite3.connect(db)) as connection, connection:
-        if not {"summary_json"} <= {
+        if not {"summary_json", "rel_posix", "mtime_ns", "size", "sha256"} <= {
             row[1] for row in connection.execute("PRAGMA table_info(file_prep)")
         }:
             raise AssertionError("Missing preparation data")
         connection.execute("UPDATE file_prep SET summary_json='{}'")
+        connection.execute("INSERT INTO file_prep(rel_posix) VALUES('gone.py')")
+        connection.execute(
+            "CREATE INDEX idx_file_prep_key ON file_prep(rel_posix,mtime_ns,size,sha256)"
+        )
     with ScanPrepReader(db) as reader, pytest.raises(ValueError, match="Corrupt"):
         reader.get("a.py")
     assert sync().rebuilt == 1
     with ScanPrepReader(db) as reader:
         assert reader.get("a.py").summary == {"bytes": 6}
+    with closing(sqlite3.connect(db)) as connection:
+        if not {"rel_posix"} <= {
+            row[1] for row in connection.execute("PRAGMA table_info(file_prep)")
+        }:
+            raise AssertionError("Missing preparation data")
+        assert connection.execute("SELECT count(*) FROM file_prep").fetchone() == (2,)
+        assert "idx_file_prep_key" not in {
+            r[1] for r in connection.execute("PRAGMA index_list(file_prep)")
+        }
+    stats = sync_scan_prep(
+        tmp_path, ["a.py"], None, engine_fingerprint="v1", prune_missing=True
+    )
+    assert (stats.stat_hits, stats.pruned) == (1, 1)
     with closing(sqlite3.connect(db)) as connection, connection:
         if not {"key", "value"} <= {
             row[1] for row in connection.execute("PRAGMA table_info(prep_meta)")

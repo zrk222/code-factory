@@ -10,8 +10,8 @@ Give an agent the verdict first and fetch details when needed. In a three-report
 
 Code Factory is published to the Official MCP Registry as
 `io.github.zrk222/code-factory`. The source descriptor targets
-`factoryline-code-factory==0.56.5`. Keep the registry on the published
-0.56.4 wheel until the new wheel and its attestation are verified.
+`factoryline-code-factory==0.56.6`. Keep the registry on the published
+0.56.5 wheel until the new wheel and its attestation are verified.
 Use the released local stdio adapter until then.
 
 **Use it to give an AI coding client read-only facts about declared intent,
@@ -19,13 +19,13 @@ test challenges, Graph Ops, and review evidence—without handing that client
 write or release authority.**
 
 ```text
-uvx --from factoryline-code-factory==0.56.4 factory mcp serve
+uvx --from factoryline-code-factory==0.56.5 factory mcp serve
 ```
 
-After 0.56.5 is published and verified, use this matching command.
+After 0.56.6 is published and verified, use this matching command.
 
 ```text
-uvx --from factoryline-code-factory==0.56.5 factory mcp serve
+uvx --from factoryline-code-factory==0.56.6 factory mcp serve
 ```
 
 Compare the [active public registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.zrk222%2Fcode-factory/versions/latest)
@@ -73,7 +73,7 @@ service, add write authority, or access credentials.
 [See the Muse preview](https://cf.wizeme.app/meta-connector/). The native
 `code-factory-build-audit` plugin has its own version. Edition **2.0.2**
 calls the local Code Factory CLI. Installing it leaves the core CLI version unchanged.
-Once core 0.56.5 is published, run `python -m pip install --upgrade factoryline-code-factory==0.56.5`
+Once core 0.56.6 is published, run `python -m pip install --upgrade factoryline-code-factory==0.56.6`
 in the environment used by Muse Code and restart the host. Confirm with `factory --version`.
 Live WebMCP reports the running core in `factory.capabilities.core_version`.
 The stdio MCP server exposes it through `initialize` in `serverInfo.version`.

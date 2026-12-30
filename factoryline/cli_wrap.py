@@ -19,6 +19,7 @@ from .agent_contract import (
     run_contract_command as run_contract_command,
     session_relative,
 )
+from .factory_core.contracts import hook_object as _hook_object
 from .runtime_audit_policy import (
     _cache_bytes,
     _cache_parent,
@@ -395,7 +396,7 @@ def unchanged_check(output: str, message) -> bool:
     if not text.startswith("{") or "factory.check-unchanged.v1" not in text:
         return False
     try:
-        row = json.loads(text)
+        row = _hook_object(text)
     except (ValueError, RecursionError):
         return False
     prior = row.get("prior_verdict"), row.get("prior_receipt_sha256")
@@ -418,7 +419,7 @@ def _result_text(block: dict[str, Any]) -> str:
 def _found_nothing(name: str, output: str) -> bool:
     """A `factory check` that reported NO_CHANGES, which verifies no code."""
     with contextlib.suppress(ValueError, AttributeError, RecursionError):
-        report = json.loads(output[output.find("{") :])
+        report = _hook_object(output[output.find("{") :])
         return name == "factory check" and report.get("verdict") == "NO_CHANGES"
     return False
 
@@ -434,7 +435,8 @@ def repo_untouched(git_out, edit: tuple, root: Path) -> bool:
     return False
 
 
-_JS_SUFFIXES = (".js", ".mjs", ".cjs")
+# Track unsupported family members too. They cannot borrow a sibling's proof.
+_JS_SUFFIXES = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".mts", ".cts")
 
 
 def js_edits(root, events, code_edit):
@@ -473,42 +475,78 @@ def js_edits(root, events, code_edit):
 
 
 def _js_worktree_matches(root, inputs):
+    from .first_lap import _isolated_js_source, _isolated_ts_source
+
     for name, digest in inputs.items():
         path = workspace_path_without_links(root, Path(name))
         if not path.is_file() or path.stat().st_size > 262144:
             return False
         with path.open("rb") as stream:
-            if hashlib.sha256(stream.read(262145)).hexdigest() != digest:
+            data = stream.read(262145)
+            eligible = (
+                _isolated_ts_source if name.endswith(".ts") else _isolated_js_source
+            )
+            if not eligible(name, data) or hashlib.sha256(data).hexdigest() != digest:
                 return False
     return True
 
 
-def _js_receipt(output):
-    report = json.loads(output[output.index("{") :])
+def _staged_profile(key, evidence):
+    from .first_lap import _TS_LIB_DIGEST
+
+    if key == "javascript":
+        return "isolated-syntax-check"
+    if evidence.get("compiler_sha256") != _TS_LIB_DIGEST:
+        raise ValueError("Unrecognized TypeScript compiler")
+    dom = any(p.endswith(".d.ts") for p in evidence["inputs"])
+    return "isolated-strict-es2022-dom" if dom else "isolated-strict-es2022"
+
+
+def _js_receipt(output, pin):
+    from .agentic_control import _javascript_evidence_passed
+
+    report = _hook_object(output[output.index("{") :])
     if report.get("scope") != "staged" or report.get("schema") != "factory.check.v1":
         raise ValueError("Expected staged check")
     _check_digest(report, "receipt_sha256")
+    # Validate disjoint suffix sets before merging the per-language input maps.
+    if not _javascript_evidence_passed(report["lanes"]):
+        raise ValueError("Invalid staged language inputs")
     (scan,) = [lane for lane in report["lanes"] if lane.get("lane") == "scan"]
-    js = scan["javascript"]
-    if scan.get("omitted") != 0 or js.get("profile") != "isolated-syntax-check":
-        raise ValueError("Incomplete JavaScript evidence")
+    if (
+        type(scan.get("omitted")) is not int
+        or scan["omitted"]
+        or scan.get("pattern_state") != "OK"
+    ):
+        raise ValueError("Incomplete JavaScript or TypeScript evidence")
     paths = set(report["snapshot"]["paths"])
     names = {p for p in paths if Path(p).suffix.lower() in _JS_SUFFIXES}
+    inputs = {}
+    for key in ("javascript", "typescript"):
+        if key not in scan:
+            continue
+        evidence = scan[key]
+        profile = _staged_profile(key, evidence)
+        if evidence.get("profile") != profile or evidence.get("node_sha256") != pin:
+            raise ValueError("Unrecognized staged compiler evidence")
+        inputs.update(evidence["inputs"])
     if (
-        len(names) > 32
-        or names != js["inputs"].keys()
+        not 0 < len(names) <= 32
+        or names != inputs.keys()
+        or type(scan.get("pattern_files")) is not int
+        or scan["pattern_files"] < len(names)
         or (names != paths and scan.get("complete") is not True)
     ):
         raise ValueError("Incomplete staged coverage")
-    return report["snapshot"], js["inputs"]
+    return report["snapshot"], inputs
 
 
-def _committed_js(root, missing, edits, checks, head, deadline):
+def _committed_js(root, missing, edits, checks, head, deadline, pin):
     """Earlier receipts cover only unchanged, committed bytes after the last edit."""
     covered = {}
     for index, output in reversed(checks):
         with contextlib.suppress(ValueError, TypeError, LookupError, RecursionError):
-            snapshot, inputs = _js_receipt(output)
+            snapshot, inputs = _js_receipt(output, pin)
             if snapshot["head"] != head:
                 covered.update(
                     {p: inputs[p] for p in missing & inputs.keys() if edits[p] < index}
@@ -532,18 +570,21 @@ def _committed_js(root, missing, edits, checks, head, deadline):
 
 
 def _current_js_check(root, output, edits, checks):
-    """Bind Claude's staged JS proof to both the index and the edited paths."""
+    """Bind Claude's staged JS/TS proof to the trusted tool, index and edited paths."""
+    from .assembly_process import _pinned_staged_node
+
     with contextlib.suppress(
         OSError, ValueError, TypeError, LookupError, RecursionError
     ):
-        reported, inputs = _js_receipt(output)
+        _, pin = _pinned_staged_node(root)
+        reported, inputs = _js_receipt(output, pin)
         deadline, rows = time.monotonic() + 5, []
         snapshot = _check_snapshot(root, deadline, None, False, rows)
         if snapshot != reported:
             return False
         missing = edits.keys() - inputs.keys()
         if missing and not _committed_js(
-            root, missing, edits, checks, snapshot["head"], deadline
+            root, missing, edits, checks, snapshot["head"], deadline, pin
         ):
             return False
         selected = [(path, oid) for path, oid in rows if path in inputs]

@@ -29,9 +29,9 @@ Try a test challenge here. In your own checkout, use Guided for your first local
 
 [10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
 
-**Lower API costs with shorter reports.** On one Codex installation, 1,499 briefs
-contained **53,235,147 fewer tokens** than full reports. At $2 per million
-input tokens, that could save **$106.47** if every brief replaced a full report.
+**Lower API costs with shorter reports.** On one Codex installation, 1,590 briefs
+contained **59,939,119 fewer tokens** than full reports. At $2 per million
+input tokens, that could save **$119.88** if every brief replaced a full report.
 [See the 30-day projection and pricing assumptions](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#api-cost-estimates).
 Subscription quotas vary and fixed fees may stay the same.
 
@@ -87,7 +87,7 @@ CodeRabbit can consume completed neutral GitHub Check output when configured. PR
 ## Try a local check
 
 ```sh
-python -m pip install factoryline-code-factory==0.56.5
+python -m pip install factoryline-code-factory==0.56.6
 factory first-proof --root .
 ```
 
@@ -101,7 +101,7 @@ The optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/
 
 ## Versions and limits
 
-[Code Factory 0.56.5](https://github.com/zrk222/code-factory/releases/tag/v0.56.5)
+[Code Factory 0.56.6](https://github.com/zrk222/code-factory/releases/tag/v0.56.6)
 is the core used in the install example. Editor packages ship separately.
 [Release channels](https://github.com/zrk222/code-factory/blob/main/docs/RELEASE_CHANNELS.md).
 

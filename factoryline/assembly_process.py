@@ -1143,8 +1143,9 @@ def _scanner_stamp(folder, deadline):
 
 def _drain_quietly(stream) -> None:
     try:
-        while stream.read(65536):
-            pass
+        with stream:
+            while stream.read(65536):
+                pass
     except (OSError, ValueError):
         pass
 
@@ -1197,14 +1198,25 @@ class _StagedScanWorker:
             return True
         try:
             stopped = _stop(proc, unit)
-            if stopped and streams:
-                try:
-                    streams[0].close()
-                except (OSError, ValueError):
-                    pass
+            if streams:
+                if stopped:
+                    self._close_streams(streams)
+                else:
+                    # A pending exchange may still hold a pipe lock. Never wait on it.
+                    threading.Thread(
+                        target=self._close_streams, args=(streams,), daemon=True
+                    ).start()
             return stopped
         finally:
             unit.close()
+
+    @staticmethod
+    def _close_streams(streams) -> None:
+        for stream in streams:
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
 
     def _start_locked(self, package: Path, key: tuple[str, ...]) -> bool:
         child, unit, _error = _launch(

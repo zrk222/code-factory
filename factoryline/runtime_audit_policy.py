@@ -690,17 +690,9 @@ def _advice(root, version, ttl):
 
 
 def _meter_caches():
-    yield Path(tempfile.gettempdir()) / "data-gym-cache"
-    if sys.platform == "win32":
-        root = Path(os.getenv("LOCALAPPDATA") or Path.home() / "AppData/Local")
-        yield root / "Temp/data-gym-cache"
-        yield Path.home() / "AppData/Local/Temp/data-gym-cache"
-    elif sys.platform == "darwin":
-        root = Path.home() / "Library/Caches"
-    else:
-        root = Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache")
-    yield root / "data-gym-cache"
-    yield root / "tiktoken"
+    from .telemetry import meter_cache_paths
+
+    yield from meter_cache_paths(sys.platform, os.environ)
 
 
 def _repair_meter():
@@ -908,6 +900,8 @@ def automatic_doctor(root, command, dispatch, evidence=None, *, as_json=False):
             return result["exit_code"]
         if not as_json:
             for repair in result["report"]["repairs"]:
+                if command == "scan" and repair["verified"]:
+                    continue
                 message = f"Doctor {repair['action']} verified={repair['verified']}"
                 print(message, file=sys.stderr)
         return dispatch()
@@ -940,16 +934,37 @@ def version_fault(result):
 
 def _ide_marker(root, version):
     """Cache a strict toolchain result privately, never a workspace verdict."""
+    from .contract import MODULES
+    from .protocol import companion_binary
+
     seed = hashlib.sha256(_cache_key(root, version).encode())
-    try:
-        config = root / "factory.toml"
-        if probes._local_stat(config).st_size <= 1024 * 1024:
-            seed.update(config.read_bytes())
-        else:
-            seed.update(repr(_stat_key(config)).encode())
-    except (OSError, ValueError):
-        seed.update(b"missing")
+    # Package installs change the site directory even when Python itself is unchanged.
+    for folder in sys.path:
+        if Path(folder).name in {"site-packages", "dist-packages"}:
+            seed.update(repr(_stat_key(Path(folder))).encode())
+    for meta in MODULES.values():
+        binary = companion_binary(meta["cli"])
+        identity = _stat_key(Path(binary)) if binary else None
+        seed.update(repr((binary, identity)).encode())
+    for name, limit in (
+        ("factory.toml", 1024 * 1024),
+        ("factory.database.json", 16384),
+    ):
+        seed.update(_ide_config_key(root, name, limit))
     return probes.user_cache_path().with_name("doctor-ide-" + seed.hexdigest() + ".ok")
+
+
+def _ide_config_key(root, name, limit):
+    try:
+        data = probes._sample_bytes(root, name, limit)
+        if not data and probes._local_stat(root / name).st_size:
+            return os.urandom(32)
+        return hashlib.sha256(data).digest()
+    except FileNotFoundError:
+        return b"missing"
+    except (OSError, ValueError):
+        # Never reuse a verdict for linked, unreadable or unstable inputs.
+        return os.urandom(32)
 
 
 def _ide_state(marker, seconds):

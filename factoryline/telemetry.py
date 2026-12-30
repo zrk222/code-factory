@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import sys
 import tempfile
 import time
@@ -118,31 +119,76 @@ def reviewed_finding_count(result: dict[str, Any], rows: list[dict], today) -> i
     return len(found) if found == accepted and "None" not in found else 0
 
 
+_RANK_FILE = "fb374d419588a4632f3f557e76b4b70aebbca790"
+_RANK_HASH = "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
+
+
+def meter_cache_paths(platform, env):
+    """Use the same offline search order in Doctor and Live."""
+    yield Path(tempfile.gettempdir()) / "data-gym-cache"
+    if platform == "win32":
+        root = Path(env.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+        yield root / "Temp/data-gym-cache"
+        yield Path.home() / "AppData/Local/Temp/data-gym-cache"
+    elif platform == "darwin":
+        root = Path.home() / "Library/Caches"
+    else:
+        root = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    yield root / "data-gym-cache"
+    yield root / "tiktoken"
+
+
 def bind_meter_cache(env):
-    """Keep an IDE's redirected TEMP from hiding installed offline ranks."""
+    """A redirected TEMP or corrupt first entry must not mask a verified cache."""
     if {"TIKTOKEN_CACHE_DIR", "DATA_GYM_CACHE_DIR"} & env.keys():
         return
     if env.get("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
         return
     try:
-        folder = Path.home() / "AppData/Local/Temp/data-gym-cache"
-        if (folder / "fb374d419588a4632f3f557e76b4b70aebbca790").is_file():
-            env["TIKTOKEN_CACHE_DIR"] = str(folder)
-    except (OSError, RuntimeError):
+        for folder in meter_cache_paths(sys.platform, env):
+            if _valid_ranks(folder):
+                env["TIKTOKEN_CACHE_DIR"] = str(folder)
+                return
+    except (OSError, RuntimeError, ValueError):
         return
+
+
+def _valid_ranks(folder):
+    try:
+        ranks = folder / _RANK_FILE
+        info = ranks.lstat()
+        return (
+            folder.is_absolute()
+            and stat.S_ISREG(info.st_mode)
+            and info.st_size == 3613922
+            and _rank_digest(ranks, info.st_mtime_ns, info.st_ino) == _RANK_HASH
+        )
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+@lru_cache(maxsize=4)
+def _rank_digest(ranks, modified, inode):
+    with ranks.open("rb") as stream:
+        digest = sha256(stream.read(3613923)).hexdigest()
+    if digest != _RANK_HASH:
+        raise ValueError("Unrecognized offline ranks")
+    return digest
 
 
 def _cached_tokenizer():
     """Use only a preinstalled tokenizer with verified local ranks."""
 
-    cache = os.getenv("TIKTOKEN_CACHE_DIR", os.getenv("DATA_GYM_CACHE_DIR", ""))
+    cache = os.getenv("TIKTOKEN_CACHE_DIR", os.getenv("DATA_GYM_CACHE_DIR"))
+    if cache == "":
+        return None
     folder = Path(cache) if cache else Path(tempfile.gettempdir()) / "data-gym-cache"
-    ranks = folder / "fb374d419588a4632f3f557e76b4b70aebbca790"
+    ranks = folder / _RANK_FILE
     try:
-        if not folder.is_absolute() or ranks.stat().st_size != 3613922:
+        if not _valid_ranks(folder):
             return None
-        stat = ranks.stat()
-        return _verified_counter(ranks, stat.st_mtime_ns, stat.st_ino)
+        info = ranks.lstat()
+        return _verified_counter(ranks, info.st_mtime_ns, info.st_ino)
     except (ImportError, OSError, ValueError, RuntimeError):
         return None
 
@@ -150,10 +196,7 @@ def _cached_tokenizer():
 @lru_cache(maxsize=1)
 def _verified_counter(ranks, modified, inode):
     """Only cache success so a missing or repaired tokenizer can recover."""
-    if sha256(ranks.read_bytes()).hexdigest() != (
-        "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
-    ):
-        raise ValueError("Unrecognized offline ranks")
+    _rank_digest(ranks, modified, inode)
     import tiktoken
 
     enc = tiktoken.get_encoding("o200k_base")
@@ -229,10 +272,18 @@ def _bind_meter_host(db, key, host):
         "CREATE TABLE IF NOT EXISTS brief_latest (session TEXT PRIMARY KEY, digest TEXT,"
         " sequence INTEGER, at_ms INTEGER, repeated INTEGER)"
     )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS brief_bytes (session TEXT PRIMARY KEY,"
+        " at_ms INTEGER, original INTEGER, brief INTEGER)"
+    )
     if not {"session", "host"} <= {
         row[1] for row in db.execute("PRAGMA table_info(meter_hosts)")
     }:
         raise ValueError("Invalid meter_hosts meter schema")
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS hosts_by_editor ON meter_hosts(host,session)"
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS recent_bytes ON brief_bytes(at_ms)")
     if db.execute(
         "INSERT OR IGNORE INTO meter_hosts VALUES (?,?)", (key, host)
     ).rowcount:
@@ -536,7 +587,47 @@ def _meter_host(app, amount, reply):
     return host if valid_id and amount is None and reply is None else None
 
 
-def install_totals(folder, app, amount, reports=(), *, reply=None, live_event=False):
+def _byte_event(db, key, sizes, measured):
+    """Retain up to 256 recent fallback samples, separate from verified totals."""
+    if type(db) is not sqlite3.Connection:
+        raise TypeError("Expected SQLite meter connection")
+    if not {"session", "at_ms", "original", "brief"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(brief_bytes)")
+    }:
+        raise ValueError("Invalid brief_bytes meter schema")
+    if measured:
+        db.execute("DELETE FROM brief_bytes WHERE session=?", (key,))
+        return None
+    if sizes is not None:
+        full, brief = sizes
+        if not all(type(n) is int and 0 < n <= 2**40 for n in (full, brief)):
+            raise ValueError("Invalid byte lengths")
+        observed_ms = time.time_ns() // 1_000_000
+        db.execute(
+            "INSERT INTO brief_bytes(session,at_ms,original,brief) VALUES (?,?,?,?) "
+            "ON CONFLICT(session) DO UPDATE SET at_ms=excluded.at_ms, "
+            "original=excluded.original, brief=excluded.brief",
+            (key, observed_ms, full, brief),
+        )
+        db.execute(
+            "DELETE FROM brief_bytes WHERE session IN (SELECT session FROM brief_bytes "
+            "WHERE session<>? ORDER BY at_ms DESC, session DESC LIMIT 32 OFFSET 255)",
+            (key,),
+        )
+    row = db.execute(
+        "SELECT at_ms,original,brief FROM brief_bytes WHERE session=?", (key,)
+    ).fetchone()
+    if not row or not all(type(n) is int and n > 0 for n in row):
+        return None
+    at, full, brief = row
+    if at > time.time_ns() // 1_000_000 or max(full, brief) > 2**40:
+        return None
+    return dict(unit="bytes", at_ms=at, sequence=at, full=str(full), brief=str(brief))
+
+
+def install_totals(
+    folder, app, amount, reports=(), *, reply=None, live_event=False, byte_sizes=None
+):
     """Count growth across sessions of the same editor on this installation."""
     if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
         return None
@@ -552,6 +643,8 @@ def install_totals(folder, app, amount, reports=(), *, reply=None, live_event=Fa
             _bind_meter_host(db, key, host)
             session = _measurement(db, key, amount, reply)
             _record_reports(db, key, reports, live_event)
+            measured = bool(live_event and reports)
+            fallback = _byte_event(db, key, byte_sizes, measured)
             if not {"session", "base", "peak"} <= {
                 row[1] for row in db.execute("PRAGMA table_info(counters)")
             }:
@@ -570,6 +663,7 @@ def install_totals(folder, app, amount, reports=(), *, reply=None, live_event=Fa
                 session=session,
                 install=str(total) if total is not None else None,
                 comparison=_meter_comparison(db, key, host),
+                **({"byte_latest": fallback} if fallback else {}),
             )
     except (sqlite3.Error, OSError, TypeError, ValueError, RuntimeError, OverflowError):
         return None

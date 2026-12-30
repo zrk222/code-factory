@@ -735,18 +735,19 @@ def _db_plain_sqlite_table(stmt, exp):
 
 
 def _db_sqlite_control(text, path, digest, line, queries):
-    """Account for literal SQLite integrity and index reads without executing them."""
-    if probe := re.fullmatch(
-        r"\s*PRAGMA\s+(quick_check\s*\(\s*1\s*\)|integrity_check|"
-        r"wal_checkpoint\s*\(\s*TRUNCATE\s*\)|index_info\s*\(\s*[A-Za-z_][A-Za-z_0-9]*\s*\))\s*;?\s*",
-        text,
-        re.I,
-    ):
+    """Record literal SQLite controls that never add or remove table columns."""
+    pattern = (
+        r"\s*(?:PRAGMA\s+(quick_check\s*\(\s*1\s*\)|integrity_check|"
+        r"wal_checkpoint\s*\(\s*TRUNCATE\s*\)|index_(?:info|list)\s*\(\s*[A-Za-z_]\w*\s*\))"
+        r"|DROP\s+INDEX\s+IF\s+EXISTS\s+([A-Za-z_]\w*))\s*;?\s*"
+    )
+    if probe := re.fullmatch(pattern, text, re.I | re.ASCII):
         source = dict(
             kind="sqlite_execute", path=path, sha256=digest, line=line, statement=1
         )
-        op = probe[1].split("(")[0].strip().lower()
-        queries.append(dict(operation=op, tables=[], columns=[], source=source))
+        op = "drop_index" if probe[2] else probe[1].split("(")[0].strip().lower()
+        idx = {"index": probe[2]} if probe[2] else {}
+        queries.append(dict(operation=op, tables=[], columns=[], source=source, **idx))
         return True
     return re.fullmatch(
         r"\s*(?:PRAGMA\s+(?:foreign_keys\s*=\s*ON|journal_mode(?:\s*=\s*WAL)?|"

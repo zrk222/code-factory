@@ -305,6 +305,18 @@ class _UnsafeState(ValueError):
     pass
 
 
+class _InspectionLimit(ValueError):
+    pass
+
+
+class _StateTransient(TimeoutError):
+    """Only fixed local diagnostics may be shown in the Doctor report."""
+
+
+_MAX_STATE_ENTRIES = 10_000
+_MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+
+
 def _local_stat(path):
     info = path.lstat()
     if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
@@ -330,7 +342,7 @@ def _writable(path, info):
     mode = os.W_OK | (os.X_OK if directory else 0)
     if not info.st_mode & 0o222 or not os.access(path, mode):
         if not os.path.lexists(path):
-            raise TimeoutError("State entry disappeared")
+            raise _StateTransient("State entry disappeared")
         raise _UnsafeState(f"not_writable:{path.name}")
 
 
@@ -339,7 +351,7 @@ def _database_busy(path):
         try:
             if _local_stat(path.with_name(path.name + suffix)).st_size:
                 if suffix == "-journal":
-                    raise TimeoutError("SQLite rollback journal active")
+                    raise _StateTransient("SQLite rollback journal active")
                 return True
         except FileNotFoundError:
             continue
@@ -361,12 +373,12 @@ def _wal_snapshot(path, root, deadline):
     """Keep SQLite's mutable WAL index in a private, bounded disposable copy."""
     temp = Path(tempfile.gettempdir()).resolve()
     if temp.is_relative_to(root):
-        raise TimeoutError("No external snapshot directory")
+        raise _StateTransient("No external snapshot directory")
     wal = path.with_name(path.name + "-wal")
     sources = (path, wal)
     before = [_local_stat(source) for source in sources]
-    if sum(info.st_size for info in before) > 64 * 1024 * 1024:
-        raise TimeoutError("SQLite snapshot too large")
+    if sum(info.st_size for info in before) > _MAX_SNAPSHOT_BYTES:
+        raise _InspectionLimit("SQLite database and WAL exceed 64 MiB combined")
     with tempfile.TemporaryDirectory(dir=temp) as folder:
         copy = Path(folder) / path.name
         for source, info in zip(sources, before):
@@ -375,20 +387,20 @@ def _wal_snapshot(path, root, deadline):
                 (copy.parent / source.name).open("xb") as writer,
             ):
                 if not os.path.samestat(info, os.fstat(reader.fileno())):
-                    raise TimeoutError("SQLite file replaced")
+                    raise _StateTransient("SQLite file replaced")
                 remaining = info.st_size
                 while remaining:
                     if time.monotonic() > deadline:
-                        raise TimeoutError("SQLite snapshot timed out")
+                        raise _StateTransient("SQLite snapshot timed out")
                     block = reader.read(min(remaining, 256 * 1024))
                     if not block:
-                        raise TimeoutError("SQLite snapshot truncated")
+                        raise _StateTransient("SQLite snapshot truncated")
                     writer.write(block)
                     remaining -= len(block)
         if list(map(_file_identity, before)) != [
             _file_identity(_local_stat(source)) for source in sources
         ] or not _database_busy(path):
-            raise TimeoutError("SQLite snapshot changed")
+            raise _StateTransient("SQLite snapshot changed")
         return _sqlite_valid(copy.as_uri() + "?mode=ro", deadline)
 
 
@@ -404,7 +416,7 @@ def _sqlite_valid(uri, deadline):
             sqlite3.SQLITE_CORRUPT,
             sqlite3.SQLITE_NOTADB,
         ):
-            raise TimeoutError("SQLite check incomplete") from exc
+            raise _StateTransient("SQLite check incomplete") from exc
         valid = False
     return valid
 
@@ -412,8 +424,10 @@ def _sqlite_valid(uri, deadline):
 def _quick_check_sqlite(path, root, deadline):
     """Bound inspection to 64 MiB and the shared deadline without writing workspace state."""
     before = _local_stat(path)
-    if time.monotonic() > deadline or before.st_size > 64 * 1024 * 1024:
-        raise TimeoutError("SQLite snapshot unavailable")
+    if before.st_size > _MAX_SNAPSHOT_BYTES:
+        raise _InspectionLimit("SQLite database exceeds 64 MiB")
+    if time.monotonic() > deadline:
+        raise _StateTransient("SQLite inspection timed out")
     if _database_busy(path):
         valid = _wal_snapshot(path, root, deadline)
     else:
@@ -421,9 +435,9 @@ def _quick_check_sqlite(path, root, deadline):
         if _file_identity(before) != _file_identity(
             _local_stat(path)
         ) or _database_busy(path):
-            raise TimeoutError("SQLite changed during inspection")
+            raise _StateTransient("SQLite changed during inspection")
     if time.monotonic() > deadline:
-        raise TimeoutError("SQLite inspection timed out")
+        raise _StateTransient("SQLite inspection timed out")
     if not valid or not before.st_size:
         raise _UnsafeState(f"sqlite_corrupt:{path.name}")
 
@@ -440,6 +454,13 @@ def _state_batch(entries):
     return checked
 
 
+def _inventory_bound(deadline, count):
+    if count > _MAX_STATE_ENTRIES:
+        raise _InspectionLimit(".factory exceeds 10,000 entries")
+    if time.monotonic() > deadline:
+        raise _StateTransient("State inventory timed out")
+
+
 def _state_entries(folder, strict, deadline):
     pending = [folder]
     count = 0
@@ -451,14 +472,14 @@ def _state_entries(folder, strict, deadline):
                 with os.scandir(parent) as entries:
                     for entry in entries:
                         count += 1
-                        if count > 10000 or time.monotonic() > deadline:
-                            raise TimeoutError("State inspection limit reached")
+                        _inventory_bound(deadline, count)
                         batch.append(entry)
             if os.name == "nt" and len(batch) >= 8:
                 groups = pool.map(_state_batch, (batch[i::4] for i in range(4)))
             else:
                 groups = (_state_batch(batch),)
             for checked in groups:
+                _inventory_bound(deadline, count)
                 for path, info in checked:
                     if stat.S_ISDIR(info.st_mode):
                         if strict:
@@ -482,14 +503,18 @@ def _inspect_state(root, strict, details):
     if not stat.S_ISDIR(info.st_mode):
         raise _UnsafeState("not_directory:.factory")
     _writable(folder, info)
-    deadline = time.monotonic() + (0.5 if strict else 0.1)
+    deadline = time.monotonic() + (1.5 if strict else 0.1)
     databases = []
     for path, info in _state_entries(folder, strict, deadline):
         if path.suffix.lower() in (".sqlite", ".sqlite3", ".db"):
             _writable(path, info)
             databases.append(path)
     details["databases"] = len(databases)
+    _inventory_bound(deadline, 0)
     if strict:
+        # Windows link counts require an lstat per entry. Keep that cost separate
+        # from the single deadline shared by all SQLite integrity checks.
+        deadline = time.monotonic() + 0.5
         for path in databases:
             _quick_check_sqlite(path, root, deadline)
             details["checked_dbs"] += 1
@@ -500,6 +525,15 @@ def probe_factory_hygiene(root, *, strict=True):
     details = dict(exists=False, anomalies=[], checked_dbs=0, strict=strict)
     try:
         _inspect_state(root, strict, details)
+    except _InspectionLimit as exc:
+        return _probe(
+            "factory_hygiene",
+            "fail",
+            f"Inspection limit exceeded ({exc})",
+            details,
+            "Back up state and ask the workspace administrator to review supported "
+            "retention or database maintenance. Preserve active files and journals.",
+        )
     except (PermissionError, _UnsafeState) as exc:
         issue = str(exc) if isinstance(exc, _UnsafeState) else type(exc).__name__
         details["anomalies"].append(issue)
@@ -511,10 +545,11 @@ def probe_factory_hygiene(root, *, strict=True):
             "Check the workspace and .factory permissions, links and databases.",
         )
     except OSError as exc:
+        reason = str(exc) if isinstance(exc, _StateTransient) else type(exc).__name__
         return _probe(
             "factory_hygiene",
             "transient",
-            f"State check incomplete ({type(exc).__name__})",
+            f"State check incomplete ({reason})",
             details,
             "Retry when local state is stable.",
         )

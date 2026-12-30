@@ -203,7 +203,7 @@ def test_scan_output_contract_corruption_fails_without_scanning(
     [
         ("PASS", False, 0),
         ("BLOCKED", False, 2),
-        ("INCOMPLETE", False, 0),
+        ("INCOMPLETE", False, 4),
         ("INCOMPLETE", True, 2),
     ],
 )
@@ -403,6 +403,16 @@ def test_scan_sarif_unavailable_contract_is_structured_failure(
 ):
     import factoryline.adoption as adoption
     import factoryline.cli_first_lap as cli
+    from factoryline import runtime_audit_policy as policy
+
+    monkeypatch.setattr(
+        policy,
+        "preflight_doctor_trigger",
+        lambda *a, **kw: dict(
+            exit_code=0,
+            report=dict(repairs=[dict(action="restore_meter", verified=False)]),
+        ),
+    )
 
     calls = []
     monkeypatch.setattr(
@@ -2013,7 +2023,7 @@ def test_repo_scan_is_zero_config_without_inventing_tenant_contract_advice(
 @pytest.mark.parametrize(
     "state,expected", [("INCOMPLETE", 2), ("NOT_RUN", 2), ("PASS", 0)]
 )
-def test_scan_explicit_complete_policy_preserves_advisory_default(
+def test_scan_missing_coverage_distinguishes_default_and_strict_exit(
     tmp_path, monkeypatch, capsys, state, expected
 ):
     from factoryline.cli import main
@@ -2022,7 +2032,9 @@ def test_scan_explicit_complete_policy_preserves_advisory_default(
     monkeypatch.setattr(
         adoption, "run_repo_scan", lambda *a, **k: {"state": state, "verdict": state}
     )
-    assert main(["scan", "--root", str(tmp_path), "--json"]) == 0
+    assert main(["scan", "--root", str(tmp_path), "--json"]) == (
+        4 if state == "INCOMPLETE" else 0
+    )
     assert (
         main(["scan", "--root", str(tmp_path), "--json", "--require-complete"])
         == expected
@@ -2457,8 +2469,9 @@ def test_repo_scan_cli_reports_a_real_workspace_assessment(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (tmp_path / "README.md").write_text("# sample\n", encoding="utf-8")
-    assert main(["scan", "--root", str(tmp_path), "--json"]) == 0
+    assert main(["scan", "--root", str(tmp_path), "--json"]) == 4
     output = json.loads(capsys.readouterr().out)
+    assert output["gate"]["decision"] == "BLOCKED"
     assert output["assessment"]["files_discovered"] == 1
     assert output["verdict"] == "INCOMPLETE"
     assert output["static_security"]["state"] == "NO_SOURCES"
@@ -2802,7 +2815,19 @@ def test_normal_scan_collection_uncertainty_keeps_source_analysis(
 
 
 @pytest.mark.parametrize("deep", [False, True])
-def test_normal_scan_collection_error_reports_cause(tmp_path, capsys, deep):
+def test_normal_scan_collection_error_reports_cause(
+    tmp_path, capsys, deep, monkeypatch
+):
+    from factoryline import runtime_audit_policy as policy
+
+    monkeypatch.setattr(
+        policy,
+        "preflight_doctor_trigger",
+        lambda *a, **kw: dict(
+            exit_code=0,
+            report=dict(repairs=[dict(action="restore_meter", verified=True)]),
+        ),
+    )
     (tmp_path / "pyproject.toml").write_text("[unterminated", encoding="utf-8")
     (tmp_path / "app.py").write_text("value = 1\n", encoding="utf-8")
     args = ["scan", "--root", str(tmp_path)]
@@ -3532,6 +3557,36 @@ def test_scan_waiver_policy_needs_ticket_approver_and_caps_expiry(tmp_path, caps
     assert code == 2 and "ticket" in err
 
 
+@pytest.mark.parametrize("detailed", [False, True])
+def test_incomplete_scans_are_not_successful_ci_checks(detailed):
+    from argparse import Namespace
+    from factoryline.cli_first_lap import _apply_scan_gate
+
+    for field in ("state", "verdict"):
+        for restricted, static in [(False, "CLEAN"), (True, "INCOMPLETE")]:
+            args = Namespace(deep=not restricted, detailed_exit_codes=detailed)
+            report = dict(
+                state="PASS",
+                verdict="PASS",
+                static_security={"state": static, "findings": []},
+            )
+            report[field] = "INCOMPLETE"
+            assert _apply_scan_gate(report, args, None, True) == 4
+            assert report["gate"]["decision"] == "BLOCKED"
+            assert report[field] == "INCOMPLETE"
+            args.require_complete = True
+            assert _apply_scan_gate(report, args, None, True) == 2
+
+
+def test_incomplete_scans_block_unobserved_language_at_cli(tmp_path, capsys):
+    (tmp_path / "app.java").write_text("class Demo {}\n", encoding="utf-8")
+    code = main(["scan", "--root", str(tmp_path), "--full", "--json"])
+    result = json.loads(capsys.readouterr().out)
+    assert result["state"] == "INCOMPLETE"
+    assert result["gate"]["decision"] == "BLOCKED"
+    assert code == 4
+
+
 def test_scan_fail_on_sets_a_ci_gate_by_severity(tmp_path, capsys):
     (tmp_path / "app.py").write_text(_GATE_SOURCE, encoding="utf-8")
     code, gate, _, _ = _gate_scan(tmp_path, capsys)
@@ -3728,10 +3783,10 @@ def test_scan_evidence_command_keeps_scope_and_incomplete_exit(tmp_path, capsys)
     )
     assert f"factory scan --root '{root}' --deep --max-files 9" in command
     assert "state    : INCOMPLETE" in output
-    assert main(["scan", str(root), "--deep"]) == 0
-    concise = capsys.readouterr().out.splitlines()
-    assert len(concise) == 1 and "limited coverage" in concise[0]
-    assert main(["scan", str(root), "--deep", "--explain"]) == 0
+    assert main(["scan", str(root), "--deep"]) == 4
+    concise = capsys.readouterr().out
+    assert "INCOMPLETE" in concise and "missing evidence" in concise
+    assert main(["scan", str(root), "--deep", "--explain"]) == 4
     output = capsys.readouterr().out
     assert "state    : INCOMPLETE" in output
     assert (
@@ -7173,7 +7228,16 @@ def test_daily_driver_assertion_suggestion_hooks_and_papercuts(tmp_path, capsys)
     claude = hooks["claude_code"]["config"]["hooks"]["PreToolUse"]
     codex = hooks["codex"]["config"]["hooks"]["PreToolUse"]
     assert claude == [
-        {"hooks": [{"type": "command", "command": "factory agent claude-pre-tool"}]}
+        {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "factory agent claude-pre-tool",
+                    "timeout": 60,
+                    "onFailure": "block",
+                }
+            ]
+        }
     ]
     assert codex == [
         {

@@ -754,9 +754,13 @@ def _run_tool_hook(name: str) -> int:
     apply_launch_default_mode()
     try:
         result = _agent_rules().run(SimpleNamespace(agent_cmd=name))
+    except SystemExit as exc:
+        if exc.code != 2:
+            raise
+        return 2
     except (OSError, ValueError) as exc:
         print(f"factory agent {name}: {exc}", file=sys.stderr)
-        return 1
+        return 2
     print(json.dumps(result, sort_keys=True))
     return 0
 

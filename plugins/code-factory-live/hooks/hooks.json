@@ -17,13 +17,13 @@
     "PreToolUse": [
       {
         "hooks": [
-          {"type": "command", "command": "factory agent claude-pre-tool", "timeout": 60}
+          {"type": "command", "command": "factory agent claude-pre-tool", "timeout": 60, "onFailure": "block"}
         ]
       }
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|PowerShell",
+        "matcher": "^(Bash|PowerShell)$",
         "hooks": [
           {"type": "command", "command": "factory agent claude-post-tool", "timeout": 10}
         ]

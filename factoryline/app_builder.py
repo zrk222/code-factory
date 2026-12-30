@@ -2500,6 +2500,8 @@ _LAUNCH_CODE_EXTS = frozenset(
         ".jsx",
         ".mjs",
         ".cjs",
+        ".mts",
+        ".cts",
         ".vue",
         ".svelte",
         ".html",
@@ -2533,7 +2535,7 @@ def _is_test_path(rel: str) -> bool:
 
 
 def _collect_launch_workspace(
-    workspace: Path, max_files: int
+    workspace: Path, max_files: int, *, extensions=_LAUNCH_CODE_EXTS
 ) -> tuple[dict[str, str], int, int]:
     from .security_sensors.fast_checks import _launch_paths, _launch_text
 
@@ -2543,11 +2545,11 @@ def _collect_launch_workspace(
     for rel in _launch_paths(workspace, _LAUNCH_SKIP_DIRS, errors):
         name = rel.rsplit("/", 1)[-1]
         if _is_test_path(rel) and not name.lower().startswith(".env"):
-            if Path(name).suffix.lower() in _LAUNCH_CODE_EXTS - {".json", ".html"}:
+            if Path(name).suffix.lower() in extensions - {".json", ".html"}:
                 test_count += 1
             continue
         if not (
-            Path(name).suffix.lower() in _LAUNCH_CODE_EXTS
+            Path(name).suffix.lower() in extensions
             or name in _LAUNCH_RULE_NAMES
             or rel in ("base44/config.jsonc", "base44/.app.jsonc")
             or name.lower().startswith(".env")
@@ -2811,9 +2813,11 @@ _EXPORT_CHECKS = {
 }
 
 
-def _handoff_step(report, secrets):
+def _handoff_step(report, secrets, incomplete):
     if secrets:
         return "Keep private settings outside the app folder. Rotate any exposed secrets before opening an agent."
+    if incomplete:
+        return "Review incomplete static checks and any skipped files before opening an agent."
     if report["coverage"] != "OK":
         return "Choose an exported app folder with readable files and review skipped inputs."
     if report["blocker_count"] or report["warning_count"]:
@@ -2827,20 +2831,147 @@ def _handoff_step(report, secrets):
     )
 
 
+def _handoff_sql_gap(tree, covered):
+    """Track query aliases without asserting that an unknown receiver is a database."""
+    import ast
+
+    from .runtime_audit_tenant import (
+        SQL_EXEC_METHODS,
+        _sql_binding,
+        _sql_imports,
+        _sql_literal_fragments,
+        _sql_statement,
+    )
+
+    literals = _sql_literal_fragments(tree)
+
+    def inspect(node, aliases, queries):
+        if isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            aliases, queries = aliases.copy(), {}
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in SQL_EXEC_METHODS
+            and node.lineno not in covered
+            and node.args
+            and _sql_statement(node.args[0], aliases, queries, literals)
+        ):
+            return True
+        # Conditional writes may add possible dynamic queries but cannot clear them.
+        branch = isinstance(
+            node,
+            (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match),
+        )
+        local = queries.copy() if branch else queries
+        for child in ast.iter_child_nodes(node):
+            if inspect(child, aliases, local):
+                return True
+            if branch:
+                queries.update(local)
+                local.update(queries)
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                _sql_binding(target, node.value, aliases, {}, queries, literals)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            aliases.update(_sql_imports([node]))
+        return False
+
+    return inspect(tree, {}, {})
+
+
+def _handoff_python(root, name, text):
+    import ast
+    import warnings
+
+    from .review_audits import _security_scan_tree
+    from .the_janitor_core import scan_credentials_shared
+
+    # Syntax warnings may quote source lines on stderr.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        tree = ast.parse(text)
+    rows = _security_scan_tree(
+        root, root / name, tree, security_only=True, source_text=text
+    )
+    codes = {row["code"] for row in rows}
+    if "SECURITY_HARDCODED_SECRET" not in codes and scan_credentials_shared(
+        text, language="python"
+    ):
+        codes.add("CRED_LITERAL")
+    # The scoped SQL sensor requires a known receiver. Do not clear unbound calls.
+    covered = {r["line"] for r in rows if r["code"] == "SECURITY_SQL_INJECTION"}
+    if _handoff_sql_gap(tree, covered):
+        codes.add("SECURITY_SQL_RECEIVER_UNRESOLVED")
+    return codes
+
+
+def _handoff_area(code):
+    if any(token in code for token in ("CRED", "SECRET", "PASSWORD")):
+        return "secrets"
+    return "SQL" if "SQL" in code else "code security"
+
+
+def _handoff_security(root, files, report, areas):
+    from .security_sensors.core import EXT_LANG, _scan_text
+
+    counts = {"python": 0, "js_ts": 0, "incomplete": 0}
+    for name, text in files.items():
+        language = EXT_LANG.get(Path(name).suffix.lower())
+        if not language:
+            continue
+        try:
+            if "\0" in text:
+                raise ValueError("Binary source")
+            codes = {hit.rule_id for hit in _scan_text(text, language, name)}
+            if language == "python":
+                codes.update(_handoff_python(root, name, text))
+        except (
+            AttributeError,
+            LookupError,
+            TypeError,
+            SyntaxError,
+            ValueError,
+            RuntimeError,
+            OSError,
+            ImportError,
+            OverflowError,
+        ):
+            counts["incomplete"] += 1
+            continue
+        if "SECURITY_SQL_RECEIVER_UNRESOLVED" in codes:
+            counts["incomplete"] += 1
+        else:
+            lane = "js_ts" if language == "ts_js" else language
+            counts[lane] = counts.get(lane, 0) + 1
+        areas.update(map(_handoff_area, codes))
+        report["blocker_count"] += len(codes)
+    if counts["incomplete"]:
+        report["coverage"] = "INCOMPLETE"
+        areas.add("incomplete static checks")
+    return counts
+
+
 def app_handoff(root: Path) -> dict:
     """Summarize a local export without uploading, launching or echoing project data."""
+    from .security_sensors.core import EXT_LANG
     from .security_sensors.fast_checks import _private_env_name
 
     root = root.resolve(strict=True)
     if not root.is_dir():
         raise ValueError("Expected an app folder.")
-    files, tests, skipped = _collect_launch_workspace(root, 256)
+    files, tests, skipped = _collect_launch_workspace(
+        root, 256, extensions=_LAUNCH_CODE_EXTS.union(EXT_LANG)
+    )
     report = _launch_report(root, files, tests, skipped, None)
     stack = report["stack"]
     tags = set(stack["stacks"])
     selected = [v for k, v in _EXPORT_CHECKS.items() if k in tags]
     issues = report["blockers"] + report["warnings"]
     areas = {issue["category"] for issue in issues}
+    static = _handoff_security(root, files, report, areas)
     # Git ignore rules do not prevent a local editor from reading private settings.
     if "secrets" not in areas and any(
         _private_env_name(Path(name).name.lower()) for name in files
@@ -2854,6 +2985,7 @@ def app_handoff(root: Path) -> dict:
     }
     return {
         "schema": "factory.app-handoff.v1",
+        "static_checks": static,
         "source_sha256": sha256(_studio_json(manifest)).hexdigest(),
         "builders": [
             v[0]
@@ -2873,7 +3005,7 @@ def app_handoff(root: Path) -> dict:
         or ["Check hosting settings, sign-in and data access with test accounts."],
         "hosted_verified": False,
         "release_approval": False,
-        "next_step": _handoff_step(report, "secrets" in areas),
+        "next_step": _handoff_step(report, "secrets" in areas, static["incomplete"]),
     }
 
 

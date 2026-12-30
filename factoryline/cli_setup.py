@@ -133,7 +133,7 @@ def _mcp_files(root, editor):
 
 
 def _templates(root, editors, mcp):
-    hooks = _agent_hooks_payload()
+    hooks = _agent_hooks_payload(post_edit=False)
     catalog = hooks["pre_commit"]
     hook = git_output(root, "rev-parse", "--git-path", "hooks/pre-commit")
     hook_path = Path(hook)
@@ -330,7 +330,7 @@ def _addon_probe(checks, live, *, managed=False):
     if not live["ok"]:
         problems.append("Live unavailable")
     status = "transient" if "transient" in states else "warn" if problems else "ok"
-    if managed and live["ok"] and states == {"missing"}:
+    if managed and live["ok"] and "missing" in states <= {"compatible", "missing"}:
         status = "info"
     return probes._probe(
         "addons",
@@ -540,7 +540,22 @@ def _diagnose(cli, root, strict, as_json, no_cache, options):
         extra=extra,
     )
     if managed:
-        return cli_setup_plan.doctor_hook_result(outcome)
+        code = cli_setup_plan.doctor_hook_result(outcome, quiet=as_json)
+        if as_json:
+            report = outcome["report"]
+            print(
+                json.dumps(
+                    dict(
+                        ok=code == 0,
+                        scope="managed_hook",
+                        exit_code=code,
+                        checks=report["checks"],
+                        diagnosis=_diagnosis(root, report),
+                        release_authority=False,
+                    )
+                )
+            )
+        return code
     if not context:
         failure = outcome["report"]
         failure.update(ok=False, diagnosis=_diagnosis(root, failure))

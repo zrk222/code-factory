@@ -203,11 +203,12 @@ def _checked_live_hooks(name, row, scope, compiler, capture):
                     "type": "command",
                     "command": "factory agent " + command,
                     "timeout": timeout,
+                    **({"onFailure": "block"} if event == "PreToolUse" else {}),
                 }
             ]
         }
         if event == "PostToolUse":
-            group["matcher"] = "Bash|PowerShell"
+            group["matcher"] = "^(Bash|PowerShell)$"
         expected[event] = [group]
     if json.dumps(record, sort_keys=True) != json.dumps(
         {"hooks": expected}, sort_keys=True

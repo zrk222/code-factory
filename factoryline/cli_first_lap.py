@@ -2780,6 +2780,16 @@ def _tty_status(message: str | None) -> None:
     sys.stderr.flush()
 
 
+def _unmeasured_scan(result, args):
+    """Only an explicitly scoped static gate can omit unrequested deep lanes."""
+    if "INCOMPLETE" not in (result.get("state"), result.get("verdict")):
+        return False
+    if getattr(args, "deep", True) and not getattr(args, "staged", False):
+        return True
+    static = result.get("static_security") or {}
+    return static.get("state") == "INCOMPLETE" or bool(result.get("coverage_gaps"))
+
+
 def _apply_scan_gate(result: dict, args: Any, baseline, completed: bool) -> int:
     """Seal staged gates including measured scope. Workspace receipts exclude the gate."""
     from .adoption import scan_gate
@@ -2788,13 +2798,18 @@ def _apply_scan_gate(result: dict, args: Any, baseline, completed: bool) -> int:
     gate = scan_gate(result, fail_on=fail_on, baseline=baseline)
     strict = getattr(args, "require_complete", False)
     cli_scan_delta.bind_semantic_coverage(result, gate, strict)
+    if gate["decision"] == "PASS" and _unmeasured_scan(result, args):
+        gate.update(decision="BLOCKED", reasons=["incomplete_coverage"])
     result["gate"] = gate
     if getattr(args, "staged", False):
         result.pop("scan_sha256", None)
         result.pop("run_receipt_sha256", None)
         result["scan_sha256"] = compat_sha(result)
         result["run_receipt_sha256"] = compat_sha(result)
-    if completed and gate["reasons"] == ["semantic_coverage"]:
+    if completed and gate["reasons"] in (
+        ["semantic_coverage"],
+        ["incomplete_coverage"],
+    ):
         return 2 if strict else 4
     if strict and result.get("coverage_gaps"):
         return 2
@@ -3248,7 +3263,7 @@ def _print_scan_exit(code: int, detailed: bool) -> None:
     print(
         f"exit     : {code}; 0=no blocking findings/checks (advisories may remain), "
         "1=--fail-on met by new findings, 2=blocked/invalid or --strict policy unmet. "
-        "Detailed codes also distinguish 1=findings, 4=incomplete, 5=budget."
+        "4=incomplete coverage. Detailed codes also distinguish 1=findings, 5=budget."
     )
 
 

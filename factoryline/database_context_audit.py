@@ -273,7 +273,8 @@ def _db_read_statement(
                 fact = _db_index_fact(
                     index, index_name, statement, exp, dialect, table, loc, gaps
                 )
-                table["indexes"].append(fact)
+                # A PRAGMA column guard proves columns without enumerating indexes.
+                table.setdefault("indexes", []).append(fact)
             operations.append(
                 {"op": "create_index", "table": table_name, "source": loc}
             )

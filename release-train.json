@@ -490,6 +490,38 @@
         "environment": "jetbrains-marketplace",
         "owner_request": "Approve the 2.1.5 editor cadence exceptions as zrk222",
         "monthly_cap": true
+      },
+      {
+        "version": "0.56.6",
+        "channel": "core",
+        "candidate_tag": "v0.56.6",
+        "environment": "pypi",
+        "owner_request": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
+        "monthly_cap": true
+      },
+      {
+        "version": "2.1.6",
+        "channel": "vscode",
+        "candidate_tag": "vscode-v2.1.6",
+        "environment": "vscode-marketplace",
+        "owner_request": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
+        "monthly_cap": true
+      },
+      {
+        "version": "2.1.6",
+        "channel": "vscode",
+        "candidate_tag": "vscode-v2.1.6",
+        "environment": "openvsx",
+        "owner_request": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
+        "monthly_cap": true
+      },
+      {
+        "version": "2.1.6",
+        "channel": "jetbrains",
+        "candidate_tag": "jetbrains-v2.1.6",
+        "environment": "jetbrains-marketplace",
+        "owner_request": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
+        "monthly_cap": true
       }
     ]
   },

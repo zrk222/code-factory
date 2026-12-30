@@ -9,7 +9,7 @@
 Stage an edit in a trusted Git project. Check it locally, then see whether
 a passing test would catch a deliberate change to your code.
 
-**Python 3.11 or newer is required for core 0.56.5.** Python 3.10 cannot
+**Python 3.11 or newer is required for core 0.56.6.** Python 3.10 cannot
 install this release. An unpinned install on 3.10 can select the older 0.54.0
 instead. Use the explicit Python version below and check `factory --version`.
 
@@ -44,9 +44,9 @@ You can **audit a change**, [**assemble a feature**](https://github.com/zrk222/c
 challenge a passing test, and see which checks still need attention. Each
 receipt ties the verdict to the inputs your team reviewed.
 
-**Lower API costs with shorter reports.** On one Codex installation, 1,499 briefs
-contained **53,235,147 fewer tokens** than full reports. At $2 per million
-input tokens, that could save **$106.47** if every brief replaced a full report.
+**Lower API costs with shorter reports.** On one Codex installation, 1,590 briefs
+contained **59,939,119 fewer tokens** than full reports. At $2 per million
+input tokens, that could save **$119.88** if every brief replaced a full report.
 [See the 30-day projection and pricing assumptions](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#api-cost-estimates).
 Subscription quotas vary and fixed fees may stay the same.
 
@@ -155,7 +155,7 @@ Say you’re vibe coding a little online shop. Your AI assistant has built a car
 9. **Add the next feature without losing the first one.** When you add coupons, rerun the shipping examples. If a coupon takes a $55 order down to $45, check that the result matches the rule you chose.
 10. **Give a teammate a head start.** Share your prototype with its plan and test results. They can see what works and build on it without reading your entire AI chat.
 
-**How much can shorter reports save in daily use?** Over 68½ hours of heavy testing, the difference grew by 34,188,844 tokens. At the same pace for 30 days, that would be 359.1 million fewer report tokens. [Calculate the cost for your API rate](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#api-cost-estimates).
+**How much can shorter reports save in daily use?** Over 85 hours of heavy testing, the difference grew by 40,892,816 tokens. At the same pace for 30 days, that would be about 345 million fewer report tokens. [Calculate the cost for your API rate](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#api-cost-estimates).
 
 [Compare the same two reports in Codex, Claude Code and Antigravity](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint). The briefs used 3,116 tokens versus 5,247 for the full reports in a local adapter test.
 
@@ -231,7 +231,7 @@ The [public ProofLab fixture](docs/OVERVIEW.md#run-the-five-brick-workflow)
 exercises five of the seven bricks in 0.56.1.
 **Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.56.4 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.56.4"` and check `factory --version`. The full `[factory]` install requires Python 3.11+.
 The [offline application bundle](docs/RELEASE_CHANNELS.md#install-the-six-local-bricks-offline)
-installs the core, AppForge and four separately distributed packages. Core 0.56.5
+installs the core, AppForge and four separately distributed packages. Core 0.56.6
 pins SpecLine 0.6.1, ForgeLine 0.10.10, HSF 0.6.1 and Prestige 0.9.1 in
 [`pyproject.toml`](pyproject.toml). Their source lives in the linked repositories.
 [Compare released and source-only changes](docs/OVERVIEW.md#release-and-source-status).
@@ -597,8 +597,10 @@ command without `--check`.
 ## Built-in quick checks
 
 `factory scan . --strict` returns a nonzero exit code when the scan cannot
-establish complete coverage. The default command can return 0 with
-`INCOMPLETE` when it found no blockers.
+establish complete coverage. A default scan exits 4 if missing evidence
+is the only reason it cannot pass. An explicitly scoped `--static-only` or
+`--staged` check can pass within its requested scope. It does not prove
+the full workspace passed.
 
 `factory scan` also prints three advisory lines that never change the exit code:
 
@@ -619,19 +621,18 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.56.5**
+**Code Factory 0.56.6**
 
-- **First Proof exit codes.** `factory first-proof` now exits with code 1 when a test misses a deliberate break, including in the built-in demo. Use `--strict` to also fail on uncovered changed functions.
-- **Doctor recovery.** Before supported checks, Doctor can repair eligible local state and recheck it. Recovery is on by default. Set `FACTORY_DOCTOR_AUTO_REPAIR=0` to turn it off. A failed Assembly run stays in history when a retry starts.
-- **Governor hooks.** The Governor now enforces its decisions by default. Set `CF_GOVERNOR_MODE=shadow` for advisory checks. A hook decision does not authorize a merge.
-- **App handoff.** Run `factory app handoff` in a Lovable, Replit or Base44 export to see local findings, skipped files and what still needs testing. Add `--open codex` or `--open claude` to start a local session. The handoff does not run the app or verify its hosted services.
-- **AppForge onboarding.** Add an [onboarding policy](docs/APPFORGE_SUBMISSION_ASSURANCE.md#check-the-first-useful-action) to `factory appforge quality-audit` to check the first successful action, time and interaction limits, and trial or offer milestones against a local test journey.
-- **Live.** CPU, RAM and token-rate graphs retain recent samples when a tab resumes. Open AppForge designs inside Live to review readiness and copy the next command.
-- **Scans.** Worker scheduling accounts for memory pressure and the remaining time budget. Staged checks compare the selected files with the Git index and reject changes to supporting database inputs during capture.
-- **SQL coverage.** The SQLite checks now follow more connection aliases and validate column references against schema evidence. An unproven database receiver still counts as a coverage gap even when every file was read.
-- **Report size and API costs.** At the [December 29 Codex checkpoint](docs/SAVINGS_TRACKER.md#api-cost-estimates), 1,499 distinct reports totaled 53,662,317 tokens in full and 427,170 as briefs. The 53,235,147-token difference measures report length. The 30-day projection uses a 68-hour, 32-minute, 52-second interval on one machine. API charges depend on what reaches the model and the applicable rate. Subscription quotas vary.
+- **Scan results.** A default scan exits 4 when missing coverage would otherwise produce a successful exit. Use `--strict` for a complete-coverage gate.
+- **App handoff.** Local checks now include Python security findings alongside frontend checks. Unresolved dynamic SQL and scanner errors are flagged for review. No application code runs.
+- **Agent stop checks.** A JavaScript or TypeScript change can use a current staged receipt when the configured compiler is trusted and every file matches. Unsupported inputs and stale evidence still block the strict gate.
+- **Live.** When the offline token counter is unavailable, Live shows report sizes in bytes and keeps earlier token totals readable. Open Details for recovery steps. Repeated reports count once.
+- **Local storage.** Scan preparation drops a redundant SQLite index and prunes stale cache entries after a full inventory. Live limits temporary size samples to the latest 256 sessions and keeps verified totals.
+- **Claude Code.** Project setup and the Live plugin use the same five events. Strict installation keeps the strict flag. The stop gate rejects ambiguous transcripts and mixed JavaScript and TypeScript evidence with incorrect file labels.
+- **Language checks.** Local pattern checks cover additional command execution and disabled TLS settings. App handoff lists checked files by language. These checks flag specific patterns and do not prove the absence of defects.
+- **Report size and API costs.** At the [December 30 Codex checkpoint](docs/SAVINGS_TRACKER.md#api-cost-estimates), 1,590 distinct reports totaled 60,396,990 tokens in full and 457,871 as briefs. That is 59,939,119 fewer report tokens. The 30-day projection of about 345 million uses 85 hours, 20 minutes and 38 seconds on one machine. Charges depend on what reaches the model, pricing and caching. Subscription quotas vary.
 
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.56.5)
+- [Changelog](CHANGELOG.md) · [Release notes after publication](https://github.com/zrk222/code-factory/releases/tag/v0.56.6)
 
 Check the [published files on PyPI](https://pypi.org/project/factoryline-code-factory/#files) before pinning a version.
 

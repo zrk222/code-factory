@@ -2,9 +2,9 @@
 
 New to the project? Follow a finding from the active file to its next check. Reviewing a busy branch? Scope Junie to a Change List and compare results in Live. The companion CLI runs Assembly.
 
-**Lower API costs with shorter reports.** On one Codex installation, 1,499 briefs
-contained **53,235,147 fewer tokens** than full reports. At $2 per million
-input tokens, that could save **$106.47** if every brief replaced a full report.
+**Lower API costs with shorter reports.** On one Codex installation, 1,590 briefs
+contained **59,939,119 fewer tokens** than full reports. At $2 per million
+input tokens, that could save **$119.88** if every brief replaced a full report.
 [See the 30-day projection and pricing assumptions](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#api-cost-estimates).
 Subscription quotas vary and fixed fees may stay the same.
 
@@ -84,7 +84,7 @@ workspace against subsequent edits. See the [JetBrains VFS persistence guidance]
 ## Install
 
 Install the local CLI from PyPI or the
-[Code Factory 0.56.5 release](https://github.com/zrk222/code-factory/releases/tag/v0.56.5),
+[Code Factory 0.56.6 release](https://github.com/zrk222/code-factory/releases/tag/v0.56.6),
 then configure the workers your project needs.
 
 In the Junie panel, preview the updated project manifest before installing it.

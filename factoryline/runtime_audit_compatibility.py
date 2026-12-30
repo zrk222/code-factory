@@ -512,10 +512,8 @@ def _prep_open(path):
             "rel_posix TEXT PRIMARY KEY,mtime_ns INTEGER,size INTEGER,sha256 TEXT,"
             "is_ascii INTEGER,summary_json TEXT,checksum TEXT)"
         )
-        db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_file_prep_key ON "
-            "file_prep(rel_posix,mtime_ns,size,sha256)"
-        )
+        # All lookups use the unique path key. Reclaim the legacy duplicate index.
+        db.execute("DROP INDEX IF EXISTS idx_file_prep_key")
         return db
     except BaseException:
         db.close()
@@ -583,6 +581,7 @@ def _prep_snapshot(db: sqlite3.Connection, engine, paths):
         try:
             _prep_record(row, engine)
         except (TypeError, ValueError, OverflowError, RecursionError):
+            rows[row[0]] = None  # Retain the key for pruning, never reuse the data.
             continue
         rows[row[0]] = row
     db.execute("COMMIT")

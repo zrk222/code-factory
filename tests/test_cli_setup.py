@@ -1,6 +1,7 @@
 import hashlib
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -268,3 +269,58 @@ def test_setup_preserves_native_pretool_payload():
     config = {"hooks": {"PreToolUse": [{"matcher": "Edit|Write"}]}}
     hooks = {"claude_code": {"path": CLAUDE, "config": config}}
     assert json.loads(_editor_files("claude", hooks)[CLAUDE]) == config
+
+
+def test_claude_setup_matches_live_without_post_edit_proof_storm(repo, capsys):
+    setup(repo, capsys, "--editor", "claude")
+    installed = json.loads((repo / CLAUDE).read_bytes())["hooks"]
+    plugin = (
+        Path(__file__).resolve().parents[1]
+        / "plugins/code-factory-live/hooks/hooks.json"
+    )
+    assert installed == json.loads(plugin.read_bytes())["hooks"]
+    assert installed["PreToolUse"][0]["hooks"][0]["onFailure"] == "block"
+    assert installed["Stop"][0]["hooks"][0]["command"].endswith("stop-gate --strict")
+    assert main(["first-proof", "--print-hooks", "--json"]) == 0
+    printed = json.loads(capsys.readouterr().out)["claude_code"]["config"]["hooks"]
+    post_edit = printed["PostToolUse"].pop()
+    assert post_edit["hooks"][0]["command"] == "factory first-proof --since HEAD"
+    assert printed == installed
+
+
+def test_strict_stop_install_repairs_synchronous_gate_and_never_downgrades(
+    repo, capsys
+):
+    path = repo / CLAUDE
+    path.parent.mkdir()
+    custom = {"type": "command", "command": "echo local", "async": True}
+    stale = dict(custom, command="factory agent stop-gate", asyncRewake=True, timeout=0)
+    path.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [custom, stale]}]}}))
+    for flags in (["--strict"], [], ["--strict"]):
+        assert (
+            main(["agent", "stop-gate", "--install", "--root", str(repo), *flags]) == 0
+        )
+        result = json.loads(capsys.readouterr().out)
+        assert "--strict" in result["command"]
+        assert json.loads(path.read_bytes())["hooks"]["Stop"] == [
+            {
+                "hooks": [
+                    custom,
+                    {"type": "command", "command": result["command"], "timeout": 30},
+                ]
+            }
+        ]
+
+
+@pytest.mark.parametrize(
+    "raw", ['{"hooks":{},"hooks":{}}', '{"hooks":{"Stop":[],"Stop":[]}}']
+)
+def test_claude_install_refuses_ambiguous_settings_without_rewriting(repo, raw):
+    from factoryline.ide_playbook import _stop_gate_plan
+
+    path = repo / CLAUDE
+    path.parent.mkdir()
+    path.write_bytes(raw.encode())
+    with pytest.raises(ValueError, match="Duplicate keys"):
+        _stop_gate_plan(repo, strict=True)
+    assert path.read_bytes() == raw.encode()
