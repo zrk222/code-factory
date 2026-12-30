@@ -4,22 +4,42 @@
 
 ## 0.56.7 (2026-12-30)
 
-- **Go command checks.** Restored detection when a quoted command prefix is joined to a variable inside a shell call. The scanner also checks multiline and context-aware calls. Fixed commands and examples in comments stay quiet.
-- **Cross-language checks.** Expanded shell checks in Java, Kotlin, Rust and Swift, and corrected TLS matching in Java, Kotlin and Swift. Python checks direct, unescaped request values in HTML returned by web routes. Local checks now cover C and C++ headers. App handoff and the GitHub scoreboard recognize shell launchers without file extensions. These pattern checks cover specific code shapes.
-- **App handoff.** `factory app handoff` now checks Python exports for SQL injection and embedded credentials alongside frontend checks. It lists checked files by language and flags unresolved dynamic SQL and scanner errors for review. It never runs the app. Recheck exports you assessed with 0.56.5.
-- **Scan exit codes.** A default scan that would have exited 0 despite incomplete coverage now exits 4. With `--strict`, unmet coverage requirements exit 2. An explicit `--static-only` or `--staged` check covers only the selected scope.
-- **Language checks.** Added command execution and disabled TLS checks across Python, JavaScript, TypeScript, Go, Rust, Java, Kotlin, Swift, C, C++, C#, PHP, Ruby, shell and PowerShell. Python also flags direct request data in redirects and raw HTML markers. These rules detect specific patterns. They do not provide whole-program data flow in every language.
-- **Doctor.** Managed Git and IDE hooks allow missing optional companions and still check installed ones. Changes to the database configuration and companion executables invalidate cached IDE results. Inventory and SQLite now have separate time budgets. Doctor distinguishes fixed inspection limits from temporary failures, and repair notices no longer interrupt SARIF output.
-- **Agent stop checks.** A JavaScript or TypeScript change can use a current staged receipt when the configured compiler is trusted and every file matches. Unsupported inputs and stale evidence still block the strict gate.
-- **Live.** When the offline token counter is unavailable, Live shows report sizes in bytes and keeps earlier token totals readable. Open Details for recovery steps. Repeated reports count once.
-- **Local storage.** Scan preparation drops a redundant SQLite index and prunes stale cache entries after a full inventory. Live limits temporary size samples to the latest 256 sessions and keeps verified totals.
-- **Claude Code.** Project setup and the Live plugin use the same five events. Strict installation keeps the strict flag. The stop gate rejects ambiguous transcripts and mixed JavaScript and TypeScript evidence with incorrect file labels.
-- **SQLite analysis.** Checking an index against a guarded table no longer crashes when the guard supplies column names alone. Unknown columns still create a coverage gap.
-- **Report size and API costs.** At the [December 30 Codex checkpoint](docs/SAVINGS_TRACKER.md#api-cost-estimates), 1,590 distinct reports totaled 60,396,990 tokens in full and 457,871 as briefs. That is 59,939,119 fewer report tokens. The 30-day projection of about 345 million uses 85 hours, 20 minutes and 38 seconds on one machine. Charges depend on what reaches the model, pricing and caching. Subscription quotas vary.
+This patch restores a Go check missed in the 0.56.6 candidate and expands the checks that run before an app handoff. It includes the changes since the last public release, 0.56.5.
+
+### Upgrade guidance
+
+Recheck exports assessed with 0.56.5. Run `factory app handoff` for the export summary and `factory scan --root .` for workspace coverage. If your CI uses the default scan, handle exit code `4` as an incomplete result.
+
+### Security and coverage
+
+- **Go command checks.** Restored detection of shell commands built with an inline string prefix and a variable. Checks also cover multiline calls and `exec.CommandContext`.
+- **App handoff.** `factory app handoff` now checks Python exports for SQL injection and embedded credentials alongside frontend findings. It reports file counts by language and flags unresolved SQL checks without running the app.
+- **Language checks.** Expanded command and TLS checks across 14 language groups. Python also flags direct request input in redirects, raw HTML markers and HTML returned by web routes.
+- **Coverage.** Local checks now include C and C++ headers. App handoff and the GitHub scoreboard recognize shell scripts without file extensions. Worker verification remains separate.
+- **Scan exit codes.** Incomplete coverage now returns `4` by default. Unmet strict requirements return `2`. `--static-only` and `--staged` report on their selected scope.
+
+### IDEs and agent hooks
+
+- **Doctor.** Managed hooks work on core-only installations. Doctor still verifies installed companions and refreshes IDE checks when database settings or executable paths change.
+- **Claude Code.** Project setup and the Live plugin now register the same five hook events. Strict mode persists after installation. Ambiguous transcripts and mislabeled evidence block completion.
+- **JavaScript and TypeScript.** A strict stop check can accept a current staged receipt when the compiler is trusted and every changed file matches.
+- **Live meters.** If the offline tokenizer is unavailable, Live keeps earlier totals visible, shows new report sizes in bytes and offers recovery steps in Details. Duplicate reports count once.
+
+### Storage and build reliability
+
+- **Local storage.** Scan preparation removes a redundant SQLite index and prunes stale entries after a full inventory. Live retains up to 256 temporary samples while preserving verified totals.
+- **SQLite checks.** An index on a guarded table no longer crashes analysis when only column names are available. Unknown columns still count as coverage gaps.
+- **Build isolation.** CI builds workspace wheels in a separate checkout of the same commit so generated copies cannot inflate the architecture count.
+
+### Report size and cost estimates
+
+At the [December 30 checkpoint](docs/SAVINGS_TRACKER.md#api-cost-estimates), one Codex installation recorded 1,590 distinct reports. Briefs used 457,871 tokens compared with 60,396,990 for the full reports, a difference of **59,939,119 tokens**.
+
+The difference grew by 40,892,816 tokens over 85 hours, 20 minutes and 38 seconds. At that pace, the 30-day projection is about 345 million fewer report tokens. Actual API charges depend on the reports sent, cache use and pricing. A fixed subscription fee may stay the same.
 
 ## 0.56.6 (2026-12-30)
 
-Tagged but withheld from PyPI after a regression in the Go command check. The changes are included in 0.56.7 with the correction.
+**Withheld from PyPI.** The tagged candidate missed inline Go shell commands that 0.56.5 detected. Version 0.56.7 includes the fix.
 
 ## 0.56.5 (2026-12-29)
 

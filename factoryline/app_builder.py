@@ -19,6 +19,7 @@ import shutil
 import stat
 import tempfile
 import time
+import warnings
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -2822,7 +2823,6 @@ def _handoff_step(report, secrets, incomplete):
 
 def _handoff_python(root, name, text):
     import ast
-    import warnings
 
     from .appforge_quality_audit import _handoff_sql_gap
     from .review_audits import _security_scan_tree
