@@ -90,6 +90,19 @@ The standalone wheels are local builds. They do not install a scan engine.
 
 ## Daily checks
 
+Choose a scope for each run. Both profiles keep repository policy in force.
+
+| When | Command | What it checks |
+| --- | --- | --- |
+| Before a commit | `factory check --solo` | Checks only the files you staged, offline. Add `--explain` for detail. |
+| Before a pull request | `factory check --team` | Compares a clean branch with `origin/main` and requests strict workspace checks with a 240-second ceiling. |
+
+Stage the changes you want reviewed with `git add <file>`. An empty index gives
+you a next step. For Team, fetch the base branch first. For a different base, use
+`factory check --since BASE --strict`. Add `--trust-tests` only after reviewing the
+project tests. A staged receipt covers the index alone. A workspace scan can
+exhaust its budget, and missing required evidence blocks the Team check.
+
 For the current source build, install with Python 3.11 or newer. Run `factory check --staged`
 for offline feedback, then `factory first-proof --mine` to try one trusted test in a temporary copy.
 Use `factory first-proof --since HEAD` for a focused edit. Discovery checks changed tests
