@@ -229,9 +229,14 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
     }
 
 
+def _scan_cache_disabled() -> bool:
+    setting = os.environ.get("FACTORY_SCAN_CACHE_DIR", "").strip().lower()
+    return setting in {"0", "false", "off", "none"}
+
+
 def _sensor_cache_path(root: Path) -> Path | None:
     factory_dir = root / ".factory"
-    if not factory_dir.is_dir():
+    if _scan_cache_disabled() or not factory_dir.is_dir():
         return None
     cache_dir = factory_dir / "cache"
     try:
@@ -1180,12 +1185,7 @@ def _policy_cache_key(name: str, digest: str) -> str:
 
 def _policy_cache_path(root: Path) -> Path | None:
     """Never consume a project-supplied parse cache or share it between roots."""
-    if os.environ.get("FACTORY_SCAN_CACHE_DIR", "").strip().lower() in {
-        "0",
-        "false",
-        "off",
-        "none",
-    }:
+    if _scan_cache_disabled():
         return None
     try:
         workspace = root.resolve(strict=True)

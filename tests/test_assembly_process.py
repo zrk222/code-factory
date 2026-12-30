@@ -1471,6 +1471,56 @@ def _run_ci_verdicts(step, rows, tmp_path):
     ]
 
 
+def test_macos_shards_install_only_the_matching_shared_wheel(tmp_path):
+    import hashlib
+    import yaml
+
+    workflows = Path(".github/workflows")
+    jobs = yaml.safe_load((workflows / "ci.yml").read_bytes())["jobs"]
+    builder, shards = jobs["macos-wheel"], jobs["macos-shards"]
+    assert builder["needs"] == "registered-recall-scope"
+    assert "outputs.test_scope == 'full'" in builder["if"]
+    assert set(shards["needs"]) == {"registered-recall-scope", "macos-wheel"}
+    assert "needs.macos-wheel.result == 'success'" in shards["if"]
+    assert builder["runs-on"] == shards["runs-on"] == "macos-15-intel"
+    pin, setup, build, upload = builder["steps"]
+    digest = pin["run"].split("--hash=sha256:")[1].split("'")[0]
+    assert (
+        len(digest) == 64
+        and "#sha256=" + digest in (workflows / "publish.yml").read_text()
+    )
+    assert setup["with"]["cache-dependency-path"] == "intel.txt"
+    assert "--require-hashes" in build["run"] and "checkout" not in str(builder)
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert upload["with"]["retention-days"] == 30
+    download, install = shards["steps"][3:5]
+    assert (
+        download["with"]["artifact-ids"] == "${{ needs.macos-wheel.outputs.artifact }}"
+    )
+    assert install["env"] == {
+        "EXPECTED_SHA256": "${{ needs.macos-wheel.outputs.sha256 }}"
+    }
+    # Exercise the real guard in Bash without installing anything.
+    setup_shell = "RUNNER_TEMP=$PWD\npython() { echo installed; }\n"
+    if os.name == "nt":
+        setup_shell += 'shasum() { sha256sum "$3"; }\n'
+    step = dict(install, run=setup_shell + install["run"])
+    folder = tmp_path / "intel"
+    folder.mkdir()
+    wheel = folder / "cryptography-51.0.1-cp312-abi3-macosx_10_12_x86_64.whl"
+    good = {"EXPECTED_SHA256": hashlib.sha256(b"candidate").hexdigest()}
+    assert _run_ci_verdicts(step, [good], tmp_path) == [(1, "")]
+    wheel.write_bytes(b"candidate")
+    rows = [good, {"EXPECTED_SHA256": "0" * 64}, {"EXPECTED_SHA256": ""}]
+    assert _run_ci_verdicts(step, rows, tmp_path) == [
+        (0, "installed"),
+        (1, ""),
+        (1, ""),
+    ]
+    wheel.with_name(wheel.name.replace("cp312", "cp311")).write_bytes(b"other")
+    assert _run_ci_verdicts(step, [good], tmp_path) == [(1, "")]
+
+
 @pytest.mark.parametrize("job_name", ["ubuntu-test", "windows-test", "macos-test"])
 def test_ci_requires_same_run_scope_and_shard_verdicts(tmp_path, job_name):
     import yaml
