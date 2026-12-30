@@ -627,7 +627,7 @@ the full workspace passed.
 - **App handoff.** `factory app handoff` now checks Python exports for SQL injection and embedded credentials alongside frontend findings. It reports file counts by language and flags unresolved SQL checks without running the app.
 - **Language checks.** Expanded command and TLS checks across 14 language groups. Python also flags direct request input in redirects, raw HTML markers and HTML returned by web routes.
 - **Coverage.** Local checks now include C and C++ headers. App handoff and the GitHub scoreboard recognize shell scripts without file extensions. Worker verification remains separate.
-- **Scan exit codes.** Incomplete coverage now returns `4` by default. Unmet strict requirements return `2`. `--static-only` and `--staged` report on their selected scope.
+- **Scan exit codes.** A completed default scan exits with code `4` when incomplete coverage is the only blocker. With `--require-complete`, the same result exits with code `2`. Findings and execution failures can produce other exit codes. `--static-only` and `--staged` report on their selected scope.
 - **Doctor.** Managed hooks work on core-only installations. Doctor still verifies installed companions and refreshes IDE checks when database settings or executable paths change.
 - **Claude Code.** Project setup and the Live plugin now register the same five hook events. Strict mode persists after installation. Ambiguous transcripts and mislabeled evidence block completion.
 - **JavaScript and TypeScript.** A strict stop check can accept a current staged receipt when the compiler is trusted and every changed file matches.
