@@ -230,12 +230,8 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
 
 
 def _scan_cache_disabled() -> bool:
-    return os.environ.get("FACTORY_SCAN_CACHE_DIR", "").strip().lower() in {
-        "0",
-        "false",
-        "off",
-        "none",
-    }
+    setting = os.environ.get("FACTORY_SCAN_CACHE_DIR", "").strip().lower()
+    return setting in {"0", "false", "off", "none"}
 
 
 def _sensor_cache_path(root: Path) -> Path | None:

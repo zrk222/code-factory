@@ -311,8 +311,13 @@ def test_cold_workspace_scan_avoids_pattern_cache(tmp_path, monkeypatch, switch)
     monkeypatch.delenv("FACTORY_SCAN_CACHE_DIR")
     assert _sensor_section(tmp_path) == (cold, findings)
     assert _sensor_section(tmp_path) == ({**cold, "cache_hits": 1}, findings)
+    previous = cache.read_bytes()
     monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", switch)
     assert _sensor_section(tmp_path) == (cold, findings)
+    (tmp_path / "app.js").write_text("const value = 1;\n", encoding="utf8")
+    fresh, cleared = _sensor_section(tmp_path)
+    assert fresh["cache_hits"] == 0 and fresh["files_scanned"] == 1 and not cleared
+    assert cache.read_bytes() == previous
 
 
 def test_scoreboard_routes_observed_extensionless_launcher(tmp_path):
