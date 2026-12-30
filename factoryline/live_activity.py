@@ -90,6 +90,7 @@ def app_scope(name):
 
 
 _DIRECT = ContextVar("live_direct", default=None)
+_DIRECT_SCAN = ContextVar("live_direct_scan", default=False)
 
 
 def client_app(host: str, session: str = "") -> str:
@@ -298,24 +299,18 @@ class LiveActivity:
         halted_at: str | None = None,
         paused_at: str | None = None,
     ) -> None:
-        """Mark the current local projection terminal without altering receipts.
-
-        The terminal marker helps refresh clients retire activity state while the
-        Assembly's normal result, meter, and continuation records remain intact.
-        """
+        """Retire the live projection without altering receipts or continuation state."""
         if not self._state:
             return
         now = _now()
         self._state.update(
-            {
-                "status": terminal,
-                "current_stage": None,
-                "finished_at": now,
-                "heartbeat_at": now,
-                "updated_at": now,
-                "halted_at": halted_at,
-                "paused_at": paused_at,
-            }
+            status=terminal,
+            current_stage=None,
+            finished_at=now,
+            heartbeat_at=now,
+            updated_at=now,
+            halted_at=halted_at,
+            paused_at=paused_at,
         )
         self._write()
 
@@ -1196,20 +1191,29 @@ def observe_client(
     if panel:
         panel(root, directory)
     token = _DIRECT.set(operation.path)
+    scan_token = _DIRECT_SCAN.set(False)
     result = None
     try:
         result = run()
         return result
     finally:
+        scanned = _DIRECT_SCAN.get()
+        _DIRECT_SCAN.reset(scan_token)
         _DIRECT.reset(token)
         done.set()
         worker.join()
-        try:
-            operation.record(
-                status="interrupted" if result is None else "finished", exit_code=result
-            )
-        except OSError:
-            pass
+        _finish_direct(operation, result, scanned)
+
+
+def _finish_direct(operation, result, scanned):
+    # Argument errors also exit two, but have no scan result.
+    if scanned and result == 2 and operation.state["action"] == "scan":
+        operation.state["verdict"] = "INCOMPLETE"
+    status = "interrupted" if result is None else "finished"
+    try:
+        operation.record(status=status, exit_code=result)
+    except OSError:
+        pass
 
 
 def _legacy_handoffs(activity: dict) -> list[dict]:
@@ -1217,19 +1221,12 @@ def _legacy_handoffs(activity: dict) -> list[dict]:
     following = activity.get("current_stage")
     if activity.get("status") != "active" or not following:
         return []
-    previous = next(
-        (
-            stage
-            for stage in reversed(activity.get("recent_stages", []))
-            if stage.get("status") not in {"skipped", "would-run"}
-        ),
-        None,
-    )
-    if (
-        not previous
-        or previous.get("status") != "ok"
-        or previous["module"] == following["module"]
-    ):
+    stages = reversed(activity.get("recent_stages", []))
+    skipped = {"skipped", "would-run"}
+    previous = next((s for s in stages if s.get("status") not in skipped), None)
+    if not previous or previous.get("status") != "ok":
+        return []
+    if previous["module"] == following["module"]:
         return []
     return [
         {
@@ -2211,6 +2208,8 @@ def _scan_scope_verdict(path, result, static_only, valid, staged=None):
 def record_scan_result(result: dict, *, static_only=False, staged=None) -> None:
     """Project only a normalized verdict, receipt digest and counts from the CLI."""
     try:
+        if _DIRECT.get():
+            _DIRECT_SCAN.set(result.get("verdict") == "INCOMPLETE")
         path = _result_path(Path.cwd(), "scan")
         if path is None:
             return

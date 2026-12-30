@@ -3343,6 +3343,7 @@ def test_fetch_tools_sends_tools_list_and_authenticates_request():
         assert rb.fetch_tools(url, key="local_test_key") == ["platform_health"]
     finally:
         server.shutdown()
+        server.server_close()
     assert seen[0][0] == {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
     assert seen[0][1] == "Bearer local_test_key"
 
@@ -3354,6 +3355,7 @@ def test_doctor_ok_when_server_offers_the_full_surface(tmp_path):
         report = rb.doctor(_wired(tmp_path, url))
     finally:
         server.shutdown()
+        server.server_close()
     assert report["state"] == "OK" and report["tools_live"] == 25
     assert seen[0][0]["method"] == "tools/list"  # lists tools, never calls one
     assert seen[0][1] == "Bearer rt_secret_key_value"
@@ -3366,6 +3368,7 @@ def test_doctor_reports_truncation_and_extras(tmp_path):
         report = rb.doctor(_wired(tmp_path, url))
     finally:
         server.shutdown()
+        server.server_close()
     assert report["state"] == "TRUNCATED"
     assert report["surface"]["missing"] == ["jwt_attack"]
     assert report["surface"]["unexpected"] == ["new_tool"]
@@ -3438,6 +3441,7 @@ def test_factory_redteam_command_end_to_end(tmp_path, capsys, monkeypatch):
         assert json.loads(capsys.readouterr().out)["state"] == "TRUNCATED"
     finally:
         server.shutdown()
+        server.server_close()
 
 
 def _serve_rpc(handler_fn):
@@ -3489,6 +3493,7 @@ def test_doctor_and_invoke_classify_http_401_as_unauthorized(tmp_path):
         assert inv["tool"] == "job_list"
     finally:
         server.shutdown()
+        server.server_close()
 
 
 def test_parse_call_result_handles_json_sse_errors_and_is_error():
@@ -3637,6 +3642,7 @@ def test_redteam_cli_call_submit_jobs_report_and_drop_zone_end_to_end(tmp_path, 
         assert set(brief) == {"received_at", "tier", "items"}
     finally:
         server.shutdown()
+        server.server_close()
 
 
 def test_invoke_refuses_remote_without_flag_and_rejects_bad_args(tmp_path, capsys):
@@ -3952,14 +3958,18 @@ def test_local_sensor_gap_cannot_erase_the_other_files_evidence(count):
     assert findings == [observed]
 
 
-def test_sensor_lane_is_clean_with_no_findings_and_skipped_without_a_report():
-    lane, findings = rt.lane_sensors(_sensors(), ["web/app.ts"])
+@pytest.mark.parametrize("path", ["web/app.ts", "factoryline/cli.py"])
+def test_sensor_lane_is_clean_with_no_findings_and_skipped_without_a_report(path):
+    changed = [path, "docs/x.md"]
+    lane, findings = rt.lane_sensors(dict(_sensors(), files_scanned=1), changed)
     assert (lane["verdict"], lane["label"], findings) == ("pass", "clean", [])
-    assert rt.lane_sensors(None, ["web/app.ts"])[0]["verdict"] == "skip"
+    assert rt.lane_sensors(None, changed)[0]["verdict"] == "skip"
+    incomplete, _ = rt.lane_sensors(dict(_sensors(), files_scanned=0), changed)
+    assert (incomplete["verdict"], incomplete["label"]) == ("fail", "incomplete")
 
 
 def test_sensor_lane_says_not_applicable_when_no_sensor_language_changed():
-    lane, _ = rt.lane_sensors(_sensors(), ["factoryline/cli.py", "docs/x.md"])
+    lane, _ = rt.lane_sensors(_sensors(), ["docs/x.md", "LICENSE"])
     assert (lane["verdict"], lane["label"]) == ("skip", "no sensor languages changed")
 
 

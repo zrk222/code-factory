@@ -16918,6 +16918,25 @@ def test_live_meters_resume_without_losing_or_replaying_samples(tmp_path):
             expect(page.locator(selector)).to_have_text("\u2014")
 
 
+def test_live_strict_staged_scan_without_summary_is_incomplete(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    monkeypatch.chdir(tmp_path)
+    directory = live.live_directory(tmp_path, create=True)
+    live.write_live_record(directory / "viewer.json", {"port": 4567})
+    args = ["scan", "--root", ".", "--staged", "--json", "--require-complete"]
+
+    def scan():
+        live.record_scan_result(dict(state="INCOMPLETE", verdict="INCOMPLETE"))
+        return 2
+
+    monkeypatch.setattr(live, "_result_path", lambda *_: None)
+    assert live.observe_client("codex", "factory", "scan", scan, arguments=args) == 2
+    row = live.live_view_snapshot(tmp_path)["operations"][0]
+    assert row["verdict"] == "INCOMPLETE"
+    assert row["exit_code"] == 2 and "receipt_sha256" not in row
+
+
 def test_live_staged_static_only_revalidates_exact_index(tmp_path, monkeypatch, capsys):
     import subprocess
     from functools import partial
@@ -17013,5 +17032,10 @@ def test_live_staged_static_only_revalidates_exact_index(tmp_path, monkeypatch, 
     git("add", "--", "app.py")
     assert not clean(tmp_path, operation, result)
     assert cli_bootstrap.main([*args, "--require-complete"]) == 2
-    capsys.readouterr()
+    strict = json.loads(capsys.readouterr().out)
+    assert strict["verdict"] == "INCOMPLETE"
+    assert (
+        strict["staged_scope"]["change_sha256"]
+        != result["staged_scope"]["change_sha256"]
+    )
     assert live.live_view_snapshot(tmp_path)["operations"][0]["verdict"] == "INCOMPLETE"

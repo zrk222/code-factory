@@ -3012,6 +3012,7 @@ def _completion_errors(receipt: dict[str, Any]) -> list[str]:
 
 
 def studio_telemetry(stage: str, result: dict, duration: float, digest: str) -> dict:
+    """Build a local Studio span with the result digest and elapsed time."""
     from .operations import TelemetryRecorder
 
     recorder = TelemetryRecorder("local-workspace", service="factory.studio")

@@ -7139,7 +7139,8 @@ def test_host_start_attaches_before_edit_and_respects_opt_out(
     )
     monkeypatch.setattr(ide_playbook, "_page_lost", lambda *_: False)
     monkeypatch.setattr(
-        "factoryline._local_display",
+        ide_playbook,
+        "_local_display",
         lambda env: not env.get("SSH_CLIENT"),
     )
     payload = {"cwd": str(root), "session_id": "abc"}

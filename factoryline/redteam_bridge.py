@@ -37,7 +37,6 @@ from typing import Any
 from urllib.parse import urlparse
 
 from . import PRIVATE_MCP_RULES
-from .security_sensors.core import EXT_LANG, RULES
 
 
 def _urllib_modules():
@@ -1144,7 +1143,6 @@ _STATE_RE = re.compile(
 )
 MAX_FINDINGS = 50
 CHECK_PREFIX = "Red team / "
-SENSOR_EXTENSIONS = frozenset(EXT_LANG)
 SEVERITY = {"error": "high", "warning": "medium", "note": "low"}
 _LEVEL_RANK = {"error": 0, "warning": 1, "note": 2}
 LANE_ORDER = ("sabotage", "security sensors", "scope", "red-team mcp")
@@ -1202,8 +1200,17 @@ def _lane(
     }
 
 
-def _rule_count() -> int:
-    return sum(len(rules) for rules in RULES.values())
+def _sensor_inventory():
+    from .security_sensors.core import EXT_LANG, RULES
+
+    return frozenset(EXT_LANG), RULES
+
+
+def __getattr__(name: str):
+    """Expose the canonical extension set without loading scanners for CLI help."""
+    if name == "SENSOR_EXTENSIONS":
+        return _sensor_inventory()[0]
+    raise AttributeError(name)
 
 
 def _not_checked(lane_id: str, check: str, title: str, why: str) -> dict:
@@ -1261,17 +1268,16 @@ def lane_sabotage(payload: object) -> dict:
 def lane_sensors(report: object, changed: list[str]) -> tuple[dict, list[dict]]:
     """Keep sensor findings in changed files only and map them to a lane."""
     args = ("sensors", "security sensors", "Security sensors")
-    relevant = [
-        path for path in changed if Path(path).suffix.lower() in SENSOR_EXTENSIONS
-    ]
     if not isinstance(report, dict) or not isinstance(report.get("findings"), list):
         return _not_checked(*args, "The security sensors did not run."), []
+    extensions, rules = _sensor_inventory()
+    relevant = [path for path in changed if Path(path).suffix.lower() in extensions]
     if not relevant:
         return _lane(
             *args,
             "skip",
             "no sensor languages changed",
-            "Sensors cover PHP, TS/JS, Ruby, Go, Kotlin, Rust, shell and PowerShell.",
+            "No changed files match the security sensor inventory.",
             applicable=False,
         ), []
     wanted = set(relevant)
@@ -1286,9 +1292,8 @@ def lane_sensors(report: object, changed: list[str]) -> tuple[dict, list[dict]]:
             "incomplete",
             "Missing coverage of changed files. Review the omitted paths and rerun the local checks.",
         ), findings
-    detail = (
-        f"{_rule_count()} risky-pattern rules over {len(relevant)} changed file(s)."
-    )
+    count = sum(len(group) for group in rules.values())
+    detail = f"{count} risky-pattern rules over {len(relevant)} changed file(s)."
     if not findings:
         return _lane(*args, "pass", "clean", detail), []
     label = f"{len(findings)} finding" + ("s" if len(findings) != 1 else "")
