@@ -209,9 +209,7 @@ def _windows_opened_creation_identity(kernel32, handle, pid: int) -> str | None:
 
 
 WINDOWS_CREATE_SUSPENDED = 0x00000004
-# The Windows-only subprocess constants are absent on POSIX Python builds.
-# Keep their documented values available for deterministic cross-platform
-# tests that exercise the Windows branch without importing a Windows runtime.
+# POSIX tests need the documented Windows subprocess constants.
 WINDOWS_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 WINDOWS_CREATE_NEW_PROCESS_GROUP = getattr(
     subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
@@ -557,10 +555,8 @@ def _windows_job_members(job_handle: int) -> list[int] | None:
 
 
 def _windows_snapshot(unit: _CleanupUnit, counts: tuple[int, int] | None) -> None:
-    """Bind handles once, when no member is joining or leaving.
-
-    Rereading is safe only before termination: a member that leaves by itself
-    signals before Windows unlists it, but a terminated one can still be running.
+    """Bind stable membership before termination. Windows can unlist killed
+    members before they signal, so rereading after termination is unsafe.
     """
     if unit.snapshot_total is not None or unit.members is None:
         return
@@ -1202,7 +1198,7 @@ class _StagedScanWorker:
                 if stopped:
                     self._close_streams(streams)
                 else:
-                    # A pending exchange may still hold a pipe lock. Never wait on it.
+                    # The exchange may hold a pipe lock.
                     threading.Thread(
                         target=self._close_streams, args=(streams,), daemon=True
                     ).start()
@@ -1321,8 +1317,7 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
         # Only disposable offline scans retain the syntax snapshot.
         if flags == ("--static-only",) or flags[:1] == ("--staged",):
             launch = _SCAN_LAUNCH
-        # Give prefetch and checkpoints the parent's remaining window without
-        # starting a nested supervisor or resetting time spent on Assembly.
+        # Share Assembly's deadline with prefetch and checkpoint workers.
         if flags == ("--static-only",) and os.name == "nt":
             flags = (*flags, "--check-deadline", str(deadline))
         launch += "from factoryline.cli_first_lap import _offline_scan_child;sys.exit(_offline_scan_child())"
@@ -1395,7 +1390,7 @@ def _staged_compiler(tool, pin, args, target, deadline, error, *, raw=None):
 
 
 def _syntax_units(blobs, tool, pin, deadline):
-    """Reuse only successful isolated syntax checks under one pinned invocation."""
+    """Cache passing syntax checks only while the tool pin holds."""
     checked = set()
     for index, (name, raw) in enumerate(blobs.items()):
         suffix = Path(name).suffix.lower()

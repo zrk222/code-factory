@@ -97,18 +97,15 @@ def _print_savings_record(a, payload: dict) -> None:
 
 def _positive_elapsed(value: dict[str, Any], label: str) -> int:
     elapsed = value.get("elapsed_ms")
-    if not isinstance(elapsed, int) or isinstance(elapsed, bool) or elapsed <= 0:
+    if type(elapsed) is not int or elapsed <= 0:
         raise SavingsError(
             "ELAPSED_INVALID", f"{label}.elapsed_ms must be a positive integer"
         )
-
     return elapsed
 
 
 def _optional_tokens(value: Any, label: str) -> int | None:
-    if value is not None and (
-        not isinstance(value, int) or isinstance(value, bool) or value < 0
-    ):
+    if value is not None and (type(value) is not int or value < 0):
         raise SavingsError(
             "TOKENS_INVALID", f"{label}.tokens must be a non-negative integer or null"
         )

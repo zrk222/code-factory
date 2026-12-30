@@ -4739,7 +4739,7 @@ def main(argv=None) -> int:
     if _requires_preflight(values, read_only):
         preflight = _lazy_import("cli_setup", "command_preflight")
         options = values[: values.index("--")] if "--" in values else values
-        structured = "--json" in options or "--sarif" in options
+        structured = not {"--json", "--sarif"}.isdisjoint(options)
         return preflight(root, values[0], run, as_json=structured)
     return run()
 

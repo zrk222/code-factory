@@ -448,12 +448,10 @@ def _python_text_shape(text: str) -> tuple[str, int] | None:
         error = ValueError("invalid Python source")
         error.lineno = exc.lineno
         raise error from None
-    if not any(isinstance(node, (ast.Import, ast.ImportFrom)) for node in module.body):
-        return None
-    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
-    if not any(isinstance(node, functions) for node in module.body):
-        return None
-    return "python_source_text", len(module.body)
+    kinds = {type(node) for node in module.body}
+    imports = kinds & {ast.Import, ast.ImportFrom}
+    functions = kinds & {ast.FunctionDef, ast.AsyncFunctionDef}
+    return ("python_source_text", len(module.body)) if imports and functions else None
 
 
 class DoctorHookRegistry:
@@ -543,12 +541,13 @@ def _meter_input():
         if not base.is_absolute() or base.as_posix().startswith("//"):
             return False
         probes._local_stat(base)
-        path = base / "fb374d419588a4632f3f557e76b4b70aebbca790"
+        from .telemetry import _RANK_FILE, _RANK_HASH
+
+        path = base / _RANK_FILE
         if probes._local_stat(path).st_size != 3613922:
             return False
-        expected = "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
         with path.open("rb") as fh:
-            return hashlib.sha256(fh.read(3613923)).hexdigest() == expected
+            return hashlib.sha256(fh.read(3613923)).hexdigest() == _RANK_HASH
     except (OSError, ValueError, ImportError):
         return False
 
@@ -692,7 +691,7 @@ def _advice(root, version, ttl):
 def _meter_caches():
     from .telemetry import meter_cache_paths
 
-    yield from meter_cache_paths(sys.platform, os.environ)
+    return meter_cache_paths(sys.platform, os.environ)
 
 
 def _repair_meter():
@@ -877,8 +876,10 @@ def recovery_enabled(root):
         return False
     try:
         row, _ = read_stable_json(path)
-        mode = row.get("resolution_mode")
-        return mode == "auto_resolve_safe" and row.get("paused") is False
+        return (
+            row.get("resolution_mode") == "auto_resolve_safe"
+            and row.get("paused") is False
+        )
     except (OSError, ValueError, RuntimeAuditError):
         return False
 
@@ -950,21 +951,8 @@ def _ide_marker(root, version):
         ("factory.toml", 1024 * 1024),
         ("factory.database.json", 16384),
     ):
-        seed.update(_ide_config_key(root, name, limit))
+        seed.update(probes._ide_config_key(root, name, limit))
     return probes.user_cache_path().with_name("doctor-ide-" + seed.hexdigest() + ".ok")
-
-
-def _ide_config_key(root, name, limit):
-    try:
-        data = probes._sample_bytes(root, name, limit)
-        if not data and probes._local_stat(root / name).st_size:
-            return os.urandom(32)
-        return hashlib.sha256(data).digest()
-    except FileNotFoundError:
-        return b"missing"
-    except (OSError, ValueError):
-        # Never reuse a verdict for linked, unreadable or unstable inputs.
-        return os.urandom(32)
 
 
 def _ide_state(marker, seconds):

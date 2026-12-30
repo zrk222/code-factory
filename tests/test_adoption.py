@@ -3979,7 +3979,7 @@ def test_short_test_signing_value_is_reviewable(tmp_path, capsys):
         "    app.secret_key = 'sample'\n",
         encoding="utf-8",
     )
-    assert main(["scan", str(tmp_path), "--static-only", "--json"]) == 0
+    assert main(["scan", str(tmp_path), "--static-only", "--json"]) == 4
     result = json.loads(capsys.readouterr().out)
     rows = [
         row
@@ -3990,7 +3990,12 @@ def test_short_test_signing_value_is_reviewable(tmp_path, capsys):
     assert rows[0]["facts"]["source_role"] == "test_signing_value"
     assert rows[0]["facts"]["severity_downgrade_from"] == "CRITICAL"
     assert rows[0]["severity"] == "MEDIUM"
-    assert result["gate"]["decision"] == "PASS"
+    assert result["state"] == "INCOMPLETE"
+    assert result["gate"]["decision"] == "BLOCKED"
+    assert result["gate"]["reasons"] == ["incomplete_coverage"]
+    assert (
+        result["static_security"]["finding_counts"]["QUALITY_UNKNOWN_TEST_ORACLE"] == 1
+    )
 
 
 @pytest.mark.parametrize("worker_state", ["OBSERVED", "INCOMPLETE"])
@@ -7589,11 +7594,13 @@ def test_scan_leads_with_a_plain_result_and_says_how_to_fix_each_finding(
     assert main(["scan", "--root", str(tmp_path), "--static-only"]) == 2
     out = capsys.readouterr().out
     lines = out.splitlines()
-    assert lines[2] == "result   : 1 new finding at HIGH or above."
+    assert lines[2] == "result   : 2 new findings at HIGH or above."
     assert "fix: pass the command as a list of arguments and drop shell=True" in out
     # Findings come straight after the result; the fixed legends wait for --explain.
-    assert lines[3] == "findings : 1 (1 HIGH)"
-    assert out.index("findings :") < out.index("gate     :") < out.index("inventory:")
+    assert lines[3] == "static   : 1 (1 HIGH)"
+    assert "HIGH SECURITY_SHELL_COMMAND ship.py:5" in out
+    assert "HIGH PY-CMD-003 ship.py:5" in out
+    assert out.index("static   :") < out.index("gate     :") < out.index("inventory:")
     assert "exit     : 2\n" in out and "evidence :" not in out
     assert lines[-1] == (
         "details  : factory scan . --explain adds the coverage scope, "
@@ -9115,8 +9122,11 @@ def test_local_worktree_binds_changed_bytes(tmp_path, capsys):
 
     def snapshot(n):
         source.write_text(f"val = {n}")
-        assert main(args) == 0
+        assert main(args) == 4
         report = json.loads(capsys.readouterr().out)
+        assert report["state"] == "INCOMPLETE"
+        assert report["gate"]["decision"] == "BLOCKED"
+        assert report["gate"]["reasons"] == ["incomplete_coverage"]
         binding = report["worktree"]
         assert (
             binding["state"] == "UNCOMMITTED" and binding["release_approval"] is False

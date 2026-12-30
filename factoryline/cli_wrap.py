@@ -8,8 +8,8 @@ import hashlib
 import subprocess
 import time
 from functools import partial
-from importlib import import_module
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -26,8 +26,8 @@ from .runtime_audit_policy import (
     _check_ide_health as _check_ide_health,
     _ide_marker as _ide_marker,
     _store_ide_result,
+    probes,
 )
-from .update_check import probe_factory_hygiene as probe_factory_hygiene
 from .repo_coordination import (
     _check_digest,
     _check_dirty,
@@ -38,21 +38,25 @@ from .repo_coordination import (
 )
 
 
+probe_factory_hygiene = probes.probe_factory_hygiene
+
+
 def _ide_coordination(root):
     from .cli_setup import _coordination
 
     return _coordination(root)
 
 
-def _ide_viewer(root, studio):
+def _ide_viewer(root, studio, live):
     try:
-        live = import_module(".live_activity", __package__)
         return studio._activity_url(root, live.live_directory(root))
     except (OSError, ValueError):
         return None
 
 
-def _refresh_ide(load_studio, root, marker, verify, state, recent, automatic):
+def _refresh_ide(
+    load_studio, load_live, root, marker, verify, state, recent, automatic
+):
     """Serialize wrapped checks and verify a lost Live pane before reusing it."""
     studio = load_studio()
     with contextlib.ExitStack() as stack:
@@ -64,13 +68,13 @@ def _refresh_ide(load_studio, root, marker, verify, state, recent, automatic):
         except (OSError, ValueError):
             pass
         if state == b"live":
-            if _ide_viewer(root, studio):
+            if _ide_viewer(root, studio, load_live()):
                 _cache_bytes(marker.with_suffix(".pulse"), b"ok")
                 return True, dict(ok=True, url=None)
             _cache_bytes(marker, b"lost")
         result = verify()
         if automatic and state in (b"live", b"lost") and result["ok"] is True:
-            result["url"] = _ide_viewer(root, studio)
+            result["url"] = _ide_viewer(root, studio, load_live())
             if not result["url"]:
                 result = dict(ok=False, url=None, detail="Live did not reconnect")
         return _store_ide_result(marker, result, recent, automatic)
@@ -384,6 +388,138 @@ def add_contract_parsers(commands, hosts):
         help="also block a stop when code changed and no Code Factory check "
         "passed after the last edit, whatever the final message says",
     )
+
+
+_TRANSCRIPT_LIMIT = 64 * 1024 * 1024
+_CLAIMS = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\b(?:all\s+)?(?:the\s+)?(?:unit\s+|integration\s+)?tests?\s+"
+        r"(?:(?:now|all|are|still)\s+)*(?:pass(?:es|ed|ing)?|green)\b",
+        r"\b(?:all\s+)?(?:checks|ci|builds?)\s+(?:(?:now|are|is)\s+)*"
+        r"(?:pass(?:es|ed|ing)?|green)\b",
+        r"\bshould\s+(?:now\s+)?(?:work|pass|be\s+fixed)\b",
+        r"\bready\s+(?:to|for)\s+(?:merge|ship|release|review)\b",
+        r"\b(?:is|are|now|been|it's|that's)\s+(?:now\s+|all\s+)?"
+        r"(?:fixed|resolved|working|done|complete|verified)\b",
+        r"^\s*(?:i\s+|i've\s+)?(?:fixed|resolved|implemented|done|verified)\b",
+        r"^\s*(?:all\s+(?:fixed|resolved|verified|green|done)|ship\s+it|"
+        r"looks\s+good\s+to\s+me|(?:this|that|the\s+(?:fix|patch|change))\s+"
+        r"(?:fixes|resolves|addresses)\s+(?:the\s+)?(?:issue|bug|problem|failure))\b"
+        r"(?![^.!?]*\?)",
+        "\u2705",
+    )
+)
+_NEGATION = re.compile(
+    r"\b(?:not|no|never|unverified|untested|without|unable|fail\w*)\b|n't\b",
+    re.IGNORECASE,
+)
+_CONDITIONAL = re.compile(
+    r"\b(?:if|once|when|whenever|until|unless|will|would)\b", re.IGNORECASE
+)
+_VERIFY = re.compile(
+    r"\bfactory(?:\.exe|\.cmd)?\s+(?:check|scan|audit\s+(?:patterns|guard-paths|all|"
+    r"fingerprint|security|evals|governance|workflows|data))\b|\bpytest\b|\b(?:npm|pnpm|yarn|bun)\s+"
+    r"(?:run\s+)?test\b|\bgo\s+test\b|\bcargo\s+(?:test|nextest)\b"
+    r"|\b(?:gradlew|mvnw|gradle|mvn)\b[^|;&]*\b(?:test|check|verify)\b"
+    r"|\bdotnet\s+test\b|\bmake\s+(?:test|check)\b|\bforge\s+qa\b"
+    r"|\b(?:jest|vitest|mocha|phpunit|rspec|tox|nox|ctest|Invoke-Pester)\b",
+    re.IGNORECASE,
+)
+_STDERR_JOIN = re.compile(r"[ \t]+2>&1\s*$")  # keeps the exit code and the output
+
+
+def _git_out(root: Path, *args: str) -> bytes:
+    done = subprocess.run(
+        ["git", *args], cwd=root, capture_output=True, timeout=10, check=False
+    )
+    if done.returncode:
+        raise ValueError(f"git {args[0]} exited {done.returncode}")
+    return done.stdout
+
+
+def _failed_check_label(name: str, output: str) -> str:
+    """Add the verdict and first next step of a finished check to its label."""
+    try:
+        report = json.JSONDecoder().raw_decode(output, output.index("{"))[0]
+        verdict, actions = report["verdict"], report.get("actions") or [""]
+        step = " ".join(str(actions[0]).split())[:200]
+    except (ValueError, LookupError, TypeError, AttributeError):
+        return name
+    except RecursionError:  # deeply nested output must not break the Stop gate
+        return name
+    if verdict not in ("WARN", "BLOCK", "INCOMPLETE"):
+        return name
+    return f"{name}: {verdict}" + (f", next: {step}" if step else "")
+
+
+def _read_session(path: object) -> list[dict[str, Any]]:
+    """Return the transcript rows, reading at most its last 64 MiB."""
+    transcript = Path(str(path or "")).expanduser()
+    if not transcript.is_absolute() or not transcript.is_file():
+        raise OSError("no transcript")
+    with transcript.open("rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        handle.seek(max(0, size - _TRANSCRIPT_LIMIT))
+        lines = handle.read(_TRANSCRIPT_LIMIT).split(b"\n")
+    if size > _TRANSCRIPT_LIMIT:
+        lines = lines[1:]
+    rows = []
+    for line in lines:
+        if not line.strip():
+            continue
+        row = _hook_object(line.decode("utf-8"))
+        if type(row.get("isSidechain", False)) is not bool:
+            raise ValueError("Invalid transcript branch")
+        if not row.get("isSidechain"):
+            rows.append(row)
+    if not rows:
+        raise OSError("No readable transcript")
+    return rows
+
+
+def _claims(text: str) -> list[str]:
+    """Return completion claims outside code and negated sentences."""
+    prose = re.sub(r"```.*?```|`[^`\n]*`", " ", text, flags=re.DOTALL)
+    sentences = [
+        part
+        for part in re.split(r"(?<=[.!?])\s+|\n+", prose)
+        if part.strip() and not _NEGATION.search(part)
+    ]
+    found: list[str] = []
+    for pattern in _CLAIMS:
+        for sentence in sentences:
+            match = pattern.search(sentence)
+            if match and _CONDITIONAL.search(sentence[: match.start()]):
+                continue  # "once CI passes", "if the tests pass": not a claim
+            if match and match.group(0).strip() not in found:
+                found.append(match.group(0).strip())
+    return found[:3]
+
+
+def _verification_name(command: str) -> str | None:
+    """Accept direct checks only. Never echo raw shell arguments into chat."""
+    command = _STDERR_JOIN.sub("", command)
+    if re.search(
+        r"[\n\r;&\x60]|\|\||\$\(|(?:^|\s)(?:--help|-h|--version|--collect-only|--dry-run)\b",
+        command,
+    ):
+        return None
+    head = re.sub(
+        r"^(?:timeout\s+\d+\s+)?(?:rtk\s+(?:proxy\s+)?)?"
+        r'(?:(?:"[^"]*[\\/]|[^\s"]*[\\/])?factory-live(?:\.cmd|\.exe)?"?(?=\s)'
+        r"[^|]*?\s--\s+)?",
+        "",
+        command.strip(),
+    )
+    head = re.sub(r"^(?:uv\s+run\s+|npx\s+|python(?:3(?:\.\d+)?)?\s+-m\s+)+", "", head)
+    head = re.sub(r"^factoryline\.cli(?=\s)", "factory", head)
+    match = _VERIFY.match(head)
+    if not match:
+        return None
+    label = re.sub(r"(?i)^factory(?:\.exe|\.cmd)?", "factory", match.group(0).lower())
+    tool = label.split()[0]
+    return " ".join(label.split()) if tool in {"factory", "forge"} else tool
 
 
 def unchanged_check(output: str, message) -> bool:

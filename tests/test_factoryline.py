@@ -3642,14 +3642,16 @@ def test_report_card_holds_incomplete_sensors_despite_passing_tests(tmp_path):
     facts = gl.collect_report_facts(
         root, junit=root / "junit.xml", first_proof=root / "fp.json"
     )
-    assert facts["sensors"]["omitted"] == facts["sensors"]["files"] == 1
+    # Both backend/main.py and frontend/src/App.tsx have pattern coverage.
+    assert facts["sensors"]["omitted"] == 1
+    assert facts["sensors"]["files"] == 2
     body = gl.render_report_card(facts)
     assert "checks pass" not in body and "1 omitted" in body
     source.write_bytes(b"export const ready = true;")
     fresh = gl.collect_report_facts(
         root, junit=root / "junit.xml", first_proof=root / "fp.json"
     )
-    assert fresh["sensors"]["omitted"] == 0 and fresh["sensors"]["files"] == 2
+    assert fresh["sensors"]["omitted"] == 0 and fresh["sensors"]["files"] == 3
     assert "checks pass" in gl.render_report_card(fresh)
 
 

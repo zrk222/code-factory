@@ -3011,6 +3011,35 @@ def _completion_errors(receipt: dict[str, Any]) -> list[str]:
     return errors
 
 
+def studio_telemetry(stage: str, result: dict, duration: float, digest: str) -> dict:
+    from .operations import TelemetryRecorder
+
+    recorder = TelemetryRecorder("local-workspace", service="factory.studio")
+    span = recorder.span(
+        f"studio.{stage}",
+        status="OK" if result.get("ok") is True else "ERROR",
+        duration_ms=max(0, round(duration * 1000)),
+        attributes={
+            "stage": stage,
+            "result_sha256": digest,
+            "receipt_schema": "factory.studio.attempt.v1",
+        },
+    )
+    return {
+        key: span[key]
+        for key in (
+            "schema",
+            "trace_id",
+            "span_id",
+            "name",
+            "status",
+            "duration_ms",
+            "attributes",
+            "span_sha256",
+        )
+    }
+
+
 def _completion_summary(receipt: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     summary = receipt.get("daily_verification")
     if not isinstance(summary, dict):

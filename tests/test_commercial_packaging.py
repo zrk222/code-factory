@@ -2334,8 +2334,11 @@ def test_license_key_activation_round_trip(monkeypatch, tmp_path, capsys):
     workspace.mkdir()
     (workspace / "example.py").write_text("def size(text):\n    return len(text)\n")
     command = ["commercial", "scan", "--root", str(workspace), "--json"]
-    assert main(command) == 0
+    assert main(command) == 4
     receipt = json.loads(capsys.readouterr().out)
+    assert receipt["state"] == "INCOMPLETE"
+    assert receipt["gate"]["decision"] == "BLOCKED"
+    assert receipt["gate"]["reasons"] == ["incomplete_coverage"]
     assert receipt["schema"] == "factory.repo-scan.v1"
     with monkeypatch.context() as failure:
         failure.setattr(

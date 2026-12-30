@@ -428,7 +428,8 @@ def test_scan_builtin_patterns_and_missing_language_lanes(tmp_path, capsys):
     )
     app.rename(tmp_path / "app.test.js")
     code, result = scan_json(tmp_path, capsys, "--fail-on", "low")
-    assert code == 0 and result["gate"]["block"] == []
+    assert code == 4 and result["state"] == result["verdict"] == "INCOMPLETE"
+    assert result["gate"]["block"] == []
     assert [row["severity"] for row in result["gate"]["advisory"]] == [
         "MEDIUM",
         "MEDIUM",
@@ -436,13 +437,14 @@ def test_scan_builtin_patterns_and_missing_language_lanes(tmp_path, capsys):
     app.write_text('db.query("SELECT * FROM users WHERE id = ?", [id])\n')
     (tmp_path / "app.test.js").unlink()
     code, result = scan_json(tmp_path, capsys)
-    assert code == 0 and not result["fast_checks"]["findings"]
+    assert code == 4 and not result["fast_checks"]["findings"]
     app.unlink()
     (tmp_path / "app.swift").write_text("func ready() -> Bool { true }\n")
     code, result = scan_json(tmp_path, capsys)
-    assert code == 0 and result["coverage_gaps"] == ["swift"]
+    assert code == 4 and result["coverage_gaps"] == []
+    assert result["fast_checks"]["patterns"]["files_scanned"] == 1
     assert main(["scan", str(tmp_path), "--strict"]) == 2
-    assert "coverage : swift has no built-in pattern lane" in capsys.readouterr().out
+    assert "swift · built-in patterns checked 1 file(s)" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("options", [[], ["--no-deps"]])
@@ -479,10 +481,12 @@ def test_python_only_scan_explains_pattern_scope_and_sql_limits(
     (tmp_path / "app.py").write_text(
         "def total(x):\n    return x + 1\n", encoding="utf8"
     )
-    main(["scan", "--root", str(tmp_path), "--explain", *flags])
+    code = main(["scan", "--root", str(tmp_path), "--explain", *flags])
+    assert code == (0 if flags else 4)
     text = capsys.readouterr().out
     assert "Python audited 1/1" in text
-    assert "no eligible files for the pattern lane" in text
+    assert "python · built-in patterns checked 1 file(s)" in text
+    assert "0 pattern leads in 1 files" in text
     assert "0 pattern leads in 0 files" not in text
     assert "SQL injection" in text and "unresolved" in text.lower()
 
@@ -1537,11 +1541,10 @@ def test_scan_headline_leads_with_launch_blockers(tmp_path, capsys):
     )
     code = main(["scan", "--root", str(tmp_path), "--no-deps"])
     out = capsys.readouterr().out
-    assert code == 0
-    assert (
-        "result   : 1 problem to fix before you launch your app; see launch below."
-        in out
-    )
+    assert code == 4
+    assert "result   : INCOMPLETE" in out
+    assert "launch   : 1 problem to fix before you launch your app." in out
+    assert "LAUNCH-RLS-001 supabase/schema.sql:1" in out
     assert "No problems found" not in out
 
 

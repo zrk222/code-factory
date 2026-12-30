@@ -7440,6 +7440,25 @@ def test_factoryd_policy_is_separate_and_survivor_is_source_free(tmp_path, monke
     assert "private_info" not in str(row)
 
 
+def test_hook_object_rejects_ambiguous_or_nonfinite_input():
+    import pytest
+    from factoryline.factory_core.contracts import hook_object
+
+    assert hook_object('{"data":{"elapsed":1.25}}') == {"data": {"elapsed": 1.25}}
+    for invalid in (
+        '{"data":{"id":1,"id":2}}',
+        '{"elapsed":NaN}',
+        '{"elapsed":Infinity}',
+        '{"elapsed":-Infinity}',
+        '{"elapsed":1e999}',
+        "[]",
+        "null",
+        "{} {}",
+    ):
+        with pytest.raises(ValueError):
+            hook_object(invalid)
+
+
 def test_audit_scope_matches_existing_app_and_thread_channels(monkeypatch):
     import hashlib
     import json
@@ -7919,8 +7938,9 @@ def test_polyglot_language_panel(tmp_path, capsys):
     from factoryline.cli_first_lap import _print_worker_coverage
 
     (tmp_path / "client.js").write_text("export const value = 1;")
-    assert main(["scan", str(tmp_path)]) == 0
+    assert main(["scan", str(tmp_path)]) == 4
     output = capsys.readouterr().out
+    assert "gate     : BLOCKED (incomplete_coverage)" in output
     assert (
         "javascript · native INCOMPLETE · next: factory adopt --verify-workers"
         in output

@@ -9,6 +9,73 @@ from factoryline import compat_sha
 from factoryline.cli import main
 
 
+@pytest.mark.parametrize(
+    "flags,expected_json",
+    [
+        ([], False),
+        (["--json"], True),
+        (["--sarif"], True),
+        (["--", "--json", "--sarif"], False),
+    ],
+)
+def test_scan_preflight_only_uses_output_flags_before_separator(
+    flags, expected_json, monkeypatch
+):
+    from factoryline import cli, cli_setup
+
+    observed = []
+
+    def preflight(root, command, dispatch, *, as_json):
+        observed.append((command, as_json))
+        return 3
+
+    monkeypatch.setattr(cli_setup, "command_preflight", preflight)
+    cli._lazy_import.cache_clear()
+    try:
+        assert main(["scan", *flags]) == 3
+    finally:
+        cli._lazy_import.cache_clear()
+    assert observed == [("scan", expected_json)]
+
+
+@pytest.mark.parametrize(
+    "staged,deep,complete,code,expected",
+    [
+        (False, False, False, 0, True),
+        (False, True, False, 0, False),
+        (True, True, False, 0, True),
+        (True, False, True, 0, False),
+        (True, False, False, 4, False),
+    ],
+)
+def test_record_live_scan_binds_only_explicit_staged_operations(
+    staged, deep, complete, code, expected, tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+    from factoryline import cli_scan_delta
+
+    args = SimpleNamespace(staged=staged, deep=deep, require_complete=complete)
+    record = {}
+    operation = object()
+    result = {"state": "PASS" if not code else "INCOMPLETE"}
+    live = SimpleNamespace(
+        record_scan_result=lambda data, **kw: record.update(data=data, **kw),
+        live_record=lambda path: operation if path == tmp_path / "scan.json" else None,
+    )
+    verify = object()
+    cli_scan_delta.record_live_scan(args, result, code, live, verify)
+    assert record["data"] is result and record["static_only"] is expected
+    if not staged:
+        assert record["staged"] is None
+        return
+    monkeypatch.setattr(
+        cli_scan_delta,
+        "staged_live_clean",
+        lambda *items: items == (Path.cwd(), operation, result, live, verify),
+    )
+    assert record["staged"](tmp_path / "scan.log", result)
+
+
 def test_since_last_measures_three_states_and_renames(tmp_path, capsys, monkeypatch):
     root = tmp_path / "project"
     root.mkdir()
@@ -70,7 +137,11 @@ def test_since_last_measures_three_states_and_renames(tmp_path, capsys, monkeypa
     assert len(original) == 1
     source.write_text("value = 1\n")
     code, second = scan()
-    assert code == 0 and second["delta"]["no_longer_observed"] == original
+    assert code == 4
+    assert second["state"] == "INCOMPLETE"
+    assert second["gate"]["decision"] == "BLOCKED"
+    assert second["gate"]["reasons"] == ["incomplete_coverage"]
+    assert second["delta"]["no_longer_observed"] == original
     assert second["delta"]["counts"] == {
         "new": 0,
         "still_present": 0,

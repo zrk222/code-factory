@@ -28,8 +28,13 @@ from .cli_wrap import (
     run_contract_command,
     unchanged_check,
     _ide_marker,
-    _check_ide_health,
     _ide_coordination,
+    _check_ide_health,
+    _git_out,
+    _failed_check_label,
+    _read_session,
+    _claims,
+    _verification_name,
     probe_factory_hygiene as probe_factory_hygiene,
 )
 from .platform_adapters import (
@@ -53,7 +58,6 @@ from .ide_playbook import (
     _claude_prompt,
     _claude_start,
     _deny,
-    _git_out,
     _runs_checks_directly,
     _edits_nothing,
     _REDIRECT,
@@ -66,7 +70,6 @@ from .ide_playbook import (
     _failure_text,  # noqa: F401 - read by the runtime gate
     _open_failure,  # noqa: F401 - read by the runtime gate
     _open_failure_stop,
-    _failed_check_label,
     _final_text,
     _host_inputs,
     _host_output,
@@ -110,45 +113,9 @@ def add_parser(sub: Any) -> None:
 
 # Stop hooks check transcript evidence after the last edit and never run commands.
 # Repeated stops pass through with a visible warning to avoid loops.
-_TRANSCRIPT_LIMIT = 64 * 1024 * 1024
 _EDIT_TOOLS = dict.fromkeys(("Edit", "Write", "MultiEdit"), "file_path")
 _EDIT_TOOLS["NotebookEdit"] = "notebook_path"
 _DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc"})
-_CLAIMS = tuple(
-    re.compile(pattern, re.IGNORECASE)
-    for pattern in (
-        r"\b(?:all\s+)?(?:the\s+)?(?:unit\s+|integration\s+)?tests?\s+"
-        r"(?:(?:now|all|are|still)\s+)*(?:pass(?:es|ed|ing)?|green)\b",
-        r"\b(?:all\s+)?(?:checks|ci|builds?)\s+(?:(?:now|are|is)\s+)*"
-        r"(?:pass(?:es|ed|ing)?|green)\b",
-        r"\bshould\s+(?:now\s+)?(?:work|pass|be\s+fixed)\b",
-        r"\bready\s+(?:to|for)\s+(?:merge|ship|release|review)\b",
-        r"\b(?:is|are|now|been|it's|that's)\s+(?:now\s+|all\s+)?"
-        r"(?:fixed|resolved|working|done|complete|verified)\b",
-        r"^\s*(?:i\s+|i've\s+)?(?:fixed|resolved|implemented|done|verified)\b",
-        r"^\s*(?:all\s+(?:fixed|resolved|verified|green|done)|ship\s+it|"
-        r"looks\s+good\s+to\s+me|(?:this|that|the\s+(?:fix|patch|change))\s+"
-        r"(?:fixes|resolves|addresses)\s+(?:the\s+)?(?:issue|bug|problem|failure))\b"
-        r"(?![^.!?]*\?)",
-        "\u2705",
-    )
-)
-_NEGATION = re.compile(
-    r"\b(?:not|no|never|unverified|untested|without|unable|fail\w*)\b|n't\b",
-    re.IGNORECASE,
-)
-_CONDITIONAL = re.compile(
-    r"\b(?:if|once|when|whenever|until|unless|will|would)\b", re.IGNORECASE
-)
-_VERIFY = re.compile(
-    r"\bfactory(?:\.exe|\.cmd)?\s+(?:check|scan|audit\s+(?:patterns|guard-paths|all|"
-    r"fingerprint|security|evals|governance|workflows|data))\b|\bpytest\b|\b(?:npm|pnpm|yarn|bun)\s+"
-    r"(?:run\s+)?test\b|\bgo\s+test\b|\bcargo\s+(?:test|nextest)\b"
-    r"|\b(?:gradlew|mvnw|gradle|mvn)\b[^|;&]*\b(?:test|check|verify)\b"
-    r"|\bdotnet\s+test\b|\bmake\s+(?:test|check)\b|\bforge\s+qa\b"
-    r"|\b(?:jest|vitest|mocha|phpunit|rspec|tox|nox|ctest|Invoke-Pester)\b",
-    re.IGNORECASE,
-)
 _FAILED = re.compile(
     r"\b[1-9]\d*\s+(?:failed|errors?)\b|\bFAILED\b|FAILURES!|Traceback \(most recent"
     r"|(?i:exit code)\s+[1-9]|npm ERR!|BUILD FAILED|(?i:tests? failed)"
@@ -163,81 +130,11 @@ _MUTATE = re.compile(
     r"|\b(?:Set-Content|Out-File|Add-Content|Remove-Item|New-Item|Move-Item"
     r"|Copy-Item)\b"
 )
-_STDERR_JOIN = re.compile(r"[ \t]+2>&1\s*$")  # keeps the exit code and the output
 _GATE_NOTE = (
     "Run the checks that prove it against the current files, such as "
     "`factory check --json` or the project's tests, then report the result. "
     "If you cannot verify it, say exactly what is unverified instead of claiming it."
 )
-
-
-def _read_session(path: object) -> list[dict[str, Any]]:
-    """Return the transcript rows, reading at most its last 64 MiB."""
-    transcript = Path(str(path or "")).expanduser()
-    if not transcript.is_absolute() or not transcript.is_file():
-        raise OSError("no transcript")
-    with transcript.open("rb") as handle:
-        size = handle.seek(0, os.SEEK_END)
-        handle.seek(max(0, size - _TRANSCRIPT_LIMIT))
-        lines = handle.read(_TRANSCRIPT_LIMIT).split(b"\n")
-    if size > _TRANSCRIPT_LIMIT:
-        lines = lines[1:]
-    rows = []
-    for line in lines:
-        if not line.strip():
-            continue
-        row = cli_wrap._hook_object(line.decode("utf-8"))
-        if type(row.get("isSidechain", False)) is not bool:
-            raise ValueError("Invalid transcript branch")
-        if not row.get("isSidechain"):
-            rows.append(row)
-    if not rows:
-        raise OSError("No readable transcript")
-    return rows
-
-
-def _claims(text: str) -> list[str]:
-    """Return completion claims outside code and negated sentences."""
-    prose = re.sub(r"```.*?```|`[^`\n]*`", " ", text, flags=re.DOTALL)
-    sentences = [
-        part
-        for part in re.split(r"(?<=[.!?])\s+|\n+", prose)
-        if part.strip() and not _NEGATION.search(part)
-    ]
-    found: list[str] = []
-    for pattern in _CLAIMS:
-        for sentence in sentences:
-            match = pattern.search(sentence)
-            if match and _CONDITIONAL.search(sentence[: match.start()]):
-                continue  # "once CI passes", "if the tests pass": not a claim
-            if match and match.group(0).strip() not in found:
-                found.append(match.group(0).strip())
-    return found[:3]
-
-
-def _verification_name(command: str) -> str | None:
-    """Accept direct checks only. Never echo raw shell arguments into chat."""
-    command = _STDERR_JOIN.sub("", command)
-    if re.search(
-        r"[\n\r;&\x60]|\|\||\$\(|(?:^|\s)(?:--help|-h|--version|--collect-only|--dry-run)\b",
-        command,
-    ):
-        return None
-    head = re.sub(
-        r"^(?:timeout\s+\d+\s+)?(?:rtk\s+(?:proxy\s+)?)?"
-        r'(?:(?:"[^"]*[\\/]|[^\s"]*[\\/])?factory-live(?:\.cmd|\.exe)?"?(?=\s)'
-        r"[^|]*?\s--\s+)?",
-        "",
-        command.strip(),
-    )
-    head = re.sub(r"^(?:uv\s+run\s+|npx\s+|python(?:3(?:\.\d+)?)?\s+-m\s+)+", "", head)
-    head = re.sub(r"^factoryline\.cli(?=\s)", "factory", head)
-    match = _VERIFY.match(head)
-    if not match:
-        return None
-    label = re.sub(r"(?i)^factory(?:\.exe|\.cmd)?", "factory", match.group(0).lower())
-    tool = label.split()[0]
-    return " ".join(label.split()) if tool in {"factory", "forge"} else tool
 
 
 def _tool_event(use: dict[str, Any], results: dict[str, Any]):
@@ -701,7 +598,7 @@ def _ide_studio():
 
 def _ensure_doctor(root: Path, *hosts: str) -> tuple[bool, dict[str, Any]]:
     verify = partial(_run_cf_doctor, root, *hosts)
-    refresh = partial(cli_wrap._refresh_ide, _ide_studio)
+    refresh = partial(cli_wrap._refresh_ide, _ide_studio, _live_module)
     return _check_ide_health(
         root, _doctor_marker(root), verify, _ide_coordination, refresh=refresh
     )

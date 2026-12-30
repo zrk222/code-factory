@@ -409,6 +409,28 @@ def test_doctor_git_hook_missing_runner_only(tmp_path, monkeypatch, capsys, addi
     assert cli.main([*cmd, "--json"]) == 1
 
 
+@pytest.mark.parametrize("quiet", [False, True])
+def test_doctor_hook_result_preserves_blockers_and_quiet_mode(capsys, quiet):
+    for code, probe, status, expected in (
+        (0, "runner_and_lanes", "ok", 0),
+        (1, "runner_and_lanes", "warn", 0),
+        (1, "janitor", "warn", 1),
+        (2, "database", "fail", 2),
+        (3, "addons", "transient", 3),
+    ):
+        report = {
+            "overall_status": status,
+            "checks": [{"probe_id": probe, "status": status}],
+        }
+        outcome = {"exit_code": code, "report": report}
+        assert cli_setup_plan.doctor_hook_result(outcome, quiet=quiet) == expected
+        output = capsys.readouterr()
+        assert not output.out
+        assert bool(output.err) == bool(code and not quiet)
+        if output.err:
+            assert ("optional test runner" if not expected else status) in output.err
+
+
 def test_doctor_hook_refuses_unsafe_targets(tmp_path):
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     hook = tmp_path / ".git/hooks/pre-push"

@@ -33,6 +33,7 @@ from .product_missions import (
     ProductMissionError,
     execute_mission_repair,
     verify_mission_candidate,
+    studio_telemetry,
 )
 from .redteam_bridge import lane_sabotage
 from itertools import islice
@@ -731,35 +732,6 @@ def _studio_after_execution(
         return False, type(error).__name__
 
 
-def _studio_telemetry(stage: str, result: dict, duration: float) -> dict:
-    from .operations import TelemetryRecorder
-
-    recorder = TelemetryRecorder("local-workspace", service="factory.studio")
-    span = recorder.span(
-        f"studio.{stage}",
-        status="OK" if result.get("ok") is True else "ERROR",
-        duration_ms=max(0, round(duration * 1000)),
-        attributes={
-            "stage": stage,
-            "result_sha256": _studio_sha(result),
-            "receipt_schema": "factory.studio.attempt.v1",
-        },
-    )
-    return {
-        key: span[key]
-        for key in (
-            "schema",
-            "trace_id",
-            "span_id",
-            "name",
-            "status",
-            "duration_ms",
-            "attributes",
-            "span_sha256",
-        )
-    }
-
-
 def _studio_execute_plan(root: Path, payload: dict) -> dict:
     root = root.resolve(strict=True)
     plan, digest, binding_payload, verification, binding = _studio_validated_plan(
@@ -821,8 +793,8 @@ def _studio_execute_plan(root: Path, payload: dict) -> dict:
             for marker in STUDIO_JOURNEY_MARKERS
         },
     }
-    attempt["telemetry"] = _studio_telemetry(
-        attempt["stage"], attempt, attempt["duration_seconds"]
+    attempt["telemetry"] = studio_telemetry(
+        attempt["stage"], attempt, attempt["duration_seconds"], _studio_sha(attempt)
     )
     receipt_path = _studio_write(root, "attempt", attempt)
     return {**attempt, "path": str(receipt_path)}
@@ -995,7 +967,9 @@ def studio_journey(root: Path, payload: dict) -> dict:
                 for marker in STUDIO_JOURNEY_MARKERS
             },
         }
-        receipt["telemetry"] = _studio_telemetry("repair", receipt, duration)
+        receipt["telemetry"] = studio_telemetry(
+            "repair", receipt, duration, _studio_sha(receipt)
+        )
         return {**receipt, "path": str(_studio_write(root, "attempt", receipt))}
     raise ValueError("unknown Studio journey action")
 
@@ -2831,63 +2805,13 @@ def _handoff_step(report, secrets, incomplete):
     )
 
 
-def _handoff_sql_gap(tree, covered):
-    """Track query aliases without asserting that an unknown receiver is a database."""
-    import ast
-
-    from .runtime_audit_tenant import (
-        SQL_EXEC_METHODS,
-        _sql_binding,
-        _sql_imports,
-        _sql_literal_fragments,
-        _sql_statement,
-    )
-
-    literals = _sql_literal_fragments(tree)
-
-    def inspect(node, aliases, queries):
-        if isinstance(
-            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-        ):
-            aliases, queries = aliases.copy(), {}
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr in SQL_EXEC_METHODS
-            and node.lineno not in covered
-            and node.args
-            and _sql_statement(node.args[0], aliases, queries, literals)
-        ):
-            return True
-        # Conditional writes may add possible dynamic queries but cannot clear them.
-        branch = isinstance(
-            node,
-            (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match),
-        )
-        local = queries.copy() if branch else queries
-        for child in ast.iter_child_nodes(node):
-            if inspect(child, aliases, local):
-                return True
-            if branch:
-                queries.update(local)
-                local.update(queries)
-        if isinstance(node, (ast.Assign, ast.AnnAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for target in targets:
-                _sql_binding(target, node.value, aliases, {}, queries, literals)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            aliases.update(_sql_imports([node]))
-        return False
-
-    return inspect(tree, {}, {})
-
-
 def _handoff_python(root, name, text):
     import ast
     import warnings
 
+    from .appforge_quality_audit import _handoff_sql_gap
     from .review_audits import _security_scan_tree
-    from .the_janitor_core import scan_credentials_shared
+    from .security_sensors.core import scan_credentials_shared
 
     # Syntax warnings may quote source lines on stderr.
     with warnings.catch_warnings():

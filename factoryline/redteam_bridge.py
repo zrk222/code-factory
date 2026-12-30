@@ -37,6 +37,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from . import PRIVATE_MCP_RULES
+from .security_sensors.core import EXT_LANG, RULES
 
 
 def _urllib_modules():
@@ -1143,12 +1144,7 @@ _STATE_RE = re.compile(
 )
 MAX_FINDINGS = 50
 CHECK_PREFIX = "Red team / "
-SENSOR_EXTENSIONS = frozenset(
-    (
-        ".php .inc .phtml .ts .tsx .mts .cts .js .jsx .mjs .cjs .rb .erb .gemspec .go "
-        ".kt .kts .rs .sh .bash .zsh .ps1 .psm1 .psd1"
-    ).split()
-)
+SENSOR_EXTENSIONS = frozenset(EXT_LANG)
 SEVERITY = {"error": "high", "warning": "medium", "note": "low"}
 _LEVEL_RANK = {"error": 0, "warning": 1, "note": 2}
 LANE_ORDER = ("sabotage", "security sensors", "scope", "red-team mcp")
@@ -1207,8 +1203,6 @@ def _lane(
 
 
 def _rule_count() -> int:
-    from .security_sensors.core import RULES
-
     return sum(len(rules) for rules in RULES.values())
 
 

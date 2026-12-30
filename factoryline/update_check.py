@@ -1,33 +1,13 @@
-"""Tell the user a newer version exists. Never install it for them.
+"""Notify users of newer releases without installing anything.
 
-WHY THIS IS A NOTIFIER AND NOT AN AUTO-UPDATER
-----------------------------------------------
-Two reasons, and the second is the real one.
-
-First, mechanically: pip is pull-only. Nothing can push code into an already
-installed Python environment. Any "auto-update" for a PyPI package means the
-package silently modifying the user's environment from inside itself, which is a
-self-modifying supply chain and is treated as an anti-pattern for good reason.
-
-Second, and this decides it: this product's central claim is that nothing
-consequential happens without approval. Shipping a component that rewrites a
-user's installed software without asking would contradict the thing being sold,
-in the one place a security-minded buyer would look hardest.
-
-So this module reports and stops. It prints the command; a human runs it.
-
-PRIVACY
--------
-Interactive checks use one plain GET to the public PyPI JSON endpoint. The
-request contains no project path, account identifier, usage data, or telemetry.
-The result is cached per user so repeated runs stay offline. Failure is silent:
-a version check must never break a build, and an air-gapped install must not be
-nagged.
+The optional check sends only a fixed PyPI metadata request and caches a result
+for 24 hours. Offline use and network failures never prevent command execution.
 """
 
 from __future__ import annotations
 
 import ast
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import ctypes
@@ -86,24 +66,13 @@ def user_cache_path(
 
 
 def _parse_version(value: str) -> tuple[int, ...]:
-    """Best-effort numeric tuple for comparison.
-
-    Deliberately simple. Non-numeric suffixes are dropped rather than guessed at,
-    because a wrong ordering here would tell someone to downgrade.
-    """
-    parts: list[int] = []
+    """Compare only leading digits in each component, never release suffixes."""
+    parts = []
     for chunk in value.split("."):
-        # Leading digits only. Stripping every digit from "3rc1" would yield 31,
-        # turning a release candidate into a version 28 releases ahead and
-        # telling the user to "upgrade" to it.
-        digits = ""
-        for char in chunk:
-            if not char.isdigit():
-                break
-            digits += char
-        if not digits:
+        match = re.match(r"\d+", chunk)
+        if not match:
             break
-        parts.append(int(digits))
+        parts.append(int(match[0]))
     return tuple(parts)
 
 
@@ -185,24 +154,13 @@ def _read_cache(path: Path, installed_version: str = __version__) -> dict | None
         if checked.tzinfo is None:
             return None
         checked = checked.astimezone(timezone.utc)
-    except (
-        OSError,
-        UnicodeDecodeError,
-        json.JSONDecodeError,
-        KeyError,
-        TypeError,
-        ValueError,
-    ):
+    except (OSError, KeyError, TypeError, ValueError):
         return None
     age = datetime.now(timezone.utc) - checked
-    if age < timedelta(minutes=-5):
-        return None
-    if age > timedelta(hours=CACHE_TTL_HOURS):
+    if not timedelta(minutes=-5) <= age <= timedelta(hours=CACHE_TTL_HOURS):
         return None
     result = _make_result(latest, checked.isoformat(), cached=True)
-    if result["status"] != payload["status"]:
-        return None
-    return result
+    return result if result["status"] == payload["status"] else None
 
 
 def _write_cache(path: Path, result: dict) -> None:
@@ -259,15 +217,7 @@ def check_for_update(
             latest = payload["info"]["version"]
             if not _valid_version(latest):
                 raise ValueError("version index returned an invalid package version")
-    except (
-        urllib.error.URLError,
-        TimeoutError,
-        KeyError,
-        TypeError,
-        ValueError,
-        json.JSONDecodeError,
-        OSError,
-    ):
+    except (OSError, KeyError, TypeError, ValueError):
         latest = None
 
     result = _make_result(latest, checked_at, cached=False)
@@ -950,10 +900,8 @@ def _copy_sample(root, names, destination):
         path, info = _source_path(root, name)
         if path.suffix != ".py" or info.st_size > 128 * 1024:
             raise ValueError("Invalid smoke source")
-        with path.open("rb") as stream:
-            raw = stream.read(128 * 1024 + 1)
-            opened = os.fstat(stream.fileno())
-        if not os.path.samestat(info, opened) or len(raw) != info.st_size:
+        raw = _sample_bytes(root, name, 128 * 1024)
+        if len(raw) != info.st_size:
             raise ValueError("Smoke source changed")
         (destination / f"sample_{index}.py").write_bytes(raw)
 
@@ -1017,6 +965,19 @@ def codeql_location(root):
     except (OSError, RuntimeError):
         return "unavailable"
     return "on_path"
+
+
+def _ide_config_key(root, name, limit):
+    try:
+        data = _sample_bytes(root, name, limit)
+        if not data and _local_stat(root / name).st_size:
+            return os.urandom(32)
+        return hashlib.sha256(data).digest()
+    except FileNotFoundError:
+        return b"missing"
+    except (OSError, ValueError):
+        # Never reuse a verdict for linked, unreadable or unstable inputs.
+        return os.urandom(32)
 
 
 def _sample_bytes(root, name, limit=16384):

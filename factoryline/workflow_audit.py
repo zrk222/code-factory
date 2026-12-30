@@ -966,10 +966,9 @@ def _agent_actions(
         check_id = error.split(":", 1)[0]
         check = checks.get(check_id)
         if check is not None:
-            category = check["category"]
             role = (
                 "specialty_ai_security_reviewer"
-                if category == "security_privacy"
+                if check["category"] == "security_privacy"
                 else "specialty_ai_test_reviewer"
             )
             requirement = check["requirement"]

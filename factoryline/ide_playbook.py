@@ -16,8 +16,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .failure_guidance import _deny as _deny, _failure_text, _ledger, _ledger_add
-from .failure_guidance import _ledger_events
+from . import _local_display
+from .failure_guidance import (
+    _deny as _deny,
+    _failure_text,
+    _ledger,
+    _ledger_add,
+    _ledger_events,
+)
 from .guardrails import _host_entry, _HOST_FILES
 from .guardrails import (  # noqa: F401 - cli_agent reads them here
     _live_child,
@@ -329,30 +335,6 @@ def _final_text(rows: list[dict[str, Any]]) -> str:
     return "\n".join(part for part in parts if isinstance(part, str))
 
 
-def _git_out(root: Path, *args: str) -> bytes:
-    done = subprocess.run(
-        ["git", *args], cwd=root, capture_output=True, timeout=10, check=False
-    )
-    if done.returncode:
-        raise ValueError(f"git {args[0]} exited {done.returncode}")
-    return done.stdout
-
-
-def _failed_check_label(name: str, output: str) -> str:
-    """Add the verdict and first next step of a finished check to its label."""
-    try:
-        report = json.JSONDecoder().raw_decode(output, output.index("{"))[0]
-        verdict, actions = report["verdict"], report.get("actions") or [""]
-        step = " ".join(str(actions[0]).split())[:200]
-    except (ValueError, LookupError, TypeError, AttributeError):
-        return name
-    except RecursionError:  # deeply nested output must not break the Stop gate
-        return name
-    if verdict not in ("WARN", "BLOCK", "INCOMPLETE"):
-        return name
-    return f"{name}: {verdict}" + (f", next: {step}" if step else "")
-
-
 _NEXT_STEPS = {
     "ATTENTION": "has a failed result that is still open",
     "INTERRUPTED": "has an interrupted run that is still open",
@@ -662,8 +644,6 @@ def _attach_live(root: Path, host: str = "claude") -> str | None:
 
 def _host_live_start(root, host, session):
     """Attach without running a check or putting startup in the evidence ledger."""
-    from . import _local_display
-
     if os.getenv("FACTORY_LIVE_AUTO", "auto").lower() != "auto" or not _local_display(
         os.environ
     ):

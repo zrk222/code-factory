@@ -364,7 +364,7 @@ def service_boundary_template() -> dict[str, Any]:
 # Reviewed boundary implementations are bound to their LF-normalized source.
 def _db_adapter_sources():
     return {
-        "tests.test_commercial_packaging": "2a4b342cf0b397e2cd1ef012f7f9b38cd7740096dc4efefbd5c907dfc46f0b05",
+        "tests.test_commercial_packaging": "0847db8d16fce4c86f0279788cf758b5dea2906840c3817cef6a2d7eeb899f92",
         "tests.test_hosted_postgres": "acdf9cbb63589e2002f46f5ef6210ef56f10ed5109431260eacd33e6f5c32e07",
         "factoryline.hosted_storage": "cf832cf4951926eefd76224ae983c3d363396bdcaf87729f0b2eebfe7b7f636a",
         "factoryline.hosted_control": "dd7366c66761f0bd8835a440fbb5d22bd77d275a44db970a6a4a38d1e1b7be23",

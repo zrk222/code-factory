@@ -667,6 +667,19 @@ def test_studio_status_is_exact_and_loopback_only(tmp_path: Path):
         server.server_close()
 
 
+def test_studio_telemetry_records_status_without_copying_private_results():
+    from factoryline.product_missions import studio_telemetry
+
+    digest = "a" * 64
+    private = {"ok": False, "stderr": "private diagnostic"}
+    failure = studio_telemetry("check", private, -0.5, digest)
+    assert failure["status"] == "ERROR" and failure["duration_ms"] == 0
+    assert failure["attributes"]["result_sha256"] == digest
+    assert "private diagnostic" not in str(failure)
+    success = studio_telemetry("check", {"ok": True}, 0.125, digest)
+    assert success["status"] == "OK" and success["duration_ms"] == 125
+
+
 def test_dashboard_preserves_unknowns_and_exposes_control_state(tmp_path: Path):
     dashboard = studio_dashboard(tmp_path)
     assert dashboard["schema"] == "factory.studio.dashboard.v1"
@@ -7790,6 +7803,31 @@ def test_live_meter_keeps_configured_cache_and_rejects_invalid_ranks(
     assert "TIKTOKEN_CACHE_DIR" not in env
     monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(folder))
     assert telemetry._cached_tokenizer() is None
+
+
+def test_meter_cache_paths(tmp_path, monkeypatch):
+    from factoryline import telemetry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(
+        telemetry.tempfile, "gettempdir", lambda: str(tmp_path / "temp")
+    )
+    first = tmp_path / "temp/data-gym-cache"
+    local = tmp_path / "redirected"
+    env = {"LOCALAPPDATA": str(local), "XDG_CACHE_HOME": str(local)}
+    assert list(telemetry.meter_cache_paths("win32", env)) == [
+        first,
+        local / "Temp/data-gym-cache",
+        tmp_path / "AppData/Local/Temp/data-gym-cache",
+        local / "data-gym-cache",
+        local / "tiktoken",
+    ]
+    for platform, root in (("darwin", tmp_path / "Library/Caches"), ("linux", local)):
+        assert list(telemetry.meter_cache_paths(platform, env)) == [
+            first,
+            root / "data-gym-cache",
+            root / "tiktoken",
+        ]
 
 
 @pytest.mark.parametrize(

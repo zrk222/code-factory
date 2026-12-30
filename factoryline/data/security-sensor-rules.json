@@ -1,0 +1,467 @@
+{
+  "python": [
+    {
+      "severity": "warning",
+      "rule_id": "PY-OPEN-REDIRECT-001",
+      "cwe": "601",
+      "message": "redirect target is read directly from request input",
+      "pattern": "\\b(?:redirect|RedirectResponse|HttpResponseRedirect)\\s*\\(\\s*request\\s*\\.\\s*(?:args|GET|query_params)\\s*(?:\\.\\s*get\\s*\\(|\\[)",
+      "unless": "^\\s*#"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "PY-XSS-002",
+      "cwe": "79",
+      "message": "request input passed directly to a raw HTML marker",
+      "pattern": "\\b(?:mark_safe|Markup)\\s*\\(\\s*request\\s*\\.\\s*(?:args|GET|query_params|form)\\s*(?:\\.\\s*get\\s*\\(|\\[)",
+      "unless": "^\\s*#"
+    },
+    {
+      "severity": "error",
+      "rule_id": "PY-CMD-003",
+      "cwe": "78",
+      "message": "dynamic command string passed to a shell execution sink",
+      "pattern": "\\b(?:os\\.(?:system|popen)|subprocess\\.(?:run|Popen|call|check_call|check_output))\\s*\\(",
+      "unless": "^\\s*#"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "PY-TLS-004",
+      "cwe": "295",
+      "message": "Python HTTP client or SSL context disables certificate checks",
+      "pattern": "\\b(?:requests|httpx)\\.(?:get|post|put|patch|delete|request)\\s*\\([^)\\n]*\\bverify\\s*=\\s*(?:False|0)\\b|\\bssl\\._create_unverified_context\\s*\\(",
+      "unless": "^\\s*#"
+    }
+  ],
+  "php": [
+    {
+      "severity": "error",
+      "rule_id": "PHP-EVAL-001",
+      "cwe": "95",
+      "message": "PHP eval on potentially untrusted input",
+      "pattern": "\\beval\\s*\\(\\s*\\$_(GET|POST|REQUEST|COOKIE)"
+    },
+    {
+      "severity": "error",
+      "rule_id": "PHP-SQLI-002",
+      "cwe": "89",
+      "message": "SQL string built by direct superglobal interpolation",
+      "pattern": "(SELECT|INSERT|UPDATE|DELETE)[^;\\n]{0,200}\\$_(GET|POST|REQUEST)",
+      "unless": "\\b(intval|floatval|absint|prepare|real_escape_string|quote)\\s*\\(|\\((int|float)\\)"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "PHP-UNSERIALIZE-003",
+      "cwe": "502",
+      "message": "unserialize() on request input (object injection)",
+      "pattern": "\\bunserialize\\s*\\(\\s*\\$_(GET|POST|REQUEST|COOKIE)"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "PHP-XSS-004",
+      "cwe": "79",
+      "message": "superglobal echoed without htmlspecialchars",
+      "pattern": "echo\\s+\\$_(GET|POST|REQUEST|SERVER\\['PHP_SELF'\\])"
+    },
+    {
+      "severity": "error",
+      "rule_id": "PHP-CMD-005",
+      "cwe": "78",
+      "message": "shell command composed from request input",
+      "pattern": "\\b(?:shell_exec|system|passthru|exec|proc_open|popen)\\s*\\([^)]*\\$_(GET|POST|REQUEST)",
+      "unless": "\\bescapeshellarg\\s*\\("
+    },
+    {
+      "severity": "error",
+      "rule_id": "PHP-INCL-006",
+      "cwe": "98",
+      "message": "dynamic include/require of request-controlled path (RFI/LFI)",
+      "pattern": "(include|require)(_once)?\\s*\\(?\\s*\\$_(GET|POST|REQUEST)"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "PHP-CRYPTO-007",
+      "cwe": "327",
+      "message": "weak hash (md5/sha1) used on password-ish variable",
+      "pattern": "\\b(md5|sha1)\\s*\\(\\s*\\$(passwd|password|pwd|hash)"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "PHP-EXTRACT-008",
+      "cwe": "15",
+      "message": "extract() on superglobal enables variable overwrite",
+      "pattern": "\\bextract\\s*\\(\\s*\\$_(GET|POST|REQUEST)"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "PHP-TLS-009",
+      "cwe": "295",
+      "message": "cURL certificate or hostname verification disabled",
+      "prefilter": "(?i)CURLOPT_SSL_(?:VERIFYPEER|VERIFYHOST)",
+      "pattern": "(?i)\\bCURLOPT_SSL_(?:VERIFYPEER|VERIFYHOST)\\b\\s*(?:=>|,)\\s*(?:false|0)\\b"
+    }
+  ],
+  "ts_js": [
+    {
+      "severity": "error",
+      "rule_id": "TSJS-EVAL-001",
+      "cwe": "95",
+      "message": "eval/Function constructor on dynamic input",
+      "pattern": "\\b(eval\\s*\\(|new\\s+Function\\s*\\()"
+    },
+    {
+      "severity": "error",
+      "rule_id": "TSJS-SQLI-007",
+      "cwe": "89",
+      "message": "SQL built with a dynamic value. Bind parameters separately.",
+      "prefilter": "(?i)\\b(?:select|insert|update|delete|with)\\b",
+      "pattern": "(?i)(?:[=(:,]|return\\s+)\\s*(?P<q>[\\x22\\x27\\x60])\\s*(?:select|insert|update|delete|with)\\b(?:(?!(?P=q))[^\\\\\\n]|\\\\.){0,512}?(?:\\$\\{|(?P=q)(?:\\s|/\\*(?:[^*\\n]|\\*(?!/))*\\*/)*\\+(?:\\s|/\\*(?:[^*\\n]|\\*(?!/))*\\*/)*(?:(?:\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'|\\x60(?:[^\\x60\\\\]|\\\\.)*\\x60)(?:\\s|/\\*(?:[^*\\n]|\\*(?!/))*\\*/)*\\+(?:\\s|/\\*(?:[^*\\n]|\\*(?!/))*\\*/)*){0,170}(?:[\\w$({]|\\x60(?:[^\\x60\\\\]|\\\\.){0,512}?\\$\\{))",
+      "unless": "^\\s*(?://|/\\*|\\*)"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "TSJS-DHI-002",
+      "prefilter": "dangerouslySetInnerHTML",
+      "cwe": "79",
+      "message": "dangerouslySetInnerHTML with non-static value",
+      "pattern": "dangerouslySetInnerHTML\\s*=\\s*\\{\\s*\\{\\s*__html:\\s*(?!['\\\"])."
+    },
+    {
+      "severity": "error",
+      "rule_id": "TSJS-SHELL-003",
+      "cwe": "78",
+      "unless": "^\\s*(?://|/\\*|\\*)",
+      "message": "dynamic command string passed to a shell execution sink",
+      "pattern": "\\bexec(?:Sync)?\\s*\\(\\s*(?:[A-Za-z_$][\\w$]*|`[^`\\n]*\\$\\{[^}]+\\}|['\\\"][^'\\\"\\n]*['\\\"]\\s*\\+)|\\bspawn(?:Sync)?\\s*\\([^)]*\\bshell\\s*:\\s*true"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "TSJS-TLS-008",
+      "cwe": "295",
+      "message": "Node TLS verification is explicitly disabled",
+      "prefilter": "rejectUnauthorized",
+      "pattern": "\\brejectUnauthorized\\s*:\\s*(?:false|0)\\b"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "TSJS-PROTO-004",
+      "cwe": "1321",
+      "message": "recursive merge without __proto__ guard (prototype pollution)",
+      "pattern": "\\b(deepMerge|deepClone|deepExtend|mergeDeep)\\b"
+    },
+    {
+      "severity": "error",
+      "rule_id": "TSJS-JWT-005",
+      "cwe": "347",
+      "message": "JWT verification accepting arbitrary algorithms",
+      "pattern": "jwt\\.verify\\s*\\([^)]*algorithms\\s*:\\s*\\[\\s*['\\\"]none"
+    },
+    {
+      "rule_id": "TSJS-RE-DOS-006",
+      "severity": "note",
+      "cwe": "1333",
+      "message": "nested quantifier regex on possibly user input (ReDoS)",
+      "pattern": "['\\\"/][^'\\\"\\n]{0,60}\\([^()'\\\"\\n]{0,40}[^()'\\\"\\s+*][+*]\\)[+*]"
+    }
+  ],
+  "ruby": [
+    {
+      "severity": "error",
+      "rule_id": "RB-OPEN-001",
+      "cwe": "78",
+      "message": "Kernel#open with interpolated input (command injection)",
+      "pattern": "(?:^|[^\\w.])open\\s*\\(\\s*[\\\"'](?:\\s*\\||[^\\\"']*#\\{)"
+    },
+    {
+      "severity": "error",
+      "rule_id": "RB-YAML-002",
+      "cwe": "502",
+      "message": "YAML.load without safe mode (object deserialization)",
+      "pattern": "\\bYAML\\.load(?:[\\s(]|$)"
+    },
+    {
+      "severity": "error",
+      "rule_id": "RB-SQLI-003",
+      "cwe": "89",
+      "message": "string-interpolated ActiveRecord where/order",
+      "pattern": "\\.(where|order|pluck)\\s*\\(\\s*[\\\"'][^\\\"']*#\\{"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "RB-ERB-004",
+      "cwe": "79",
+      "message": "raw/ERB output escaped=false",
+      "pattern": "\\.html_safe\\b|\\braw\\s*\\(?\\s*params\\b"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "RB-TLS-005",
+      "cwe": "295",
+      "message": "TLS verification disabled on Net::HTTP",
+      "pattern": "verify_mode\\s*=\\s*OpenSSL::SSL::VERIFY_NONE"
+    },
+    {
+      "severity": "error",
+      "rule_id": "RB-CMD-006",
+      "cwe": "78",
+      "message": "dynamic command string passed to a shell execution sink",
+      "pattern": "(?:^|[^\\w.])(?:system|exec|spawn|IO\\.popen)\\s*\\(\\s*(?:[A-Za-z_]\\w*|params\\s*(?:\\[[^\\]\\n]+\\]|\\.\\w+)|['\\\"][^'\\\"\\n]*#\\{)",
+      "unless": "^\\s*#"
+    }
+  ],
+  "go": [
+    {
+      "severity": "error",
+      "rule_id": "GO-TEMPL-001",
+      "cwe": "79",
+      "message": "text/template used where HTML escaping needed",
+      "pattern": "text/template"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "GO-TIMEOUT-002",
+      "prefilter": "http\\.Server",
+      "cwe": "400",
+      "message": "http.Server without ReadHeaderTimeout (Slowloris)",
+      "pattern": "http\\.Server\\s*\\{(?![^}]*ReadHeaderTimeout)"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "GO-MD5-003",
+      "cwe": "327",
+      "message": "md5 for credential digest",
+      "pattern": "crypto/md5"
+    },
+    {
+      "severity": "error",
+      "rule_id": "GO-SQLI-004",
+      "cwe": "89",
+      "message": "SQL built with fmt.Sprintf",
+      "pattern": "fmt\\.Sprintf\\s*\\(\\s*['\\\"`]?\\s*(SELECT|INSERT|UPDATE|DELETE)"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "GO-EXEC-005",
+      "cwe": "78",
+      "message": "dynamic command passed to a shell process",
+      "pattern": "\\bexec\\.Command(?:Context)?\\s*\\(\\s*sh\\s*,\\s*-c\\s*,\\s*[A-Za-z][A-Za-z0-9_]*"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "GO-TLS-006",
+      "cwe": "295",
+      "message": "Go TLS client skips certificate verification",
+      "prefilter": "InsecureSkipVerify",
+      "pattern": "\\bInsecureSkipVerify\\s*:\\s*true\\b"
+    }
+  ],
+  "java": [
+    {
+      "severity": "error",
+      "rule_id": "JAVA-CMD-001",
+      "cwe": "78",
+      "message": "dynamic string passed to Runtime.exec",
+      "prefilter": "Runtime",
+      "pattern": "\\bRuntime\\s*\\.\\s*getRuntime\\s*\\(\\s*\\)\\s*\\.\\s*exec\\s*\\(\\s*[A-Za-z_$][\\w$]*",
+      "unless": "\\.exec\\s*\\(\\s*_\\s*\\)"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "JAVA-TLS-002",
+      "cwe": "295",
+      "message": "Java hostname verifier unconditionally accepts peers",
+      "prefilter": "HostnameVerifier",
+      "pattern": "\\b(?:setDefaultHostnameVerifier|setHostnameVerifier)\\s*\\([^;\\n]*->\\s*true\\b"
+    }
+  ],
+  "csharp": [
+    {
+      "severity": "error",
+      "rule_id": "CS-CMD-001",
+      "cwe": "78",
+      "message": "dynamic process name or command passed to Process.Start",
+      "prefilter": "Process",
+      "pattern": "\\bProcess(?:StartInfo)?\\s*\\.\\s*Start\\s*\\(\\s*[A-Za-z_]\\w*|\\bProcessStartInfo\\s*\\(\\s*[A-Za-z_]\\w*",
+      "unless": "\\bProcess(?:StartInfo)?\\s*\\.\\s*Start\\s*\\(\\s*_|\\bProcessStartInfo\\s*\\(\\s*_"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "CS-TLS-002",
+      "cwe": "295",
+      "message": "C# TLS certificate callback unconditionally accepts peers",
+      "prefilter": "CertificateValidationCallback",
+      "pattern": "\\b(?:ServerCertificateValidationCallback|ServerCertificateCustomValidationCallback)\\s*=\\s*(?:\\([^)]*\\)|[A-Za-z_]\\w*)\\s*=>\\s*true\\b"
+    }
+  ],
+  "swift": [
+    {
+      "severity": "error",
+      "rule_id": "SW-CMD-001",
+      "cwe": "78",
+      "message": "dynamic command passed to a shell process",
+      "prefilter": "Process",
+      "pattern": "\\bProcess\\.launchedProcess\\s*\\(\\s*launchPath\\s*:\\s*/bin/(?:sh|bash)\\s*,\\s*arguments\\s*:\\s*\\[\\s*-c\\s*,\\s*[A-Za-z][A-Za-z0-9_]*"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "SW-TLS-002",
+      "cwe": "295",
+      "message": "Swift trust evaluator explicitly disables certificate checks",
+      "prefilter": "DisabledTrustEvaluator",
+      "pattern": "\\bDisabledTrustEvaluator\\s*\\(|\\bcertificateVerification\\s*=\\s*\\.none\\b|\\bkCFStreamSSLValidatesCertificateChain\\s*:\\s*(?:false|0)\\b"
+    }
+  ],
+  "c": [
+    {
+      "severity": "error",
+      "rule_id": "CC-CMD-001",
+      "cwe": "78",
+      "message": "dynamic command passed to a shell execution function",
+      "prefilter": "\\b(?:system|popen)\\b",
+      "pattern": "\\b(?:system|popen)\\s*\\(\\s*[A-Za-z_]\\w*",
+      "unless": "\\b(?:system|popen)\\s*\\(\\s*_"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "CC-TLS-002",
+      "cwe": "295",
+      "message": "libcurl certificate verification disabled",
+      "prefilter": "CURLOPT_SSL_",
+      "pattern": "\\bCURLOPT_SSL_(?:VERIFYPEER|VERIFYHOST)\\s*,\\s*(?:0|0L)\\b"
+    }
+  ],
+  "cpp": [
+    {
+      "severity": "error",
+      "rule_id": "CC-CMD-001",
+      "cwe": "78",
+      "message": "dynamic command passed to a shell execution function",
+      "prefilter": "\\b(?:system|popen)\\b",
+      "pattern": "\\b(?:system|popen)\\s*\\(\\s*[A-Za-z_]\\w*",
+      "unless": "\\b(?:system|popen)\\s*\\(\\s*_"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "CC-TLS-002",
+      "cwe": "295",
+      "message": "libcurl certificate verification disabled",
+      "prefilter": "CURLOPT_SSL_",
+      "pattern": "\\bCURLOPT_SSL_(?:VERIFYPEER|VERIFYHOST)\\s*,\\s*(?:0|0L)\\b"
+    }
+  ],
+  "kotlin": [
+    {
+      "severity": "error",
+      "rule_id": "KT-CMD-003",
+      "cwe": "78",
+      "message": "dynamic string passed to Runtime.exec",
+      "prefilter": "Runtime",
+      "pattern": "\\bRuntime\\s*\\.\\s*getRuntime\\s*\\(\\s*\\)\\s*\\.\\s*exec\\s*\\(\\s*[A-Za-z_$][\\w$]*",
+      "unless": "\\.exec\\s*\\(\\s*_\\s*\\)"
+    },
+    {
+      "severity": "warning",
+      "rule_id": "KT-TLS-004",
+      "cwe": "295",
+      "message": "Kotlin hostname verifier unconditionally accepts peers",
+      "prefilter": "HostnameVerifier",
+      "pattern": "\\b(?:HostnameVerifier|setDefaultHostnameVerifier|setHostnameVerifier)\\s*(?:\\([^)]*\\)\\s*)?(?:\\{\\s*[^}\\n]*?->\\s*true|=\\s*\\{[^}\\n]*?->\\s*true)\\b"
+    },
+    {
+      "rule_id": "KT-WEBVIEW-001",
+      "message": "WebView debugging explicitly enabled",
+      "prefilter": "WebView",
+      "pattern": "\\bWebView\\s*\\.\\s*setWebContentsDebuggingEnabled\\s*\\(\\s*true\\s*(?:,\\s*)?\\)",
+      "severity": "warning",
+      "cwe": "489",
+      "unless": "^\\s*(?://|#)"
+    },
+    {
+      "rule_id": "KT-REPO-002",
+      "message": "Gradle repository permits insecure transport",
+      "prefilter": "isAllowInsecureProtocol",
+      "pattern": "\\bisAllowInsecureProtocol\\s*=\\s*true[ \\t]*(?=[;\\n}]|$)",
+      "severity": "warning",
+      "cwe": "319",
+      "unless": "^\\s*(?://|#)"
+    }
+  ],
+  "rust": [
+    {
+      "rule_id": "RS-CMD-003",
+      "message": "dynamic command passed to a shell process",
+      "prefilter": "Command",
+      "pattern": "\\bCommand\\s*::\\s*new\\s*\\(\\s*(?:sh|bash)\\s*\\)\\s*\\.arg\\s*\\(\\s*-c\\s*\\)\\s*\\.arg\\s*\\(\\s*[A-Za-z][A-Za-z0-9_]*",
+      "severity": "warning",
+      "cwe": "78",
+      "unless": "^\\s*(?://|#)"
+    },
+    {
+      "rule_id": "RS-CERT-001",
+      "message": "HTTP client accepts invalid certificates",
+      "prefilter": "\\.",
+      "pattern": "\\.\\s*danger_accept_invalid_certs\\s*\\(\\s*true\\s*(?:,\\s*)?\\)",
+      "severity": "warning",
+      "cwe": "295",
+      "unless": "^\\s*(?://|#)"
+    },
+    {
+      "rule_id": "RS-HOST-002",
+      "message": "HTTP client accepts mismatched hostnames",
+      "prefilter": "\\.",
+      "pattern": "\\.\\s*danger_accept_invalid_hostnames\\s*\\(\\s*true\\s*(?:,\\s*)?\\)",
+      "severity": "warning",
+      "cwe": "295",
+      "unless": "^\\s*(?://|#)"
+    }
+  ],
+  "shell": [
+    {
+      "rule_id": "SH-CMD-003",
+      "message": "dynamic command passed to eval or a shell -c invocation",
+      "prefilter": "eval",
+      "pattern": "(?m)(?:^|[;|&])\\s*(?:eval\\s+|(?:sh|bash)\\s+-c\\s+)(?:\\$\\w+|\\$\\{[^}]+\\}|\\$\\()",
+      "severity": "warning",
+      "cwe": "78",
+      "unless": "^\\s*(?://|#)"
+    },
+    {
+      "rule_id": "SH-CURL-001",
+      "message": "curl bypasses certificate verification",
+      "prefilter": "curl",
+      "pattern": "(?m)(?:^|(?<=[;|&({]))[ \\t]*(?:(?:if|then|do|!|sudo|command)[ \\t]+)*(?:/[^ \\t\\n;|&()]*/)?curl[ \\t](?:[^;|&()\\n]*?[ \\t])?(?:--insecure|-[a-jl-zA-Z]*k[a-zA-Z]*)(?=[ \\t;|&)\\n]|$)",
+      "severity": "warning",
+      "cwe": "295",
+      "unless": "^\\s*(?://|#)"
+    },
+    {
+      "rule_id": "SH-WGET-002",
+      "message": "wget bypasses certificate verification",
+      "prefilter": "wget",
+      "pattern": "(?m)(?:^|(?<=[;|&({]))[ \\t]*(?:(?:if|then|do|!|sudo|command)[ \\t]+)*(?:/[^ \\t\\n;|&()]*/)?wget[ \\t](?:[^;|&()\\n]*?[ \\t])?(?:--no-check-certificate)(?=[ \\t;|&)\\n]|$)",
+      "severity": "warning",
+      "cwe": "295",
+      "unless": "^\\s*(?://|#)"
+    }
+  ],
+  "powershell": [
+    {
+      "rule_id": "PS-CMD-002",
+      "message": "dynamic command passed to Invoke-Expression",
+      "prefilter": "(?i)invoke-expression|iex",
+      "pattern": "(?i)\\b(?:Invoke-Expression|iex)\\s+\\$(?:[A-Za-z_]\\w*|env:[A-Za-z_]\\w*)\\b",
+      "severity": "warning",
+      "cwe": "78",
+      "unless": "^\\s*(?://|#)"
+    },
+    {
+      "rule_id": "PS-CERT-001",
+      "message": "PowerShell web request skips certificate checks",
+      "prefilter": "(?i)invoke-|iwr|irm|\\[",
+      "pattern": "(?im)(?:(?:^|(?<=[=;|({]))[ \\t]*(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)[ \\t](?:[^;|\\n]*?[ \\t])?-SkipCertificateCheck(?::\\$true)?(?=[ \\t;|)\\n]|$)|\\[(?:System\\.)?Net\\.ServicePointManager\\]\\s*::\\s*ServerCertificateValidationCallback\\s*=\\s*\\{\\s*(?:return\\s+)?\\$true\\s*(?:;\\s*)?\\})",
+      "severity": "warning",
+      "cwe": "295",
+      "unless": "^\\s*(?://|#)"
+    }
+  ]
+}

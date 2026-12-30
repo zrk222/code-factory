@@ -658,15 +658,18 @@ def install_totals(
                 "ON counters.session=meter_hosts.session WHERE meter_hosts.host=?",
                 (host,),
             ).fetchone()[0]
-            return dict(
-                editor=host,
-                session=session,
-                install=str(total) if total is not None else None,
-                comparison=_meter_comparison(db, key, host),
-                **({"byte_latest": fallback} if fallback else {}),
-            )
+            comparison = _meter_comparison(db, key, host)
+            return _meter_totals(host, session, total, comparison, fallback)
     except (sqlite3.Error, OSError, TypeError, ValueError, RuntimeError, OverflowError):
         return None
+
+
+def _meter_totals(host, session, total, comparison, fallback):
+    install = str(total) if total is not None else None
+    result = dict(editor=host, session=session, install=install, comparison=comparison)
+    if fallback:
+        result["byte_latest"] = fallback
+    return result
 
 
 @lru_cache(maxsize=16)
@@ -784,18 +787,12 @@ def _digest(payload: Any) -> str:
 
 
 def _ledger_scope(ledger: Path) -> tuple[Path | None, Path | None]:
-    workspace: Path | None = None
-    relative_ledger: Path | None = None
     if ledger.name in {"receipts", "traces"}:
-        workspace = ledger.parent
-        relative_ledger = Path(ledger.name)
-    else:
-        for parent in ledger.parents:
-            if parent.name == ".factory":
-                workspace = parent.parent
-                relative_ledger = ledger.relative_to(workspace)
-                break
-    return workspace, relative_ledger
+        return ledger.parent, Path(ledger.name)
+    for parent in ledger.parents:
+        if parent.name == ".factory":
+            return parent.parent, ledger.relative_to(parent.parent)
+    return None, None
 
 
 def _ledger_candidates(
@@ -823,20 +820,18 @@ def _ledger_candidates(
     return candidates, bounded
 
 
-def _cached_json_file(item: Path) -> dict[str, Any] | None:
-    raw = item.read_bytes()
-    digest = "json:" + sha256(raw).hexdigest()
-    value = None
-    if len(raw) <= _PARSED_JSON_CACHE_MAX_BYTES:
-        with _PARSED_JSON_CACHE_LOCK:
-            value = _PARSED_JSON_CACHE.get(digest)
-            if value is not None:
-                _PARSED_JSON_CACHE.move_to_end(digest)
-    if value is None:
-        parsed = json.loads(raw.decode("utf-8-sig"))
-        value = parsed if isinstance(parsed, dict) else None
-        if value is not None and len(raw) <= _PARSED_JSON_CACHE_MAX_BYTES:
-            _cache_json_value(digest, value)
+def _cached_record(raw: bytes, kind: str, parse):
+    if len(raw) > _PARSED_JSON_CACHE_MAX_BYTES:
+        return parse(raw)
+    digest = kind + ":" + sha256(raw).hexdigest()
+    with _PARSED_JSON_CACHE_LOCK:
+        cached = _PARSED_JSON_CACHE.get(digest)
+        if cached is not None:
+            _PARSED_JSON_CACHE.move_to_end(digest)
+            return cached
+    value = parse(raw)
+    if isinstance(value, dict):
+        _cache_json_value(digest, value)
     return value
 
 
@@ -848,65 +843,36 @@ def _cache_json_value(digest: str, value: dict[str, Any]) -> None:
             _PARSED_JSON_CACHE.popitem(last=False)
 
 
-def _read_ledger_row(item: Path) -> dict[str, Any] | None:
-    if item.stat().st_size > _TELEMETRY_JSON_MAX_BYTES:
-        return None
-    return _cached_json_file(item)
+def _parse_json(raw: bytes):
+    return json.loads(raw.decode("utf-8-sig"))
 
 
-def _rows(path: Path) -> tuple[list[tuple[Path, dict[str, Any]]], bool, int]:
+def _rows(path: Path) -> tuple[list[dict[str, Any]], bool, int]:
     if not path.exists():
         return [], False, 0
     ledger = Path(path).resolve()
     candidates, bounded = _ledger_candidates(ledger)
-    output: list[tuple[Path, dict[str, Any]]] = []
+    output = []
     invalid = 0
     for item in candidates:
         try:
-            value = _read_ledger_row(item)
+            if item.stat().st_size > _TELEMETRY_JSON_MAX_BYTES:
+                invalid += 1
+                continue
+            value = _cached_record(item.read_bytes(), "json", _parse_json)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             invalid += 1
             continue
         if isinstance(value, dict):
-            output.append((item, value))
+            output.append(value)
         else:
             invalid += 1
     return output, bounded, invalid
 
 
-def _meter_bytes(path: Path) -> tuple[bytes | None, bool, int]:
-    try:
-        if path.stat().st_size > _METER_LEDGER_MAX_BYTES:
-            return None, True, 1
-        return path.read_bytes(), False, 0
-    except OSError:
-        return None, False, 1
-
-
-def _cached_meter_rows(raw: bytes) -> tuple[list[dict[str, Any]], int]:
-    digest = "jsonl:" + sha256(raw).hexdigest()
-    cached_rows = None
-    if len(raw) <= _PARSED_JSON_CACHE_MAX_BYTES:
-        with _PARSED_JSON_CACHE_LOCK:
-            cached = _PARSED_JSON_CACHE.get(digest)
-            if cached is not None:
-                cached_rows = cached.get("rows")
-                _PARSED_JSON_CACHE.move_to_end(digest)
-    if not isinstance(cached_rows, list):
-        parsed_rows, invalid = _parse_meter_lines(raw)
-        cached_rows = parsed_rows
-        if len(raw) <= _PARSED_JSON_CACHE_MAX_BYTES:
-            _cache_json_value(digest, {"rows": cached_rows, "invalid_count": invalid})
-    else:
-        invalid = int(cached.get("invalid_count", 0))
-    return cached_rows, invalid
-
-
-def _parse_meter_lines(raw: bytes) -> tuple[list[dict[str, Any]], int]:
+def _parse_meter_lines(raw: bytes) -> dict[str, Any]:
     parsed_rows, invalid = [], 0
-    for line_no, line in enumerate(
-        raw.decode("utf-8", errors="replace").splitlines(), 1
-    ):
+    for line in raw.decode("utf-8", errors="replace").splitlines():
         if not line.strip():
             continue
         try:
@@ -915,135 +881,69 @@ def _parse_meter_lines(raw: bytes) -> tuple[list[dict[str, Any]], int]:
             invalid += 1
             continue
         if isinstance(value, dict):
-            parsed_rows.append({"line": line_no, "value": value})
+            parsed_rows.append(value)
         else:
             invalid += 1
-    return parsed_rows, invalid
+    return {"rows": parsed_rows, "invalid_count": invalid}
 
 
-def _meter_rows_from_cache(
-    rows: list[dict[str, Any]],
-) -> list[tuple[str, dict[str, Any]]]:
-    output: list[tuple[str, dict[str, Any]]] = []
-    for row in rows:
-        if (
-            isinstance(row, dict)
-            and isinstance(row.get("line"), int)
-            and isinstance(row.get("value"), dict)
-        ):
-            output.append((f"meter:{row['line']}", row["value"]))
-    return output
-
-
-def _meter_rows(root: Path) -> tuple[list[tuple[str, dict[str, Any]]], bool, int]:
-    path = root / ".factory" / "meter.jsonl"
+def _meter_rows(path: Path) -> tuple[list[dict[str, Any]], bool, int]:
     if not path.exists():
         return [], False, 0
-    raw, bounded, invalid = _meter_bytes(path)
-    if raw is None:
-        return [], bounded, invalid
-    cached_rows, parsed_invalid = _cached_meter_rows(raw)
-    if parsed_invalid:
-        invalid = parsed_invalid
-    output = _meter_rows_from_cache(cached_rows)
-    return output, False, invalid
+    try:
+        if path.stat().st_size > _METER_LEDGER_MAX_BYTES:
+            return [], True, 1
+        cached = _cached_record(path.read_bytes(), "jsonl", _parse_meter_lines)
+        return cached["rows"], False, cached["invalid_count"]
+    except OSError:
+        return [], False, 1
 
 
-def _add_observation(
-    source: str,
-    source_id: str,
-    value: dict[str, Any],
-    observations: list[dict[str, Any]],
-    run_payloads: dict[str, list[str]],
-    source_counts: Counter[str],
-    status_counts: Counter[str],
-) -> None:
-    digest = _digest(value)
-    run_id = value.get("run_id") if isinstance(value.get("run_id"), str) else None
-    status = value.get("status", value.get("terminal", "unknown"))
-    observations.append(
-        {
-            "source": source,
-            "source_id": source_id,
-            "run_id": run_id,
-            "digest": digest,
-            "status": status,
-        }
-    )
-    source_counts[source] += 1
-    status_counts[str(status)] += 1
-    if run_id and source in {"runs", "traces"}:
-        run_payloads.setdefault(run_id, []).append(digest)
+def _reconcile_observation(source, value, run_payloads, unknown):
+    run_id = value.get("run_id")
+    if source in {"runs", "traces"} and isinstance(run_id, str) and run_id:
+        run_payloads.setdefault(run_id, set()).add(_digest(value))
+    if source == "meter":
+        fields = ("tokens_in", "tokens_out", "cost_usd", "queue_ms", "cache_hits")
+        unknown.update(field for field in fields if value.get(field) is None)
 
 
-def _collect_telemetry(root: Path) -> dict[str, Any]:
-    observations, run_payloads = [], {}
-    source_counts, status_counts, unknown_fields = Counter(), Counter(), Counter()
+def _collect_telemetry(root: Path):
+    """Aggregate directly, keeping only distinct run digests for reconciliation."""
+    run_payloads: dict[str, set[str]] = {}
+    sources, statuses, unknown = Counter(), Counter(), Counter()
     bounded_sources, invalid_records = [], {}
     ledgers = (
         ("receipts", "receipts", "receipts", None),
         (".factory/runs", "runs", "runs", RUN_SCHEMA),
         (".factory/traces", "traces", "factory_traces", None),
         ("traces", "traces", "root_traces", None),
+        (".factory/meter.jsonl", "meter", "meter", None),
     )
-
-    def record_limits(key, bounded, invalid):
+    for path, source, invalid_key, schema in ledgers:
+        read = _meter_rows if source == "meter" else _rows
+        rows, bounded, invalid = read(root / path)
         if bounded:
-            bounded_sources.append(key)
+            bounded_sources.append(invalid_key)
         if invalid:
-            invalid_records[key] = invalid
-
-    counters = observations, run_payloads, source_counts, status_counts
-    for directory, source, invalid_key, schema in ledgers:
-        rows, bounded, invalid = _rows(root / directory)
-        record_limits(invalid_key, bounded, invalid)
-        for path, value in rows:
-            if schema is None or value.get("schema") == schema:
-                _add_observation(source, path.name, value, *counters)
-
-    readings, bounded, invalid = _meter_rows(root)
-    record_limits("meter", bounded, invalid)
-    for source_id, value in readings:
-        _add_observation("meter", source_id, value, *counters)
-        for field in ("tokens_in", "tokens_out", "cost_usd", "queue_ms", "cache_hits"):
-            if value.get(field) is None:
-                unknown_fields[field] += 1
-    return {
-        "observations": observations,
-        "run_payloads": run_payloads,
-        "source_counts": source_counts,
-        "status_counts": status_counts,
-        "unknown_fields": unknown_fields,
-        "bounded_sources": bounded_sources,
-        "invalid_records": invalid_records,
-    }
-
-
-def _run_reconciliation(
-    run_payloads: dict[str, list[str]],
-) -> tuple[list[str], list[str], int]:
-    conflicts = sorted(
-        run_id for run_id, digests in run_payloads.items() if len(set(digests)) > 1
-    )
-    run_ids = sorted(run_payloads)
-    exact = sum(1 for run_id in run_ids if len(set(run_payloads[run_id])) == 1)
-    return conflicts, run_ids, exact
-
-
-def _inventory_quality(conflicts: list[str], observations: list[dict[str, Any]]) -> str:
-    if conflicts:
-        return "conflicted"
-    return "exact" if observations else "unknown"
+            invalid_records[invalid_key] = invalid
+        for value in rows:
+            if schema and value.get("schema") != schema:
+                continue
+            sources[source] += 1
+            statuses[str(value.get("status", value.get("terminal", "unknown")))] += 1
+            _reconcile_observation(source, value, run_payloads, unknown)
+    return sources, statuses, unknown, bounded_sources, invalid_records, run_payloads
 
 
 def telemetry_inventory(root: Path) -> dict[str, Any]:
     """Read bounded local telemetry ledgers and produce a reconciled inventory."""
-    root = Path(root).resolve()
-    collected = _collect_telemetry(root)
-    conflicts, run_ids, exact_runs = _run_reconciliation(collected["run_payloads"])
-    observations = collected["observations"]
-    bounded_sources = collected["bounded_sources"]
-    invalid_records = collected["invalid_records"]
+    sources, statuses, unknown, bounded_sources, invalid_records, runs = (
+        _collect_telemetry(Path(root).resolve())
+    )
+    conflicts = sorted(key for key, digests in runs.items() if len(digests) > 1)
+    observations = sum(sources.values())
+    quality = "exact" if observations else "unknown"
     return {
         "schema": TELEMETRY_SCHEMA,
         "markers": [
@@ -1060,17 +960,17 @@ def telemetry_inventory(root: Path) -> dict[str, Any]:
             "claim_boundary": "Complete only within the scanned source set and configured per-source file bound.",
         },
         "invalid_records": dict(sorted(invalid_records.items())),
-        "sources": dict(sorted(collected["source_counts"].items())),
-        "observations": len(observations),
+        "sources": dict(sorted(sources.items())),
+        "observations": observations,
         "runs": {
-            "distinct": len(run_ids),
-            "exact": exact_runs,
+            "distinct": len(runs),
+            "exact": len(runs) - len(conflicts),
             "conflicted": len(conflicts),
         },
-        "statuses": dict(sorted(collected["status_counts"].items())),
-        "unknown_fields": dict(sorted(collected["unknown_fields"].items())),
+        "statuses": dict(sorted(statuses.items())),
+        "unknown_fields": dict(sorted(unknown.items())),
         "conflicts": conflicts,
-        "quality": _inventory_quality(conflicts, observations),
+        "quality": "conflicted" if conflicts else quality,
     }
 
 
