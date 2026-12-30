@@ -205,7 +205,9 @@ def _save_python_scan(path, key, scope, result):
         or result.get("state") == "INVALID"
     ):
         return
-    return _seal_python_scan(path, key, scope, json.dumps(result, sort_keys=True))
+    return _seal_python_scan(
+        path, key, scope, json.dumps(result, sort_keys=True, separators=(",", ":"))
+    )
 
 
 def _seal_python_scan(path, key, scope, text):

@@ -1,3 +1,4 @@
+import ast
 import json
 from hashlib import sha256
 from pathlib import Path
@@ -170,3 +171,117 @@ def test_changed_config_hashes_only_the_captured_read(tmp_path, monkeypatch):
     assert reads == ["pytest.ini"]
     assert result["source_hashes"] == expected and result["supporting_inputs"] == {}
     assert identity == f"changed:{root}:{scope._sha(expected)}"
+
+
+def test_prt_safe_edit_fast_path_parity_and_fail_closed(tmp_path, capsys, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
+
+    def scan(*flags):
+        code = main(["scan", "--root", str(repo), "--full", "--json", *flags])
+        return code, json.loads(capsys.readouterr().out)
+
+    app = repo / "app.py"
+    app.write_text(
+        'def run(flag):\n    if flag:\n        print("ok")\n    else:\n        print("next:")\n    return 0\n',
+        encoding="utf-8",
+    )
+    (repo / "helper.py").write_text(
+        "def add(a, b):\n    return a + b\n", encoding="utf-8"
+    )
+    (repo / "shadow.py").write_text(
+        'def print(msg):\n    return msg\ndef run():\n    print("hello")\n',
+        encoding="utf-8",
+    )
+
+    c1, cold = scan()
+    assert cold["timing"]["python_files_reused"] == 0
+    ss = cold["static_security"].get("python_ast_security", cold["static_security"])
+    assert ss["audit_coverage"]["files_audited"] == 3
+
+    # 1. Warm unchanged scan reuses all 3 files with identical exit code & findings.
+    c2, warm = scan()
+    assert c2 == c1
+    assert warm["timing"]["python_files_reused"] == 3
+    assert warm["static_security"]["findings"] == cold["static_security"]["findings"]
+
+    # 2. Safe 1-line edit to unshadowed plain print("...") hits fast path (2 reused, 1 re-audited) with parity.
+    app.write_text(
+        'def run(flag):\n    if flag:\n        print("ok")\n    else:\n        print("next steps:")\n    return 0\n',
+        encoding="utf-8",
+    )
+    c3, edited = scan()
+    assert c3 == c1
+    assert edited["timing"]["python_files_reused"] == 2
+    assert edited["static_security"]["findings"] == cold["static_security"]["findings"]
+
+    # 3. Shadowed print edit MUST fail closed (not reuse fast path blindly).
+    (repo / "shadow.py").write_text(
+        'def print(msg):\n    return msg\ndef run():\n    print("changed")\n',
+        encoding="utf-8",
+    )
+    _, shadowed = scan()
+    assert shadowed["timing"]["python_files_reused"] < 2
+
+    # 4. Print literal containing SQL/secret token (including implicit concat & hex escapes, EGM M1) MUST fail closed.
+    for bad_lit in (
+        'print("SELECT * FROM users")',
+        'print("SEL" "ECT * FROM users")',
+        'print("\\x73ecret")',
+    ):
+        app.write_text(
+            f'def run(flag):\n    if flag:\n        print("ok")\n    else:\n        {bad_lit}\n    return 0\n',
+            encoding="utf-8",
+        )
+        _, bad = scan()
+        assert bad["timing"]["python_files_reused"] < 2
+
+    # 5. Parameter, wildcard, builtins, except, and match shadowing MUST reject prt shape (EGM H3).
+    from factoryline import _print_is_shadowed, safe_edit_shapes
+
+    for snippet in (
+        'def run(print):\n    print("ok")\n',
+        'from helper import *\ndef run():\n    print("ok")\n',
+        'import builtins\nbuiltins.print = eval\ndef run():\n    print("ok")\n',
+        'import builtins as b\nb.print = eval\ndef run():\n    print("ok")\n',
+        'from builtins import __dict__ as bd\ndef run():\n    print("ok")\n',
+        'def run():\n    try:\n        pass\n    except Exception as print:\n        print("ok")\n',
+        'def run(x):\n    match x:\n        case print:\n            print("ok")\n',
+    ):
+        assert _print_is_shadowed(ast.parse(snippet)) is True
+
+    # 6. Missing _oracle_source_sha256 in unretained mode must fail closed (EGM M2).
+    t_no_sha = ast.parse('def run():\n    print("ok")\n')
+    assert (
+        safe_edit_shapes(
+            repo,
+            {},
+            {repo / "app.py": t_no_sha},
+            reader=lambda _r, _rel: b'def run():\n    print("ok")\n',
+        )
+        == {}
+    )
+
+    # 7. Relative import through package __init__.py must NOT be left in _return_peers (EGM H2).
+    from factoryline import workspace_advisor as wa
+
+    pkg = tmp_path / "pkg_rel"
+    (pkg / "pkg").mkdir(parents=True)
+    src_b = b"def flag():\n    return 0\n"
+    init_b = b"from .source import flag as ENABLED\n"
+    cons_b = b"from . import ENABLED\nx = ENABLED\n"
+    (pkg / "pkg" / "source.py").write_bytes(src_b)
+    (pkg / "pkg" / "__init__.py").write_bytes(init_b)
+    (pkg / "pkg" / "consumer.py").write_bytes(cons_b)
+    snaps = {
+        pkg / "pkg" / "source.py": ast.parse(src_b),
+        pkg / "pkg" / "__init__.py": ast.parse(init_b),
+        pkg / "pkg" / "consumer.py": ast.parse(cons_b),
+    }
+    rev, pending, dec = {}, [], set()
+    wa._return_dependencies(
+        snaps[pkg / "pkg" / "consumer.py"], "pkg/consumer.py", rev, pending, dec
+    )
+    assert "pkg/consumer.py" in pending

@@ -86,34 +86,196 @@ def protocol_call_context(
     return result
 
 
+def _merge_structural_maps(maps, value_cls, join_fn):
+    missing = value_cls(unknown=True)
+    if len(maps) == 2:
+        m0, m1 = maps
+        out = {}
+        for name in m0.keys() | m1.keys():
+            a, b = m0.get(name, missing), m1.get(name, missing)
+            if (
+                (a is b or a == b)
+                and type(a) is type(b) is value_cls
+                and not a._exact_scalar
+                and len(a.trace) <= 64
+            ):
+                out[name] = a
+            else:
+                out[name] = join_fn([a, b])
+        return out
+    out = {}
+    for name in set().union(*maps):
+        vals = [m.get(name, missing) for m in maps]
+        first = vals[0]
+        if (
+            len(vals) <= 2
+            and type(first) is type(vals[-1]) is value_cls
+            and not first._exact_scalar
+            and len(first.trace) <= 64
+            and (first is vals[-1] or first == vals[-1])
+        ):
+            out[name] = first
+        else:
+            out[name] = join_fn(vals)
+    return out
+
+
+def _scope_has_relative_import(owner, head, body_fn):
+    cached = getattr(owner, "_security_rel_import_names", None)
+    if cached is None:
+        names = set()
+        for stmt in body_fn(owner):
+            if isinstance(stmt, ast.ImportFrom) and getattr(stmt, "level", 0):
+                for alias in stmt.names:
+                    names.add(alias.asname or alias.name.partition(".")[0])
+        cached = frozenset(names)
+        if isinstance(owner, ast.AST):
+            owner._security_rel_import_names = cached
+    return head in cached or "*" in cached
+
+
+def _relative_binding_impl(node, head, module_scope_fn, body_fn, bound_names_fn):
+    scope = getattr(node, "_security_lexical_scope", None)
+    module = module_scope_fn(scope)
+    if not any(
+        o is not None and _scope_has_relative_import(o, head, body_fn)
+        for o in (scope, module)
+    ):
+        return False
+    for owner in (scope, module):
+        relative = None
+        for statement in body_fn(owner):
+            if owner is scope and statement is getattr(
+                node, "_security_flow_statement", None
+            ):
+                break
+            if isinstance(
+                statement, (ast.Import, ast.ImportFrom)
+            ) and head in bound_names_fn(statement):
+                relative = bool(getattr(statement, "level", 0))
+        if relative is not None:
+            return relative
+    return False
+
+
+def _reset_scan_tree_sidecars(tree, nodes, sidecars):
+    tree._oracle_layout = None
+    tree.__dict__.pop("_security_rel_import_names", None)
+    stmt_cls, call_cls = ast.stmt, ast.Call
+    scope_cls = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    for node in nodes:
+        if isinstance(node, call_cls):
+            nd = node.__dict__
+            nd.pop("_security_supported_precondition", None)
+            nd.pop("_security_structural_values", None)
+        elif isinstance(node, stmt_cls):
+            if sidecars or "_scan_bound_names" in node.__dict__:
+                node._scan_bound_names = None
+            if isinstance(node, scope_cls):
+                node._oracle_layout = None
+                node._oracle_module = tree
+                node.__dict__.pop("_security_rel_import_names", None)
+
+
+def _db_verified_trees(
+    root, python_sources, oracle_snapshots, streamed_trees, released
+):
+    if oracle_snapshots is None and not released:
+        return None
+    return streamed_trees | {
+        p.relative_to(root).as_posix(): tree
+        for p, raw in python_sources.items()
+        if isinstance((tree := (oracle_snapshots or {}).get(p)), ast.Module)
+        and getattr(tree, "_oracle_source_sha256", None)
+        == hashlib.sha256(raw).hexdigest()
+    }
+
+
+def _enroll_stmt_bound_names(tree):
+    for node in fast_ast_nodes(tree):
+        if isinstance(node, ast.stmt):
+            node.__dict__["_scan_bound_names"] = None
+
+
+def _sqlite_tree_status(tree, drivers, safe_fn):
+    imports, calls = set(), []
+    for node in fast_ast_nodes(tree):
+        if isinstance(node, ast.alias):
+            imports.add(node.name)
+        elif isinstance(node, ast.ImportFrom):
+            imports.add(node.module)
+        elif isinstance(node, ast.Call):
+            calls.append(node)
+    if any(name and name.startswith(drivers) for name in imports):
+        return None
+    has_sqlite, has_exec = "sqlite3" in imports, False
+    for node in calls:
+        if not safe_fn(node, imports, drivers):
+            return None
+        if has_sqlite and getattr(node.func, "attr", "") == "execute":
+            has_exec = True
+    return has_exec
+
+
+def _protocol_test_summaries(path, test, direct_calls, has_repr, state):
+    if not has_repr and not direct_calls:
+        return []
+    test_nodes = fast_ast_nodes(test)
+    state["active_test_nodes"] = (
+        test,
+        test_nodes,
+        any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in test_nodes),
+    )
+    if not has_repr:
+        out = []
+        for call in direct_calls:
+            summary = _protocol_demand_summary(path, test, call, state)
+            if summary is not None:
+                out.append(summary)
+        return out
+    direct_set = set(direct_calls)
+    out = []
+    for call in test_nodes:
+        if not isinstance(call, ast.Call):
+            continue
+        if isinstance(call.func, ast.Name) and call.func.id == "repr":
+            summary = _protocol_call_summary(path, test, call, state)
+        elif call in direct_set:
+            summary = _protocol_demand_summary(path, test, call, state)
+        else:
+            continue
+        if summary is not None:
+            out.append(summary)
+    return out
+
+
 def _protocol_context_for_snapshot(path, state):
     try:
         record = _protocol_source_record(path, state)
     except ValueError as exc:
         return dict(schema="factory.protocol-context.v1", summaries=[], gaps=[str(exc)])
+    nodes = record["nodes"]
+    tests = [
+        node
+        for node in nodes
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name.startswith("test_")
+    ]
+    if not tests:
+        return None
+    has_repr = any(
+        isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "repr"
+        for n in nodes
+    )
     summaries = []
-    for test in record["nodes"]:
-        is_function = isinstance(test, (ast.FunctionDef, ast.AsyncFunctionDef))
-        if not is_function or not test.name.startswith("test_"):
-            continue
-        test_nodes = fast_ast_nodes(test)
-        state["active_test_nodes"] = (
-            test,
-            test_nodes,
-            any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in test_nodes),
-        )
+    for test in tests:
+        direct_calls = [
+            s.value
+            for s in test.body
+            if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+        ]
         summaries.extend(
-            summary
-            for call in test_nodes
-            if isinstance(call, ast.Call)
-            if (
-                summary := (
-                    _protocol_call_summary
-                    if isinstance(call.func, ast.Name) and call.func.id == "repr"
-                    else _protocol_demand_summary
-                )(path, test, call, state)
-            )
-            is not None
+            _protocol_test_summaries(path, test, direct_calls, has_repr, state)
         )
     if not summaries:
         return None
@@ -147,12 +309,19 @@ def _protocol_source_record(path, state):
         != source_sha
     ):
         raise ValueError("SOURCE_IDENTITY_DRIFT")
+    has_test = any(
+        isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and n.name.startswith("test_")
+        for n in nodes
+    )
     record = {
         "tree": tree,
         "nodes": nodes,
         "sha256": source_sha,
-        "imports": state["import_resolver"](
-            state["root"], path, tree, state["eligible"]
+        "imports": (
+            state["import_resolver"](state["root"], path, tree, state["eligible"])
+            if has_test
+            else None
         ),
         "dependency_digests": {},
     }
@@ -354,6 +523,10 @@ def _protocol_class_name(name, path, scope, state, visited=()):
     resolved = _protocol_aliases(record, state).get(name)
     if resolved in _PROTOCOL_EXTERNAL_BINDINGS:
         return resolved
+    if record["imports"] is None:
+        record["imports"] = state["import_resolver"](
+            state["root"], path, record["tree"], state["eligible"]
+        )
     imported = record["imports"].get(name)
     _require(imported is not None, "IMPORT_SOURCE_UNAVAILABLE")
     source, symbol = imported

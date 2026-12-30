@@ -3662,22 +3662,48 @@ def provider_expr_root(expr):
 
 
 _EMPTY_ROOTS = frozenset()
+_SINGLE_ROOTS: dict[str, frozenset[str]] = {}
+
+
+def _single_root(name):
+    if not name:
+        return _EMPTY_ROOTS
+    if (hit := _SINGLE_ROOTS.get(name)) is None:
+        if len(_SINGLE_ROOTS) >= 4096:
+            _SINGLE_ROOTS.clear()
+        hit = _SINGLE_ROOTS[name] = frozenset((name,))
+    return hit
 
 
 def provider_event_roots(node):
     """Root names through which _provider_mutation_for_node could record a fact for node."""
+    if isinstance(node, ast.Name):
+        return _single_root(node.id)
     if isinstance(node, ast.Call):
         first = provider_expr_root(node.args[0]) if node.args else None
-        receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
-        return frozenset(filter(None, (first, provider_expr_root(receiver))))
-    if isinstance(node, ast.Name) or (
-        isinstance(node, ast.Attribute)
-        and not isinstance(node.ctx, (ast.Store, ast.Del))
-    ):
-        root = provider_expr_root(node)
-    else:
-        root = provider_expr_root(getattr(node, "value", None))
-    return frozenset((root,)) if root else _EMPTY_ROOTS
+        rec = (
+            provider_expr_root(node.func.value)
+            if isinstance(node.func, ast.Attribute)
+            else None
+        )
+        return (
+            _single_root(rec)
+            if not first
+            else (
+                _single_root(first)
+                if not rec or rec == first
+                else frozenset((first, rec))
+            )
+        )
+    val = (
+        node
+        if (
+            isinstance(node, ast.Attribute)
+            and not isinstance(node.ctx, (ast.Store, ast.Del))
+        )
+        else getattr(node, "value", None)
+    )
+    return _single_root(provider_expr_root(val))
 
 
 def provider_reachable_names(aliases, binding_roots):
@@ -3707,26 +3733,30 @@ def _provider_event_index(nodes, parents):
 
     module = _owning_module(nodes, parents)
     cached = getattr(module, "_security_provider_events", None)
-    if not (
-        cached and cached[1] is parents and (cached[0] is nodes or cached[0] == nodes)
+    if (
+        cached
+        and cached[1] is parents
+        and (cached[0] is nodes or cached[2] is nodes or cached[0] == nodes)
     ):
-        events, bindings = (
-            _provider_events(nodes, parents),
-            _provider_alias_bindings(nodes),
-        )
-        roots = tuple(map(provider_event_roots, events))
-        values = {
-            name: frozenset(filter(None, map(provider_expr_root, bound)))
-            for name, bound in bindings.items()
-        }
-        cached = (nodes, parents, events, bindings, roots, values)
-        if module is not None:
-            module._security_provider_events = cached
+        return cached[2:]
+    events, bindings = _provider_events(nodes, parents), _provider_alias_bindings(nodes)
+    roots = tuple(map(provider_event_roots, events))
+    by_root: dict[str, list[int]] = {}
+    for idx, root_set in enumerate(roots):
+        for name in root_set:
+            by_root.setdefault(name, []).append(idx)
+    values = {
+        n: frozenset(filter(None, map(provider_expr_root, b)))
+        for n, b in bindings.items()
+    }
+    cached = (nodes, parents, events, bindings, roots, values, by_root)
+    if module is not None:
+        module._security_provider_events = cached
     return cached[2:]
 
 
 def provider_reachable_events(
-    nodes, parents, aliases, audit, capture=False, argument=False
+    nodes, parents, aliases, audit, capture=False, argument=False, *, pure_capture=False
 ):
     """Provider events for nodes that can record a fact, and the alias bindings.
 
@@ -3739,10 +3769,18 @@ def provider_reachable_events(
     """
     from .review_audits import _resolved_ast_name
 
-    events, bindings, roots, values = _provider_event_index(nodes, parents)
+    events, bindings, roots, values, by_root = _provider_event_index(nodes, parents)
     if getattr(audit, "_resolved_ast_name", None) is not _resolved_ast_name:
         return events, bindings
     reachable = provider_reachable_names(aliases, values)
+    if pure_capture and not argument:
+        if not reachable:
+            return (), bindings
+        hit: set[int] = set()
+        for name in reachable:
+            if idxs := by_root.get(name):
+                hit.update(idxs)
+        return tuple(events[i] for i in sorted(hit)), bindings
     gated = (ast.Assign, ast.AnnAssign, ast.NamedExpr) if capture else ()
     kept = tuple(
         e

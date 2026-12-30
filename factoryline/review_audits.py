@@ -17,12 +17,14 @@ from .atomic_review_audit import (
 )
 from . import review_policy_path
 from .import_context import (
+    _FINGERPRINT_EPOCH,
     _FUNCTION_NODES,
     _iter_ast_nodes as _iter_ast_nodes,
     _binding_name as _binding_name,
     _bound_names as _bound_names,
     provider_imports,
 )
+from .context_protocol_audit import _reset_scan_tree_sidecars
 from collections import Counter, OrderedDict
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
@@ -274,10 +276,10 @@ def _body_nodes(node: ast.AST):
     while stack:
         current = pop()
         yield current
-        if isinstance(current, skip):
+        if isinstance(current, skip) or not (fields := current._fields):
             continue
         ndict = current.__dict__
-        for field in reversed(current._fields):
+        for field in reversed(fields):
             val = ndict.get(field)
             if type(val) is list_cls:
                 for child in reversed(val):
@@ -885,21 +887,21 @@ def _oracle_parent_paths(body, scope, skip_nested) -> dict[int, tuple]:
         pop, push = pending.pop, pending.append
         while pending:
             parent, ancestors = pop()
-            if skip_nested and isinstance(parent, _BODY_SKIP):
+            if (skip_nested and isinstance(parent, _BODY_SKIP)) or not (
+                fields := parent._fields
+            ):
                 continue
             values = parent.__dict__
-            for field in parent._fields:
+            for field in fields:
                 value = values.get(field)
                 if isinstance(value, ast_cls):
-                    children = (value,)
-                elif isinstance(value, list_cls):
-                    children = value
-                else:
-                    continue
-                for child in children:
-                    if isinstance(child, ast_cls):
-                        lineage = parents[id(child)] = (*ancestors, (parent, child))
-                        push((child, lineage))
+                    lineage = parents[id(value)] = (*ancestors, (parent, value))
+                    push((value, lineage))
+                elif type(value) is list_cls or isinstance(value, list_cls):
+                    for child in value:
+                        if isinstance(child, ast_cls):
+                            lineage = parents[id(child)] = (*ancestors, (parent, child))
+                            push((child, lineage))
     return parents
 
 
@@ -5443,14 +5445,7 @@ def _security_scan_tree(
 
     nodes = fast_ast_nodes(tree)
     aliases = _security_aliases(nodes)
-    for node in nodes:
-        if isinstance(node, ast.Call):
-            node._security_supported_precondition = None
-            node._security_structural_values = None
-        node._scan_bound_names = None
-        node._oracle_layout = None
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            node._oracle_module = tree
+    _reset_scan_tree_sidecars(tree, nodes, _FINGERPRINT_EPOCH.get() is None)
     source_sink_findings = integrity.security_source_sink_findings(
         relative, tree, nodes, aliases
     )

@@ -4485,6 +4485,8 @@ _TERMINATOR_NODES = (ast.Return, ast.Raise, ast.Break, ast.Continue)
 
 
 def _list_has_prior_terminator(value, child):
+    if not value or value[0] is child:
+        return False
     seen_term = False
     for item in value:
         if item is child or item == child:

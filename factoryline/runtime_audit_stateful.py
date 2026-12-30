@@ -9,7 +9,7 @@ import json
 import os
 from contextlib import ExitStack
 from pathlib import Path
-from . import worker_budget as budget
+from . import record_fresh_ast, release_tree_sidecars, worker_budget as budget
 from .runtime_audit_recovery import (
     PinnedLocation as PinnedLocation,
     pin_causal_span as pin_causal_span,
@@ -338,6 +338,7 @@ def evaluate_stateful(
 _STOCK_AST_PARSE = ast.parse
 _WORKER_MODEL_CACHE: dict[tuple, tuple] = {}
 _WORKER_PARSE_CACHE: dict[tuple, tuple] = {}
+_WORKER_BATCH_INDEX: dict[tuple, dict] = {}
 
 
 def _resident_scan_wire(retained, replicas):
@@ -532,11 +533,13 @@ def _worker_cached_inputs(audit, key, items, workspace, own_fn):
     retained, snapshots, fingerprints, selected = cached
     if _verify_worker_chunk_paths(audit, snapshots, fingerprints, items) is None:
         _WORKER_MODEL_CACHE.pop(key, None)
+        _WORKER_BATCH_INDEX.pop(key, None)
         return None
     _clear_worker_snapshot_sidecars(audit, snapshots)
     model = own_fn(workspace, snapshots, selected, fingerprints)
     if model is None:
         _WORKER_MODEL_CACHE.pop(key, None)
+        _WORKER_BATCH_INDEX.pop(key, None)
         return None
     return retained, snapshots, fingerprints, selected, model
 
@@ -619,6 +622,8 @@ def _spawn_snapshots(audit, retained, model_paths, precomputed=None):
         fingerprints[path] = (
             fp if fp is not None else audit._oracle_tree_fingerprint(tree)
         )
+        if ast.parse is _STOCK_AST_PARSE and fp is None:
+            record_fresh_ast(tree, sha, fingerprints[path])
     return snapshots, fingerprints
 
 
@@ -715,6 +720,7 @@ def _resolve_worker_model(
     # Evict before expanding another model, including on invalid packed input.
     _WORKER_MODEL_CACHE.clear()
     _WORKER_PARSE_CACHE.clear()
+    _WORKER_BATCH_INDEX.clear()
     if type(raw_retained) is str:
         # A missed reference carries no bytes. Return to the verified parent.
         return None
@@ -746,14 +752,11 @@ def _scan_worker_items(
         if tree is None or not rebind(context, snapshots, fingerprints):
             return None
         args = patterns, retained.get(path), tree, fingerprints.get(path)
-        rows.append(
-            (
-                path,
-                audit._security_scan_file_snapshot(
-                    workspace, path, calls, bindings, context, *args
-                ),
-            )
+        row = audit._security_scan_file_snapshot(
+            workspace, path, calls, bindings, context, *args
         )
+        release_tree_sidecars(tree)
+        rows.append((path, row))
     return rows
 
 
@@ -812,10 +815,19 @@ def _worker_owner_skip(
 
 
 def _store_worker_model_cache(
-    cache_key, model, selected, raw_retained, retained, snapshots, fingerprints, wire
+    cache_key,
+    model,
+    selected,
+    raw_retained,
+    retained,
+    snapshots,
+    fingerprints,
+    wire,
+    batch_index,
 ):
     if cache_key is not None and model is not None and selected is not None:
         _WORKER_MODEL_CACHE.clear()
+        _WORKER_BATCH_INDEX.clear()
         if _cacheable_replica(raw_retained, retained, wire):
             _WORKER_MODEL_CACHE[cache_key] = (
                 retained,
@@ -823,6 +835,44 @@ def _store_worker_model_cache(
                 fingerprints,
                 selected,
             )
+            _WORKER_BATCH_INDEX[cache_key] = batch_index
+
+
+def _run_checkpoint_batch(
+    audit,
+    workspace,
+    model,
+    model_out,
+    retained,
+    snapshots,
+    fingerprints,
+    patterns,
+    items,
+    shared,
+    rebind,
+    skip_owner,
+    cache_hit,
+    precomputed,
+    verified_paths,
+    prepare_batch,
+    settle_batch,
+    seed_epoch,
+):
+    inputs = snapshots, fingerprints, retained
+    with ExitStack() as stack:
+        if skip_owner:
+            stack.enter_context(audit._security_snapshot_analysis_batch(model_out))
+            if not cache_hit or precomputed is not None:
+                seed_epoch(audit, model, snapshots, fingerprints, verified_paths)
+        else:
+            stack.enter_context(prepare_batch(audit, workspace, model_out, inputs))
+            if model_out["source"] is not model:
+                return None
+        scan_args = audit, workspace, retained, snapshots, fingerprints
+        rows = _scan_worker_items(*scan_args, patterns, items, shared, rebind)
+        if rows is None:
+            return None
+        return rows, settle_batch(model_out)
 
 
 def _checkpoint_chunk(
@@ -858,12 +908,13 @@ def _checkpoint_chunk(
     if resolved is None:
         return None
     retained, snapshots, fingerprints, selected, model, cache_key, cache_hit = resolved
+    batch_index = (_WORKER_BATCH_INDEX.get(cache_key) if cache_hit else None) or {}
     model_out = {"source": model, "configuration_bytes": configs}
     shared = {
         "_security_source_context": (workspace, retained),
         "_security_launch_configs": configs,
         "_security_provider_mutation_cache": {},
-        "_security_provider_batch_index": {},
+        "_security_provider_batch_index": batch_index,
         "_security_source_model": model,
     }
     skip_owner, verified_paths, rejected = _worker_owner_skip(
@@ -879,24 +930,33 @@ def _checkpoint_chunk(
         _own_security_snapshot,
     )
     if rejected:
+        _WORKER_BATCH_INDEX.pop(cache_key, None)
         return None
     token = audit._SECURITY_ONLY_SCAN.set(bool(security_only))
+    committed = False
     try:
-        inputs = snapshots, fingerprints, retained
-        with ExitStack() as stack:
-            if skip_owner:
-                stack.enter_context(audit._security_snapshot_analysis_batch(model_out))
-                if not cache_hit or precomputed is not None:
-                    seed_epoch(audit, model, snapshots, fingerprints, verified_paths)
-            else:
-                stack.enter_context(prepare_batch(audit, workspace, model_out, inputs))
-                if model_out["source"] is not model:
-                    return None
-            scan_args = audit, workspace, retained, snapshots, fingerprints
-            rows = _scan_worker_items(*scan_args, patterns, items, shared, rebind)
-            if rows is None:
-                return None
-            settle = settle_batch(model_out)
+        outcome = _run_checkpoint_batch(
+            audit,
+            workspace,
+            model,
+            model_out,
+            retained,
+            snapshots,
+            fingerprints,
+            patterns,
+            items,
+            shared,
+            rebind,
+            skip_owner,
+            cache_hit,
+            precomputed,
+            verified_paths,
+            prepare_batch,
+            settle_batch,
+            seed_epoch,
+        )
+        if outcome is None:
+            return None
         _store_worker_model_cache(
             cache_key,
             model,
@@ -906,14 +966,97 @@ def _checkpoint_chunk(
             snapshots,
             fingerprints,
             wire_bytes,
+            batch_index,
         )
-        return rows, settle
+        committed = True
+        return outcome
     except (audit.RuntimeAuditError, audit.ReviewAuditError):
-        if cache_key is not None:
-            _WORKER_MODEL_CACHE.pop(cache_key, None)
+        _WORKER_MODEL_CACHE.pop(cache_key, None)
         return None
     finally:
+        if not committed:
+            _WORKER_BATCH_INDEX.pop(cache_key, None)
         audit._SECURITY_ONLY_SCAN.reset(token)
+
+
+def _refill_scan_pool(pool, run_chunk, chunks, remaining, pending, target):
+    while remaining and len(pending) < target:
+        cidx = remaining.pop(0)
+        pending[pool.submit(run_chunk, chunks[cidx])] = cidx
+
+
+def _run_parent_bucket(
+    chunk, job_map, scan_one, retained, progress, pending, drain, refill
+):
+    rows = []
+    jobs = sorted(
+        (job_map[i[0]] for i in chunk[6]),
+        key=lambda j: len(retained[j[0]]),
+    )
+    for job in jobs:
+        row = scan_one(*job)
+        progress(job[0], row)
+        rows.append((job[0], row))
+        if (done := [f for f in pending if f.done()]) and drain(done):
+            return None
+        refill()
+    return rows
+
+
+def _collect_scan_batches_impl(
+    pool, chunks, local, run_chunk, progress, settle, as_completed
+):
+    chunks = list(chunks)
+    pending, parts = {}, [None] * len(chunks)
+    use_parent = bool(
+        local
+        and local[1] is not None
+        and len(chunks) >= 2
+        and len(local[0]) >= 2 * len(chunks)
+    )
+
+    def drain(ready):
+        return _drain_ready_futures(pending, ready, parts, progress, stop_on_error=True)
+
+    try:
+        if not use_parent:
+            for index, chunk in enumerate(chunks):
+                pending[pool.submit(run_chunk, chunk)] = index
+            drain(as_completed(pending))
+            return parts
+        job_map, scan_one, retained = {j[0]: j for j in local[0]}, local[1], local[2]
+        slot = max(range(len(chunks)), key=lambda i: len(chunks[i][6]))
+        remaining = [i for i in range(len(chunks)) if i != slot]
+        max_w = getattr(pool, "_max_workers", None)
+        dynamic = len(chunks) > 4 and isinstance(max_w, int) and max_w > 0
+        target = min(len(remaining), max_w) if dynamic else len(remaining)
+
+        def refill():
+            _refill_scan_pool(pool, run_chunk, chunks, remaining, pending, target)
+
+        refill()
+        parent_queue = [slot]
+        while parent_queue:
+            idx = parent_queue.pop(0)
+            rows = _run_parent_bucket(
+                chunks[idx],
+                job_map,
+                scan_one,
+                retained,
+                progress,
+                pending,
+                drain,
+                refill,
+            )
+            if rows is None:
+                return parts
+            parts[idx] = (rows, None)
+            if dynamic and remaining:
+                parent_queue.append(remaining.pop())
+        drain(as_completed(pending))
+    finally:
+        settle(pending)
+    return parts
 
 
 def _scope_has_import_or_global(scope: ast.AST, memo: dict[str, Any]) -> bool:

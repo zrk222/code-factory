@@ -70,7 +70,7 @@ def _db_module_nodes(tree):
     """Reuse breadth-first order only inside one synchronous source projection."""
     scope = _DB_PROJECTION.get()
     if scope is None or not isinstance(tree, ast.Module):
-        return tuple(ast.walk(tree))
+        return tuple(fast_ast_nodes(tree))
     if tree in scope.nodes:
         return scope.nodes[tree]
     nodes = tuple(fast_ast_nodes(tree))
@@ -158,7 +158,7 @@ def _db_tree_meta(tree, *, nodes=None):
         has_reflection,
         frozenset(store_del_attrs),
     )
-    if meta_map is not None and isinstance(tree, ast.Module):
+    if meta_map is not None and isinstance(tree, ast.AST):
         meta_map[tree] = entry
     return entry
 

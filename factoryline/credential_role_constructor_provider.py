@@ -28,7 +28,11 @@ from .review_integrity import bind_source_call
 from urllib.parse import urlsplit
 from functools import cached_property, partial
 from . import (
+    _index_source_tree,
     finite_capture,
+    import_context,
+    record_fresh_ast,
+    snapshot_tree_matches,
     credential_role_constructor_provider as _constructor_provider,
     finite_capture as _finite_capture,
 )
@@ -1066,26 +1070,20 @@ class SourceSnapshotIndex:
         return valid
 
     def _index_valid_tree(self, path, tree):
-        from . import _fresh_tree_index, _ORIG_AST_WALK
-        from .import_context import _FINGERPRINT_EPOCH
-
-        nodes, parents = _fresh_tree_index(tree)
-        self.parents[path] = parents
-        epoch = _FINGERPRINT_EPOCH.get()
-        if epoch and epoch.active and epoch.index is self:
-            if ast.walk is _ORIG_AST_WALK and tree in epoch.owned:
-                if epoch.provider_walks.setdefault(tree, nodes) is nodes:
-                    epoch.provider_parents[tree] = parents.copy()
+        _index_source_tree(self, path, tree, import_context._FINGERPRINT_EPOCH.get())
 
     def _matches_snapshot(self, path, tree, raw, digest):
-        return (
-            self.bounded
-            and isinstance(tree, ast.Module)
-            and isinstance(raw, bytes)
-            and len(raw) <= 1_000_000
-            and self.inventory.get(path) == digest
-            and getattr(tree, "_oracle_source_sha256", None) == digest
-            and _ast_matches_source(raw, tree)
+        return snapshot_tree_matches(
+            self,
+            path,
+            tree,
+            raw,
+            digest,
+            _STOCK_AST_PARSE,
+            _ast_matches_source,
+            _STOCK_AST_MATCHES_SOURCE,
+            import_context,
+            _STOCK_STRUCTURAL_FP,
         )
 
     def relative(self, path):
@@ -5285,6 +5283,8 @@ def security_snapshot_model(root, snapshots, sources, fingerprints, *, existing=
 
 _DEFAULT_SNAPSHOT_MODEL = security_snapshot_model
 _STOCK_AST_PARSE = ast.parse
+_STOCK_AST_MATCHES_SOURCE = _ast_matches_source
+_STOCK_STRUCTURAL_FP = import_context.structural_ast_fingerprint
 _STOCK_ORACLE_TREE_FP_CODE = audit._oracle_tree_fingerprint.__code__
 _STOCK_MEASURE_PARSE = audit._measure_parse
 
@@ -5309,9 +5309,12 @@ def _captured_security_snapshot_model(
                 verified_hashes is not None and digest == verified_hashes.get(path)
             )
             if verified and isinstance(digest, str):
-                fingerprints[path] = captured_source_ast_fingerprint(
+                fp = captured_source_ast_fingerprint(
                     tree, raw if isinstance(raw, bytes) else True, digest, flush=False
                 )
+                fingerprints[path] = fp
+                if import_context.structural_ast_fingerprint is _STOCK_STRUCTURAL_FP:
+                    record_fresh_ast(tree, digest, fp)
             else:
                 fingerprints[path] = audit._oracle_tree_fingerprint(tree)
         flush_captured_ast_fingerprint_cache()
@@ -5454,7 +5457,8 @@ def _spawn_scan_chunks(
         cleaned.append((path, calls, bindings, kept))
     bucket_count = max(1, min(workers, len(cleaned)))
     if (resident or len(cleaned) >= 64) and workers > 1:
-        bucket_count = max(bucket_count, min(len(cleaned) // 12, workers * 4, 32))
+        cap = 32 if resident else 16
+        bucket_count = max(bucket_count, min(len(cleaned) // 12, workers * 6, cap))
     buckets, loads = [[] for _ in range(bucket_count)], [0] * bucket_count
     ranked = sorted(cleaned, key=lambda item: -len(retained.get(item[0]) or b""))
     for item in ranked:
@@ -5466,47 +5470,12 @@ def _spawn_scan_chunks(
     return [(*head, bucket, *tail) for bucket in buckets if bucket]
 
 
-def _local_scan_batch(chunks, local):
-    """Use the parent snapshot for one balanced bucket during worker startup."""
-    if not local or local[1] is None or len(chunks) < 2:
-        return []
-    jobs, _, retained = local
-    if len(jobs) < 2 * len(chunks):
-        return []
-    slot = max(range(len(chunks)), key=lambda i: len(chunks[i][6]))
-    paths = {job[0] for job in chunks.pop(slot)[6]}
-    selected = [job for job in jobs if job[0] in paths]
-    return sorted(selected, key=lambda job: len(retained[job[0]]))
-
-
 def _collect_scan_batches(pool, chunks, local, run_chunk, progress, settle):
-    chunks = list(chunks)
-    selected = _local_scan_batch(chunks, local)
-    pending = {}
-    parts = [None] * len(chunks)
+    from .runtime_audit_stateful import _collect_scan_batches_impl
 
-    def drain(ready):
-        from .runtime_audit_stateful import _drain_ready_futures
-
-        return _drain_ready_futures(pending, ready, parts, progress, stop_on_error=True)
-
-    try:
-        for index, chunk in enumerate(chunks):
-            pending[pool.submit(run_chunk, chunk)] = index
-        if selected:
-            rows = []
-            for job in selected:
-                row = local[1](*job)
-                progress(job[0], row)
-                rows.append((job[0], row))
-                if drain([f for f in pending if f.done()]):
-                    return parts
-            # Parent rows already share the enclosing batch's freshness checks.
-            parts.append((rows, None))
-        drain(as_completed(pending))
-    finally:
-        settle(pending)
-    return parts
+    return _collect_scan_batches_impl(
+        pool, chunks, local, run_chunk, progress, settle, as_completed
+    )
 
 
 def _own_security_snapshot(root, snapshots, selected, fingerprints, existing=None):

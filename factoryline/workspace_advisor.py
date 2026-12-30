@@ -24,7 +24,7 @@ import stat
 from .protocol import POLYGLOT_SUFFIXES
 from .runtime_audit_common import _linked_entry
 from . import compat_sha as _sha
-from . import CodedError, fast_ast_nodes
+from . import CodedError, fast_ast_nodes, safe_edit_shapes
 
 
 WORKSPACE_ADVISOR_SCHEMA = "factory.workspace_advisor.v1"
@@ -695,12 +695,12 @@ def _only_comment_appends(previous, prescan):
     return changed
 
 
-def _comment_projection(before, after, data, prior):
+def _comment_projection(before, after, data, prior, *, comment_only=True):
     """AST identity preserves SQL facts only while raw driver signals also match."""
     from .intent_quality import _DB_SIGNALS
 
-    suffix = data[before["bytes"] :]
-    if any(signal in suffix for signal in _DB_SIGNALS):
+    region = data[before["bytes"] :] if comment_only else data
+    if any(signal in region for signal in _DB_SIGNALS):
         return None
     graph = dict(prior)
     if graph.pop("graph_digest") != _sha(graph):
@@ -716,41 +716,76 @@ def _comment_projection(before, after, data, prior):
     return graph
 
 
-def _comment_observations(saved, inputs, shapes=None):
-    """Reuse observations only for one proven inert append in the signed input set."""
-    if not inputs or not inputs[2][0] or "selected_defect_policy" in saved:
+def _parse_utf8_tree(data):
+    try:
+        data.decode("utf-8")
+        return ast.parse(data)
+    except (SyntaxError, ValueError, RecursionError, LookupError):
         return None
-    if saved.get("finding_conservation", {}).get("state") != "PASS":
-        return None
-    root, _, snapshot, _ = inputs
-    contents, sources, _, _ = snapshot
-    if not _only_comment_appends(saved["sources"], inputs):
+
+
+def _inert_single_edit(saved, inputs, shapes):
+    """Validate a single clean-file comment append or unshadowed print-literal edit."""
+    root, _, (contents, sources, _, safe), _ = inputs
+    if not safe or len(saved["sources"]) != len(sources):
         return None
     edits = [(a, b) for a, b in zip(saved["sources"], sources, strict=True) if a != b]
     if len(edits) != 1:
         return None
     old, new = edits[0]
-    relative = new["path"]
-    if any(f["path"] == relative for f in saved["findings"]):
+    rel = new["path"]
+    if old["path"] != rel or any(f["path"] == rel for f in saved["findings"]):
         return None
+    data = contents.get(root / rel) if contents else _unretained_source(root, rel)
+    if data is None or sha256(data).hexdigest() != new["sha256"]:
+        return None
+    comment_only = _only_comment_appends(saved["sources"], inputs)
+    tree = _parse_utf8_tree(data)
+    if tree is None:
+        return None
+    new_shapes = (
+        _return_shapes(root, {root / rel: data}, {root / rel: tree}) if shapes else {}
+    )
+    if (
+        not comment_only
+        and _shape_match_kind((shapes or {}).get(rel), new_shapes.get(rel)) != "prt"
+    ):
+        return None
+    return root, sources, old, new, rel, data, tree, comment_only, new_shapes
+
+
+def _comment_observations(saved, inputs, shapes=None):
+    """Reuse observations only for one proven inert append or print literal edit."""
+    if not inputs or "selected_defect_policy" in saved:
+        return None
+    if saved.get("finding_conservation", {}).get("state") != "PASS":
+        return None
+    matched = _inert_single_edit(saved, inputs, shapes)
+    if matched is None:
+        return None
+    root, sources, old, new, relative, data, tree, comment_only, new_shapes = matched
     from . import review_audits as audit
     from .audit_action_refs import _finish_security_scan_seal, _security_scan_hash
 
-    # The source-set key already binds collection, tests and hooks. Recheck
-    # source-text sensors independently of the location-preserving AST proof.
     path = root / relative
-    data = contents[path]
-    tree = ast.parse(data)
-    if audit._security_scan_tree(root, path, tree, source_text=data.decode("utf-8")):
+    source_text = data.decode("utf-8")
+    tree._oracle_source_sha256 = new["sha256"]
+    tree._oracle_source_lines = source_text.splitlines()
+    if audit._security_scan_tree(root, path, tree, source_text=source_text):
+        return None
+    if not comment_only and audit.contracts.implementation_findings(
+        relative, tree, data, {}
+    ):
         return None
     if shapes and relative in shapes:
         shapes.pop(relative)
-        shapes.update(_return_shapes(root, {path: data}, {path: tree}))
-    db = _comment_projection(old, new, data, saved["database_context"])
+        shapes.update(new_shapes)
+    db = _comment_projection(
+        old, new, data, saved["database_context"], comment_only=comment_only
+    )
     if db is None:
         return None
     report = dict(saved, sources=sources, database_context=db)
-    # Never carry an old source hash through a witness or derived fact.
     if old["sha256"] in json.dumps(report):
         return None
     report["source_manifest_sha256"] = _security_scan_hash(
@@ -762,43 +797,17 @@ def _comment_observations(saved, inputs, shapes=None):
 
 
 def _return_shapes(root, retained, snapshots):
-    """Bind every byte except decimal digits in plain module function returns."""
-    shapes = {}
-    if not snapshots:
-        return shapes
-    for path, data in retained.items():
-        if (
-            snapshots.get(path) is None
-            or path.name == "__init__.py"
-            or b"coding:" in data
-            or b"coding=" in data
-            or b"\r" in data.replace(b"\r\n", b"")
-            or data.startswith(b"\xef\xbb\xbf")
-        ):
-            continue
-        spans = [
-            (node.lineno, node.col_offset, node.end_col_offset)
-            for fn in snapshots[path].body
-            if isinstance(fn, ast.FunctionDef) and not fn.decorator_list
-            for stmt in fn.body
-            if isinstance(stmt, ast.Return)
-            for node in (
-                ast.iter_child_nodes(stmt.value)
-                if isinstance(stmt.value, ast.BinOp)
-                else (stmt.value,)
-            )
-            if isinstance(node, ast.Constant) and type(node.value) is int
-        ]
-        if spans:
-            lines = data.split(b"\n")
-            for line, start, end in sorted(spans, reverse=True):
-                raw = lines[line - 1]
-                if raw[start:end].isdigit():
-                    lines[line - 1] = raw[:start] + b"?" + raw[end:]
-            shapes[path.relative_to(root).as_posix()] = sha256(
-                b"\n".join(lines)
-            ).hexdigest()
-    return shapes
+    """Bind every byte except proven-inert return digits or plain print literals."""
+    return safe_edit_shapes(root, retained, snapshots, reader=_unretained_source)
+
+
+def _index_import_names(names, relative, reverse, pending):
+    for name in names:
+        for part in (name or "").split("."):
+            if part in {"*", "importlib", "__import__", "runpy"}:
+                pending.append(relative)
+            elif part:
+                reverse.setdefault(part.casefold(), set()).add(relative)
 
 
 def _return_dependencies(tree, relative, reverse, pending, decorated):
@@ -806,25 +815,15 @@ def _return_dependencies(tree, relative, reverse, pending, decorated):
     for node in fast_ast_nodes(tree):
         if getattr(node, "decorator_list", None):
             decorated.add(relative)
-        if isinstance(node, (ast.alias, ast.ImportFrom)):
-            # A relative import can resolve through any enclosing package
-            # initializer. Its target need not appear in the source text.
-            if isinstance(node, ast.ImportFrom) and node.level:
-                pending.append(relative)
-                continue
+        if isinstance(node, ast.ImportFrom) and node.level:
+            # A relative import can resolve through any enclosing package initializer.
+            pending.append(relative)
+        elif isinstance(node, (ast.alias, ast.ImportFrom)):
             name = node.name if isinstance(node, ast.alias) else node.module
-            for part in name.split("."):
-                if part in {"*", "importlib", "__import__", "runpy"}:
-                    pending.append(relative)
-                reverse.setdefault(part.casefold(), set()).add(relative)
+            _index_import_names((name,), relative, reverse, pending)
         elif isinstance(node, ast.Attribute):
             reverse.setdefault(node.attr.casefold(), set()).add(relative)
-            if node.attr in {
-                "__import__",
-                "import_module",
-                "modules",
-                "load_module",
-            }:
+            if node.attr in {"__import__", "import_module", "modules", "load_module"}:
                 pending.append(relative)
         elif isinstance(node, ast.Name) and node.id in {
             "__import__",
@@ -838,17 +837,34 @@ def _return_dependencies(tree, relative, reverse, pending, decorated):
             pending.append(relative)
 
 
+def _shape_match_kind(old_shape, new_shape):
+    """Return 'prt' for unshadowed print-literal-only edits, 'ret' for int returns, else None."""
+    if not old_shape or not new_shape:
+        return None
+    if isinstance(old_shape, (list, tuple)) and isinstance(new_shape, (list, tuple)):
+        if old_shape[1] and old_shape[1] == new_shape[1]:
+            return "prt"
+        if old_shape[0] and old_shape[0] == new_shape[0]:
+            return "ret"
+        return None
+    return "ret" if old_shape == new_shape else None
+
+
 def _return_peers(previous, shapes, prescan, sources, snapshots):
-    """Only a proven return edit preserves imports. Revisit transitive importers."""
+    """Only a proven return or inert print edit preserves imports. Revisit transitive importers."""
     if not previous or not shapes or not prescan:
         return set()
     root, _, (_, current, _, safe), _ = prescan
     edits = [b["path"] for a, b in zip(sources, current, strict=True) if a != b]
+    kind = (
+        _shape_match_kind(previous.get(edits[0]), shapes.get(edits[0]))
+        if len(edits) == 1
+        else None
+    )
     if (
         not safe
+        or not kind
         or any(snapshots.get(root / row["path"]) is None for row in current)
-        or len(edits) != 1
-        or shapes.get(edits[0]) != previous.get(edits[0], "")
     ):
         return set()
     reverse, peers, pending, decorated = {}, set(), list(edits), set()

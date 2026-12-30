@@ -4638,3 +4638,402 @@ def test_role_replay_reuses_foreign_parse_only_inside_one_native_check(monkeypat
         assert all(roles._pickle_role_native_match(row, inventory) for row in expected)
         assert inventory["native"]["client.py"] == expected
         assert len(calls) == 1
+
+
+def test_fast_provider_call_args_parity_and_monkeypatch_fallback(monkeypatch):
+    from factoryline import (
+        _fresh_tree_index,
+        fast_provider_call_args,
+        provider_event_nodes,
+    )
+    from factoryline import finite_capture as fc
+
+    code = (
+        "import yaml\n"
+        "def run(fn, obj, xs):\n"
+        "    fn(yaml.SafeLoader, *xs, k=obj.attr)\n"
+        "    obj.method(yaml.CSafeLoader)\n"
+        "    setattr(yaml, 'SafeLoader', obj)\n"
+        "    return [a.b for a in xs]\n"
+    )
+    tree = ast.parse(code)
+    nodes, parents = _fresh_tree_index(tree)
+    expected = {
+        id(n)
+        for n in nodes
+        if isinstance(n, (ast.Name, ast.Attribute))
+        and fc._provider_call_argument(n, parents)
+    }
+    assert fast_provider_call_args(nodes) == expected
+
+    # Monkeypatching _provider_call_argument must bypass fast path and invoke hook.
+    seen = []
+
+    def custom_arg(node, pmap):
+        seen.append(id(node))
+        return fc._STOCK_PROVIDER_CALL_ARGUMENT(node, pmap)
+
+    monkeypatch.setattr(fc, "_provider_call_argument", custom_arg)
+    ev = provider_event_nodes(
+        nodes,
+        parents,
+        fc._PROVIDER_EVENT_TYPES,
+        fc._provider_call_argument,
+        fc._STOCK_PROVIDER_CALL_ARGUMENT,
+    )
+    assert seen and ev == fc._provider_events(nodes, parents)
+
+
+def test_fresh_ast_matches_detects_post_parse_mutation_and_monkeypatch(
+    tmp_path, monkeypatch
+):
+    from factoryline import import_context as ic, record_fresh_ast
+
+    src = b"def helper(x):\n    return x + 1\n"
+    p = tmp_path / "m.py"
+    p.write_bytes(src)
+    digest = hashlib.sha256(src).hexdigest()
+    tree = ast.parse(src)
+    tree._oracle_source_sha256 = digest
+    fp = ic._uncached_structural_ast_fingerprint(tree)
+    record_fresh_ast(tree, digest, fp)
+    index = SourceSnapshotIndex(tmp_path, {p: tree}, {p: src}, {p: digest})
+    assert index._matches_snapshot(p, tree, src, digest) is True
+
+    # Post-parse AST mutation must fail closed BOTH outside AND inside an active fingerprint_epoch (EGM C1).
+    from factoryline.import_context import _FINGERPRINT_EPOCH
+
+    fake_epoch = SimpleNamespace(
+        active=True,
+        index=index,
+        owned={tree},
+        fingerprints={tree: fp},
+        verified_seeds={tree: fp},
+    )
+    tok = _FINGERPRINT_EPOCH.set(fake_epoch)
+    try:
+        tree.body[0].name = "tampered"
+        assert index._matches_snapshot(p, tree, src, digest) is False
+    finally:
+        _FINGERPRINT_EPOCH.reset(tok)
+
+    # Uncomputed / forged disk-cache fingerprint must NOT be trusted by record_fresh_ast (EGM C1).
+    src_u = b"def uncomputed(x):\n    return x\n"
+    p_u = tmp_path / "u.py"
+    p_u.write_bytes(src_u)
+    dig_u = hashlib.sha256(src_u).hexdigest()
+    tree_u = ast.parse(src_u)
+    tree_u._oracle_source_sha256 = dig_u
+    record_fresh_ast(tree_u, dig_u, "0" * 64)
+    index_u = SourceSnapshotIndex(tmp_path, {p_u: tree_u}, {p_u: src_u}, {p_u: dig_u})
+    tree_u.body[0].name = "tampered_u"
+    assert index_u._matches_snapshot(p_u, tree_u, src_u, dig_u) is False
+
+    # Monkeypatched ast.parse must fall back to _ast_matches_source.
+    src2 = b"def helper2(x):\n    return x + 2\n"
+    p2 = tmp_path / "m2.py"
+    p2.write_bytes(src2)
+    digest2 = hashlib.sha256(src2).hexdigest()
+    tree2 = ast.parse(src2)
+    tree2._oracle_source_sha256 = digest2
+    fp2 = ic._uncached_structural_ast_fingerprint(tree2)
+    record_fresh_ast(tree2, digest2, fp2)
+    index2 = SourceSnapshotIndex(tmp_path, {p2: tree2}, {p2: src2}, {p2: digest2})
+    calls = []
+    orig_parse = ast.parse
+
+    def tracked_parse(*a, **kw):
+        calls.append(1)
+        return orig_parse(*a, **kw)
+
+    monkeypatch.setattr(ast, "parse", tracked_parse)
+    assert index2._matches_snapshot(p2, tree2, src2, digest2) is True
+    assert calls
+
+
+def test_loop_can_exhaust_preserves_65_var_incomplete_finding(tmp_path):
+    from factoryline import loop_can_exhaust
+
+    simple = ast.parse(
+        "def f(xs):\n    out = []\n    for x in xs:\n        out.append(x)\n    return out\n"
+    ).body[0]
+    assert loop_can_exhaust(simple.body[1], simple) is False
+
+    # 65-variable shift chain inside a loop MUST be allowed to run and emit SECURITY_AUDIT_INCOMPLETE!
+    assigns = "\n".join(f"        v{i} = v{i - 1}" for i in range(65, 0, -1))
+    chain_src = (
+        "def f(xs, v0):\n"
+        + "\n".join(f"    v{i} = 0" for i in range(1, 66))
+        + "\n    for _ in xs:\n"
+        + assigns
+        + "\n    return v65\n"
+    )
+    tree = ast.parse(chain_src)
+    fn = tree.body[0]
+    loop_node = next(n for n in fn.body if isinstance(n, ast.For))
+    assert loop_can_exhaust(loop_node, fn) is True
+    p = tmp_path / "loop_exhaust.py"
+    p.write_text(chain_src, encoding="utf-8")
+    tree._oracle_source_lines = chain_src.splitlines()
+    tree._oracle_source_sha256 = hashlib.sha256(chain_src.encode()).hexdigest()
+    findings = audit._security_scan_tree(tmp_path, p, tree)
+    assert any(
+        f["code"] == "SECURITY_AUDIT_INCOMPLETE"
+        and f.get("facts", {}).get("reason") == "loop_fixed_point_exhausted"
+        for f in findings
+    )
+
+
+def test_release_tree_sidecars_preserves_cross_file_yaml_consumer_binding(tmp_path):
+    from factoryline import audit_action_refs as aar, release_tree_sidecars
+
+    (tmp_path / "consumer.py").write_text(
+        "import yaml\ndef parse_it(raw):\n    return yaml.parse(raw, Loader=yaml.CSafeLoader)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "reader.py").write_text(
+        "import yaml\ndef read_it(raw):\n    return yaml.load(raw, Loader=yaml.CSafeLoader)\n",
+        encoding="utf-8",
+    )
+    # Scanning consumer.py first and releasing its sidecars must not corrupt reader.py's cross-file YAML check.
+    tree = ast.parse((tmp_path / "consumer.py").read_text(encoding="utf-8"))
+    tree._security_calls_by_statement = {1: []}
+    tree._security_flow_cache = {"heavy": True}
+    release_tree_sidecars(tree)
+    assert not hasattr(tree, "_security_flow_cache")
+    assert hasattr(tree, "_security_calls_by_statement")
+
+    res = aar.security_scan(audit, tmp_path, cache_enabled=False)
+    assert not [f for f in res["findings"] if f["code"] == "SECURITY_UNSAFE_YAML"]
+
+
+def test_provider_reachable_events_pure_capture_matches_and_preserves_predicates():
+    from factoryline import _fresh_tree_index, audit_action_refs as aar
+
+    src = (
+        "import yaml\nunrelated = 1\nother = 2\nalias = yaml\nalias.SafeLoader = None\n"
+    )
+    tree = ast.parse(src)
+    nodes, parents = _fresh_tree_index(tree)
+    ns = SimpleNamespace(_resolved_ast_name=audit._resolved_ast_name)
+    pure_ev, _ = aar.provider_reachable_events(
+        nodes,
+        parents,
+        {"yaml": "yaml"},
+        ns,
+        capture=True,
+        argument=False,
+        pure_capture=True,
+    )
+    full_ev, _ = aar.provider_reachable_events(
+        nodes,
+        parents,
+        {"yaml": "yaml"},
+        ns,
+        capture=True,
+        argument=False,
+        pure_capture=False,
+    )
+    assert len(pure_ev) < len(full_ev)
+    assert any(isinstance(n, ast.Attribute) and n.attr == "SafeLoader" for n in pure_ev)
+    assert all(n in full_ev for n in pure_ev)
+
+
+def test_work_stealing_collect_scan_batches_fail_closed_on_worker_error(tmp_path):
+    from concurrent.futures import Future
+    from factoryline import credential_role_constructor_provider as crcp
+
+    class _BoomPool:
+        _max_workers = 1
+
+        def submit(self, fn, chunk):
+            fut = Future()
+            fut.set_result(
+                None
+            )  # Worker reports invalid/failed chunk -> must fail closed!
+            return fut
+
+    p1, p2, p3, p4 = [tmp_path / f"f{i}.py" for i in range(4)]
+    retained = {p: b"x = 1\n" for p in (p1, p2, p3, p4)}
+    jobs = [(p, (), {}, {}, ast.parse("x = 1\n")) for p in (p1, p2, p3, p4)]
+    chunks = [
+        (tmp_path, retained, {}, False, {}, None, [(p1, (), {}, {}), (p2, (), {}, {})]),
+        (tmp_path, retained, {}, False, {}, None, [(p3, (), {}, {}), (p4, (), {}, {})]),
+    ]
+    settled = []
+    parts = crcp._collect_scan_batches(
+        _BoomPool(),
+        chunks,
+        (jobs, lambda *a: (a[0], [], "audited"), retained),
+        lambda c: None,
+        lambda p, r: None,
+        settled.append,
+    )
+    assert len(settled) == 1
+    assert any(part is None for part in parts)
+
+
+def test_loop_can_exhaust_catches_match_and_nested_for_bypasses(tmp_path):
+    """Regression for EGM H1: ast.Match bindings and nested for-loops must never skip exhaustion."""
+    from factoryline import loop_can_exhaust
+
+    # H1A: 65-variable shift chain using match/case bindings
+    matches = "\n".join(
+        f"        match v{i - 1}:\n            case v{i}:\n                pass"
+        for i in range(65, 0, -1)
+    )
+    match_src = (
+        "def f(xs, v0):\n"
+        + "\n".join(f"    v{i} = 0" for i in range(1, 66))
+        + "\n    for _ in xs:\n"
+        + matches
+        + "\n    return v65\n"
+    )
+    t_match = ast.parse(match_src)
+    fn_m = t_match.body[0]
+    loop_m = next(n for n in fn_m.body if isinstance(n, ast.For))
+    assert loop_can_exhaust(loop_m, fn_m) is True
+
+    # H1B: 65-variable shift chain using nested for-loops
+    nested_fors = "\n".join(
+        f"        for v{i} in v{i - 1}:\n            pass" for i in range(65, 0, -1)
+    )
+    nested_src = (
+        "def f(xs, v0):\n"
+        + "\n".join(f"    v{i} = ()" for i in range(1, 66))
+        + "\n    for _ in xs:\n"
+        + nested_fors
+        + "\n    return v65\n"
+    )
+    t_nest = ast.parse(nested_src)
+    fn_n = t_nest.body[0]
+    loop_n = next(n for n in fn_n.body if isinstance(n, ast.For))
+    assert loop_can_exhaust(loop_n, fn_n) is True
+    p_n = tmp_path / "nested_exhaust.py"
+    p_n.write_text(nested_src, encoding="utf-8")
+    t_nest._oracle_source_lines = nested_src.splitlines()
+    t_nest._oracle_source_sha256 = hashlib.sha256(nested_src.encode()).hexdigest()
+    findings = audit._security_scan_tree(tmp_path, p_n, t_nest)
+    assert any(
+        f["code"] == "SECURITY_AUDIT_INCOMPLETE"
+        and f.get("facts", {}).get("reason") == "loop_fixed_point_exhausted"
+        for f in findings
+    )
+
+
+def test_dynamic_work_stealing_over_4_chunks_and_none_max_workers(tmp_path):
+    """Regression for EGM L2/L6: exercises >4 chunks dynamic loop and _max_workers=None."""
+    from concurrent.futures import Future
+    from factoryline import credential_role_constructor_provider as crcp
+
+    paths = [tmp_path / f"m{i}.py" for i in range(12)]
+    retained = {p: f"x = {i}\n".encode() for i, p in enumerate(paths)}
+    jobs = [(p, (), {}, {}, ast.parse(f"x = {i}\n")) for i, p in enumerate(paths)]
+    chunks = [
+        (
+            tmp_path,
+            retained,
+            {},
+            False,
+            {},
+            None,
+            [(paths[2 * i], (), {}, {}), (paths[2 * i + 1], (), {}, {})],
+        )
+        for i in range(6)
+    ]
+
+    class _DynPool:
+        _max_workers = 2
+
+        def __init__(self):
+            self.submitted = 0
+
+        def submit(self, fn, chunk):
+            self.submitted += 1
+            fut = Future()
+            fut.set_result(
+                ([(item[0], (item[0], [], "audited")) for item in chunk[6]], None)
+            )
+            return fut
+
+    pool = _DynPool()
+    seen = []
+    parts = crcp._collect_scan_batches(
+        pool,
+        chunks,
+        (jobs, lambda *a: (a[0], [], "audited"), retained),
+        lambda c: None,
+        lambda p, r: seen.append(p),
+        lambda pending: None,
+    )
+    assert len(parts) == 6 and all(part is not None for part in parts)
+    assert sorted(seen) == sorted(paths)
+    assert pool.submitted >= 1
+
+    # _max_workers=None must fall back cleanly without TypeError
+    class _NonePool(_DynPool):
+        _max_workers = None
+
+    parts2 = crcp._collect_scan_batches(
+        _NonePool(),
+        chunks,
+        (jobs, lambda *a: (a[0], [], "audited"), retained),
+        lambda c: None,
+        lambda p, r: None,
+        lambda pending: None,
+    )
+    assert len(parts2) == 6 and all(part is not None for part in parts2)
+
+
+def test_fast_code_identity_sentinel_fallback_and_custom_inspect():
+    """Regression for EGM M3: object() default falls back deterministically & honors inspect.getsource."""
+    import inspect
+    from factoryline import fast_code_identity
+
+    sentinel = object()
+
+    def fn_with_sentinel(x=sentinel):
+        return x
+
+    calls = []
+
+    class _CustomInspect:
+        @staticmethod
+        def getsource(fn):
+            calls.append(fn.__name__)
+            return inspect.getsource(fn)
+
+    h1 = fast_code_identity([fn_with_sentinel], "extra", _CustomInspect, hashlib.sha256)
+    assert calls == ["fn_with_sentinel"]
+    h2 = fast_code_identity([fn_with_sentinel], "extra", inspect, hashlib.sha256)
+    assert isinstance(h1, str) and isinstance(h2, str) and len(h2) == 64
+
+
+def test_bounded_parents_survives_helper_epoch_across_lru_eviction(tmp_path):
+    """Regression for EGM H4: >24-file analysis_batch with _BoundedParents must accept."""
+    from factoryline import _BoundedParents, import_context as ic
+    from factoryline.credential_role_constructor_provider import ClassChainMemo
+
+    snaps, raw_map, inv = {}, {}, {}
+    paths = []
+    for i in range(28):
+        p = tmp_path / f"mod_{i:02d}.py"
+        src = f"import os\ndef f_{i}():\n    return os.name\n".encode("utf-8")
+        p.write_bytes(src)
+        dig = hashlib.sha256(src).hexdigest()
+        t = ast.parse(src)
+        t._oracle_source_sha256 = dig
+        snaps[p], raw_map[p], inv[p] = t, src, dig
+        paths.append(p)
+
+    index = SourceSnapshotIndex(tmp_path, snaps, raw_map, inv)
+    memo = ClassChainMemo(index, {}, {}, audit)
+    with memo.analysis_batch() as batch:
+        for p in paths:
+            assert index.validate(p) is True
+        assert isinstance(index.parents[paths[0]], _BoundedParents)
+        # Exercise _captured_import_candidates across >24 files to force LRU eviction
+        for p in paths:
+            ic._captured_import_candidates(index, p, snaps[p], "os")
+        assert len(index._parent_cache) <= 24
+    assert batch.accepted is True

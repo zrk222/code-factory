@@ -41,7 +41,12 @@ from . import (
     runtime_audit_migration,
     test_callback_closure,
 )
-from . import fast_ast_nodes, tree_index
+from .context_protocol_audit import (
+    _db_verified_trees as _db_verified_trees,
+    _enroll_stmt_bound_names,
+    _sqlite_tree_status,
+)
+from . import fast_ast_nodes, fast_code_identity, tree_index
 from .database_context_audit import (
     migration,
     _DB_PROJECTION,
@@ -2801,7 +2806,7 @@ def _sanitizer_provider_mutated(module, call, aliases, expected, head, audit):
             for path, attribute in mutations
         )
     events, bindings = finite_capture._local_provider_events(
-        nodes, parents, aliases, audit_ns, capture_pred, None
+        nodes, parents, aliases, audit_ns, capture_pred, None, pure_capture=True
     )
     local_facts = set()
     finite_capture._provider_mutation_facts(
@@ -3843,8 +3848,7 @@ def _oracle_source_snapshots(
             if reused is None:
                 if stock_parse_ok:
                     remember_import_roots(tree, data, digest)
-                for node in fast_ast_nodes(tree):
-                    node.__dict__["_scan_bound_names"] = None
+                _enroll_stmt_bound_names(tree)
             _db_register_clean_tree(tree)
             snapshots[path] = tree
         except (OSError, SyntaxError, UnicodeError, runtime_error):
@@ -3872,7 +3876,7 @@ def _clear_analysis_sidecars(tree, *, enroll=False):
         for name in tuple(ndict):
             if name[:1] == "_" and name.startswith(prefixes) and name not in preserved:
                 del ndict[name]
-        if enroll:
+        if enroll and isinstance(node, ast.stmt):
             ndict["_scan_bound_names"] = None
 
 
@@ -3997,29 +4001,22 @@ def _sqlite_import_safe(call, imports, drivers):
     return isinstance(value, str) and not value.startswith(drivers)
 
 
-def _sqlite_only_sources(sources):
-    files = set()
-    drivers = ("sqlalchemy", "psycopg", "alembic")
+def _sqlite_only_sources(sources, trees=None):
+    files, drivers = set(), ("sqlalchemy", "psycopg", "alembic")
     for path, raw in sources.items():
         if not any(name in raw for name in _DB_SIGNALS):
             continue
-        try:
-            tree = ast.parse(raw)
-        except (SyntaxError, ValueError, RecursionError):
-            return set()
-        imports = {n.name for n in ast.walk(tree) if isinstance(n, ast.alias)}
-        imports.update(
-            n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
-        )
-        if any(name and name.startswith(drivers) for name in imports):
-            return set()
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            if not _sqlite_import_safe(node, imports, drivers):
+        tree = (trees or {}).get(path)
+        if not isinstance(tree, ast.Module):
+            try:
+                tree = ast.parse(raw)
+            except (SyntaxError, ValueError, RecursionError):
                 return set()
-            if "sqlite3" in imports and getattr(node.func, "attr", "") == "execute":
-                files.add(path)
+        status = _sqlite_tree_status(tree, drivers, _sqlite_import_safe)
+        if status is None:
+            return set()
+        if status:
+            files.add(path)
     return files
 
 
@@ -4150,7 +4147,9 @@ def _db_source_creates_table(raw, tree=None):
         elif isinstance(node, ast.Constant) and node not in inert:
             if isinstance(node.value, str):
                 literals.append(node.value)
-    plain = [_DB_SQL_COMMENT.sub(" ", literal) for literal in literals]
+    plain = [
+        _DB_SQL_COMMENT.sub(" ", s) if ("/*" in s or "--" in s) else s for s in literals
+    ]
     return bool(_DB_CREATES_TABLE.search("\n".join([*literals, *plain])))
 
 
@@ -4456,11 +4455,8 @@ def _db_code_identity(inspect, digest_fn):
         cached = _DB_CODE_IDENTITY_CACHE.get(key)
     if cached is not None:
         return cached
-    source = "".join(inspect.getsource(fn) for fn in bound)
-    source += _db_python_http_stdlib_digest() or "stdlib_handler_unavailable"
-    result = digest_fn(
-        (inspect.getsource(database_structure) + source).encode()
-    ).hexdigest()
+    extra = _db_python_http_stdlib_digest() or "stdlib_handler_unavailable"
+    result = fast_code_identity((database_structure, *bound), extra, inspect, digest_fn)
     with _DB_CODE_IDENTITY_LOCK:
         if len(_DB_CODE_IDENTITY_CACHE) >= 8:
             _DB_CODE_IDENTITY_CACHE.clear()
@@ -4596,6 +4592,7 @@ def _db_python_parse_modules(inputs, python_trees=None):
             except (SyntaxError, UnicodeDecodeError):
                 parsed_trees[path] = None
                 continue
+            _db_register_clean_tree(tree)
         tree._db_source_sha256 = digest
         parsed_trees[path] = tree
         module = _db_python_module_name(path)
