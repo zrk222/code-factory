@@ -2559,6 +2559,30 @@
     #gallery-page {color:var(--text);white-space:nowrap;text-decoration:underline}
     #gallery-dialog iframe {display:block;width:100%;height:100%;border:0}
     html.gallery-open {overflow:hidden}
+    #check-profile {
+      display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px 10px;
+      margin:6px 0;padding:4px 7px;background:var(--panel);border:1px solid var(--border);
+      border-radius:9px;font-size:.84rem;line-height:1.5;
+    }
+    #check-profile .cf-mode-pill {flex-wrap:nowrap;padding:2px;gap:2px}
+    #check-profile button {position:relative;min-height:36px;padding:3px 10px;font-size:inherit;font-weight:700}
+    #check-profile button::after {content:"";position:absolute;inset:-6px 0}
+    #check-profile [aria-pressed="true"] {box-shadow:inset 0 -3px 0 var(--accent)}
+    #profile-scope {color:var(--muted);overflow-wrap:anywhere}
+    #profile-scope strong {color:var(--text);margin-inline-end:.35em}
+    #profile-copy {display:flex;align-items:center;justify-content:center;gap:6px}
+    #profile-command {grid-column:1/-1;width:100%;min-width:0}
+    @media(max-width:480px) {
+      #check-profile {column-gap:6px;padding:3px 4px}
+      #check-profile button {padding-inline:7px}
+      #profile-scope strong {display:block}
+      #profile-copy svg {display:none}
+    }
+    @media(max-width:340px) {
+      #check-profile {grid-template-columns:1fr auto}
+      #profile-scope {grid-row:2;grid-column:1/-1}
+      #profile-scope strong {display:inline}
+    }
   </style>
 </head>
 <body data-unbound>
@@ -2627,6 +2651,18 @@
       </div>
     </header>
 
+    <div id="check-profile" role="group" aria-label="Terminal check">
+      <div class="cf-mode-pill" role="group" aria-label="Check profile">
+        <button type="button" data-check-profile="solo" aria-pressed="true" title="Check staged changes offline">Solo</button>
+        <button type="button" data-check-profile="team" aria-pressed="false" title="Strict check against origin/main on a clean branch">Team</button>
+      </div>
+      <span id="profile-scope" role="status"><strong>Staged files</strong> Offline · 10s limit</span>
+      <button id="profile-copy" type="button" aria-describedby="profile-scope">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V3H3v13h2"/></svg>
+        <span>Copy check</span>
+      </button>
+      <input id="profile-command" class="search" aria-label="Copy this check into your project terminal" readonly hidden>
+    </div>
     <p id="reconnect-help" role="status" hidden>Still retrying. If Live stopped, run <code>factory-live --root . --attach</code> in your project and open the link it prints.</p>
     <p id="view-hint" role="status"></p>
     <section id="senior-strip" aria-label="Project and current audit">
@@ -5150,9 +5186,9 @@
       });
     }
     const firstCommand = document.getElementById("first-command");
-    function starterCommand(label,base) {
+    function starterCommand(label,base,profile) {
       const app = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(label || "") ? " --app "+label : "";
-      const scope = base ? "--since "+base : "--staged";
+      const scope = base ? "--since "+base : profile==="team" ? "--team" : profile==="solo" ? "--solo" : "--staged";
       return "factory live --root ."+app+" -- factory check "+scope;
     }
     async function copyCheck(base, dependencies=false) {
@@ -5838,6 +5874,49 @@
         else return localStorage.getItem("cf.live."+key);
       } catch { /* Embedded panels can disable storage. */ }
     }
+    const profileButtons = document.querySelectorAll("[data-check-profile]");
+    const profileCopy = document.getElementById("profile-copy");
+    const profileField = document.getElementById("profile-command");
+    const profileLabel = profileCopy.querySelector("span");
+    let checkProfile, copyGeneration=0;
+    function selectCheckProfile(value) {
+      const team = value==="team";
+      checkProfile = team ? "team" : "solo";
+      for (const b of profileButtons) b.setAttribute("aria-pressed",String(b.dataset.checkProfile===checkProfile));
+      const scope = document.getElementById("profile-scope");
+      const title = document.createElement("strong");
+      title.textContent = team ? "Strict · origin/main" : "Staged files";
+      scope.replaceChildren(title, team ? " Clean branch · 240s limit" : " Offline · 10s limit");
+      copyGeneration++;
+      profileField.hidden=true;
+      profileField.value="";
+      profileCopy.title="Copy factory check --"+checkProfile+" to run in your terminal";
+      profileLabel.textContent="Copy check";
+    }
+    selectCheckProfile(displayChoice("checkProfile"));
+    for (const b of profileButtons) b.addEventListener("click",()=>{
+      selectCheckProfile(b.dataset.checkProfile);
+      displayChoice("checkProfile",checkProfile);
+    });
+    profileCopy.addEventListener("click",async()=>{
+      const generation=++copyGeneration;
+      const command=starterCommand(latestLive?.workflow_label,null,checkProfile);
+      try {
+        await navigator.clipboard.writeText(command);
+        if (generation!==copyGeneration) return;
+        profileField.hidden=true;
+        profileLabel.textContent="Copied";
+        announce("Check copied. Paste it in your project terminal.");
+        setTimeout(()=>{if (generation===copyGeneration) profileLabel.textContent="Copy check";},1600);
+      } catch {
+        if (generation!==copyGeneration) return;
+        profileField.value=command;
+        profileField.hidden=false;
+        profileField.focus();
+        profileField.select();
+        announce("Copy the selected command into your project terminal.");
+      }
+    });
     function setMode(mode) {
       mode=({focused:"guided",professional:"pro"})[mode] || mode;
       if (!modes.some(b => b.dataset.mode === mode)) mode = "guided";
