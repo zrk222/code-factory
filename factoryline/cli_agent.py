@@ -28,8 +28,13 @@ from .cli_wrap import (
     run_contract_command,
     unchanged_check,
     _ide_marker,
-    _check_ide_health,
     _ide_coordination,
+    _check_ide_health,
+    _git_out,
+    _failed_check_label,
+    _read_session,
+    _claims,
+    _verification_name,
     probe_factory_hygiene as probe_factory_hygiene,
 )
 from .platform_adapters import (
@@ -53,7 +58,6 @@ from .ide_playbook import (
     _claude_prompt,
     _claude_start,
     _deny,
-    _git_out,
     _runs_checks_directly,
     _edits_nothing,
     _REDIRECT,
@@ -66,7 +70,6 @@ from .ide_playbook import (
     _failure_text,  # noqa: F401 - read by the runtime gate
     _open_failure,  # noqa: F401 - read by the runtime gate
     _open_failure_stop,
-    _failed_check_label,
     _final_text,
     _host_inputs,
     _host_output,
@@ -110,45 +113,9 @@ def add_parser(sub: Any) -> None:
 
 # Stop hooks check transcript evidence after the last edit and never run commands.
 # Repeated stops pass through with a visible warning to avoid loops.
-_TRANSCRIPT_LIMIT = 64 * 1024 * 1024
 _EDIT_TOOLS = dict.fromkeys(("Edit", "Write", "MultiEdit"), "file_path")
 _EDIT_TOOLS["NotebookEdit"] = "notebook_path"
 _DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc"})
-_CLAIMS = tuple(
-    re.compile(pattern, re.IGNORECASE)
-    for pattern in (
-        r"\b(?:all\s+)?(?:the\s+)?(?:unit\s+|integration\s+)?tests?\s+"
-        r"(?:(?:now|all|are|still)\s+)*(?:pass(?:es|ed|ing)?|green)\b",
-        r"\b(?:all\s+)?(?:checks|ci|builds?)\s+(?:(?:now|are|is)\s+)*"
-        r"(?:pass(?:es|ed|ing)?|green)\b",
-        r"\bshould\s+(?:now\s+)?(?:work|pass|be\s+fixed)\b",
-        r"\bready\s+(?:to|for)\s+(?:merge|ship|release|review)\b",
-        r"\b(?:is|are|now|been|it's|that's)\s+(?:now\s+|all\s+)?"
-        r"(?:fixed|resolved|working|done|complete|verified)\b",
-        r"^\s*(?:i\s+|i've\s+)?(?:fixed|resolved|implemented|done|verified)\b",
-        r"^\s*(?:all\s+(?:fixed|resolved|verified|green|done)|ship\s+it|"
-        r"looks\s+good\s+to\s+me|(?:this|that|the\s+(?:fix|patch|change))\s+"
-        r"(?:fixes|resolves|addresses)\s+(?:the\s+)?(?:issue|bug|problem|failure))\b"
-        r"(?![^.!?]*\?)",
-        "\u2705",
-    )
-)
-_NEGATION = re.compile(
-    r"\b(?:not|no|never|unverified|untested|without|unable|fail\w*)\b|n't\b",
-    re.IGNORECASE,
-)
-_CONDITIONAL = re.compile(
-    r"\b(?:if|once|when|whenever|until|unless|will|would)\b", re.IGNORECASE
-)
-_VERIFY = re.compile(
-    r"\bfactory(?:\.exe|\.cmd)?\s+(?:check|scan|audit\s+(?:patterns|guard-paths|all|"
-    r"fingerprint|security|evals|governance|workflows|data))\b|\bpytest\b|\b(?:npm|pnpm|yarn|bun)\s+"
-    r"(?:run\s+)?test\b|\bgo\s+test\b|\bcargo\s+(?:test|nextest)\b"
-    r"|\b(?:gradlew|mvnw|gradle|mvn)\b[^|;&]*\b(?:test|check|verify)\b"
-    r"|\bdotnet\s+test\b|\bmake\s+(?:test|check)\b|\bforge\s+qa\b"
-    r"|\b(?:jest|vitest|mocha|phpunit|rspec|tox|nox|ctest|Invoke-Pester)\b",
-    re.IGNORECASE,
-)
 _FAILED = re.compile(
     r"\b[1-9]\d*\s+(?:failed|errors?)\b|\bFAILED\b|FAILURES!|Traceback \(most recent"
     r"|(?i:exit code)\s+[1-9]|npm ERR!|BUILD FAILED|(?i:tests? failed)"
@@ -163,78 +130,11 @@ _MUTATE = re.compile(
     r"|\b(?:Set-Content|Out-File|Add-Content|Remove-Item|New-Item|Move-Item"
     r"|Copy-Item)\b"
 )
-_STDERR_JOIN = re.compile(r"[ \t]+2>&1\s*$")  # keeps the exit code and the output
 _GATE_NOTE = (
     "Run the checks that prove it against the current files, such as "
     "`factory check --json` or the project's tests, then report the result. "
     "If you cannot verify it, say exactly what is unverified instead of claiming it."
 )
-
-
-def _read_session(path: object) -> list[dict[str, Any]]:
-    """Return the transcript rows, reading at most its last 64 MiB."""
-    transcript = Path(str(path or ""))
-    if not transcript.is_absolute() or not transcript.is_file():
-        raise OSError("no transcript")
-    with transcript.open("rb") as handle:
-        size = handle.seek(0, os.SEEK_END)
-        handle.seek(max(0, size - _TRANSCRIPT_LIMIT))
-        lines = handle.read().decode("utf-8", "replace").splitlines()
-    if size > _TRANSCRIPT_LIMIT:
-        lines = lines[1:]
-    rows = []
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict) and not row.get("isSidechain"):
-            rows.append(row)
-    return rows
-
-
-def _claims(text: str) -> list[str]:
-    """Return completion claims outside code and negated sentences."""
-    prose = re.sub(r"```.*?```|`[^`\n]*`", " ", text, flags=re.DOTALL)
-    sentences = [
-        part
-        for part in re.split(r"(?<=[.!?])\s+|\n+", prose)
-        if part.strip() and not _NEGATION.search(part)
-    ]
-    found: list[str] = []
-    for pattern in _CLAIMS:
-        for sentence in sentences:
-            match = pattern.search(sentence)
-            if match and _CONDITIONAL.search(sentence[: match.start()]):
-                continue  # "once CI passes", "if the tests pass": not a claim
-            if match and match.group(0).strip() not in found:
-                found.append(match.group(0).strip())
-    return found[:3]
-
-
-def _verification_name(command: str) -> str | None:
-    """Accept direct checks only. Never echo raw shell arguments into chat."""
-    command = _STDERR_JOIN.sub("", command)
-    if re.search(
-        r"[\n\r;&\x60]|\|\||\$\(|(?:^|\s)(?:--help|-h|--version|--collect-only|--dry-run)\b",
-        command,
-    ):
-        return None
-    head = re.sub(
-        r"^(?:timeout\s+\d+\s+)?(?:rtk\s+(?:proxy\s+)?)?"
-        r'(?:(?:"[^"]*[\\/]|[^\s"]*[\\/])?factory-live(?:\.cmd|\.exe)?"?(?=\s)'
-        r"[^|]*?\s--\s+)?",
-        "",
-        command.strip(),
-    )
-    head = re.sub(r"^(?:uv\s+run\s+|npx\s+|python(?:3(?:\.\d+)?)?\s+-m\s+)+", "", head)
-    head = re.sub(r"^factoryline\.cli(?=\s)", "factory", head)
-    match = _VERIFY.match(head)
-    if not match:
-        return None
-    label = re.sub(r"(?i)^factory(?:\.exe|\.cmd)?", "factory", match.group(0).lower())
-    tool = label.split()[0]
-    return " ".join(label.split()) if tool in {"factory", "forge"} else tool
 
 
 def _tool_event(use: dict[str, Any], results: dict[str, Any]):
@@ -283,16 +183,37 @@ def _check_passed(name, output, response=None):
     return cf_verification_passed(name, output)
 
 
+def _session_tools(rows):
+    """Only credit a unique result following its matching assistant request."""
+    from .agentic_control import tool_failed
+
+    uses, results = {}, {}
+    for row in rows:
+        for block in _blocks(row):
+            kind = block.get("type")
+            if kind == "tool_use":
+                key = block.get("id")
+                if (
+                    not key
+                    or key in uses
+                    or key in results
+                    or row.get("type") != "assistant"
+                ):
+                    raise ValueError("Ambiguous tool request")
+                uses[key] = block
+            elif kind == "tool_result":
+                key = block.get("tool_use_id")
+                if not key or key in results or row.get("type") != "user":
+                    raise ValueError("Ambiguous tool response")
+                results[key] = (tool_failed(block), _result_text(block))
+    return uses.values(), results
+
+
 def _session_events(rows: list[dict[str, Any]], root=None) -> list[tuple]:
-    blocks = [block for row in rows for block in _blocks(row)]
-    results = {
-        block.get("tool_use_id"): (block.get("is_error") is True, _result_text(block))
-        for block in blocks
-        if block["type"] == "tool_result"
-    }
+    blocks, results = _session_tools(rows)
     events, last, checks = [], None, []
     for block in blocks:
-        if block["type"] != "tool_use" or not (event := _tool_event(block, results)):
+        if not (event := _tool_event(block, results)):
             continue
         if _cf_check(event) or event[0] == "clean":
             last = (len(events), results.get(block.get("id"), (True, ""))[1])
@@ -309,7 +230,15 @@ def _session_events(rows: list[dict[str, Any]], root=None) -> list[tuple]:
         if name != "factory check" or not cli_wrap._current_js_check(
             root, last[1], edits, checks[:-1]
         ):
-            events[last[0]] = (kind, name, False)
+            hint = (
+                "unsupported JSX/TSX/MTS/CTS inputs need separate verification"
+                if any(
+                    Path(p).suffix.lower() in {".jsx", ".tsx", ".mts", ".cts"}
+                    for p in edits
+                )
+                else "check staged JS/TS with trusted Node pins and the TypeScript library for .ts, then rerun factory check --staged --strict --json"
+            )
+            events[last[0]] = (kind, f"{name}: {hint}", False)
     return events
 
 
@@ -392,6 +321,18 @@ def _cf_check(event: tuple) -> bool:
     return event[0] == "verify" and event[1].split()[0] in _CF_CHECK_TOOLS
 
 
+def _unreadable_session(event, strict):
+    if strict:
+        return _strict_stop_response(
+            "session evidence is missing or ambiguous. Restore a readable Claude transcript",
+            event.get("stop_hook_active") is True,
+        )
+    return {
+        "systemMessage": "Code Factory stop gate could not read this session's "
+        "transcript, so no completion claim was checked."
+    }
+
+
 def _stop_gate_decision(event: dict[str, Any], strict: bool = False) -> dict[str, Any]:
     """Return the Claude Code Stop hook response for one Stop event."""
     if stop := _open_failure_stop(event, "claude"):
@@ -403,14 +344,13 @@ def _stop_gate_decision(event: dict[str, Any], strict: bool = False) -> dict[str
         return {}  # nothing is claimed, so the transcript need not be read
     try:
         rows = _read_session(event.get("transcript_path"))
-    except OSError:
-        return {
-            "systemMessage": "Code Factory stop gate could not read this session's "
-            "transcript, so no completion claim was checked."
-        }
-    claims = _claims(latest if isinstance(latest, str) else _final_text(rows))
-    root = Path(str(event.get("cwd") or ".")).resolve()
-    events = _session_events(rows, root if strict else None) if claims or strict else []
+        claims = _claims(latest if isinstance(latest, str) else _final_text(rows))
+        root = Path(str(event.get("cwd") or ".")).resolve()
+        events = (
+            _session_events(rows, root if strict else None) if claims or strict else []
+        )
+    except (OSError, ValueError, TypeError, LookupError, AttributeError, RuntimeError):
+        return _unreadable_session(event, strict)
     problem = (_cf_check_problem(events, root) if strict else None) or (
         (_unverified(events, root) or _hollow_survivors(root)) if claims else None
     )
@@ -604,9 +544,18 @@ def _doctor_marker(root: Path) -> Path:
 
 
 def _run_cf_doctor(root: Path, host: str = "claude") -> dict[str, Any]:
-    """Run `factory doctor --strict --json` through factory-live in ``root``."""
+    """Check managed hook readiness without requiring uninstalled optional bricks."""
     command = [sys.executable, "-I", "-c", _LIVE_SCRIPT, "--root", str(root)]
-    command += ["--host", host, "--", "factory", "doctor", "--strict", "--json"]
+    command += [
+        "--host",
+        host,
+        "--",
+        "factory",
+        "doctor",
+        "--strict",
+        "--managed-hook",
+        "--json",
+    ]
     try:
         done = subprocess.run(
             command,
@@ -649,7 +598,7 @@ def _ide_studio():
 
 def _ensure_doctor(root: Path, *hosts: str) -> tuple[bool, dict[str, Any]]:
     verify = partial(_run_cf_doctor, root, *hosts)
-    refresh = partial(cli_wrap._refresh_ide, _ide_studio)
+    refresh = partial(cli_wrap._refresh_ide, _ide_studio, _live_module)
     return _check_ide_health(
         root, _doctor_marker(root), verify, _ide_coordination, refresh=refresh
     )
@@ -690,7 +639,9 @@ def _cf_check_first(event: dict[str, Any], command: str) -> dict[str, Any]:
     if not _runs_checks_directly(command):
         return {}
     problem, root = "", Path(str(event.get("cwd") or ".")).resolve()
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(
+        OSError, ValueError, TypeError, LookupError, AttributeError, RuntimeError
+    ):
         events = _session_events(_read_session(event.get("transcript_path")))
         problem = _cf_check_problem(events, root) or ""
     if not problem.startswith(_NO_CF_CHECK):
@@ -915,8 +866,27 @@ def _install_settings(plan: tuple) -> dict[str, Any]:
     return report
 
 
-def _install_stop_gate(root: str) -> dict[str, Any]:
-    return _install_settings(_stop_gate_plan(root))
+def _install_stop_gate(root: str, *, strict=False) -> dict[str, Any]:
+    return _install_settings(_stop_gate_plan(root, strict=strict))
+
+
+def _claude_input(raw):
+    try:
+        if len(raw.encode()) > 1024 * 1024:
+            raise ValueError
+        event = cli_wrap._hook_object(raw)
+        if type(event.get("stop_hook_active", False)) is not bool:
+            raise ValueError
+        for key in ("cwd", "tool_name", "transcript_path", "session_id"):
+            value = event.get(key, "")
+            if not isinstance(value, str) or "\0" in value:
+                raise ValueError
+        if not isinstance(event.get("tool_input", {}), dict):
+            raise ValueError
+        return event
+    except (ValueError, RecursionError):
+        print("Invalid or ambiguous Claude Code hook input.", file=sys.stderr)
+        raise SystemExit(2) from None
 
 
 def _run_stop_gate(args: Any) -> dict[str, Any]:
@@ -930,13 +900,13 @@ def _run_stop_gate(args: Any) -> dict[str, Any]:
         except (ValueError, OSError) as exc:
             raise SystemExit(str(exc)) from None
     if getattr(args, "install", False):
-        return _install_stop_gate(args.root)
+        return _install_stop_gate(args.root, strict=args.strict)
     raw = sys.stdin.read(1024 * 1024 + 1)
-    event = json.loads(raw) if len(raw) <= 1024 * 1024 else None
     if args.agent_cmd == "host-hook":
         if not args.event:
             raise ValueError("host-hook needs --event or --install")
-        return _host_hook(args, event)
+        return _host_hook(args, json.loads(raw) if len(raw) <= 1024 * 1024 else None)
+    event = _claude_input(raw)
     claude = (_claude_start, _claude_prompt, _claude_pre_tool, _claude_post_tool)
     if hook := dict(zip(_CLAUDE_COMMANDS, claude)).get(args.agent_cmd):
         return hook(event)

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 import base64
 import hashlib
+import ast
 import json
 import re
 
@@ -547,6 +548,55 @@ _AUTH_GUARD_RE = re.compile(
 _DANGEROUS_HTML_RE = re.compile(
     r"dangerouslySetInnerHTML\s*=\s*\{\{\s*__html\s*:\s*([^}]+)\}\}"
 )
+
+
+def _handoff_sql_gap(tree, covered):
+    """Track query aliases without asserting that an unknown receiver is a database."""
+    from .runtime_audit_tenant import (
+        SQL_EXEC_METHODS,
+        _sql_binding,
+        _sql_imports,
+        _sql_literal_fragments,
+        _sql_statement,
+    )
+
+    literals = _sql_literal_fragments(tree)
+
+    def inspect(node, aliases, queries):
+        if isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            aliases, queries = aliases.copy(), {}
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in SQL_EXEC_METHODS
+            and node.lineno not in covered
+            and node.args
+            and _sql_statement(node.args[0], aliases, queries, literals)
+        ):
+            return True
+        # Conditional writes may add possible dynamic queries but cannot clear them.
+        branch = isinstance(
+            node,
+            (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match),
+        )
+        local = queries.copy() if branch else queries
+        for child in ast.iter_child_nodes(node):
+            if inspect(child, aliases, local):
+                return True
+            if branch:
+                queries.update(local)
+                local.update(queries)
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                _sql_binding(target, node.value, aliases, {}, queries, literals)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            aliases.update(_sql_imports([node]))
+        return False
+
+    return inspect(tree, {}, {})
 
 
 def _line_number(text: str, offset: int) -> int:

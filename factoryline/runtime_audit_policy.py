@@ -448,12 +448,10 @@ def _python_text_shape(text: str) -> tuple[str, int] | None:
         error = ValueError("invalid Python source")
         error.lineno = exc.lineno
         raise error from None
-    if not any(isinstance(node, (ast.Import, ast.ImportFrom)) for node in module.body):
-        return None
-    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
-    if not any(isinstance(node, functions) for node in module.body):
-        return None
-    return "python_source_text", len(module.body)
+    kinds = {type(node) for node in module.body}
+    imports = kinds & {ast.Import, ast.ImportFrom}
+    functions = kinds & {ast.FunctionDef, ast.AsyncFunctionDef}
+    return ("python_source_text", len(module.body)) if imports and functions else None
 
 
 class DoctorHookRegistry:
@@ -543,12 +541,13 @@ def _meter_input():
         if not base.is_absolute() or base.as_posix().startswith("//"):
             return False
         probes._local_stat(base)
-        path = base / "fb374d419588a4632f3f557e76b4b70aebbca790"
+        from .telemetry import _RANK_FILE, _RANK_HASH
+
+        path = base / _RANK_FILE
         if probes._local_stat(path).st_size != 3613922:
             return False
-        expected = "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
         with path.open("rb") as fh:
-            return hashlib.sha256(fh.read(3613923)).hexdigest() == expected
+            return hashlib.sha256(fh.read(3613923)).hexdigest() == _RANK_HASH
     except (OSError, ValueError, ImportError):
         return False
 
@@ -690,17 +689,9 @@ def _advice(root, version, ttl):
 
 
 def _meter_caches():
-    yield Path(tempfile.gettempdir()) / "data-gym-cache"
-    if sys.platform == "win32":
-        root = Path(os.getenv("LOCALAPPDATA") or Path.home() / "AppData/Local")
-        yield root / "Temp/data-gym-cache"
-        yield Path.home() / "AppData/Local/Temp/data-gym-cache"
-    elif sys.platform == "darwin":
-        root = Path.home() / "Library/Caches"
-    else:
-        root = Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache")
-    yield root / "data-gym-cache"
-    yield root / "tiktoken"
+    from .telemetry import meter_cache_paths
+
+    return meter_cache_paths(sys.platform, os.environ)
 
 
 def _repair_meter():
@@ -885,8 +876,10 @@ def recovery_enabled(root):
         return False
     try:
         row, _ = read_stable_json(path)
-        mode = row.get("resolution_mode")
-        return mode == "auto_resolve_safe" and row.get("paused") is False
+        return (
+            row.get("resolution_mode") == "auto_resolve_safe"
+            and row.get("paused") is False
+        )
     except (OSError, ValueError, RuntimeAuditError):
         return False
 
@@ -908,6 +901,8 @@ def automatic_doctor(root, command, dispatch, evidence=None, *, as_json=False):
             return result["exit_code"]
         if not as_json:
             for repair in result["report"]["repairs"]:
+                if command == "scan" and repair["verified"]:
+                    continue
                 message = f"Doctor {repair['action']} verified={repair['verified']}"
                 print(message, file=sys.stderr)
         return dispatch()
@@ -940,15 +935,23 @@ def version_fault(result):
 
 def _ide_marker(root, version):
     """Cache a strict toolchain result privately, never a workspace verdict."""
+    from .contract import MODULES
+    from .protocol import companion_binary
+
     seed = hashlib.sha256(_cache_key(root, version).encode())
-    try:
-        config = root / "factory.toml"
-        if probes._local_stat(config).st_size <= 1024 * 1024:
-            seed.update(config.read_bytes())
-        else:
-            seed.update(repr(_stat_key(config)).encode())
-    except (OSError, ValueError):
-        seed.update(b"missing")
+    # Package installs change the site directory even when Python itself is unchanged.
+    for folder in sys.path:
+        if Path(folder).name in {"site-packages", "dist-packages"}:
+            seed.update(repr(_stat_key(Path(folder))).encode())
+    for meta in MODULES.values():
+        binary = companion_binary(meta["cli"])
+        identity = _stat_key(Path(binary)) if binary else None
+        seed.update(repr((binary, identity)).encode())
+    for name, limit in (
+        ("factory.toml", 1024 * 1024),
+        ("factory.database.json", 16384),
+    ):
+        seed.update(probes._ide_config_key(root, name, limit))
     return probes.user_cache_path().with_name("doctor-ide-" + seed.hexdigest() + ".ok")
 
 

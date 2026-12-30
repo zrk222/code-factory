@@ -3638,23 +3638,23 @@ def _audit_passed(name, report):
     )
 
 
-def _javascript_input(name, digest):
+def _javascript_input(name, digest, suffixes):
     return (
         isinstance(name, str)
         and not re.search(r"[\\:\x00-\x1f]", name)
         and all(part not in ("", ".", "..") for part in name.split("/"))
-        and Path(name).suffix.lower() in (".js", ".mjs", ".cjs")
+        and Path(name).suffix.lower() in suffixes
         and isinstance(digest, str)
         and re.fullmatch(r"[a-f0-9]{64}", digest) is not None
     )
 
 
-def _javascript_lane_passed(lane):
+def _javascript_lane_passed(lane, key, suffixes):
     if not isinstance(lane, dict):
         return False
-    if "javascript" not in lane:
+    if key not in lane:
         return True
-    js = lane["javascript"]
+    js = lane[key]
     if lane.get("lane") != "scan" or lane.get("state") != "PASS":
         return False
     if not isinstance(js, dict) or js.get("state") != "PASS":
@@ -3664,15 +3664,21 @@ def _javascript_lane_passed(lane):
         return False
     if type(js.get("checked")) is not int or js["checked"] != len(inputs):
         return False
-    return all(_javascript_input(name, digest) for name, digest in inputs.items())
+    return all(
+        _javascript_input(name, digest, suffixes) for name, digest in inputs.items()
+    )
 
 
 def _javascript_evidence_passed(lanes):
-    """A staged JS syntax check has its own coverage, separate from Python."""
+    """Each isolated language check has its own coverage, separate from Python."""
     return (
         isinstance(lanes, list)
         and bool(lanes)
-        and all(map(_javascript_lane_passed, lanes))
+        and all(
+            _javascript_lane_passed(lane, "javascript", (".js", ".mjs", ".cjs"))
+            and _javascript_lane_passed(lane, "typescript", (".ts",))
+            for lane in lanes
+        )
     )
 
 
@@ -3732,11 +3738,13 @@ def _audit_text_passed(name: str, text: str) -> bool:
 
 def cf_verification_passed(name: str, output: str) -> bool:
     """Recognize a final CF result, never a progress message or nested lane PASS."""
+    from .factory_core.contracts import hook_object as _hook_object
+
     text = re.sub(r"\x1b\[[\d;]*m", "", output).strip()
     text = re.sub(r"^http://127\.0\.0\.1:\d+/activity\r?\n", "", text).strip()
     name = " ".join(name.split())
     try:
-        return _passed_result(name, json.loads(text))
+        return _passed_result(name, _hook_object(text))
     except (ValueError, RecursionError):
         if name.startswith("factory audit "):
             return _audit_text_passed(name, text.replace("\r\n", "\n"))

@@ -14,12 +14,11 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
-from . import SCAN_LEGEND, _editor_host, _local_display, _shell_host
+from typing import Any
+from . import __version__, SCAN_LEGEND, _editor_host, _local_display, _shell_host
 import os
 
-if TYPE_CHECKING:
-    from datetime import datetime
+from datetime import date, datetime, timezone
 
 
 _QUICK_HELP = """Code Factory - find tests that miss broken code.
@@ -58,29 +57,30 @@ def _scan_worker():
     """Keep the scanner isolated. Interactive review and baseline writes stay in the parent."""
     from argparse import Namespace
     from .cli_first_lap import _local_analysis
-    from .worker_budget import _SCAN_STATS, _SCAN_PROGRESS, run_scan_child
+
+    budget = _worker_budget()
 
     options, reuse = json.loads(sys.argv[1])
     stats = dict(reuse=reuse, python_ms=0, python_files_reused=0)
     deadline = options.pop("_scan_deadline", None)
     if deadline is not None:
         stats["_scan_deadline"] = deadline
-    stats_token = _SCAN_STATS.set(stats)
+    stats_token = budget._SCAN_STATS.set(stats)
 
     def emit(event):
         sys.stderr.buffer.write(b"CF_SCAN " + json.dumps(event).encode() + b"\n")
         sys.stderr.buffer.flush()
 
-    progress_token = _SCAN_PROGRESS.set((os.getpid(), emit))
+    progress_token = budget._SCAN_PROGRESS.set((os.getpid(), emit))
     try:
-        result = run_scan_child(_local_analysis, Namespace(**options), stats)
+        result = budget.run_scan_child(_local_analysis, Namespace(**options), stats)
         stats.pop("_scan_deadline", None)
         payload = {"result": result, "stats": stats}
     except (OSError, ValueError) as exc:
         payload = {"error": str(exc)}
     finally:
-        _SCAN_PROGRESS.reset(progress_token)
-        _SCAN_STATS.reset(stats_token)
+        budget._SCAN_PROGRESS.reset(progress_token)
+        budget._SCAN_STATS.reset(stats_token)
     sys.stdout.buffer.write(json.dumps(payload, separators=(",", ":")).encode())
 
 
@@ -278,14 +278,12 @@ def main(argv=None) -> int:
 
 def _show_version(as_json: bool) -> int:
     """Print the version; load the provenance report only for JSON."""
-    if not as_json:
-        from . import __version__
+    if as_json:
+        from .protocol import _emit_version
 
-        print(f"factory {__version__}")
-        return 0
-    from .protocol import _emit_version
-
-    return _emit_version(as_json)
+        return _emit_version(as_json)
+    print(f"factory {__version__}")
+    return 0
 
 
 def _failed_prerequisite(report):
@@ -360,9 +358,16 @@ def _recheck_diagnostic(scan, packets):
     )
 
 
+def _recheck_modules():
+    from . import cli_first_lap, live_activity
+
+    return cli_first_lap, live_activity
+
+
 def _rescan_paths(root, deadline, head, report):
     from tempfile import TemporaryDirectory
-    from . import cli_first_lap as lap, live_activity as live
+
+    lap, live = _recheck_modules()
     from .cli_ops import _janitor_capture
 
     paths = [r["path"] for r in _captured(report["staged_scope"])]
@@ -396,8 +401,7 @@ def _rescan_paths(root, deadline, head, report):
 
 
 def _recheck_prerequisite(root, deadline, base, report, scope):
-    from . import cli_first_lap as lap
-
+    lap, _ = _recheck_modules()
     snapshot = lap._check_snapshot(root, deadline, base, False)
     evidence = dict(snapshot=snapshot, lanes=[], actions=[])
     if scope == "assembly":
@@ -424,8 +428,7 @@ def _recheck_prerequisite(root, deadline, base, report, scope):
 
 
 def _recheck_operations(directory, host):
-    from . import live_activity as live
-
+    _, live = _recheck_modules()
     for name, _, archived in live._display_inputs(directory):
         path = Path(name)
         row = live.live_record(path)
@@ -464,7 +467,7 @@ _MOVED_BASE_ERROR = "Use a trusted ancestor of HEAD as --since BASE. Check the G
 
 def _retry_graph(root, deadline, old, new):
     """Prove the saved base is still the sole fork, with no lost or deleted paths."""
-    from .cli_first_lap import _check_git, _commit_diff, _snapshot_data
+    lap, _ = _recheck_modules()
 
     base, before, head = old["base"], old["head"], new["head"]
     if not all(
@@ -473,7 +476,7 @@ def _retry_graph(root, deadline, old, new):
         raise ValueError("Need full commit IDs.")
 
     def git(*args):
-        return _check_git(root, deadline, *args)
+        return lap._check_git(root, deadline, *args)
 
     remote = (
         git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
@@ -486,9 +489,9 @@ def _retry_graph(root, deadline, old, new):
     git("merge-base", "--is-ancestor", base, before)
     git("merge-base", "--is-ancestor", before, head)
     for snapshot in (old, new):
-        raw = git(*_commit_diff(base, snapshot["head"]))
+        raw = git(*lap._commit_diff(base, snapshot["head"]))
         rows = []
-        actual = _snapshot_data(snapshot["head"], base, raw, rows)
+        actual = lap._snapshot_data(snapshot["head"], base, raw, rows)
         if actual != snapshot or not rows or len(rows) != len(snapshot["paths"]):
             raise ValueError("Missing, deleted or changed scope.")
     if old["paths"] != new["paths"]:
@@ -498,7 +501,7 @@ def _retry_graph(root, deadline, old, new):
 
 def _repaired_scan(old, new):
     """A changed commit must cover the entire original scan without a finding."""
-    from .live_activity import _supersede_flags
+    _, live = _recheck_modules()
 
     if (
         old["verdict"] != "BLOCK"
@@ -506,7 +509,7 @@ def _repaired_scan(old, new):
         or old["snapshot"]["head"] == new["snapshot"]["head"]
         or len(old["lanes"]) != 1
         or len(new["lanes"]) != 1
-        or not _supersede_flags(new).get("clean_commit")
+        or not live._supersede_flags(new).get("clean_commit")
     ):
         return False
     before, after = old["lanes"][0], new["lanes"][0]
@@ -560,7 +563,7 @@ def _moved_reports(original, prior, current, *, trusted):
 
 
 def _retry_events(rows, targets, reports):
-    from .live_activity import _parse_time
+    _, live = _recheck_modules()
 
     found = []
     for target, report in zip(targets, reports, strict=True):
@@ -577,7 +580,9 @@ def _retry_events(rows, targets, reports):
         found.append(matches[0])
     first, failed, success = found
     timeline = [
-        _parse_time(r[key]) for r in found for key in ("started_at", "heartbeat_at")
+        live._parse_time(r[key])
+        for r in found
+        for key in ("started_at", "heartbeat_at")
     ]
     if None in timeline or any(timeline[i] > timeline[i + 1] for i in (0, 2, 4)):
         raise ValueError("Invalid attempt times.")
@@ -593,7 +598,7 @@ def _retry_events(rows, targets, reports):
 
 def _moved_retry(root, directory, host, plan, prior, current, deadline):
     """Compare two recorded invocations. The plan is data and is never run."""
-    from . import cli_first_lap as lap, live_activity as live
+    lap, live = _recheck_modules()
 
     request = live.live_record(Path(plan))
     argv = request["argv"]
@@ -636,7 +641,7 @@ def _moved_retry(root, directory, host, plan, prior, current, deadline):
 
 
 def _recheck_input(root, directory, options, deadline):
-    from . import cli_first_lap as lap, live_activity as live
+    lap, live = _recheck_modules()
 
     old, new, base = options.recheck_receipt
     prior, current = (live.live_record(Path(p)) for p in (old, new))
@@ -673,7 +678,7 @@ def _recheck_input(root, directory, options, deadline):
 
 def recheck_receipt(root, directory, options):
     """Revisit only the failed prerequisite or exact staged files. Never grant a full check."""
-    from . import cli_first_lap as lap, live_activity as live
+    lap, live = _recheck_modules()
 
     deadline = time.monotonic() + 90
     try:
@@ -754,9 +759,13 @@ def _run_tool_hook(name: str) -> int:
     apply_launch_default_mode()
     try:
         result = _agent_rules().run(SimpleNamespace(agent_cmd=name))
+    except SystemExit as exc:
+        if exc.code != 2:
+            raise
+        return 2
     except (OSError, ValueError) as exc:
         print(f"factory agent {name}: {exc}", file=sys.stderr)
-        return 1
+        return 2
     print(json.dumps(result, sort_keys=True))
     return 0
 
@@ -788,7 +797,7 @@ def _dispatch_local(values, host):
             _local_display(os.environ)
             and os.getenv("FACTORY_LIVE_AUTO", "auto").lower() == "auto"
         ):
-            return _local_client(values, client, None)
+            return _local_client(values, client)
     return _run_command(values)
 
 
@@ -796,19 +805,17 @@ def _terminal_host():
     return _shell_host(os.environ, _editor_host)
 
 
+_PANEL_EXCLUSIONS = set(
+    "-h --help --help-all --version --output-contract --pre-commit-config".split()
+)
+
+
 def _auto_panel(values, host):
     env = os.environ
     mode = env.get("FACTORY_LIVE_AUTO", "auto").lower()
     if mode not in ("auto", "popup") or not _local_display(env):
         return None
-    if not values or {
-        "-h",
-        "--help",
-        "--help-all",
-        "--version",
-        "--output-contract",
-        "--pre-commit-config",
-    }.intersection(values):
+    if not values or _PANEL_EXCLUSIONS.intersection(values):
         return None
     if values[0] in ("mcp", "live", "completion", "studio", "pulse") or host == "muse":
         return None
@@ -892,9 +899,7 @@ def _start_command(values: list[str]) -> int:
         with _measure_phase("entrypoint_startup"):
             from .cli import main as cli_main
         if values[:1] == ["scan"]:
-            from .worker_budget import console_scan
-
-            return console_scan(cli_main, values)
+            return _worker_budget().console_scan(cli_main, values)
         return cli_main(values)
 
 
@@ -908,13 +913,10 @@ def _bundled_policy_mode(
     now: datetime | None, env: dict[str, str] | None
 ) -> str | None:
     """Resolve the bundled-policy mode, or None when the full resolver is needed."""
-    from datetime import date, datetime, timezone
-
     selected = os.environ if env is None else env
-    if (selected.get("FACTORY_COMMERCIAL_MODE") or "").strip():
-        return None
-    # The full resolver loads the policy override from the process environment.
-    if os.environ.get("FACTORY_COMMERCIAL_POLICY"):
+    if (selected.get("FACTORY_COMMERCIAL_MODE") or "").strip() or os.environ.get(
+        "FACTORY_COMMERCIAL_POLICY"
+    ):
         return None
     moment = now if now is not None else datetime.now(timezone.utc)
     if moment.tzinfo is None:
@@ -925,6 +927,12 @@ def _bundled_policy_mode(
     return "off"
 
 
+def _enterprise():
+    from . import enterprise_enforcement
+
+    return enterprise_enforcement
+
+
 def effective_commercial_mode(
     *,
     policy: Any | None = None,
@@ -932,23 +940,13 @@ def effective_commercial_mode(
     env: dict[str, str] | None = None,
 ) -> str:
     """Compatibility entry point for the enterprise policy resolver."""
-    if policy is None:
-        bundled = _bundled_policy_mode(now, env)
-        if bundled is not None:
-            return bundled
-    from .enterprise_enforcement import effective_commercial_mode as resolve
-
-    return resolve(policy=policy, now=now, env=env)
+    if policy is None and (bundled := _bundled_policy_mode(now, env)) is not None:
+        return bundled
+    return _enterprise().effective_commercial_mode(policy=policy, now=now, env=env)
 
 
 def apply_launch_default_mode() -> str:
-    """Apply the launch-derived mode as an environment default.
-
-    Only sets ``FACTORY_COMMERCIAL_MODE`` when the operator has not set it
-    and the derived mode is not ``off``. Returns the mode in effect after
-    this call. Safe to call on every CLI invocation: before the launch date
-    it changes nothing.
-    """
+    """Set the launch default once, preserving an explicit operator mode."""
 
     if os.environ.get("FACTORY_COMMERCIAL_MODE", "").strip():
         # An explicit operator mode always wins; resolving it changes nothing.
@@ -961,25 +959,25 @@ def apply_launch_default_mode() -> str:
 
 def resolve_commercial_subject(*, env: dict[str, str] | None = None) -> str:
     """Keep the original seat lookup available without loading the CLI."""
-    from .enterprise_enforcement import resolve_commercial_subject as resolve
-
-    return resolve(env=env)
+    return _enterprise().resolve_commercial_subject(env=env)
 
 
 def resolve_commercial_subject_info(
     *, env: dict[str, str] | None = None, home: str | Path | None = None
 ) -> dict[str, Any]:
     """Keep the original diagnostic entry point for integrations."""
-    from .enterprise_enforcement import resolve_commercial_subject_info as resolve
+    return _enterprise().resolve_commercial_subject_info(env=env, home=home)
 
-    return resolve(env=env, home=home)
+
+def _worker_budget():
+    from . import worker_budget
+
+    return worker_budget
 
 
 def cpu_kernel_profile() -> dict[str, Any]:
     """Return host CPU topology through the original bootstrap API."""
-    from .worker_budget import cpu_kernel_profile as profile
-
-    return profile()
+    return _worker_budget().cpu_kernel_profile()
 
 
 def optimal_worker_count(
@@ -990,9 +988,9 @@ def optimal_worker_count(
     cap: int = 32,
 ) -> int:
     """Return the worker budget through the original bootstrap API."""
-    from .worker_budget import optimal_worker_count as count
-
-    return count(kind, items=items, env_var=env_var, cap=cap)
+    return _worker_budget().optimal_worker_count(
+        kind, items=items, env_var=env_var, cap=cap
+    )
 
 
 if __name__ == "__main__":

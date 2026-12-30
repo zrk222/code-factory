@@ -16,8 +16,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .failure_guidance import _deny as _deny, _failure_text, _ledger, _ledger_add
-from .failure_guidance import _ledger_events
+from . import _local_display
+from .failure_guidance import (
+    _deny as _deny,
+    _failure_text,
+    _ledger,
+    _ledger_add,
+    _ledger_events,
+)
 from .guardrails import _host_entry, _HOST_FILES
 from .guardrails import (  # noqa: F401 - cli_agent reads them here
     _live_child,
@@ -329,30 +335,6 @@ def _final_text(rows: list[dict[str, Any]]) -> str:
     return "\n".join(part for part in parts if isinstance(part, str))
 
 
-def _git_out(root: Path, *args: str) -> bytes:
-    done = subprocess.run(
-        ["git", *args], cwd=root, capture_output=True, timeout=10, check=False
-    )
-    if done.returncode:
-        raise ValueError(f"git {args[0]} exited {done.returncode}")
-    return done.stdout
-
-
-def _failed_check_label(name: str, output: str) -> str:
-    """Add the verdict and first next step of a finished check to its label."""
-    try:
-        report = json.JSONDecoder().raw_decode(output, output.index("{"))[0]
-        verdict, actions = report["verdict"], report.get("actions") or [""]
-        step = " ".join(str(actions[0]).split())[:200]
-    except (ValueError, LookupError, TypeError, AttributeError):
-        return name
-    except RecursionError:  # deeply nested output must not break the Stop gate
-        return name
-    if verdict not in ("WARN", "BLOCK", "INCOMPLETE"):
-        return name
-    return f"{name}: {verdict}" + (f", next: {step}" if step else "")
-
-
 _NEXT_STEPS = {
     "ATTENTION": "has a failed result that is still open",
     "INTERRUPTED": "has an interrupted run that is still open",
@@ -477,7 +459,13 @@ def _merge_stop_hooks(stop: list, command: str) -> tuple[list, bool]:
             ):
                 hooks.append(hook)
             elif not present:
-                hooks.append({**hook, "command": command})
+                managed = {**hook, "command": command}
+                # A background command cannot deliver a blocking Stop decision.
+                managed.pop("async", None)
+                managed.pop("asyncRewake", None)
+                if type(managed.get("timeout")) is not int or managed["timeout"] <= 0:
+                    managed["timeout"] = 30
+                hooks.append(managed)
                 present = True
         if hooks or not group["hooks"] or len(group) > 1:
             current.append({**group, "hooks": hooks})
@@ -488,7 +476,14 @@ def _merge_stop_hooks(stop: list, command: str) -> tuple[list, bool]:
     return current, present
 
 
-def _stop_gate_plan(root: str) -> tuple:
+def _settings_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate keys in .claude/settings.json")
+    return fields
+
+
+def _stop_gate_plan(root: str, *, strict=False) -> tuple:
     """Plan adding the stop gate to .claude/settings.json once; repair a stale command."""
     settings = Path(root).resolve() / ".claude" / "settings.json"
     if (
@@ -498,12 +493,16 @@ def _stop_gate_plan(root: str) -> tuple:
     ):
         raise ValueError(".claude/settings.json must be a regular file")
     original = settings.read_bytes() if settings.exists() else None
-    data = json.loads(original.decode("utf-8-sig")) if original is not None else {}
+    data = (
+        json.loads(original.decode("utf-8-sig"), object_pairs_hook=_settings_fields)
+        if original is not None
+        else {}
+    )
     hooks = data.get("hooks", {}) if isinstance(data, dict) else None
     stop = hooks.get("Stop", []) if isinstance(hooks, dict) else None
     if not isinstance(stop, list):
         raise ValueError(".claude/settings.json hooks.Stop must be a list")
-    command = _stop_gate_command(_has_strict_stop_hook(stop))
+    command = _stop_gate_command(strict or _has_strict_stop_hook(stop))
     current, present = _merge_stop_hooks(stop, command)
     merged = {**data, "hooks": {**hooks, "Stop": current}} if current != stop else None
     return (
@@ -645,8 +644,6 @@ def _attach_live(root: Path, host: str = "claude") -> str | None:
 
 def _host_live_start(root, host, session):
     """Attach without running a check or putting startup in the evidence ledger."""
-    from . import _local_display
-
     if os.getenv("FACTORY_LIVE_AUTO", "auto").lower() != "auto" or not _local_display(
         os.environ
     ):

@@ -35,6 +35,27 @@ def _unique_fields(pairs):
     return row
 
 
+def hook_object(text):
+    """Read exactly one JSON object without ambiguous keys or nonfinite numbers."""
+    import math
+
+    def number(token):
+        value = float(token)
+        if not math.isfinite(value):
+            raise ValueError("Nonfinite hook data")
+        return value
+
+    row = json.loads(
+        text,
+        object_pairs_hook=_unique_fields,
+        parse_constant=number,
+        parse_float=number,
+    )
+    if not isinstance(row, dict):
+        raise ValueError("Expected a hook object")
+    return row
+
+
 def _valid_digest(value):
     return isinstance(value, str) and bool(re.fullmatch("[0-9a-f]{64}", value))
 

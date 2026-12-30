@@ -13,6 +13,7 @@ from factoryline.review_audits import security_scan
 from factoryline.security_effect_audit import source_replaces_builtin
 from factoryline import review_audits as audit
 from factoryline.security_sensors.core import (
+    EXT_LANG,
     RULES,
     _scan_text,
     compile_patterns,
@@ -107,10 +108,274 @@ def test_compiled_rules_and_sarif_keep_source_locations(tmp_path, parent):
 def test_rule_cases(tmp_path, name, src, expected):
     f = tmp_path / name
     f.write_text(src, encoding="utf-8")
-    lang = {".rb": "ruby", ".php": "php", ".go": "go"}[f.suffix]
+    lang = EXT_LANG[f.suffix.lower()]
     assert sorted(x.rule_id for x in scan_file(f, lang, root=tmp_path)) == sorted(
         expected
     )
+
+
+@pytest.mark.parametrize(
+    "name,unsafe,safe,rule_id",
+    [
+        (
+            "app.py",
+            "subprocess.run(command, shell=True)",
+            'subprocess.run(["git", "status"])',
+            "PY-CMD-003",
+        ),
+        (
+            "app.py",
+            "subprocess.Popen(\n    args=command, shell=True\n)",
+            "subprocess.Popen(argv, cwd=root, env=env)",
+            "PY-CMD-003",
+        ),
+        (
+            "app.py",
+            "os.system(command)",
+            "subprocess.run(ancestor, cwd=root, capture_output=True, timeout=10)",
+            "PY-CMD-003",
+        ),
+        (
+            "app.py",
+            "subprocess.call(f'build {target}', shell=True)",
+            "subprocess.call(argv, cwd=root, shell=False)",
+            "PY-CMD-003",
+        ),
+        (
+            "app.js",
+            "child_process.exec(req.query.command);",
+            'child_process.execFile("git", ["status"]);',
+            "TSJS-SHELL-003",
+        ),
+        (
+            "app.ts",
+            'execSync("tool " + request.body.argument);',
+            'execSync("tool --version");',
+            "TSJS-SHELL-003",
+        ),
+        (
+            "app.kt",
+            "Runtime.getRuntime().exec(command)",
+            'Runtime.getRuntime().exec("fixed-command")',
+            "KT-CMD-003",
+        ),
+        (
+            "app.rs",
+            'Command::new("sh").arg("-c").arg(command)',
+            'Command::new("sh").arg("-c").arg("echo fixed")',
+            "RS-CMD-003",
+        ),
+        (
+            "app.java",
+            "Runtime.getRuntime().exec(command);",
+            'Runtime.getRuntime().exec("fixed-command");',
+            "JAVA-CMD-001",
+        ),
+        (
+            "app.swift",
+            'Process.launchedProcess(launchPath: "/bin/sh", arguments: ["-c", command])',
+            'Process.launchedProcess(launchPath: "/usr/bin/git", arguments: ["status"])',
+            "SW-CMD-001",
+        ),
+        (
+            "app.go",
+            'exec.Command("sh", "-c", command)',
+            'exec.Command("sh", "-c", "echo fixed")',
+            "GO-EXEC-005",
+        ),
+        (
+            "app.cs",
+            "Process.Start(command);",
+            'Process.Start("git", "status");',
+            "CS-CMD-001",
+        ),
+        (
+            "app.php",
+            "system($_GET['cmd']);",
+            "system('tool ' . escapeshellarg($_GET['arg']));",
+            "PHP-CMD-005",
+        ),
+        ("app.rb", "system(command)", 'system("git", "status")', "RB-CMD-006"),
+        ("app.sh", 'eval "$cmd"', "printf '%s' \"$cmd\"", "SH-CMD-003"),
+        (
+            "app.ps1",
+            "Invoke-Expression $script",
+            "Start-Process git -ArgumentList status",
+            "PS-CMD-002",
+        ),
+        ("app.c", "system(command);", 'system("echo fixed");', "CC-CMD-001"),
+        (
+            "app.cpp",
+            'popen(command, "r");',
+            'popen("fixed-command", "r");',
+            "CC-CMD-001",
+        ),
+    ],
+)
+def test_command_injection_patterns_have_safe_controls(
+    tmp_path, name, unsafe, safe, rule_id
+):
+    path = tmp_path / name
+    path.write_text(f"{safe}\n{unsafe}\n", encoding="utf-8")
+    lang = EXT_LANG[path.suffix.lower()]
+    hits = [(item.rule_id, item.line) for item in scan_file(path, lang, root=tmp_path)]
+    assert hits == [(rule_id, 2)]
+
+
+@pytest.mark.parametrize(
+    "name,unsafe,safe,rule_id",
+    [
+        (
+            "app.py",
+            "requests.get(url, verify=False)",
+            "requests.get(url, verify=True)",
+            "PY-TLS-004",
+        ),
+        (
+            "app.js",
+            "const agent = { rejectUnauthorized: false };",
+            "const agent = { rejectUnauthorized: true };",
+            "TSJS-TLS-008",
+        ),
+        (
+            "app.ts",
+            "const agent = { rejectUnauthorized: 0 };",
+            "const agent = { rejectUnauthorized: 1 };",
+            "TSJS-TLS-008",
+        ),
+        (
+            "app.kt",
+            "val verifier = HostnameVerifier { _, _ -> true }",
+            "val verifier = HostnameVerifier { _, _ -> false }",
+            "KT-TLS-004",
+        ),
+        (
+            "app.rs",
+            ".danger_accept_invalid_certs(true)",
+            ".danger_accept_invalid_certs(false)",
+            "RS-CERT-001",
+        ),
+        (
+            "app.java",
+            "client.setHostnameVerifier((host, session) -> true);",
+            "client.setHostnameVerifier((host, session) -> false);",
+            "JAVA-TLS-002",
+        ),
+        (
+            "app.swift",
+            "let evaluator = DisabledTrustEvaluator()",
+            "let evaluator = DefaultTrustEvaluator()",
+            "SW-TLS-002",
+        ),
+        (
+            "app.swift",
+            "let settings = [kCFStreamSSLValidatesCertificateChain: false]",
+            "let settings = [kCFStreamSSLValidatesCertificateChain: true]",
+            "SW-TLS-002",
+        ),
+        (
+            "app.go",
+            "TLSClientConfig{InsecureSkipVerify: true}",
+            "TLSClientConfig{InsecureSkipVerify: false}",
+            "GO-TLS-006",
+        ),
+        (
+            "app.cs",
+            "handler.ServerCertificateCustomValidationCallback = (req, cert, chain, errors) => true;",
+            "handler.ServerCertificateCustomValidationCallback = (req, cert, chain, errors) => false;",
+            "CS-TLS-002",
+        ),
+        (
+            "app.php",
+            "$opts = [CURLOPT_SSL_VERIFYPEER => false];",
+            "$opts = [CURLOPT_SSL_VERIFYPEER => true];",
+            "PHP-TLS-009",
+        ),
+        (
+            "app.rb",
+            "http.verify_mode = OpenSSL::SSL::VERIFY_NONE",
+            "http.verify_mode = OpenSSL::SSL::VERIFY_PEER",
+            "RB-TLS-005",
+        ),
+        (
+            "app.sh",
+            "curl -k https://example.test",
+            "curl --cacert ca.pem https://example.test",
+            "SH-CURL-001",
+        ),
+        (
+            "app.ps1",
+            "Invoke-RestMethod -Uri $url -SkipCertificateCheck",
+            "Invoke-RestMethod -Uri $url",
+            "PS-CERT-001",
+        ),
+        (
+            "app.c",
+            "curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);",
+            "curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);",
+            "CC-TLS-002",
+        ),
+        (
+            "app.cpp",
+            "curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);",
+            "curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);",
+            "CC-TLS-002",
+        ),
+    ],
+)
+def test_disabled_tls_patterns_have_safe_controls(
+    tmp_path, name, unsafe, safe, rule_id
+):
+    path = tmp_path / name
+    path.write_text(f"{safe}\n{unsafe}\n", encoding="utf-8")
+    lang = EXT_LANG[path.suffix.lower()]
+    hits = [(item.rule_id, item.line) for item in scan_file(path, lang, root=tmp_path)]
+    assert hits == [(rule_id, 2)]
+
+
+@pytest.mark.parametrize(
+    "source,expected",
+    [
+        ('return redirect(request.args.get("next"))', "PY-OPEN-REDIRECT-001"),
+        (
+            'return RedirectResponse(request.query_params["next"])',
+            "PY-OPEN-REDIRECT-001",
+        ),
+        ('return redirect("/dashboard")', None),
+        (
+            "return redirect(allowlisted_next_url)",
+            None,
+        ),
+        ('# return redirect(request.args.get("next"))', None),
+        ('example = "return redirect(request.args.get(\\"next\\"))"', None),
+        ('return mark_safe(request.GET.get("body"))', "PY-XSS-002"),
+        ('return Markup(request.form["body"])', "PY-XSS-002"),
+        ('return mark_safe(escape(request.GET.get("body")))', None),
+        ('return Markup("<p>fixed</p>")', None),
+        ('# return mark_safe(request.GET.get("body"))', None),
+        ('example = "return mark_safe(request.GET.get(\\"body\\"))"', None),
+    ],
+)
+def test_python_redirect_and_html_escape_rules(source, expected):
+    findings = _scan_text(source, "python", "view.py")
+    assert [item.rule_id for item in findings] == ([expected] if expected else [])
+
+
+@pytest.mark.parametrize(
+    "lang,source",
+    [
+        ("ruby", "# system(command)"),
+        ("ruby", 'example = "system(command)"'),
+        ("python", "# subprocess.run(command, shell=True)"),
+        ("python", 'example = "requests.get(url, verify=False)"'),
+        ("go", '// exec.Command("sh", "-c", command)'),
+        ("java", "// Runtime.getRuntime().exec(command)"),
+        ("swift", "// let evaluator = DisabledTrustEvaluator()"),
+        ("ts_js", "// child_process.exec(request.query.command)"),
+    ],
+)
+def test_command_and_tls_patterns_ignore_comments_and_examples(lang, source):
+    assert _scan_text(source, lang, "sample") == []
 
 
 def test_php_eval_reports_alias_at_sink(tmp_path):

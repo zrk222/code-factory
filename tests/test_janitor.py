@@ -11,6 +11,24 @@ import pytest
 from factoryline import the_janitor_core as _janitor
 
 
+def test_repair_input_pin_tracks_index_head_and_unstaged_scope(tmp_path, monkeypatch):
+    git = {"ls-files": b"index", "rev-parse": b"head"}
+    monkeypatch.setattr(_janitor, "_git_bytes", lambda root, cmd, *args: git[cmd])
+    original = _janitor.repair_input_pin(tmp_path, ["check"], "first")
+    pin = _janitor.repair_input_pin
+    assert pin(tmp_path, ["check", "--root", str(tmp_path)], "second") == original
+    assert pin(tmp_path, ["check", "--root=."], "third") == original
+    git["rev-parse"] = b"new head"
+    changed = pin(tmp_path, ["check"], "first")
+    assert changed != original
+    git["ls-files"] = b"new index"
+    assert pin(tmp_path, ["check"], "first") != changed
+    git["ls-files"] = None
+    assert pin(tmp_path, ["scan", "--staged"], "first") is None
+    args = ["check", "--since=HEAD"]
+    assert pin(tmp_path, args, "first") != pin(tmp_path, args, "second")
+
+
 @pytest.fixture(autouse=True)
 def _isolate_janitor_git(monkeypatch, tmp_path_factory):
     # A nested --basetemp must never let fixture Git commands discover the checkout.

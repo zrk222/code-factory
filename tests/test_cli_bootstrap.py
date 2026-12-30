@@ -6602,6 +6602,8 @@ def test_staged_live_hooks_require_exact_index_schema_and_integrity(tmp_path):
     assert row["document_checks"]["executed"] is False
     for old, new in (
         (b"claude-prompt", b"unexpected"),
+        (b'"onFailure": "block"', b'"onFailure": "continue"'),
+        (b"^(Bash|PowerShell)$", b"Bash|PowerShell"),
         (b"Bash|PowerShell", b"*"),
         (b'"timeout": 25', b'"timeout": 25.0'),
         (b'"timeout": 25', b'"timeout": 25, "timeout": 25'),
@@ -7438,6 +7440,25 @@ def test_factoryd_policy_is_separate_and_survivor_is_source_free(tmp_path, monke
     assert "private_info" not in str(row)
 
 
+def test_hook_object_rejects_ambiguous_or_nonfinite_input():
+    import pytest
+    from factoryline.factory_core.contracts import hook_object
+
+    assert hook_object('{"data":{"elapsed":1.25}}') == {"data": {"elapsed": 1.25}}
+    for invalid in (
+        '{"data":{"id":1,"id":2}}',
+        '{"elapsed":NaN}',
+        '{"elapsed":Infinity}',
+        '{"elapsed":-Infinity}',
+        '{"elapsed":1e999}',
+        "[]",
+        "null",
+        "{} {}",
+    ):
+        with pytest.raises(ValueError):
+            hook_object(invalid)
+
+
 def test_audit_scope_matches_existing_app_and_thread_channels(monkeypatch):
     import hashlib
     import json
@@ -7917,8 +7938,9 @@ def test_polyglot_language_panel(tmp_path, capsys):
     from factoryline.cli_first_lap import _print_worker_coverage
 
     (tmp_path / "client.js").write_text("export const value = 1;")
-    assert main(["scan", str(tmp_path)]) == 0
+    assert main(["scan", str(tmp_path)]) == 4
     output = capsys.readouterr().out
+    assert "gate     : BLOCKED (incomplete_coverage)" in output
     assert (
         "javascript · native INCOMPLETE · next: factory adopt --verify-workers"
         in output
@@ -8069,9 +8091,17 @@ def test_tool_hooks_answer_without_the_full_cli_or_a_receipt(
     assert "[CF VERIFIED]" in json.loads(capsys.readouterr().out)["systemMessage"]
     assert not (tmp_path / ".factory").exists()
     monkeypatch.setattr("sys.stdin", io.StringIO("not json"))
-    assert cli_bootstrap.main(["agent", "claude-pre-tool"]) == 1
+    assert cli_bootstrap.main(["agent", "claude-pre-tool"]) == 2
     failed = capsys.readouterr()
-    assert failed.out == "" and "factory agent claude-pre-tool:" in failed.err
+    assert (
+        failed.out == "" and "Invalid or ambiguous Claude Code hook input" in failed.err
+    )
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
+    assert cli_bootstrap.main(["agent", "claude-pre-tool"]) == 2
+    wrong_event = capsys.readouterr()
+    assert (
+        wrong_event.out == "" and "expected a Claude Code PreToolUse" in wrong_event.err
+    )
     probe = (
         "import io,sys;sys.stdin=io.StringIO(sys.argv[1]);"
         "from factoryline.cli_bootstrap import main;main(['agent','claude-post-tool']);"
@@ -9068,6 +9098,120 @@ def test_app_handoff_mixed_case_routes_and_non_test_files(tmp_path, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["routes"] == 2 and report["test_files"] == 0
     assert "Add one test" in report["next_step"]
+
+
+@pytest.mark.parametrize(
+    "suffix,language,label,source",
+    [
+        ("go", "go", "Go", "cfg := tls.Config{InsecureSkipVerify: true}"),
+        ("java", "java", "Java", "Runtime.getRuntime().exec(command);"),
+        ("kt", "kotlin", "Kotlin", "Runtime.getRuntime().exec(command)"),
+        ("rs", "rust", "Rust", "builder.danger_accept_invalid_certs(true);"),
+        ("swift", "swift", "Swift", "let evaluator = DisabledTrustEvaluator()"),
+        ("js", "js_ts", "JS/TS", "eval(userInput)"),
+        ("ts", "js_ts", "JS/TS", "eval(userInput)"),
+    ],
+)
+def test_app_handoff_local_patterns(tmp_path, capsys, suffix, language, label, source):
+    (tmp_path / f"source.{suffix}").write_text(source)
+    assert _handoff(tmp_path, "--json") == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["static_checks"][language] == 1
+    assert report["blockers"] and "code security" in report["review"]
+    assert _handoff(tmp_path) == 1
+    output = capsys.readouterr().out
+    assert f"1 {label}" in output and source not in output
+
+
+def test_app_handoff_collects_all_mapped_extensions(tmp_path, capsys):
+    from collections import Counter
+    from factoryline.security_sensors.core import EXT_LANG
+
+    for suffix in EXT_LANG:
+        (tmp_path / f"source{suffix}").write_text("\n")
+    assert _handoff(tmp_path, "--json") == 0
+    report = json.loads(capsys.readouterr().out)
+    counts = Counter(EXT_LANG.values())
+    counts["js_ts"] = counts.pop("ts_js")
+    assert report["static_checks"] == {**counts, "incomplete": 0}
+
+
+@pytest.mark.parametrize("extension", ["js", "ts", "mts"])
+def test_app_handoff_mixed_static_checks(tmp_path, capsys, extension):
+    hidden = "synthetic-private-value-123456"
+    api = tmp_path / "api.py"
+    api.write_text(
+        f'password = "{hidden}"\nraise RuntimeError(password)\n'
+        'def lookup(conn, uid):\n    conn.execute(f"SELECT id FROM users WHERE id={uid}")\n'
+    )
+    client = tmp_path / f"client.{extension}"
+    client.write_text("eval(userInput)")
+    assert _handoff(tmp_path, "--json") == 1
+    output = capsys.readouterr()
+    assert hidden not in output.out + output.err
+    report = json.loads(output.out)
+    assert {"SQL", "secrets", "code security"} <= set(report["review"])
+    assert report["static_checks"] == {"python": 1, "js_ts": 1, "incomplete": 0}
+    api.write_text(
+        'def lookup(conn, uid):\n    conn.execute("SELECT id FROM users WHERE id=?", (uid,))'
+    )
+    client.write_text("export default 1")
+    assert _handoff(tmp_path, "--json") == 0
+    assert json.loads(capsys.readouterr().out)["blockers"] == 0
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "def bad(",
+        'cursor.execute(f"SELECT id FROM users WHERE id={uid}")',
+        'query = f"SELECT id FROM users WHERE id={uid}"\nadapter.execute(query)',
+        'query = f"SELECT id FROM users WHERE id={uid}"\nif safe:\n    query = "SELECT 1"\nadapter.execute(query)',
+        'def load(adapter, uid):\n    query: str = f"SELECT id FROM users WHERE id={uid}"\n    alias = query\n    return adapter.execute(alias)',
+    ],
+)
+def test_app_handoff_incomplete_static_checks(tmp_path, capsys, body):
+    (tmp_path / "api.py").write_text(body)
+    (tmp_path / "client.js").write_text("export default 1")
+    assert _handoff(tmp_path, "--json") == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["coverage"] == "INCOMPLETE"
+    assert report["static_checks"] == {"python": 0, "js_ts": 1, "incomplete": 1}
+
+
+def test_app_handoff_sql_bindings_stay_local(tmp_path, capsys):
+    (tmp_path / "api.py").write_text(
+        'def build(uid):\n    query = f"SELECT id FROM users WHERE id={uid}"\n    return query\n'
+        'def load(adapter, uid):\n    query = "SELECT id FROM users WHERE id=?"\n'
+        "    adapter.execute(query, (uid,))\n"
+        '    adapter.execute("SELECT id FROM users WHERE id=?", (uid,))\n'
+        '    query = f"SELECT id FROM users WHERE id={uid}"\n    query = "SELECT 1"\n    adapter.execute(query)\n'
+    )
+    assert _handoff(tmp_path, "--json") == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["coverage"] == "OK" and "SQL" not in report["review"]
+
+
+@pytest.mark.parametrize(
+    "suffix,error", [("ts", RuntimeError), ("java", AttributeError)]
+)
+def test_app_handoff_sensor_failure_keeps_launch_block(
+    tmp_path, monkeypatch, capsys, suffix, error
+):
+    from factoryline.security_sensors import core
+
+    def fail(*args):
+        raise error("private-source-marker")
+
+    monkeypatch.setattr(core, "_scan_text", fail)
+    (tmp_path / f"client.{suffix}").write_text("export default 1")
+    (tmp_path / ".env").write_text("TOKEN=private-source-marker")
+    assert _handoff(tmp_path, "--json") == 2
+    output = capsys.readouterr()
+    assert "private-source-marker" not in output.out + output.err
+    report = json.loads(output.out)
+    assert "secrets" in report["review"] and report["blockers"]
+    assert report["static_checks"]["incomplete"] == 1
 
 
 def test_app_handoff_partial_capture(tmp_path, monkeypatch, capsys):

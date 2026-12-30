@@ -8,8 +8,8 @@ import hashlib
 import subprocess
 import time
 from functools import partial
-from importlib import import_module
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -19,14 +19,15 @@ from .agent_contract import (
     run_contract_command as run_contract_command,
     session_relative,
 )
+from .factory_core.contracts import hook_object as _hook_object
 from .runtime_audit_policy import (
     _cache_bytes,
     _cache_parent,
     _check_ide_health as _check_ide_health,
     _ide_marker as _ide_marker,
     _store_ide_result,
+    probes,
 )
-from .update_check import probe_factory_hygiene as probe_factory_hygiene
 from .repo_coordination import (
     _check_digest,
     _check_dirty,
@@ -37,21 +38,25 @@ from .repo_coordination import (
 )
 
 
+probe_factory_hygiene = probes.probe_factory_hygiene
+
+
 def _ide_coordination(root):
     from .cli_setup import _coordination
 
     return _coordination(root)
 
 
-def _ide_viewer(root, studio):
+def _ide_viewer(root, studio, live):
     try:
-        live = import_module(".live_activity", __package__)
         return studio._activity_url(root, live.live_directory(root))
     except (OSError, ValueError):
         return None
 
 
-def _refresh_ide(load_studio, root, marker, verify, state, recent, automatic):
+def _refresh_ide(
+    load_studio, load_live, root, marker, verify, state, recent, automatic
+):
     """Serialize wrapped checks and verify a lost Live pane before reusing it."""
     studio = load_studio()
     with contextlib.ExitStack() as stack:
@@ -63,13 +68,13 @@ def _refresh_ide(load_studio, root, marker, verify, state, recent, automatic):
         except (OSError, ValueError):
             pass
         if state == b"live":
-            if _ide_viewer(root, studio):
+            if _ide_viewer(root, studio, load_live()):
                 _cache_bytes(marker.with_suffix(".pulse"), b"ok")
                 return True, dict(ok=True, url=None)
             _cache_bytes(marker, b"lost")
         result = verify()
         if automatic and state in (b"live", b"lost") and result["ok"] is True:
-            result["url"] = _ide_viewer(root, studio)
+            result["url"] = _ide_viewer(root, studio, load_live())
             if not result["url"]:
                 result = dict(ok=False, url=None, detail="Live did not reconnect")
         return _store_ide_result(marker, result, recent, automatic)
@@ -385,6 +390,138 @@ def add_contract_parsers(commands, hosts):
     )
 
 
+_TRANSCRIPT_LIMIT = 64 * 1024 * 1024
+_CLAIMS = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\b(?:all\s+)?(?:the\s+)?(?:unit\s+|integration\s+)?tests?\s+"
+        r"(?:(?:now|all|are|still)\s+)*(?:pass(?:es|ed|ing)?|green)\b",
+        r"\b(?:all\s+)?(?:checks|ci|builds?)\s+(?:(?:now|are|is)\s+)*"
+        r"(?:pass(?:es|ed|ing)?|green)\b",
+        r"\bshould\s+(?:now\s+)?(?:work|pass|be\s+fixed)\b",
+        r"\bready\s+(?:to|for)\s+(?:merge|ship|release|review)\b",
+        r"\b(?:is|are|now|been|it's|that's)\s+(?:now\s+|all\s+)?"
+        r"(?:fixed|resolved|working|done|complete|verified)\b",
+        r"^\s*(?:i\s+|i've\s+)?(?:fixed|resolved|implemented|done|verified)\b",
+        r"^\s*(?:all\s+(?:fixed|resolved|verified|green|done)|ship\s+it|"
+        r"looks\s+good\s+to\s+me|(?:this|that|the\s+(?:fix|patch|change))\s+"
+        r"(?:fixes|resolves|addresses)\s+(?:the\s+)?(?:issue|bug|problem|failure))\b"
+        r"(?![^.!?]*\?)",
+        "\u2705",
+    )
+)
+_NEGATION = re.compile(
+    r"\b(?:not|no|never|unverified|untested|without|unable|fail\w*)\b|n't\b",
+    re.IGNORECASE,
+)
+_CONDITIONAL = re.compile(
+    r"\b(?:if|once|when|whenever|until|unless|will|would)\b", re.IGNORECASE
+)
+_VERIFY = re.compile(
+    r"\bfactory(?:\.exe|\.cmd)?\s+(?:check|scan|audit\s+(?:patterns|guard-paths|all|"
+    r"fingerprint|security|evals|governance|workflows|data))\b|\bpytest\b|\b(?:npm|pnpm|yarn|bun)\s+"
+    r"(?:run\s+)?test\b|\bgo\s+test\b|\bcargo\s+(?:test|nextest)\b"
+    r"|\b(?:gradlew|mvnw|gradle|mvn)\b[^|;&]*\b(?:test|check|verify)\b"
+    r"|\bdotnet\s+test\b|\bmake\s+(?:test|check)\b|\bforge\s+qa\b"
+    r"|\b(?:jest|vitest|mocha|phpunit|rspec|tox|nox|ctest|Invoke-Pester)\b",
+    re.IGNORECASE,
+)
+_STDERR_JOIN = re.compile(r"[ \t]+2>&1\s*$")  # keeps the exit code and the output
+
+
+def _git_out(root: Path, *args: str) -> bytes:
+    done = subprocess.run(
+        ["git", *args], cwd=root, capture_output=True, timeout=10, check=False
+    )
+    if done.returncode:
+        raise ValueError(f"git {args[0]} exited {done.returncode}")
+    return done.stdout
+
+
+def _failed_check_label(name: str, output: str) -> str:
+    """Add the verdict and first next step of a finished check to its label."""
+    try:
+        report = json.JSONDecoder().raw_decode(output, output.index("{"))[0]
+        verdict, actions = report["verdict"], report.get("actions") or [""]
+        step = " ".join(str(actions[0]).split())[:200]
+    except (ValueError, LookupError, TypeError, AttributeError):
+        return name
+    except RecursionError:  # deeply nested output must not break the Stop gate
+        return name
+    if verdict not in ("WARN", "BLOCK", "INCOMPLETE"):
+        return name
+    return f"{name}: {verdict}" + (f", next: {step}" if step else "")
+
+
+def _read_session(path: object) -> list[dict[str, Any]]:
+    """Return the transcript rows, reading at most its last 64 MiB."""
+    transcript = Path(str(path or "")).expanduser()
+    if not transcript.is_absolute() or not transcript.is_file():
+        raise OSError("no transcript")
+    with transcript.open("rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        handle.seek(max(0, size - _TRANSCRIPT_LIMIT))
+        lines = handle.read(_TRANSCRIPT_LIMIT).split(b"\n")
+    if size > _TRANSCRIPT_LIMIT:
+        lines = lines[1:]
+    rows = []
+    for line in lines:
+        if not line.strip():
+            continue
+        row = _hook_object(line.decode("utf-8"))
+        if type(row.get("isSidechain", False)) is not bool:
+            raise ValueError("Invalid transcript branch")
+        if not row.get("isSidechain"):
+            rows.append(row)
+    if not rows:
+        raise OSError("No readable transcript")
+    return rows
+
+
+def _claims(text: str) -> list[str]:
+    """Return completion claims outside code and negated sentences."""
+    prose = re.sub(r"```.*?```|`[^`\n]*`", " ", text, flags=re.DOTALL)
+    sentences = [
+        part
+        for part in re.split(r"(?<=[.!?])\s+|\n+", prose)
+        if part.strip() and not _NEGATION.search(part)
+    ]
+    found: list[str] = []
+    for pattern in _CLAIMS:
+        for sentence in sentences:
+            match = pattern.search(sentence)
+            if match and _CONDITIONAL.search(sentence[: match.start()]):
+                continue  # "once CI passes", "if the tests pass": not a claim
+            if match and match.group(0).strip() not in found:
+                found.append(match.group(0).strip())
+    return found[:3]
+
+
+def _verification_name(command: str) -> str | None:
+    """Accept direct checks only. Never echo raw shell arguments into chat."""
+    command = _STDERR_JOIN.sub("", command)
+    if re.search(
+        r"[\n\r;&\x60]|\|\||\$\(|(?:^|\s)(?:--help|-h|--version|--collect-only|--dry-run)\b",
+        command,
+    ):
+        return None
+    head = re.sub(
+        r"^(?:timeout\s+\d+\s+)?(?:rtk\s+(?:proxy\s+)?)?"
+        r'(?:(?:"[^"]*[\\/]|[^\s"]*[\\/])?factory-live(?:\.cmd|\.exe)?"?(?=\s)'
+        r"[^|]*?\s--\s+)?",
+        "",
+        command.strip(),
+    )
+    head = re.sub(r"^(?:uv\s+run\s+|npx\s+|python(?:3(?:\.\d+)?)?\s+-m\s+)+", "", head)
+    head = re.sub(r"^factoryline\.cli(?=\s)", "factory", head)
+    match = _VERIFY.match(head)
+    if not match:
+        return None
+    label = re.sub(r"(?i)^factory(?:\.exe|\.cmd)?", "factory", match.group(0).lower())
+    tool = label.split()[0]
+    return " ".join(label.split()) if tool in {"factory", "forge"} else tool
+
+
 def unchanged_check(output: str, message) -> bool:
     """A pointer to an earlier receipt carries no new verification credit."""
     text = output.strip()
@@ -395,7 +532,7 @@ def unchanged_check(output: str, message) -> bool:
     if not text.startswith("{") or "factory.check-unchanged.v1" not in text:
         return False
     try:
-        row = json.loads(text)
+        row = _hook_object(text)
     except (ValueError, RecursionError):
         return False
     prior = row.get("prior_verdict"), row.get("prior_receipt_sha256")
@@ -418,7 +555,7 @@ def _result_text(block: dict[str, Any]) -> str:
 def _found_nothing(name: str, output: str) -> bool:
     """A `factory check` that reported NO_CHANGES, which verifies no code."""
     with contextlib.suppress(ValueError, AttributeError, RecursionError):
-        report = json.loads(output[output.find("{") :])
+        report = _hook_object(output[output.find("{") :])
         return name == "factory check" and report.get("verdict") == "NO_CHANGES"
     return False
 
@@ -434,7 +571,8 @@ def repo_untouched(git_out, edit: tuple, root: Path) -> bool:
     return False
 
 
-_JS_SUFFIXES = (".js", ".mjs", ".cjs")
+# Track unsupported family members too. They cannot borrow a sibling's proof.
+_JS_SUFFIXES = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".mts", ".cts")
 
 
 def js_edits(root, events, code_edit):
@@ -473,42 +611,78 @@ def js_edits(root, events, code_edit):
 
 
 def _js_worktree_matches(root, inputs):
+    from .first_lap import _isolated_js_source, _isolated_ts_source
+
     for name, digest in inputs.items():
         path = workspace_path_without_links(root, Path(name))
         if not path.is_file() or path.stat().st_size > 262144:
             return False
         with path.open("rb") as stream:
-            if hashlib.sha256(stream.read(262145)).hexdigest() != digest:
+            data = stream.read(262145)
+            eligible = (
+                _isolated_ts_source if name.endswith(".ts") else _isolated_js_source
+            )
+            if not eligible(name, data) or hashlib.sha256(data).hexdigest() != digest:
                 return False
     return True
 
 
-def _js_receipt(output):
-    report = json.loads(output[output.index("{") :])
+def _staged_profile(key, evidence):
+    from .first_lap import _TS_LIB_DIGEST
+
+    if key == "javascript":
+        return "isolated-syntax-check"
+    if evidence.get("compiler_sha256") != _TS_LIB_DIGEST:
+        raise ValueError("Unrecognized TypeScript compiler")
+    dom = any(p.endswith(".d.ts") for p in evidence["inputs"])
+    return "isolated-strict-es2022-dom" if dom else "isolated-strict-es2022"
+
+
+def _js_receipt(output, pin):
+    from .agentic_control import _javascript_evidence_passed
+
+    report = _hook_object(output[output.index("{") :])
     if report.get("scope") != "staged" or report.get("schema") != "factory.check.v1":
         raise ValueError("Expected staged check")
     _check_digest(report, "receipt_sha256")
+    # Validate disjoint suffix sets before merging the per-language input maps.
+    if not _javascript_evidence_passed(report["lanes"]):
+        raise ValueError("Invalid staged language inputs")
     (scan,) = [lane for lane in report["lanes"] if lane.get("lane") == "scan"]
-    js = scan["javascript"]
-    if scan.get("omitted") != 0 or js.get("profile") != "isolated-syntax-check":
-        raise ValueError("Incomplete JavaScript evidence")
+    if (
+        type(scan.get("omitted")) is not int
+        or scan["omitted"]
+        or scan.get("pattern_state") != "OK"
+    ):
+        raise ValueError("Incomplete JavaScript or TypeScript evidence")
     paths = set(report["snapshot"]["paths"])
     names = {p for p in paths if Path(p).suffix.lower() in _JS_SUFFIXES}
+    inputs = {}
+    for key in ("javascript", "typescript"):
+        if key not in scan:
+            continue
+        evidence = scan[key]
+        profile = _staged_profile(key, evidence)
+        if evidence.get("profile") != profile or evidence.get("node_sha256") != pin:
+            raise ValueError("Unrecognized staged compiler evidence")
+        inputs.update(evidence["inputs"])
     if (
-        len(names) > 32
-        or names != js["inputs"].keys()
+        not 0 < len(names) <= 32
+        or names != inputs.keys()
+        or type(scan.get("pattern_files")) is not int
+        or scan["pattern_files"] < len(names)
         or (names != paths and scan.get("complete") is not True)
     ):
         raise ValueError("Incomplete staged coverage")
-    return report["snapshot"], js["inputs"]
+    return report["snapshot"], inputs
 
 
-def _committed_js(root, missing, edits, checks, head, deadline):
+def _committed_js(root, missing, edits, checks, head, deadline, pin):
     """Earlier receipts cover only unchanged, committed bytes after the last edit."""
     covered = {}
     for index, output in reversed(checks):
         with contextlib.suppress(ValueError, TypeError, LookupError, RecursionError):
-            snapshot, inputs = _js_receipt(output)
+            snapshot, inputs = _js_receipt(output, pin)
             if snapshot["head"] != head:
                 covered.update(
                     {p: inputs[p] for p in missing & inputs.keys() if edits[p] < index}
@@ -532,18 +706,21 @@ def _committed_js(root, missing, edits, checks, head, deadline):
 
 
 def _current_js_check(root, output, edits, checks):
-    """Bind Claude's staged JS proof to both the index and the edited paths."""
+    """Bind Claude's staged JS/TS proof to the trusted tool, index and edited paths."""
+    from .assembly_process import _pinned_staged_node
+
     with contextlib.suppress(
         OSError, ValueError, TypeError, LookupError, RecursionError
     ):
-        reported, inputs = _js_receipt(output)
+        _, pin = _pinned_staged_node(root)
+        reported, inputs = _js_receipt(output, pin)
         deadline, rows = time.monotonic() + 5, []
         snapshot = _check_snapshot(root, deadline, None, False, rows)
         if snapshot != reported:
             return False
         missing = edits.keys() - inputs.keys()
         if missing and not _committed_js(
-            root, missing, edits, checks, snapshot["head"], deadline
+            root, missing, edits, checks, snapshot["head"], deadline, pin
         ):
             return False
         selected = [(path, oid) for path, oid in rows if path in inputs]

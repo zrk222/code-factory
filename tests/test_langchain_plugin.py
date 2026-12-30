@@ -50,7 +50,7 @@ def test_cross_tool_plugin_manifests_are_aligned_and_version_bound() -> None:
 
     assert codex == claude
     assert codex["name"] == "code-factory-langgraph"
-    assert codex["version"] == "2.1.5"
+    assert codex["version"] == "2.1.6"
     assert codex["version"] == _json(ROOT / "editors/vscode/package.json")["version"]
     assert f"core {__version__}" in codex["interface"]["longDescription"]
     assert len(codex["interface"]["shortDescription"]) <= 30
@@ -186,12 +186,13 @@ def test_claude_live_plugin_has_scoped_start_and_stop_hooks():
                 "type": "command",
                 "command": "factory agent " + command,
                 "timeout": timeout,
+                **({"onFailure": "block"} if event == "PreToolUse" else {}),
             }
         ]
     # Native tools must also enter the pre-tool repair guard.
     assert len(hooks["PreToolUse"]) == 1
     assert set(hooks["PreToolUse"][0]) == {"hooks"}
-    assert hooks["PostToolUse"][0]["matcher"] == "Bash|PowerShell"
+    assert hooks["PostToolUse"][0]["matcher"] == "^(Bash|PowerShell)$"
 
 
 def test_expertise_muse_plugin_manifest_and_catalog_cover_three_workflows() -> None:

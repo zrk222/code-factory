@@ -97,18 +97,15 @@ def _print_savings_record(a, payload: dict) -> None:
 
 def _positive_elapsed(value: dict[str, Any], label: str) -> int:
     elapsed = value.get("elapsed_ms")
-    if not isinstance(elapsed, int) or isinstance(elapsed, bool) or elapsed <= 0:
+    if type(elapsed) is not int or elapsed <= 0:
         raise SavingsError(
             "ELAPSED_INVALID", f"{label}.elapsed_ms must be a positive integer"
         )
-
     return elapsed
 
 
 def _optional_tokens(value: Any, label: str) -> int | None:
-    if value is not None and (
-        not isinstance(value, int) or isinstance(value, bool) or value < 0
-    ):
+    if value is not None and (type(value) is not int or value < 0):
         raise SavingsError(
             "TOKENS_INVALID", f"{label}.tokens must be a non-negative integer or null"
         )
@@ -639,13 +636,13 @@ def _context_digest(value):
 def _context_created(path, count):
     if not path.exists():
         return datetime.now(timezone.utc).isoformat()
-    if count is None or path.is_symlink() or path.stat().st_size > 1024:
+    if path.is_symlink() or path.stat().st_size > 1024:
         return None
     existing = json.loads(path.read_bytes())
     if not isinstance(existing, dict) or not _context_values(existing, path.stem):
         return None
-    # False denotes an already counted comparison. None means unavailable.
-    return existing["created_at"] if existing["unit"] == "bytes" else False
+    # A repeat refreshes Live without rewriting history. Only upgrade bytes to tokens.
+    return existing["created_at"] if count and existing["unit"] == "bytes" else False
 
 
 def _context_host(directory):
@@ -689,7 +686,7 @@ def _write_context(path, full, short, count, app):
 
     count = count or (app and _cached_tokenizer())
     created = _context_created(path, count)
-    if created or (created is False and app and count):
+    if created or (created is False and app):
         size = count or (lambda text: len(text.encode()))
         row = dict(
             schema="factory.context-size.v1",
@@ -705,6 +702,13 @@ def _write_context(path, full, short, count, app):
             pair = path.stem, row["full"], row["brief"]
             install_totals(
                 Path.home() / ".factoryline", app, None, [pair], live_event=True
+            )
+        elif app:
+            install_totals(
+                Path.home() / ".factoryline",
+                app,
+                None,
+                byte_sizes=(row["full"], row["brief"]),
             )
 
 

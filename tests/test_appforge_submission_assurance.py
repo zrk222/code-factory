@@ -4495,14 +4495,17 @@ def test_editor_exception_receipt_binds_protected_dispatch(
     assert refused.returncode and "AssertionError" in refused.stderr
 
 
-def test_vscode_website_upload_defaults_to_no_cli_publication():
+def test_vscode_defaults_to_protected_cli_and_keeps_website_upload_opt_in():
     import yaml
 
     workflow = yaml.safe_load(
         (ROOT / ".github/workflows/vscode-marketplace.yml").read_text()
     )
     triggers = workflow.get("on", workflow.get(True))
-    assert triggers["workflow_dispatch"]["inputs"]["web_upload"]["default"] is True
+    inputs = triggers["workflow_dispatch"]["inputs"]
+    assert inputs["publish"]["default"] is False
+    assert inputs["web_upload"]["default"] is False
+    assert "inputs.publish == true" in workflow["jobs"]["publish"]["if"]
     assert "inputs.web_upload != true" in workflow["jobs"]["publish"]["if"]
     assert workflow["jobs"]["authorize"]["environment"] == "vscode-marketplace"
     assert "needs.authorize.result == 'success'" in workflow["jobs"]["validate"]["if"]

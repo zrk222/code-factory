@@ -484,7 +484,7 @@ def _uninstall_block(header, user, block, original, data, mode):
     return "stripped_block", header + user, original or mode
 
 
-def doctor_hook_result(outcome):
+def doctor_hook_result(outcome, *, quiet=False):
     """Report managed Git hook failures and allow an absent optional runner."""
     code, report = outcome["exit_code"], outcome["report"]
     if not code:
@@ -492,8 +492,12 @@ def doctor_hook_result(outcome):
     problems = [c for c in report["checks"] if c["status"] not in ("ok", "info")]
     states = {(r["probe_id"], r["status"]) for r in problems}
     if code == 1 and states == {("runner_and_lanes", "warn")}:
-        print("Doctor: optional test runner unavailable.", file=sys.stderr)
+        if not quiet:
+            print("Doctor: optional test runner unavailable.", file=sys.stderr)
         return 0
     state = report["overall_status"]
-    print(f"Doctor {state}. Run factory doctor --strict for details.", file=sys.stderr)
+    if not quiet:
+        print(
+            f"Doctor {state}. Run factory doctor --strict for details.", file=sys.stderr
+        )
     return code

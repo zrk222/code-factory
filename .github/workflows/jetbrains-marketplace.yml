@@ -21,7 +21,7 @@ on:
         default: ""
         type: string
       cadence_exception_version:
-        description: "Type 2.1.5 for the owner-approved editor cadence exception. Earlier exact-version opt-ins remain supported."
+        description: "Type 2.1.6 for the owner-approved editor cadence exception. Earlier exact-version opt-ins remain supported."
         required: false
         default: ""
         type: string
@@ -216,11 +216,14 @@ jobs:
             elif [[ "$EXCEPTION_VERSION" == "2.1.5" ]]; then
               test "$RELEASE_REF" = jetbrains-v2.1.5
               grep -Fx 'version = "2.1.5"' editors/intellij/build.gradle.kts
+            elif [[ "$EXCEPTION_VERSION" == "2.1.6" ]]; then
+              test "$RELEASE_REF" = jetbrains-v2.1.6
+              grep -Fx 'version = "2.1.6"' editors/intellij/build.gradle.kts
             elif [[ -z "$EXCEPTION_VERSION" ]]; then
               echo "A cadence exception must name its exact version." >&2
               exit 1
             else
-              echo "Only versions 1.2.0, 1.3.4, 1.3.6, 1.5.1, 2.0.0, 2.1.1, 2.1.2, and 2.1.5 may be explicitly opted in." >&2
+              echo "Only versions 1.2.0, 1.3.4, 1.3.6, 1.5.1, 2.0.0, 2.1.1, 2.1.2, 2.1.5, and 2.1.6 may be explicitly opted in." >&2
               exit 1
             fi
             python - <<'PY'
@@ -232,7 +235,7 @@ jobs:
           contract = json.loads(Path(os.environ["RELEASE_CONTRACT_PATH"]).read_text())
           assert contract["approved_by"] == os.environ["GITHUB_ACTOR"]
           now = datetime.now(timezone.utc)
-          current = os.environ.get("EXCEPTION_VERSION", "") in {"1.2.0", "1.3.4", "1.3.6", "1.5.1", "2.0.0", "2.1.1", "2.1.2", "2.1.5"}
+          current = os.environ.get("EXCEPTION_VERSION", "") in {"1.2.0", "1.3.4", "1.3.6", "1.5.1", "2.0.0", "2.1.1", "2.1.2", "2.1.5", "2.1.6"}
           assert current, "A cadence exception must name its exact version"
           version = os.environ["EXCEPTION_VERSION"]
           tag = f"jetbrains-v{version}"
@@ -275,6 +278,12 @@ jobs:
           if version == "2.1.5":
               value["owner_request_record"] = {
                   "request": "Approve the 2.1.5 editor cadence exceptions as zrk222", "recorded_at": now.isoformat(),
+                  "scope": [f"VS Code/Open VSX {version}", f"JetBrains {version}"],
+                  "candidate_sha": value["source_commit"],
+              }
+          if version == "2.1.6":
+              value["owner_request_record"] = {
+                  "request": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222", "recorded_at": now.isoformat(),
                   "scope": [f"VS Code/Open VSX {version}", f"JetBrains {version}"],
                   "candidate_sha": value["source_commit"],
               }

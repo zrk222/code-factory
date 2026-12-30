@@ -987,8 +987,7 @@ def _live_env(operation):
 
     if app := live_app():
         env["FACTORY_LIVE_APP"] = app
-        if os.name == "nt":
-            bind_meter_cache(env)
+        bind_meter_cache(env)
     env.pop("FACTORY_LIVE_OPERATION", None)
     if operation:
         env["FACTORY_LIVE_OPERATION"] = operation.path.name

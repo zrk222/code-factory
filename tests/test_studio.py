@@ -667,6 +667,19 @@ def test_studio_status_is_exact_and_loopback_only(tmp_path: Path):
         server.server_close()
 
 
+def test_studio_telemetry_records_status_without_copying_private_results():
+    from factoryline.product_missions import studio_telemetry
+
+    digest = "a" * 64
+    private = {"ok": False, "stderr": "private diagnostic"}
+    failure = studio_telemetry("check", private, -0.5, digest)
+    assert failure["status"] == "ERROR" and failure["duration_ms"] == 0
+    assert failure["attributes"]["result_sha256"] == digest
+    assert "private diagnostic" not in str(failure)
+    success = studio_telemetry("check", {"ok": True}, 0.125, digest)
+    assert success["status"] == "OK" and success["duration_ms"] == 125
+
+
 def test_dashboard_preserves_unknowns_and_exposes_control_state(tmp_path: Path):
     dashboard = studio_dashboard(tmp_path)
     assert dashboard["schema"] == "factory.studio.dashboard.v1"
@@ -5595,6 +5608,18 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 latest.repeated=true; latest.sequence++;
                 paint();
                 if(!cell('brief-event').includes('Repeat · counted once')||cell('session-saved')!=='75') throw Error('recounted duplicate');
+                const fallback={unit:'bytes',full:'420',brief:'120',sequence:3,at_ms:latest.at_ms};
+                const help=document.getElementById('meter-help');
+                const withBytes=comparison=>paintTokenSavings(null,null,null,null,null,null,null,null,null,{editor,comparison,byte_latest:fallback});
+                withBytes(null);
+                if(document.querySelectorAll('#meter-help').length!==1||!help.textContent.includes('factory doctor')||
+                   !document.getElementById('meter-comparison-help').textContent.toLowerCase().includes('matched runs')) throw Error('recovery and comparison guidance collided');
+                if(help.hidden||!cell('brief-event').includes('300 fewer bytes')||cell('session-saved')!=='—'||!cell('pair-count').includes('Sizes only')) throw Error('missing byte guidance');
+                withBytes({...context,latest});
+                if(help.hidden||cell('session-saved')!=='75') throw Error('mixed bytes and tokens');
+                fallback.at_ms--;
+                withBytes({...context,latest});
+                if(!help.hidden||!cell('brief-event').includes('Repeat')) throw Error('old byte event masked new tokens');
                 latest.full='10';latest.brief='15';latest.repeated=false;latest.sequence++;
                 paint();
                 if(!cell('brief-event').includes('5 more')) throw Error('negative savings hidden');
@@ -5603,7 +5628,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 latest.at_ms=Date.now()-(2*60+5)*60000;latest.sequence++;
                 paint();
                 const event=document.querySelector('#brief-event');
-                if(!cell('brief-event').includes('none for 2 h 5 min')||!cell('brief-event').includes('5 more')||event.dataset.tone!=='stale'||
+                if(!cell('brief-event').includes('Last report 2 h 5 min ago')||!cell('brief-event').includes('5 more')||event.dataset.tone!=='stale'||
                    document.querySelector('#meter-table').dataset.briefs!=='stale') throw Error('stale briefs not marked');
                 latest.at_ms=Date.now();latest.sequence++;
                 paint();
@@ -7771,11 +7796,155 @@ def test_live_meter_keeps_configured_cache_and_rejects_invalid_ranks(
         before = env.copy()
         telemetry.bind_meter_cache(env)
         assert env == before
-    env = {}
+    env = {"LOCALAPPDATA": str(tmp_path / "AppData/Local")}
+    monkeypatch.setattr(telemetry.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(telemetry.sys, "platform", "win32")
     telemetry.bind_meter_cache(env)
-    assert env["TIKTOKEN_CACHE_DIR"] == str(folder)
+    assert "TIKTOKEN_CACHE_DIR" not in env
     monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(folder))
     assert telemetry._cached_tokenizer() is None
+
+
+def test_meter_cache_paths(tmp_path, monkeypatch):
+    from factoryline import telemetry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(
+        telemetry.tempfile, "gettempdir", lambda: str(tmp_path / "temp")
+    )
+    first = tmp_path / "temp/data-gym-cache"
+    local = tmp_path / "redirected"
+    env = {"LOCALAPPDATA": str(local), "XDG_CACHE_HOME": str(local)}
+    assert list(telemetry.meter_cache_paths("win32", env)) == [
+        first,
+        local / "Temp/data-gym-cache",
+        tmp_path / "AppData/Local/Temp/data-gym-cache",
+        local / "data-gym-cache",
+        local / "tiktoken",
+    ]
+    for platform, root in (("darwin", tmp_path / "Library/Caches"), ("linux", local)):
+        assert list(telemetry.meter_cache_paths(platform, env)) == [
+            first,
+            root / "data-gym-cache",
+            root / "tiktoken",
+        ]
+
+
+@pytest.mark.parametrize(
+    "platform,relative",
+    [
+        ("win32", "AppData/Local/Temp/data-gym-cache"),
+        ("linux", ".cache/tiktoken"),
+        ("darwin", "Library/Caches/data-gym-cache"),
+    ],
+)
+def test_live_meter_skips_corrupt_redirected_cache(
+    tmp_path, monkeypatch, platform, relative
+):
+    import hashlib
+    from factoryline import telemetry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(telemetry.sys, "platform", platform)
+    monkeypatch.setattr(telemetry.tempfile, "gettempdir", lambda: str(tmp_path))
+    good = tmp_path / relative
+    bad = tmp_path / "data-gym-cache"
+    for cache, byte in ((good, b"a"), (bad, b"b")):
+        cache.mkdir(parents=True)
+        (cache / telemetry._RANK_FILE).write_bytes(byte * 3613922)
+    monkeypatch.setattr(
+        telemetry, "_RANK_HASH", hashlib.sha256(b"a" * 3613922).hexdigest()
+    )
+    child = {}
+    telemetry.bind_meter_cache(child)
+    assert child == {"TIKTOKEN_CACHE_DIR": str(good)}
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", "")
+    assert telemetry._cached_tokenizer() is None
+
+
+@pytest.mark.parametrize(
+    "host,variable",
+    [("codex", "CODEX_THREAD_ID"), ("claude", "CLAUDE_CODE_SESSION_ID")],
+)
+def test_live_meter_byte_fallback_recovers_across_tabs(
+    tmp_path, monkeypatch, host, variable
+):
+    from factoryline import live_activity as live, savings, telemetry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    monkeypatch.setenv(variable, "fallback-test")
+    app = live.client_app(host)
+    monkeypatch.setenv("FACTORY_LIVE_APP", app)
+    root = tmp_path / "checkout"
+    root.mkdir()
+    directory = live.live_directory(root, create=True)
+    store = tmp_path / ".factoryline"
+    monkeypatch.setattr(telemetry, "_cached_tokenizer", lambda: None)
+    full = {"value": "unpublished text"}
+    savings.record_context(directory, full, "é")
+    views = {}
+    telemetry.project_usage(app, views)
+    totals = views["meter_totals"]
+    assert totals["byte_latest"]["brief"] == "2"
+    assert "unpublished" not in json.dumps(totals)
+    assert totals["comparison"] is None
+    assert "byte_latest" not in telemetry.install_totals(store, host + "-other", None)
+    first = next((directory / "context").glob("*.json"))
+    original = first.read_bytes()
+    for brief, expected in (("longer", "6"), ("é", "2")):
+        savings.record_context(directory, full, brief)
+        current = telemetry.install_totals(store, app, None)
+        assert current["byte_latest"]["brief"] == expected
+        assert current["comparison"] is None
+    assert first.read_bytes() == original
+    monkeypatch.setattr(telemetry, "_cached_tokenizer", lambda: len)
+    for _ in range(2):
+        savings.record_context(directory, full, "é")
+    totals = telemetry.install_totals(store, app, None)
+    assert "byte_latest" not in totals
+    assert totals["comparison"]["session"]["pairs"] == 1
+    assert totals["comparison"]["session"]["brief"] == "1"
+    assert totals["comparison"]["latest"]["repeated"]
+    monkeypatch.setattr(telemetry, "_cached_tokenizer", lambda: None)
+    savings.record_context(directory, full, "next")
+    fallback = telemetry.install_totals(store, app, None)
+    assert fallback["byte_latest"]["brief"] == "4"
+    assert fallback["comparison"] == totals["comparison"]
+    monkeypatch.setenv("FACTORY_AUTO_USAGE", "off")
+    assert telemetry.install_totals(store, app, None) is None
+
+
+def test_live_meter_bounds_transient_sizes_without_losing_verified_totals(
+    tmp_path, monkeypatch
+):
+    from factoryline import telemetry
+
+    monkeypatch.setattr(telemetry.time, "time_ns", lambda: 123456789)
+    with closing(telemetry._private_meter(tmp_path)) as db, db:
+        telemetry._meter_schema(db)
+        telemetry._bind_meter_host(db, "first", "codex")
+        telemetry._meter_counter(db, "first", 100)
+        telemetry._meter_counter(db, "first", 180)
+        for i in range(256):
+            telemetry._byte_event(db, str(i), (200, 50), False)
+        telemetry._byte_event(db, "256", (200, 50), False)
+        telemetry._byte_event(db, "1", (300, 60), False)
+        assert telemetry._byte_event(db, "0", None, False) is None
+        assert telemetry._byte_event(db, "1", None, False)["brief"] == "60"
+        assert telemetry._meter_counter(db, "first", 180) == "80"
+    _assert_byte_meter_count(tmp_path / "usage-v1.sqlite3")
+
+
+def _assert_byte_meter_count(path):
+    with closing(sqlite3.connect(path)) as connection:
+        if not {"session", "at_ms", "original", "brief"} <= {
+            row[1] for row in connection.execute("PRAGMA table_info(brief_bytes)")
+        }:
+            raise AssertionError("Missing byte meter data")
+        assert connection.execute("SELECT COUNT(*) FROM brief_bytes").fetchone() == (
+            256,
+        )
 
 
 def test_live_meter_weekly_delta_needs_timings_and_equivalence_in_window():
@@ -15028,6 +15197,9 @@ def test_live_brief_meter_refreshes_changed_samples_and_marks_disconnected_total
     const local={...latest,workspace_only:true,repeated:false};
     paintBriefEvent("codex",{unit:"bytes",latest:local});
     assert.match(event.textContent,/Workspace only .*5 more bytes/);
+    paintBriefEvent("codex",{unit:"bytes",latest:{...local,workspace_only:false,unit:"bytes"}});
+    assert.match(event.textContent,/5 more bytes .*Token counter unavailable/);
+    assert.match(event.title,/Saved excludes this report/);
     paintBriefEvent("codex",{unit:"tokens",latest:local});
     assert.match(event.textContent,/Workspace only .*5 more tokens/);
     paint();
@@ -16746,6 +16918,25 @@ def test_live_meters_resume_without_losing_or_replaying_samples(tmp_path):
             expect(page.locator(selector)).to_have_text("\u2014")
 
 
+def test_live_strict_staged_scan_without_summary_is_incomplete(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    monkeypatch.chdir(tmp_path)
+    directory = live.live_directory(tmp_path, create=True)
+    live.write_live_record(directory / "viewer.json", {"port": 4567})
+    args = ["scan", "--root", ".", "--staged", "--json", "--require-complete"]
+
+    def scan():
+        live.record_scan_result(dict(state="INCOMPLETE", verdict="INCOMPLETE"))
+        return 2
+
+    monkeypatch.setattr(live, "_result_path", lambda *_: None)
+    assert live.observe_client("codex", "factory", "scan", scan, arguments=args) == 2
+    row = live.live_view_snapshot(tmp_path)["operations"][0]
+    assert row["verdict"] == "INCOMPLETE"
+    assert row["exit_code"] == 2 and "receipt_sha256" not in row
+
+
 def test_live_staged_static_only_revalidates_exact_index(tmp_path, monkeypatch, capsys):
     import subprocess
     from functools import partial
@@ -16841,5 +17032,10 @@ def test_live_staged_static_only_revalidates_exact_index(tmp_path, monkeypatch, 
     git("add", "--", "app.py")
     assert not clean(tmp_path, operation, result)
     assert cli_bootstrap.main([*args, "--require-complete"]) == 2
-    capsys.readouterr()
+    strict = json.loads(capsys.readouterr().out)
+    assert strict["verdict"] == "INCOMPLETE"
+    assert (
+        strict["staged_scope"]["change_sha256"]
+        != result["staged_scope"]["change_sha256"]
+    )
     assert live.live_view_snapshot(tmp_path)["operations"][0]["verdict"] == "INCOMPLETE"

@@ -98,9 +98,12 @@ port, and says plainly when it could not start; otherwise it stays silent. Befor
 tool runs, a `factory`, `specline`, `forgeline`, `hsf`, `prestige` or
 `appforge` command is refused with the exact `factory-live --root . --host
 claude -- …` command to run instead, so the live pane records it. The first
-code edit in a Git repository waits for `factory doctor --strict` through
-factory-live. A pass is cached across sessions for up to 12 hours for the same
-repository, Factory version, Python executable and `factory.toml` contents.
+code edit in a Git repository runs `factory doctor --strict --managed-hook --json`
+through factory-live. Managed checks allow absent optional companions. They
+still block incompatible installations and unsafe workspace state. Standalone
+`factory doctor --strict` checks every companion. The IDE can reuse a toolchain
+check for up to five minutes. Changing the project or database configuration
+invalidates it. Workspace safety is checked on every admission.
 A failed check blocks the edit and shows available fixes and the exact command
 to rerun. A fresh pass includes the Live URL when available. After a
 foreground `factory check`, `factory scan` or `forge qa` passes, a scoped
@@ -135,7 +138,7 @@ Cursor and Copilot get project hooks in `.codex/hooks.json`,
 only from `~/.junie/config.json`, so it needs `--user`. The command adds a
 pre-tool hook, a post-tool hook and a stop hook, keeps your other hooks and replaces earlier
 Code Factory entries. Codex also asks you to trust new hooks in `/hooks`.
-The first code edit of a session runs `factory doctor --strict`. The pass is
+The first code edit of a session runs `factory doctor --strict --managed-hook --json`. The pass is
 cached as it is for Claude. That edit also names the Live pane. A foreground
 `factory check` that passes shows **✅ [CF VERIFIED]**. A turn that edited code
 ends only after a CF check passed after the last edit. A second stop goes
@@ -143,6 +146,20 @@ through with a warning. Codex, Copilot and Junie show these messages directly.
 Cursor has no hook field that shows a message, so the hooks ask the agent to
 repeat the CF line in its reply, and the stop gate submits a follow-up message.
 `FACTORY_AGENT_HOOKS=off` pauses these hooks.
+
+**Choose one Claude Code integration per project.** The Live plugin and
+`factory setup --editor claude` both install session, prompt, pre-tool,
+shell-result and strict Stop hooks. Using both can duplicate work. Setup
+preserves existing settings and refuses to overwrite a custom file. To
+refresh unchanged settings previously installed by setup, preview
+`factory setup --remove --dry-run` and reinstall with the same editor options.
+Only the optional `factory first-proof --print-hooks` template also triggers
+First Proof after each edit. The pre-tool guard requests blocking if the
+hook fails. Check that `factory` is on Claude Code's PATH before enabling it.
+
+For just the completion gate, run `factory agent stop-gate --install --strict`.
+It keeps strict mode on subsequent installs. A missing or invalid transcript
+cannot substantiate a verified result.
 
 To pause Code Factory's PreToolUse and PostToolUse hooks, set
 `FACTORY_CLAUDE_HOOKS=off` in the environment that starts Claude Code. SessionStart

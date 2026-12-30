@@ -16,6 +16,21 @@ from pathlib import Path
 from factoryline.assembly_process import MAX_STREAM_BYTES
 
 
+def test_staged_worker_closes_all_pipes_after_shutdown(monkeypatch):
+    from io import BytesIO, TextIOWrapper
+
+    worker = assembly_process._StagedScanWorker()
+    worker._proc = object()
+    worker._unit = SimpleNamespace(close=lambda: None)
+    worker._streams = pipes = (TextIOWrapper(BytesIO()), TextIOWrapper(BytesIO()))
+    monkeypatch.setattr(assembly_process, "_stop", lambda proc, unit: True)
+    stderr = BytesIO(b"diagnostic")
+    assembly_process._drain_quietly(stderr)
+    worker.close()
+    worker.close()
+    assert all(stream.closed for stream in (*pipes, stderr))
+
+
 @pytest.mark.skipif(
     os.name != "nt" and sys.platform != "linux", reason="native identity unsupported"
 )

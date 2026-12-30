@@ -1,33 +1,13 @@
-"""Tell the user a newer version exists. Never install it for them.
+"""Notify users of newer releases without installing anything.
 
-WHY THIS IS A NOTIFIER AND NOT AN AUTO-UPDATER
-----------------------------------------------
-Two reasons, and the second is the real one.
-
-First, mechanically: pip is pull-only. Nothing can push code into an already
-installed Python environment. Any "auto-update" for a PyPI package means the
-package silently modifying the user's environment from inside itself, which is a
-self-modifying supply chain and is treated as an anti-pattern for good reason.
-
-Second, and this decides it: this product's central claim is that nothing
-consequential happens without approval. Shipping a component that rewrites a
-user's installed software without asking would contradict the thing being sold,
-in the one place a security-minded buyer would look hardest.
-
-So this module reports and stops. It prints the command; a human runs it.
-
-PRIVACY
--------
-Interactive checks use one plain GET to the public PyPI JSON endpoint. The
-request contains no project path, account identifier, usage data, or telemetry.
-The result is cached per user so repeated runs stay offline. Failure is silent:
-a version check must never break a build, and an air-gapped install must not be
-nagged.
+The optional check sends only a fixed PyPI metadata request and caches a result
+for 24 hours. Offline use and network failures never prevent command execution.
 """
 
 from __future__ import annotations
 
 import ast
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import ctypes
@@ -86,24 +66,13 @@ def user_cache_path(
 
 
 def _parse_version(value: str) -> tuple[int, ...]:
-    """Best-effort numeric tuple for comparison.
-
-    Deliberately simple. Non-numeric suffixes are dropped rather than guessed at,
-    because a wrong ordering here would tell someone to downgrade.
-    """
-    parts: list[int] = []
+    """Compare only leading digits in each component, never release suffixes."""
+    parts = []
     for chunk in value.split("."):
-        # Leading digits only. Stripping every digit from "3rc1" would yield 31,
-        # turning a release candidate into a version 28 releases ahead and
-        # telling the user to "upgrade" to it.
-        digits = ""
-        for char in chunk:
-            if not char.isdigit():
-                break
-            digits += char
-        if not digits:
+        match = re.match(r"\d+", chunk)
+        if not match:
             break
-        parts.append(int(digits))
+        parts.append(int(match[0]))
     return tuple(parts)
 
 
@@ -185,24 +154,13 @@ def _read_cache(path: Path, installed_version: str = __version__) -> dict | None
         if checked.tzinfo is None:
             return None
         checked = checked.astimezone(timezone.utc)
-    except (
-        OSError,
-        UnicodeDecodeError,
-        json.JSONDecodeError,
-        KeyError,
-        TypeError,
-        ValueError,
-    ):
+    except (OSError, KeyError, TypeError, ValueError):
         return None
     age = datetime.now(timezone.utc) - checked
-    if age < timedelta(minutes=-5):
-        return None
-    if age > timedelta(hours=CACHE_TTL_HOURS):
+    if not timedelta(minutes=-5) <= age <= timedelta(hours=CACHE_TTL_HOURS):
         return None
     result = _make_result(latest, checked.isoformat(), cached=True)
-    if result["status"] != payload["status"]:
-        return None
-    return result
+    return result if result["status"] == payload["status"] else None
 
 
 def _write_cache(path: Path, result: dict) -> None:
@@ -259,15 +217,7 @@ def check_for_update(
             latest = payload["info"]["version"]
             if not _valid_version(latest):
                 raise ValueError("version index returned an invalid package version")
-    except (
-        urllib.error.URLError,
-        TimeoutError,
-        KeyError,
-        TypeError,
-        ValueError,
-        json.JSONDecodeError,
-        OSError,
-    ):
+    except (OSError, KeyError, TypeError, ValueError):
         latest = None
 
     result = _make_result(latest, checked_at, cached=False)
@@ -305,6 +255,18 @@ class _UnsafeState(ValueError):
     pass
 
 
+class _InspectionLimit(ValueError):
+    pass
+
+
+class _StateTransient(TimeoutError):
+    """Only fixed local diagnostics may be shown in the Doctor report."""
+
+
+_MAX_STATE_ENTRIES = 10_000
+_MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+
+
 def _local_stat(path):
     info = path.lstat()
     if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
@@ -330,7 +292,7 @@ def _writable(path, info):
     mode = os.W_OK | (os.X_OK if directory else 0)
     if not info.st_mode & 0o222 or not os.access(path, mode):
         if not os.path.lexists(path):
-            raise TimeoutError("State entry disappeared")
+            raise _StateTransient("State entry disappeared")
         raise _UnsafeState(f"not_writable:{path.name}")
 
 
@@ -339,7 +301,7 @@ def _database_busy(path):
         try:
             if _local_stat(path.with_name(path.name + suffix)).st_size:
                 if suffix == "-journal":
-                    raise TimeoutError("SQLite rollback journal active")
+                    raise _StateTransient("SQLite rollback journal active")
                 return True
         except FileNotFoundError:
             continue
@@ -361,12 +323,12 @@ def _wal_snapshot(path, root, deadline):
     """Keep SQLite's mutable WAL index in a private, bounded disposable copy."""
     temp = Path(tempfile.gettempdir()).resolve()
     if temp.is_relative_to(root):
-        raise TimeoutError("No external snapshot directory")
+        raise _StateTransient("No external snapshot directory")
     wal = path.with_name(path.name + "-wal")
     sources = (path, wal)
     before = [_local_stat(source) for source in sources]
-    if sum(info.st_size for info in before) > 64 * 1024 * 1024:
-        raise TimeoutError("SQLite snapshot too large")
+    if sum(info.st_size for info in before) > _MAX_SNAPSHOT_BYTES:
+        raise _InspectionLimit("SQLite database and WAL exceed 64 MiB combined")
     with tempfile.TemporaryDirectory(dir=temp) as folder:
         copy = Path(folder) / path.name
         for source, info in zip(sources, before):
@@ -375,20 +337,20 @@ def _wal_snapshot(path, root, deadline):
                 (copy.parent / source.name).open("xb") as writer,
             ):
                 if not os.path.samestat(info, os.fstat(reader.fileno())):
-                    raise TimeoutError("SQLite file replaced")
+                    raise _StateTransient("SQLite file replaced")
                 remaining = info.st_size
                 while remaining:
                     if time.monotonic() > deadline:
-                        raise TimeoutError("SQLite snapshot timed out")
+                        raise _StateTransient("SQLite snapshot timed out")
                     block = reader.read(min(remaining, 256 * 1024))
                     if not block:
-                        raise TimeoutError("SQLite snapshot truncated")
+                        raise _StateTransient("SQLite snapshot truncated")
                     writer.write(block)
                     remaining -= len(block)
         if list(map(_file_identity, before)) != [
             _file_identity(_local_stat(source)) for source in sources
         ] or not _database_busy(path):
-            raise TimeoutError("SQLite snapshot changed")
+            raise _StateTransient("SQLite snapshot changed")
         return _sqlite_valid(copy.as_uri() + "?mode=ro", deadline)
 
 
@@ -404,7 +366,7 @@ def _sqlite_valid(uri, deadline):
             sqlite3.SQLITE_CORRUPT,
             sqlite3.SQLITE_NOTADB,
         ):
-            raise TimeoutError("SQLite check incomplete") from exc
+            raise _StateTransient("SQLite check incomplete") from exc
         valid = False
     return valid
 
@@ -412,8 +374,10 @@ def _sqlite_valid(uri, deadline):
 def _quick_check_sqlite(path, root, deadline):
     """Bound inspection to 64 MiB and the shared deadline without writing workspace state."""
     before = _local_stat(path)
-    if time.monotonic() > deadline or before.st_size > 64 * 1024 * 1024:
-        raise TimeoutError("SQLite snapshot unavailable")
+    if before.st_size > _MAX_SNAPSHOT_BYTES:
+        raise _InspectionLimit("SQLite database exceeds 64 MiB")
+    if time.monotonic() > deadline:
+        raise _StateTransient("SQLite inspection timed out")
     if _database_busy(path):
         valid = _wal_snapshot(path, root, deadline)
     else:
@@ -421,9 +385,9 @@ def _quick_check_sqlite(path, root, deadline):
         if _file_identity(before) != _file_identity(
             _local_stat(path)
         ) or _database_busy(path):
-            raise TimeoutError("SQLite changed during inspection")
+            raise _StateTransient("SQLite changed during inspection")
     if time.monotonic() > deadline:
-        raise TimeoutError("SQLite inspection timed out")
+        raise _StateTransient("SQLite inspection timed out")
     if not valid or not before.st_size:
         raise _UnsafeState(f"sqlite_corrupt:{path.name}")
 
@@ -440,6 +404,13 @@ def _state_batch(entries):
     return checked
 
 
+def _inventory_bound(deadline, count):
+    if count > _MAX_STATE_ENTRIES:
+        raise _InspectionLimit(".factory exceeds 10,000 entries")
+    if time.monotonic() > deadline:
+        raise _StateTransient("State inventory timed out")
+
+
 def _state_entries(folder, strict, deadline):
     pending = [folder]
     count = 0
@@ -451,14 +422,14 @@ def _state_entries(folder, strict, deadline):
                 with os.scandir(parent) as entries:
                     for entry in entries:
                         count += 1
-                        if count > 10000 or time.monotonic() > deadline:
-                            raise TimeoutError("State inspection limit reached")
+                        _inventory_bound(deadline, count)
                         batch.append(entry)
             if os.name == "nt" and len(batch) >= 8:
                 groups = pool.map(_state_batch, (batch[i::4] for i in range(4)))
             else:
                 groups = (_state_batch(batch),)
             for checked in groups:
+                _inventory_bound(deadline, count)
                 for path, info in checked:
                     if stat.S_ISDIR(info.st_mode):
                         if strict:
@@ -482,14 +453,18 @@ def _inspect_state(root, strict, details):
     if not stat.S_ISDIR(info.st_mode):
         raise _UnsafeState("not_directory:.factory")
     _writable(folder, info)
-    deadline = time.monotonic() + (0.5 if strict else 0.1)
+    deadline = time.monotonic() + (1.5 if strict else 0.1)
     databases = []
     for path, info in _state_entries(folder, strict, deadline):
         if path.suffix.lower() in (".sqlite", ".sqlite3", ".db"):
             _writable(path, info)
             databases.append(path)
     details["databases"] = len(databases)
+    _inventory_bound(deadline, 0)
     if strict:
+        # Windows link counts require an lstat per entry. Keep that cost separate
+        # from the single deadline shared by all SQLite integrity checks.
+        deadline = time.monotonic() + 0.5
         for path in databases:
             _quick_check_sqlite(path, root, deadline)
             details["checked_dbs"] += 1
@@ -500,6 +475,15 @@ def probe_factory_hygiene(root, *, strict=True):
     details = dict(exists=False, anomalies=[], checked_dbs=0, strict=strict)
     try:
         _inspect_state(root, strict, details)
+    except _InspectionLimit as exc:
+        return _probe(
+            "factory_hygiene",
+            "fail",
+            f"Inspection limit exceeded ({exc})",
+            details,
+            "Back up state and ask the workspace administrator to review supported "
+            "retention or database maintenance. Preserve active files and journals.",
+        )
     except (PermissionError, _UnsafeState) as exc:
         issue = str(exc) if isinstance(exc, _UnsafeState) else type(exc).__name__
         details["anomalies"].append(issue)
@@ -511,10 +495,11 @@ def probe_factory_hygiene(root, *, strict=True):
             "Check the workspace and .factory permissions, links and databases.",
         )
     except OSError as exc:
+        reason = str(exc) if isinstance(exc, _StateTransient) else type(exc).__name__
         return _probe(
             "factory_hygiene",
             "transient",
-            f"State check incomplete ({type(exc).__name__})",
+            f"State check incomplete ({reason})",
             details,
             "Retry when local state is stable.",
         )
@@ -915,10 +900,8 @@ def _copy_sample(root, names, destination):
         path, info = _source_path(root, name)
         if path.suffix != ".py" or info.st_size > 128 * 1024:
             raise ValueError("Invalid smoke source")
-        with path.open("rb") as stream:
-            raw = stream.read(128 * 1024 + 1)
-            opened = os.fstat(stream.fileno())
-        if not os.path.samestat(info, opened) or len(raw) != info.st_size:
+        raw = _sample_bytes(root, name, 128 * 1024)
+        if len(raw) != info.st_size:
             raise ValueError("Smoke source changed")
         (destination / f"sample_{index}.py").write_bytes(raw)
 
@@ -982,6 +965,19 @@ def codeql_location(root):
     except (OSError, RuntimeError):
         return "unavailable"
     return "on_path"
+
+
+def _ide_config_key(root, name, limit):
+    try:
+        data = _sample_bytes(root, name, limit)
+        if not data and _local_stat(root / name).st_size:
+            return os.urandom(32)
+        return hashlib.sha256(data).digest()
+    except FileNotFoundError:
+        return b"missing"
+    except (OSError, ValueError):
+        # Never reuse a verdict for linked, unreadable or unstable inputs.
+        return os.urandom(32)
 
 
 def _sample_bytes(root, name, limit=16384):

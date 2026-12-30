@@ -11238,9 +11238,11 @@ def test_signed_completion_only_cli_receipt_does_not_clear_unknown(
     assert captured_output.out, captured_output.err
     result = json.loads(captured_output.out)
     # Real exception failure proves invocation, not a matching output assertion.
-    assert code == (1 if command_prefix[0] == "audit" else 0)
+    assert code == (1 if command_prefix[0] == "audit" else 4)
     if command_prefix[0] == "scan":
         assert result["state"] == "INCOMPLETE"
+        assert result["gate"]["decision"] == "BLOCKED"
+        assert result["gate"]["reasons"] == ["incomplete_coverage"]
         result = result["static_security"]
     assert result["state"] == "INCOMPLETE"
     assert result["finding_counts"] == {"QUALITY_UNKNOWN_TEST_ORACLE": 1}

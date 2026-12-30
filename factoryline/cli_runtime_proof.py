@@ -8,6 +8,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from .repo_coordination import workspace_path_without_links
+from .runtime_audit_process import bounded_file_sha256
 from .cli_ide import (
     _proof_routes,
     _show_proof_routes,
@@ -254,26 +256,27 @@ def _run_admission(args: Any) -> int:
     return code
 
 
+def _e2e_module():
+    from . import e2e_proof
+
+    return e2e_proof
+
+
 def _run_e2e(args: Any) -> int:
-    from .e2e_proof import (
-        E2EProofError,
-        public_e2e_proof_receipt,
-        verify_e2e_proof,
-        write_e2e_proof_artifacts,
-    )
+    e2e_proof = _e2e_module()
 
     workspace = Path(args.root).resolve()
     manifest = Path(args.manifest)
     if not manifest.is_absolute():
         manifest = workspace / manifest
     try:
-        receipt = verify_e2e_proof(workspace, manifest)
+        receipt = e2e_proof.verify_e2e_proof(workspace, manifest)
         artifacts = (
-            write_e2e_proof_artifacts(receipt, Path(args.out_dir))
+            e2e_proof.write_e2e_proof_artifacts(receipt, Path(args.out_dir))
             if args.out_dir
             else None
         )
-    except E2EProofError as exc:
+    except e2e_proof.E2EProofError as exc:
         error = {
             "schema": "factory.e2e_proof.error.v1",
             "marker": exc.code,
@@ -287,7 +290,7 @@ def _run_e2e(args: Any) -> int:
             file=sys.stderr,
         )
         return 2
-    public = public_e2e_proof_receipt(receipt)
+    public = e2e_proof.public_e2e_proof_receipt(receipt)
     if args.json:
         output = {"receipt": public}
         if artifacts:
@@ -479,10 +482,15 @@ def _open_t3_thread(args: Any) -> int:
         return 2
 
 
-def _first_proof_checkpoint(args: Any) -> int:
-    from .adoption import AdoptionError, t3_checkpoint_first_proof, t3_current_mission
-    from .e2e_proof import E2EProofError
+def _adoption_module():
+    from . import adoption
 
+    return adoption
+
+
+def _first_proof_checkpoint(args: Any) -> int:
+    adoption = _adoption_module()
+    e2e_proof = _e2e_module()
     path = args.t3_checkpoint
     if (
         args.current_mission
@@ -521,7 +529,7 @@ def _first_proof_checkpoint(args: Any) -> int:
     store = args.checkpoint_store or Path.home() / ".factoryline" / "t3-checkpoints"
     try:
         if args.current_mission or args.checkpoint_mission is not None:
-            mission = t3_current_mission(
+            mission = adoption.t3_current_mission(
                 Path(args.root),
                 path,
                 store,
@@ -532,7 +540,7 @@ def _first_proof_checkpoint(args: Any) -> int:
                 json.dumps(mission, indent=2) if args.json else _mission_text(mission)
             )
             return 0
-        receipt = t3_checkpoint_first_proof(
+        receipt = adoption.t3_checkpoint_first_proof(
             Path(args.root),
             path,
             store,
@@ -543,8 +551,8 @@ def _first_proof_checkpoint(args: Any) -> int:
             native_manifest=getattr(args, "native_manifest", None),
         )
     except (
-        AdoptionError,
-        E2EProofError,
+        adoption.AdoptionError,
+        e2e_proof.E2EProofError,
         OSError,
         UnicodeError,
         ValueError,
@@ -584,30 +592,20 @@ def _mission_text(mission: dict) -> str:
     )
 
 
+def _language_conflict(args, other):
+    flags = "mine test since python checkpoint_store checkpoint_status checkpoint_mission current_mission require_strict_spec"
+    return any(getattr(args, name, None) for name in (*flags.split(), other))
+
+
 def _first_proof_typescript(args: Any) -> int:
     """Report a reviewed ForgeLine proof in human and machine modes."""
-    from .adoption import AdoptionError, run_first_proof_typescript
-
-    if any(
-        getattr(args, name, None)
-        for name in (
-            "mine",
-            "test",
-            "since",
-            "python",
-            "t3_checkpoint",
-            "checkpoint_store",
-            "checkpoint_status",
-            "checkpoint_mission",
-            "current_mission",
-            "require_strict_spec",
-        )
-    ):
+    adoption = _adoption_module()
+    if _language_conflict(args, "t3_checkpoint"):
         return _proof_usage_error(
             args, "--typescript-manifest is a separate First Proof selection"
         )
     try:
-        result = run_first_proof_typescript(
+        result = adoption.run_first_proof_typescript(
             Path(args.root),
             args.typescript_manifest,
             out_dir=Path(args.out_dir) if args.out_dir else None,
@@ -617,10 +615,10 @@ def _first_proof_typescript(args: Any) -> int:
             args,
             "JavaScript and TypeScript proof needs the Code Factory [factory] extra.",
         )
-    except (AdoptionError, KeyError, OSError, TypeError, ValueError) as exc:
+    except (adoption.AdoptionError, KeyError, OSError, TypeError, ValueError) as exc:
         message = (
             str(exc)
-            if isinstance(exc, AdoptionError)
+            if isinstance(exc, adoption.AdoptionError)
             else "Check the workspace and reviewed mutant manifest."
         )
         return _proof_usage_error(args, message)
@@ -635,33 +633,18 @@ def _first_proof_typescript(args: Any) -> int:
 
 def _first_proof_native(args: Any) -> int:
     """Run a hash-bound native-language mutation proof from a reviewed manifest."""
-    from .e2e_proof import E2EProofError, run_native_first_proof
-
-    if any(
-        getattr(args, name, None)
-        for name in (
-            "mine",
-            "test",
-            "since",
-            "python",
-            "typescript_manifest",
-            "checkpoint_status",
-            "checkpoint_store",
-            "current_mission",
-            "checkpoint_mission",
-            "require_strict_spec",
-        )
-    ):
+    e2e_proof = _e2e_module()
+    if _language_conflict(args, "typescript_manifest"):
         return _proof_usage_error(
             args, "--native-manifest is a separate First Proof selection"
         )
     try:
-        result = run_native_first_proof(
+        result = e2e_proof.run_native_first_proof(
             Path(args.root),
             args.native_manifest,
             out_dir=Path(args.out_dir) if args.out_dir else None,
         )
-    except (E2EProofError, OSError, TypeError, ValueError) as exc:
+    except (e2e_proof.E2EProofError, OSError, TypeError, ValueError) as exc:
         return _proof_usage_error(
             args,
             f"Native First Proof BLOCKED · {exc}",
@@ -677,16 +660,39 @@ def _first_proof_native(args: Any) -> int:
     return {"CAUGHT": 0, "MISSED": 1, "INCOMPLETE": 2}.get(result["status"], 2)
 
 
-def _agent_hooks_payload() -> dict[str, Any]:
+def _claude_live_hooks():
+    """Keep project setup and the Live plugin on the same synchronous lifecycle."""
+    hooks = {}
+    for event, action, timeout in (
+        ("SessionStart", "claude-start", 10),
+        ("UserPromptSubmit", "claude-prompt", 25),
+        ("PreToolUse", "claude-pre-tool", 60),
+        ("PostToolUse", "claude-post-tool", 10),
+        ("Stop", "stop-gate --strict", 30),
+    ):
+        command = dict(
+            type="command", command="factory agent " + action, timeout=timeout
+        )
+        if event == "PreToolUse":
+            command["onFailure"] = "block"
+        group = {"hooks": [command]}
+        if event == "PostToolUse":
+            group["matcher"] = "^(Bash|PowerShell)$"
+        hooks[event] = [group]
+    return hooks
+
+
+def _agent_hooks_payload(*, post_edit=True) -> dict[str, Any]:
     proof = "factory first-proof --since HEAD"
 
     def hook(command):
         return {"type": "command", "command": command}
 
-    claude = {
-        "PreToolUse": [{"hooks": [hook("factory agent claude-pre-tool")]}],
-        "PostToolUse": [{"matcher": "Edit|Write", "hooks": [hook(proof)]}],
-    }
+    claude = _claude_live_hooks()
+    if post_edit:
+        claude["PostToolUse"].append(
+            {"matcher": "^(Edit|Write|MultiEdit|NotebookEdit)$", "hooks": [hook(proof)]}
+        )
     pre = "factory agent host-hook --host {} --event pre-tool"
     cursor = {
         "preToolUse": [{"command": pre.format("cursor")}],
@@ -728,10 +734,8 @@ def _agent_hooks_payload() -> dict[str, Any]:
 
 def _review_candidates(root, routes):
     """Only suggest fixed filenames. Discovery cannot authorize or run commands."""
-    from .adoption import _reviewed_typescript_mutant
-    from .e2e_proof import read_native_manifest
-    from .repo_coordination import workspace_path_without_links
-    from .runtime_audit_process import bounded_file_sha256
+    adoption = _adoption_module()
+    e2e_proof = _e2e_module()
 
     by_language = {r["language"].lower(): r for r in routes}
     if "javascript/typescript" in by_language:
@@ -741,7 +745,7 @@ def _review_candidates(root, routes):
                 _, raw = bounded_file_sha256(path, 64_000, include_bytes=True)
                 data = json.loads(raw.decode("utf-8"))
                 if isinstance(data, dict):
-                    _reviewed_typescript_mutant(root, data)
+                    adoption._reviewed_typescript_mutant(root, data)
                     workspace_path_without_links(root, Path(data["mutants"][0]["path"]))
                     by_language["javascript/typescript"]["command"] = (
                         "factory first-proof --typescript-manifest mutant.json"
@@ -751,7 +755,7 @@ def _review_candidates(root, routes):
     if by_language.keys() == {"javascript/typescript"}:
         return
     try:
-        _, data = read_native_manifest(root, Path("review.json"))
+        _, data = e2e_proof.read_native_manifest(root, Path("review.json"))
     except (OSError, ValueError, RecursionError):
         return
     language = data["language"]
@@ -760,8 +764,7 @@ def _review_candidates(root, routes):
 
 
 def _discover_proof(args):
-    from .adoption import first_proof_survey
-
+    adoption = _adoption_module()
     if any(
         getattr(args, flag, None)
         for flag in (
@@ -790,7 +793,7 @@ def _discover_proof(args):
         return _proof_usage_error(
             args, "Choose an existing project folder with --root."
         )
-    survey = first_proof_survey(root)
+    survey = adoption.first_proof_survey(root)
     routes = list(_proof_routes(survey))
     if routes:
         _review_candidates(root, routes)
@@ -893,31 +896,22 @@ def _run_first_proof(args: Any) -> int:
         )
     ):
         return _first_proof_checkpoint(args)
-    from .adoption import (
-        FIRST_PROOF_ASSERTION,
-        FIRST_PROOF_DEMO_HEADLINE,
-        FIRST_PROOF_MUTATION,
-        FIRST_PROOF_ORIGINAL,
-        FIRST_PROOF_STRONG_ASSERTION,
-        AdoptionError,
-        run_first_proof,
-    )
-    from .e2e_proof import E2EProofError
-
+    adoption = _adoption_module()
+    e2e_proof = _e2e_module()
     code = _first_proof_preflight(args)
     if code is not None:
         return code
     if not args.json:
         print(
-            FIRST_PROOF_DEMO_HEADLINE,
+            adoption.FIRST_PROOF_DEMO_HEADLINE,
             flush=True,
         )
     try:
-        result = run_first_proof(
+        result = adoption.run_first_proof(
             Path(args.root).resolve(),
             out_dir=Path(args.out_dir) if args.out_dir else None,
         )
-    except (AdoptionError, E2EProofError, OSError) as exc:
+    except (adoption.AdoptionError, e2e_proof.E2EProofError, OSError) as exc:
         error = {
             "schema": "factory.first-proof.error.v1",
             "code": getattr(exc, "code", "E_FIRST_PROOF_FAILED"),
@@ -936,12 +930,12 @@ def _run_first_proof(args: Any) -> int:
         print("MISSED (built-in sample). The feature broke. The test still passed.")
         print()
         print(f"{'Original: free shipping on $50+':<36} | Broken: never free")
-        print(f"{FIRST_PROOF_ORIGINAL:<36} | {FIRST_PROOF_MUTATION}")
+        print(f"{adoption.FIRST_PROOF_ORIGINAL:<36} | {adoption.FIRST_PROOF_MUTATION}")
         print(f"{'Weak test passed':<36} | Weak test passed")
         print(f"{'Strong test passed':<36} | Strong test failed")
         print()
-        print(f"Weak:   {FIRST_PROOF_ASSERTION}")
-        print(f"Strong: {FIRST_PROOF_STRONG_ASSERTION}")
+        print(f"Weak:   {adoption.FIRST_PROOF_ASSERTION}")
+        print(f"Strong: {adoption.FIRST_PROOF_STRONG_ASSERTION}")
         print()
         print(f"Open or share the card: {result['proof_card']['paths']['svg']}")
         print(f"Sample evidence: {result['activation_path']}")
@@ -952,9 +946,8 @@ def _run_first_proof(args: Any) -> int:
 
 def _run_first_proof_on_repo(args: Any) -> int | None:
     """Run the proof on the caller's tests; None means fall back to the sample."""
-    from .adoption import AdoptionError, run_first_proof_on_repo
-    from .e2e_proof import E2EProofError
-
+    adoption = _adoption_module()
+    e2e_proof = _e2e_module()
     since = getattr(args, "since", None)
     if not args.json:
         note = (
@@ -969,14 +962,14 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
             flush=True,
         )
     try:
-        result = run_first_proof_on_repo(
+        result = adoption.run_first_proof_on_repo(
             Path(args.root).resolve(),
             python=getattr(args, "python", None),
             out_dir=Path(args.out_dir) if args.out_dir else None,
             since=since,
             test=getattr(args, "test", None),
         )
-    except (AdoptionError, E2EProofError, OSError) as exc:
+    except (adoption.AdoptionError, e2e_proof.E2EProofError, OSError) as exc:
         return _first_proof_repo_error(args, exc)
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))

@@ -1755,6 +1755,7 @@ def workflow_store(root, clock=None, **options):
 
 def test_local_store_schema_matches_live_databases(tmp_path):
     import sqlite3
+    from factoryline import telemetry
     from factoryline.cli_scan_scope import _VerdictConnection
 
     contract = Path(__file__).parent / "fixtures/local_stores.sqlite.sql"
@@ -1767,7 +1768,11 @@ def test_local_store_schema_matches_live_databases(tmp_path):
         cache.initialize()
         cache.initialize()
         rows.update(cache.iterdump())
-    assert len(declared) == 4
+    with closing(telemetry._private_meter(tmp_path)) as meter:
+        telemetry._meter_schema(meter)
+        telemetry._bind_meter_host(meter, "test", "codex")
+        rows.update(meter.iterdump())
+    assert len(declared) == 5
     assert set(declared) == {
         statement
         for statement in rows
@@ -1777,6 +1782,7 @@ def test_local_store_schema_matches_live_databases(tmp_path):
                 "CREATE TABLE journal ",
                 "CREATE TABLE ingress ",
                 "CREATE TABLE scan_verdicts_v1(",
+                "CREATE TABLE brief_bytes ",
             )
         )
     }
@@ -4157,6 +4163,71 @@ def _strict_stop(tmp_path, capsys, monkeypatch, transcript, active=False) -> dic
     return json.loads(capsys.readouterr().out)
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"hook_event_name":"Stop","stop_hook_active":"false"}',
+        '{"hook_event_name":"Stop","stop_hook_active":false,"stop_hook_active":true}',
+        '{"hook_event_name":"Stop","tool_input":[]}',
+        '{"hook_event_name":"Stop","x":1e999}',
+        '{"hook_event_name":"Stop","x":NaN}',
+        '{"hook_event_name":"Stop","prompt":"private-marker"',
+        "[" * 2000,
+    ],
+)
+def test_claude_bad_event_is_a_bounded_failure(raw, monkeypatch, capsys):
+    import io
+
+    monkeypatch.setattr("sys.stdin", io.StringIO(raw))
+    with pytest.raises(SystemExit) as exc:
+        main(["agent", "stop-gate", "--strict"])
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert not captured.out and "private-marker" not in captured.err
+
+
+@pytest.mark.parametrize(
+    "mode", ["missing", "broken", "duplicate", "reversed", "failed"]
+)
+def test_claude_strict_stop_rejects_ambiguous_session(
+    tmp_path, capsys, monkeypatch, mode
+):
+    log = tmp_path / "session.jsonl"
+    check, result = _tool(
+        "c", "Bash", '{"verdict":"PASS"}', command="factory check --json"
+    )
+    if mode != "missing":
+        rows = [check, result]
+        if mode == "duplicate":
+            rows.insert(1, _tool("c", "Bash", "failed", error=True)[1])
+        if mode == "reversed":
+            rows.reverse()
+        if mode == "failed":
+            result["message"]["content"][0]["exit_code"] = 1
+        _session(log, *_tool("e", "Edit", file_path="app.py"), *rows)
+        if mode == "broken":
+            with log.open("a") as handle:
+                handle.write('{"private-marker":')
+    first = _strict_stop(tmp_path, capsys, monkeypatch, log)
+    assert first["decision"] == "block" and "private-marker" not in str(first)
+    again = _strict_stop(tmp_path, capsys, monkeypatch, log, active=True)
+    assert set(again) == {"systemMessage"} and "CF VERIFIED" not in str(again)
+
+
+def test_claude_duplicate_verdict_cannot_verify(tmp_path, capsys, monkeypatch):
+    output = '{"verdict":"BLOCK","verdict":"PASS"}'
+    command = "factory check --json"
+    assert "CF VERIFIED" not in str(
+        _post_bash(tmp_path, capsys, monkeypatch, command, output)
+    )
+    log = _session(
+        tmp_path / "session.jsonl",
+        *_tool("e", "Edit", file_path="app.py"),
+        *_tool("c", "Bash", output, command=command),
+    )
+    assert _strict_stop(tmp_path, capsys, monkeypatch, log)["decision"] == "block"
+
+
 def test_strict_stop_gate_requires_a_cf_check_after_the_last_code_edit(
     tmp_path, capsys, monkeypatch
 ) -> None:
@@ -4465,6 +4536,31 @@ def test_doctor_marker_is_shared_by_sessions_and_follows_version_and_config(
     assert configured != marker
     monkeypatch.setattr(cli_agent, "__version__", "0.0.0-test")
     assert _doctor_marker(repo) != configured
+
+
+def test_doctor_marker_tracks_database_and_companion_drift(tmp_path, monkeypatch):
+    from factoryline import protocol
+
+    binary = tmp_path / "companion"
+    monkeypatch.setattr(protocol, "companion_binary", lambda name: str(binary))
+    initial = _doctor_marker(tmp_path)
+    binary.write_bytes(b"installed")
+    installed = _doctor_marker(tmp_path)
+    assert installed != initial
+    config = tmp_path / "factory.database.json"
+    config.write_bytes(b"{}")
+    configured = _doctor_marker(tmp_path)
+    assert configured != installed
+    config.write_bytes(b"{{")
+    assert _doctor_marker(tmp_path) != configured
+    config.write_bytes(b"x" * 16385)
+    assert _doctor_marker(tmp_path) != _doctor_marker(tmp_path)
+    config.unlink()
+    try:
+        config.symlink_to(binary)
+    except OSError:
+        pytest.skip("Symlinks unavailable")
+    assert _doctor_marker(tmp_path) != _doctor_marker(tmp_path)
 
 
 def test_claims_skip_conditional_and_future_wording() -> None:
@@ -6727,6 +6823,7 @@ def test_run_cf_doctor_reads_live_url_and_failed_checks(tmp_path, monkeypatch) -
         "factory",
         "doctor",
         "--strict",
+        "--managed-hook",
         "--json",
     ]
     bad = '{"ok": false, "installation_ok": true, "provenance_ok": false}'
@@ -7042,7 +7139,8 @@ def test_host_start_attaches_before_edit_and_respects_opt_out(
     )
     monkeypatch.setattr(ide_playbook, "_page_lost", lambda *_: False)
     monkeypatch.setattr(
-        "factoryline._local_display",
+        ide_playbook,
+        "_local_display",
         lambda env: not env.get("SSH_CLIENT"),
     )
     payload = {"cwd": str(root), "session_id": "abc"}
@@ -8807,7 +8905,19 @@ def test_claude_staged_js_pin_guidance(tmp_path, capsys, monkeypatch):
     assert "FACTORY_STAGED_NODE_SHA256" in response["reason"]
 
 
-def test_claude_strict_staged_js_current_inputs(tmp_path, capsys, monkeypatch):
+@pytest.fixture
+def staged_node_pin(tmp_path, monkeypatch):
+    node = tmp_path / "trusted-node"
+    node.write_bytes(b"fixture only; never execute")
+    pin = hashlib.sha256(node.read_bytes()).hexdigest()
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(node))
+    monkeypatch.setenv("FACTORY_STAGED_NODE_SHA256", pin)
+    return pin
+
+
+def test_claude_strict_staged_js_current_inputs(
+    tmp_path, capsys, monkeypatch, staged_node_pin
+):
     import time
     from factoryline import compat_sha
     from factoryline.first_lap import _staged_node_result
@@ -8822,10 +8932,18 @@ def test_claude_strict_staged_js_current_inputs(tmp_path, capsys, monkeypatch):
     snapshot = _check_snapshot(root, time.monotonic() + 5, None, False)
 
     def stop(inputs, error=False, *, shell=False, scan=False):
-        lane = dict(lane="scan", state="PASS", omitted=0, complete=False, audited=0)
+        lane = dict(
+            lane="scan",
+            state="PASS",
+            omitted=0,
+            complete=False,
+            audited=0,
+            pattern_state="OK",
+            pattern_files=2,
+        )
         if inputs:
             lane["javascript"] = _staged_node_result(
-                inputs, "a" * 64, "isolated-syntax-check"
+                inputs, staged_node_pin, "isolated-syntax-check"
             )
         report = dict(
             schema="factory.check.v1",
@@ -8885,6 +9003,99 @@ def test_claude_strict_staged_js_current_inputs(tmp_path, capsys, monkeypatch):
     assert stop(files)["decision"] == "block"
 
 
+@pytest.mark.parametrize("mixed", [False, True])
+def test_claude_strict_typescript_receipt(
+    tmp_path, capsys, monkeypatch, staged_node_pin, mixed
+):
+    from factoryline import compat_sha, first_lap
+
+    root = tmp_path / "repo"
+    git = _git_repo(root)
+    (root / "a.ts").write_bytes(b"export const x: number = 1;")
+    if mixed:
+        (root / "b.js").write_bytes(b"const y = 2;")
+    git("add", ".")
+    monkeypatch.setenv("FACTORY_STAGED_TS_LIB", str(tmp_path))
+
+    def compiler(blobs, *_):
+        return first_lap._staged_node_result(
+            blobs,
+            staged_node_pin,
+            "isolated-strict-es2022",
+            compiler_sha256=first_lap._TS_LIB_DIGEST,
+        )
+
+    monkeypatch.setattr(first_lap, "_compile_staged_typescript", compiler)
+    monkeypatch.setattr(
+        first_lap,
+        "_check_staged_javascript",
+        lambda blobs, *_: first_lap._staged_node_result(
+            blobs, staged_node_pin, "isolated-syntax-check"
+        ),
+    )
+    result = main(["check", "--root", str(root), "--staged", "--strict", "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert result == 0, report["actions"]
+
+    def stop(proof):
+        transcript = _session(
+            tmp_path / "ts.jsonl",
+            *_tool("edit", "Edit", file_path="a.ts"),
+            *_tool(
+                "check",
+                "Bash",
+                json.dumps(proof),
+                command="factory check --staged --strict --json",
+            ),
+        )
+        return _strict_stop(root, capsys, monkeypatch, transcript)
+
+    assert stop({"verdict": "PASS"})["decision"] == "block"
+    assert "CF VERIFIED" in stop(report)["systemMessage"]
+    if mixed:
+        from factoryline.cli_wrap import _js_receipt
+
+        for target, source in (
+            ("javascript", "typescript"),
+            ("typescript", "javascript"),
+        ):
+            for overlap in (False, True):
+                invalid = json.loads(json.dumps(report))
+                scan = next(lane for lane in invalid["lanes"] if lane["lane"] == "scan")
+                scan[target]["inputs"].update(scan[source]["inputs"])
+                scan[target]["checked"] = len(scan[target]["inputs"])
+                if not overlap:
+                    del scan[source]
+                del invalid["receipt_sha256"]
+                invalid["receipt_sha256"] = compat_sha(invalid)
+                with pytest.raises(ValueError, match="Invalid staged language inputs"):
+                    _js_receipt(json.dumps(invalid), staged_node_pin)
+                assert stop(invalid)["decision"] == "block"
+    with monkeypatch.context() as unpinned:
+        unpinned.delenv("FACTORY_STAGED_NODE_SHA256")
+        assert stop(report)["decision"] == "block"
+    for change in (
+        {"checked": 0},
+        {"compiler_sha256": "a" * 64},
+        {"node_sha256": "a" * 64},
+        {"state": "WARN"},
+        {"profile": "isolated-syntax-check"},
+    ):
+        invalid = json.loads(json.dumps(report))
+        scan = next(lane for lane in invalid["lanes"] if lane["lane"] == "scan")
+        scan["typescript"].update(change)
+        del invalid["receipt_sha256"]
+        invalid["receipt_sha256"] = compat_sha(invalid)
+        assert stop(invalid)["decision"] == "block"
+    extra = root / "unverified.tsx"
+    extra.write_bytes(b"export default 1;")
+    unsupported = stop(report)
+    assert unsupported["decision"] == "block" and "TSX" in unsupported["reason"]
+    extra.unlink()
+    (root / "a.ts").write_bytes(b"export const x: number = 2;")
+    assert stop(report)["decision"] == "block"
+
+
 def test_claude_js_worktree_rejects_link(tmp_path):
     from factoryline.cli_agent import _js_worktree_matches
 
@@ -8901,7 +9112,7 @@ def test_claude_js_worktree_rejects_link(tmp_path):
 
 
 def test_claude_committed_js_requires_prior_current_proof(
-    tmp_path, capsys, monkeypatch
+    tmp_path, capsys, monkeypatch, staged_node_pin
 ):
     import time
     from factoryline import compat_sha
@@ -8915,8 +9126,15 @@ def test_claude_committed_js_requires_prior_current_proof(
         data = b"const value=1;"
         (root / name).write_bytes(data)
         git("add", name)
-        js = _staged_node_result({name: data}, "a" * 64, "isolated-syntax-check")
-        lane = dict(lane="scan", state="PASS", omitted=0, javascript=js)
+        js = _staged_node_result({name: data}, staged_node_pin, "isolated-syntax-check")
+        lane = dict(
+            lane="scan",
+            state="PASS",
+            omitted=0,
+            javascript=js,
+            pattern_state="OK",
+            pattern_files=1,
+        )
         report = dict(
             schema="factory.check.v1",
             verdict="PASS",

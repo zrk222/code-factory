@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
+import io
 import time
 from contextlib import contextmanager
 from threading import RLock
 import json
 import os
 import re
-from functools import lru_cache, partial
+import tokenize
+from functools import lru_cache
 from itertools import chain, islice
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -64,272 +67,20 @@ def _disk_cache_file_lock(cache_path: Path):
             fh.close()
 
 
-_error = partial(dict, severity="error")
-_warning = partial(dict, severity="warning")
-_JS_TRIVIA = r"(?:\s|/\*(?:[^*\n]|\*(?!/))*\*/)*"
-_JS_JOIN = _JS_TRIVIA + r"\+" + _JS_TRIVIA
-
-RULES: dict[str, list[dict]] = {
-    "php": [
-        _error(
-            rule_id="PHP-EVAL-001",
-            cwe="95",
-            message="PHP eval on potentially untrusted input",
-            pattern=r"\beval\s*\(\s*\$_(GET|POST|REQUEST|COOKIE)",
-        ),
-        _error(
-            rule_id="PHP-SQLI-002",
-            cwe="89",
-            message="SQL string built by direct superglobal interpolation",
-            pattern=r"(SELECT|INSERT|UPDATE|DELETE)[^;\n]{0,200}\$_(GET|POST|REQUEST)",
-            unless=r"\b(intval|floatval|absint|prepare|real_escape_string|quote)\s*\(|\((int|float)\)",
-        ),
-        _warning(
-            rule_id="PHP-UNSERIALIZE-003",
-            cwe="502",
-            message="unserialize() on request input (object injection)",
-            pattern=r"\bunserialize\s*\(\s*\$_(GET|POST|REQUEST|COOKIE)",
-        ),
-        _warning(
-            rule_id="PHP-XSS-004",
-            cwe="79",
-            message="superglobal echoed without htmlspecialchars",
-            pattern=r"echo\s+\$_(GET|POST|REQUEST|SERVER\['PHP_SELF'\])",
-        ),
-        _error(
-            rule_id="PHP-CMD-005",
-            cwe="78",
-            message="shell command composed from request input",
-            pattern=r"(shell_exec|system|passthru|exec)\s*\([^)]*\$_(GET|POST|REQUEST)",
-        ),
-        _error(
-            rule_id="PHP-INCL-006",
-            cwe="98",
-            message="dynamic include/require of request-controlled path (RFI/LFI)",
-            pattern=r"(include|require)(_once)?\s*\(?\s*\$_(GET|POST|REQUEST)",
-        ),
-        _warning(
-            rule_id="PHP-CRYPTO-007",
-            cwe="327",
-            message="weak hash (md5/sha1) used on password-ish variable",
-            pattern=r"\b(md5|sha1)\s*\(\s*\$(passwd|password|pwd|hash)",
-        ),
-        _warning(
-            rule_id="PHP-EXTRACT-008",
-            cwe="15",
-            message="extract() on superglobal enables variable overwrite",
-            pattern=r"\bextract\s*\(\s*\$_(GET|POST|REQUEST)",
-        ),
-    ],
-    "ts_js": [
-        _error(
-            rule_id="TSJS-EVAL-001",
-            cwe="95",
-            message="eval/Function constructor on dynamic input",
-            pattern=r"\b(eval\s*\(|new\s+Function\s*\()",
-        ),
-        _error(
-            rule_id="TSJS-SQLI-007",
-            cwe="89",
-            message="SQL built with a dynamic value. Bind parameters separately.",
-            prefilter=r"(?i)\b(?:select|insert|update|delete|with)\b",
-            pattern=(
-                r"(?i)(?:[=(:,]|return\s+)\s*(?P<q>[\x22\x27\x60])"
-                r"\s*(?:select|insert|update|delete|with)\b"
-                # A later, unrelated string on the same line cannot supply the plus.
-                r"(?:(?!(?P=q))[^\\\n]|\\.){0,512}?"
-                rf"(?:\$\{{|(?P=q){_JS_JOIN}"
-                rf"""(?:(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\x60(?:[^\x60\\]|\\.)*\x60){_JS_JOIN}){{0,170}}"""
-                r"(?:[\w$({]|\x60(?:[^\x60\\]|\\.){0,512}?\$\{))"
-            ),
-            unless=r"^\s*(?://|/\*|\*)",
-        ),
-        _warning(
-            rule_id="TSJS-DHI-002",
-            prefilter="dangerouslySetInnerHTML",
-            cwe="79",
-            message="dangerouslySetInnerHTML with non-static value",
-            pattern=r"dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html:\s*(?!['\"]).",
-        ),
-        _error(
-            rule_id="TSJS-SHELL-003",
-            cwe="78",
-            message="child_process with shell:true invites injection",
-            pattern=r"(exec|spawn)s?(Sync)?\s*\([^)]*shell\s*:\s*true",
-        ),
-        _warning(
-            rule_id="TSJS-PROTO-004",
-            cwe="1321",
-            message="recursive merge without __proto__ guard (prototype pollution)",
-            pattern=r"\b(deepMerge|deepClone|deepExtend|mergeDeep)\b",
-        ),
-        _error(
-            rule_id="TSJS-JWT-005",
-            cwe="347",
-            message="JWT verification accepting arbitrary algorithms",
-            pattern=r"jwt\.verify\s*\([^)]*algorithms\s*:\s*\[\s*['\"]none",
-        ),
-        dict(
-            rule_id="TSJS-RE-DOS-006",
-            severity="note",
-            cwe="1333",
-            message="nested quantifier regex on possibly user input (ReDoS)",
-            pattern=r"['\"/][^'\"\n]{0,60}\([^()'\"\n]{0,40}[^()'\"\s+*][+*]\)[+*]",
-        ),
-    ],
-    "ruby": [
-        _error(
-            rule_id="RB-OPEN-001",
-            cwe="78",
-            message="Kernel#open with interpolated input (command injection)",
-            pattern=r"(?:^|[^\w.])open\s*\(\s*[\"'](?:\s*\||[^\"']*#\{)",
-        ),
-        _error(
-            rule_id="RB-YAML-002",
-            cwe="502",
-            message="YAML.load without safe mode (object deserialization)",
-            pattern=r"\bYAML\.load(?:[\s(]|$)",
-        ),
-        _error(
-            rule_id="RB-SQLI-003",
-            cwe="89",
-            message="string-interpolated ActiveRecord where/order",
-            pattern=r"\.(where|order|pluck)\s*\(\s*[\"'][^\"']*#\{",
-        ),
-        _warning(
-            rule_id="RB-ERB-004",
-            cwe="79",
-            message="raw/ERB output escaped=false",
-            pattern=r"\.html_safe\b|\braw\s*\(?\s*params\b",
-        ),
-        _warning(
-            rule_id="RB-TLS-005",
-            cwe="295",
-            message="TLS verification disabled on Net::HTTP",
-            pattern=r"verify_mode\s*=\s*OpenSSL::SSL::VERIFY_NONE",
-        ),
-    ],
-    "go": [
-        _error(
-            rule_id="GO-TEMPL-001",
-            cwe="79",
-            message="text/template used where HTML escaping needed",
-            pattern=r"text/template",
-        ),
-        _warning(
-            rule_id="GO-TIMEOUT-002",
-            prefilter=r"http\.Server",
-            cwe="400",
-            message="http.Server without ReadHeaderTimeout (Slowloris)",
-            pattern=r"http\.Server\s*\{(?![^}]*ReadHeaderTimeout)",
-        ),
-        _warning(
-            rule_id="GO-MD5-003",
-            cwe="327",
-            message="md5 for credential digest",
-            pattern=r"crypto/md5",
-        ),
-        _error(
-            rule_id="GO-SQLI-004",
-            cwe="89",
-            message="SQL built with fmt.Sprintf",
-            pattern=r"fmt\.Sprintf\s*\(\s*['\"`]?\s*(SELECT|INSERT|UPDATE|DELETE)",
-        ),
-        _warning(
-            rule_id="GO-EXEC-005",
-            cwe="78",
-            message="sh -c composition from variables",
-            pattern=r"exec\.Command\s*\(\s*['\"]sh['\"'],\s*['\"]-c['\"]",
-        ),
-    ],
-}
-
-
-def _configuration_rule(rule_id, message, anchor, pattern, *, cwe="295"):
-    return dict(
-        rule_id=rule_id,
-        message=message,
-        prefilter=anchor,
-        pattern=pattern,
-        severity="warning",
-        cwe=cwe,
-        unless=r"^\s*(?://|#)",
-    )
-
-
-def _shell_command(tool, option):
-    # Stop at a command boundary. A single required separator avoids
-    # backtracking over long runs of whitespace in generated scripts.
-    return (
-        r"(?m)(?:^|(?<=[;|&({]))[ \t]*(?:(?:if|then|do|!|sudo|command)[ \t]+)*"
-        rf"(?:/[^ \t\n;|&()]*/)?{tool}[ \t](?:[^;|&()\n]*?[ \t])?"
-        rf"(?:{option})(?=[ \t;|&)\n]|$)"
-    )
-
-
-RULES.update(
-    {
-        "kotlin": [
-            _configuration_rule(
-                "KT-WEBVIEW-001",
-                "WebView debugging explicitly enabled",
-                "WebView",
-                r"\bWebView\s*\.\s*setWebContentsDebuggingEnabled\s*\(\s*true\s*(?:,\s*)?\)",
-                cwe="489",
-            ),
-            _configuration_rule(
-                "KT-REPO-002",
-                "Gradle repository permits insecure transport",
-                "isAllowInsecureProtocol",
-                r"\bisAllowInsecureProtocol\s*=\s*true[ \t]*(?=[;\n}]|$)",
-                cwe="319",
-            ),
-        ],
-        "rust": [
-            _configuration_rule(
-                "RS-CERT-001",
-                "HTTP client accepts invalid certificates",
-                r"\.",
-                r"\.\s*danger_accept_invalid_certs\s*\(\s*true\s*(?:,\s*)?\)",
-            ),
-            _configuration_rule(
-                "RS-HOST-002",
-                "HTTP client accepts mismatched hostnames",
-                r"\.",
-                r"\.\s*danger_accept_invalid_hostnames\s*\(\s*true\s*(?:,\s*)?\)",
-            ),
-        ],
-        "shell": [
-            _configuration_rule(
-                "SH-CURL-001",
-                "curl bypasses certificate verification",
-                "curl",
-                _shell_command("curl", r"--insecure|-[a-jl-zA-Z]*k[a-zA-Z]*"),
-            ),
-            _configuration_rule(
-                "SH-WGET-002",
-                "wget bypasses certificate verification",
-                "wget",
-                _shell_command("wget", r"--no-check-certificate"),
-            ),
-        ],
-        "powershell": [
-            _configuration_rule(
-                "PS-CERT-001",
-                "PowerShell web request skips certificate checks",
-                r"(?i)invoke-|iwr|irm|\[",
-                r"(?im)(?:(?:^|(?<=[=;|({]))[ \t]*(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)"
-                r"[ \t](?:[^;|\n]*?[ \t])?-SkipCertificateCheck(?::\$true)?(?=[ \t;|)\n]|$)"
-                r"|\[(?:System\.)?Net\.ServicePointManager\]\s*::\s*ServerCertificateValidationCallback"
-                r"\s*=\s*\{\s*(?:return\s+)?\$true\s*(?:;\s*)?\})",
-            ),
-        ],
-    }
-)
+# This wheel resource contains only declarative patterns. Both scanner engines
+# consume the same inventory and bind its contents into the ruleset fingerprint.
+_RULE_PATH = Path(__file__).parents[1] / "data" / "security-sensor-rules.json"
+RULES: dict[str, list[dict]] = json.loads(_RULE_PATH.read_bytes())
 
 EXT_LANG = {
     suffix: lang
     for lang, extensions in (
+        ("python", ".py .pyw"),
+        ("java", ".java"),
+        ("swift", ".swift"),
+        ("c", ".c"),
+        ("cpp", ".cc .cpp .cxx .c++"),
+        ("csharp", ".cs"),
         ("kotlin", ".kt .kts"),
         ("rust", ".rs"),
         ("shell", ".sh .bash .zsh"),
@@ -471,6 +222,28 @@ def _mask_config(text, lang):
             )
         ):
             parts.append(value[1:-1])
+        elif (
+            lang == "shell"
+            and value[0] == '"'
+            and re.search(r"\$(?:\w+|\{[^}]+\}|\()", value)
+        ):
+            parts.append(value[1:-1])
+        elif (
+            lang == "rust" and value[0] in "'\"" and value[1:-1] in {"sh", "bash", "-c"}
+        ):
+            parts.append(value[1:-1])
+        elif (
+            lang == "go"
+            and value[0] in "'\""
+            and value[1:-1] in {"sh", "bash", "-c", "text/template"}
+        ):
+            parts.append(value[1:-1])
+        elif (
+            lang == "swift"
+            and value[0] in "'\""
+            and value[1:-1] in {"/bin/sh", "/bin/bash", "-c"}
+        ):
+            parts.append(value[1:-1])
         else:
             parts.append(" " if value.startswith(("//", "/*", "#", "<#")) else " _ ")
         parts.append("\n" * text.count("\n", match.start(), offset))
@@ -558,7 +331,8 @@ def _config_hits(lines, lang, rules, native, cached):
             offset = hit.start()
             if index == prior or (allowed is not None and index not in allowed):
                 continue
-            if not rule["_unless"].search(visible[index]):
+            unless = rule.get("_unless")
+            if unless is None or not unless.search(visible[index]):
                 yield index, rule
                 prior = index
 
@@ -575,6 +349,100 @@ def _line_hits(lines, rules, native, cached):
                 yield index, rule
 
 
+def _dynamic_shell_call(node: ast.Call) -> bool:
+    receiver = node.func
+    if not isinstance(receiver, ast.Attribute) or not isinstance(
+        receiver.value, ast.Name
+    ):
+        return False
+    module, method = receiver.value.id, receiver.attr
+    kwargs = {kw.arg: kw.value for kw in node.keywords}
+    command = (
+        node.args[0]
+        if node.args
+        else kwargs.get("args" if module == "subprocess" else "command")
+    )
+    if command is None or isinstance(command, ast.Constant):
+        return False
+    if module == "os":
+        return method in ("system", "popen")
+    shell = kwargs.get("shell")
+    return (
+        module == "subprocess"
+        and method in ("run", "Popen", "call", "check_call", "check_output")
+        and isinstance(shell, ast.Constant)
+        and shell.value in (True, 1)
+    )
+
+
+def _python_shell_hits(text, hits):
+    """Use the actual call boundary, including keyword arguments on later lines."""
+    shell_lines = None
+    for index, rule in hits:
+        if rule["rule_id"] == "PY-CMD-003":
+            if shell_lines is None:
+                try:
+                    tree = ast.parse(text)
+                except (SyntaxError, ValueError, RecursionError):
+                    # A parse failure is handled by the Python coverage lane.
+                    shell_lines = set()
+                else:
+                    shell_lines = {
+                        call.lineno - 1
+                        for call in ast.walk(tree)
+                        if isinstance(call, ast.Call) and _dynamic_shell_call(call)
+                    }
+            if index not in shell_lines:
+                continue
+        yield index, rule
+
+
+def _mask_python_noncode(text: str) -> list[str]:
+    """Mask Python comments and strings while preserving line numbers."""
+    chars = list(text)
+    starts = [0]
+    for line in text.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            if token.type not in {tokenize.STRING, tokenize.COMMENT}:
+                continue
+            start = starts[token.start[0] - 1] + token.start[1]
+            end = starts[token.end[0] - 1] + token.end[1]
+            for index in range(start, end):
+                if chars[index] != "\n":
+                    chars[index] = " "
+    except (IndentationError, tokenize.TokenError):
+        return text.splitlines()
+    return "".join(chars).splitlines()
+
+
+def _ruby_match_is_code(line: str, position: int) -> bool:
+    quote = None
+    escaped = False
+    for char in line[:position]:
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == chr(92):
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif char == "#":
+            return False
+        elif char in {"'", '"', chr(96)}:
+            quote = char
+    return quote is None
+
+
+def _ruby_command_is_code(line: str, rule) -> bool:
+    for match in rule["_re"].finditer(line):
+        sink = re.search(r"\b(?:system|exec|spawn|IO\.popen)\b", match[0])
+        if sink and _ruby_match_is_code(line, match.start() + sink.start()):
+            return True
+    return False
+
+
 def _scan_text(
     text: str, lang: str, rel: str, native=None, cached=None
 ) -> list[Finding]:
@@ -584,12 +452,33 @@ def _scan_text(
         lines = text.splitlines()
         if cached is not None and any(i >= len(lines) for i in cached):
             cached = None
-        if lang in {"kotlin", "rust", "shell", "powershell"}:
+        if lang in {
+            "kotlin",
+            "rust",
+            "shell",
+            "powershell",
+            "java",
+            "csharp",
+            "c",
+            "cpp",
+            "swift",
+            "go",
+        }:
             hits = sorted(
                 _config_hits(lines, lang, rules, native, cached), key=lambda hit: hit[0]
             )
         else:
-            hits = _line_hits(lines, rules, native, cached)
+            pattern_lines = _mask_python_noncode(text) if lang == "python" else lines
+            hits = _line_hits(pattern_lines, rules, native, cached)
+            if lang == "python":
+                hits = _python_shell_hits(text, hits)
+            if lang == "ruby":
+                hits = [
+                    (index, rule)
+                    for index, rule in hits
+                    if rule["rule_id"] != "RB-CMD-006"
+                    or _ruby_command_is_code(lines[index], rule)
+                ]
             if lang in {"php", "ts_js"}:
                 from ..polyglot_policy_audit import contextual_pattern_hits
 

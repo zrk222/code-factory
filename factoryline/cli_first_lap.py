@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import difflib
 import hashlib
 import json
@@ -128,7 +129,7 @@ from .cli_ide import (
     _STYLES as _STYLES,
 )
 from . import PRIVATE_MCP_PATH, check_exit_code, is_sha256_hex, compat_sha, file_sha256
-from .cli_coordination import _display_value
+from .cli_coordination import _display_value, run_assertion_repair
 import os
 import threading
 from .worker_budget import (
@@ -294,7 +295,6 @@ def _add_first_lap(sub):
         "init",
         help="write MISSION.md, END-TO-END.md, verifier-only HOLDOUT.md, and an immutable receipt",
     )
-    first_lap_init.add_argument("--root", default=".")
     first_lap_init.add_argument(
         "--mission",
         default="Deliver the requested outcome without violating the forbidden outcomes.",
@@ -306,13 +306,10 @@ def _add_first_lap(sub):
         action="store_true",
         help="replace only the generated files and receipt",
     )
-    first_lap_init.add_argument("--json", action="store_true")
-    first_lap_status = first_lap_sub.add_parser(
+    first_lap_sub.add_parser(
         "status",
         help="read and integrity-check the initialized First Lap files without executing them",
     )
-    first_lap_status.add_argument("--root", default=".")
-    first_lap_status.add_argument("--json", action="store_true")
     first_lap_calibrate = first_lap_sub.add_parser(
         "calibrate",
         help="verify approved, defective, and wrong-candidate calibration cases",
@@ -321,37 +318,29 @@ def _add_first_lap(sub):
         "input",
         help="JSON object containing approved_candidate, defective_candidate, and wrong_candidate statuses",
     )
-    first_lap_calibrate.add_argument("--root", default=".")
     first_lap_calibrate.add_argument(
         "--strict",
         action="store_true",
         help="require candidate and contract identity bindings",
     )
-    first_lap_calibrate.add_argument("--json", action="store_true")
     first_lap_incident = first_lap_sub.add_parser(
         "incident", help="append a complete incident-to-invariant chain"
     )
     first_lap_incident.add_argument("input", help="incident JSON object")
-    first_lap_incident.add_argument("--root", default=".")
     first_lap_incident.add_argument(
         "--promote",
         action="store_true",
         help="also compile the incident into a permanent regression gate",
     )
-    first_lap_incident.add_argument("--json", action="store_true")
     first_lap_promote = first_lap_sub.add_parser(
         "promote",
         help="compile an incident JSON object into a permanent regression gate",
     )
     first_lap_promote.add_argument("input", help="incident JSON object")
-    first_lap_promote.add_argument("--root", default=".")
-    first_lap_promote.add_argument("--json", action="store_true")
     first_lap_holdout = first_lap_sub.add_parser(
         "holdout", help="verify verifier-only holdout binding and contamination state"
     )
     first_lap_holdout.add_argument("input", help="holdout boundary JSON object")
-    first_lap_holdout.add_argument("--root", default=".")
-    first_lap_holdout.add_argument("--json", action="store_true")
     first_lap_holdout.add_argument(
         "--strict", action="store_true", help="require an externally isolated holdout"
     )
@@ -366,7 +355,6 @@ def _add_first_lap(sub):
         action="store_true",
         help="require named human observer and run metadata",
     )
-    first_lap_observe.add_argument("--json", action="store_true")
     first_lap_failure = first_lap_sub.add_parser(
         "failure", help="classify a failure and derive its retry policy"
     )
@@ -387,7 +375,6 @@ def _add_first_lap(sub):
         action="store_true",
         help="require provider evidence for retryable failures",
     )
-    first_lap_failure.add_argument("--json", action="store_true")
     first_lap_verify = first_lap_sub.add_parser(
         "verify",
         help="compose calibration, holdout, and observed-lap receipts into one activation gate",
@@ -395,7 +382,6 @@ def _add_first_lap(sub):
     first_lap_verify.add_argument("--calibration", required=True)
     first_lap_verify.add_argument("--holdout", required=True)
     first_lap_verify.add_argument("--observed", required=True)
-    first_lap_verify.add_argument("--root", default=".")
     first_lap_verify.add_argument(
         "--strict",
         action="store_true",
@@ -404,7 +390,10 @@ def _add_first_lap(sub):
     first_lap_verify.add_argument(
         "--persist", action="store_true", help="write immutable activation receipt"
     )
-    first_lap_verify.add_argument("--json", action="store_true")
+    for name, parser in first_lap_sub.choices.items():
+        if name not in {"observe", "failure"}:
+            parser.add_argument("--root", default=".")
+        parser.add_argument("--json", action="store_true")
 
 
 DAILY_PARSERS = {
@@ -644,9 +633,8 @@ def _check_scan(scan, staged):
         "receipt_sha256": receipt,
     }
     if row["leads"] or (staged and row["static_findings"]):
-        from .adoption import scan_gate
-
-        gate = scan_gate(scan)
+        adoption = _adoption_module()
+        gate = adoption.scan_gate(scan)
         row["pattern_blocks"] = [
             hit for hit in gate["block"] if hit.get("source") == "pattern"
         ]
@@ -685,9 +673,8 @@ def _check_static_actions(row, scan, paths=()):
             for hit in row["pattern_blocks"][:5]
         )
     if row.get("database_dialect_required"):
-        from .live_activity import REPAIR_ACTIONS
-
-        actions.append(REPAIR_ACTIONS["database_dialect"])
+        live_activity = _live_module()
+        actions.append(live_activity.REPAIR_ACTIONS["database_dialect"])
     elif state == "NO_SOURCES":
         if paths and set(paths) <= _checked_language_paths(row, scan):
             return actions
@@ -771,7 +758,7 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
 
 
 def _reprove_once(root, deadline, args, activation):
-    from .adoption import _first_proof_copy
+    adoption = _adoption_module()
     from .repair_loop import (
         assertion_candidate,
         checked_expectations,
@@ -782,7 +769,7 @@ def _reprove_once(root, deadline, args, activation):
     subject = activation["subject"]
     with TemporaryDirectory(prefix="cf-assertion-") as folder:
         copied = Path(folder).resolve()
-        _first_proof_copy(root, copied)
+        adoption._first_proof_copy(root, copied)
         _remaining(deadline)
         patch = assertion_candidate(root, copied, subject, intent)
         proof = _check_child(
@@ -1628,8 +1615,6 @@ def _watch_reusable(report):
 
 @contextmanager
 def _watch_session(args):
-    from concurrent.futures import ThreadPoolExecutor
-
     with ThreadPoolExecutor(max_workers=1) as pool:
         args._watch_pool = pool
         args._warm = {}
@@ -1692,6 +1677,12 @@ def _watch_requests(args, request):
     return last
 
 
+def _live_module():
+    from . import live_activity
+
+    return live_activity
+
+
 def _daily_economy(report, root):
     """Only count comparable outcomes. No hypothetical token conversion."""
 
@@ -1701,9 +1692,10 @@ def _daily_economy(report, root):
         "saved_tokens": None,
     }
     if (root / ".factory" / "savings").is_dir():
-        from .live_activity import _live_token_savings
-
-        report["token_economy"].update(_live_token_savings(root, int(time.time()) // 5))
+        live_activity = _live_module()
+        report["token_economy"].update(
+            live_activity._live_token_savings(root, int(time.time()) // 5)
+        )
 
 
 def _current_manifest(root, path, pin):
@@ -1727,14 +1719,13 @@ def _current_manifest(root, path, pin):
 
 
 def _uncovered_manifests(report, root, deps):
-    from .live_activity import _dependency_input
-
+    live_activity = _live_module()
     pins = deps.get("manifest_sha256")
     pins = pins if isinstance(pins, dict) else {}
     return sum(
         1
         for path in report.get("snapshot", {}).get("paths", [])
-        if _dependency_input(Path(path).name.lower())
+        if live_activity._dependency_input(Path(path).name.lower())
         and not _current_manifest(root, path, pins.get(path))
     )
 
@@ -2243,8 +2234,7 @@ def _review_repair(report, priority):
 
 def _review_check(report):
     """Read existing lane results once per dimension without changing admission."""
-    from .live_activity import REVIEW_ACTIONS, REPAIR_ACTIONS
-
+    live_activity = _live_module()
     lenses = {
         name: _review_evidence(report, name, lanes)
         for name, lanes in (
@@ -2274,7 +2264,9 @@ def _review_check(report):
         lenses=lenses,
         priority=priority,
         repair=repair,
-        next_action=REPAIR_ACTIONS.get(repair, REVIEW_ACTIONS[priority]),
+        next_action=live_activity.REPAIR_ACTIONS.get(
+            repair, live_activity.REVIEW_ACTIONS[priority]
+        ),
         advisory=True,
     )
 
@@ -2433,19 +2425,25 @@ def _emit_check(args, report):
 
 def _project_outcomes(root):
     """Use the same project-local receipts and matched pairs as Live."""
-    from .live_activity import _live_proof_outcomes
-
+    live_activity = _live_module()
     projection = {}
     _daily_economy(projection, root)
-    projection["first_proof"] = _live_proof_outcomes(root, int(time.time()) // 5)
+    projection["first_proof"] = live_activity._live_proof_outcomes(
+        root, int(time.time()) // 5
+    )
     return projection
 
 
-def _adopt_workers(root, path):
-    from .adoption import _WORKER_CONFIG, inspect_worker_config
+def _adoption_module():
+    from . import adoption
 
+    return adoption
+
+
+def _adopt_workers(root, path):
+    adoption = _adoption_module()
     if path is None:
-        if not (root / _WORKER_CONFIG).is_file():
+        if not (root / adoption._WORKER_CONFIG).is_file():
             return dict(state="MISSING"), (
                 "No signed workers configured. Offline patterns cover PHP, JS/TS, Ruby, Go, Kotlin, Rust, shell and PowerShell. "
                 "Obtain a signed manifest, authorization and pinned trust root. Run factory adopt --verify-workers."
@@ -2454,7 +2452,7 @@ def _adopt_workers(root, path):
             "Worker configuration found, unverified. Run factory adopt --verify-workers before "
             "factory check --since BASE --deep."
         )
-    result = inspect_worker_config(root, path)
+    result = adoption.inspect_worker_config(root, path)
     if result["state"] == "BLOCKED":
         action = {
             "configuration": (
@@ -2518,14 +2516,14 @@ def _adopt_summary(packet):
 
 
 def _adopt(args):
-    from .adoption import first_proof_survey
+    adoption = _adoption_module()
     from .cli_wrap import _HARNESS_GUIDANCE
 
     root = Path(args.root).resolve()
     if not root.is_dir():
         print("Select a project directory with --root.", file=sys.stderr)
         return 2
-    survey = first_proof_survey(
+    survey = adoption.first_proof_survey(
         root, include_sources=True, inspect_tests=args.details and not args.json
     )
     routes = list(_proof_routes(survey))
@@ -2578,26 +2576,20 @@ def _adopt(args):
 
 def run(args: Any) -> int:
     """Execute a First Lap command after parser selection."""
-    if args.cmd == "adopt":
-        return _adopt(args)
-    if args.cmd == "check":
-        return _run_check(args)
+    if args.cmd in {"adopt", "check"}:
+        return _adopt(args) if args.cmd == "adopt" else _run_check(args)
     if args.cmd == "first-proof":
         if any(
             getattr(args, k, None)
             for k in ("auto_accept", "trust_tests", "repair_oracle", "intent_sha256")
         ):
-            from .cli_coordination import run_assertion_repair
-
             return run_assertion_repair(args, _check_child, _reprove_once)
         return _run_first_proof(args)
     if args.cmd == "scan":
         return _run_scan(args)
     from . import first_lap
 
-    workspace = (
-        Path(args.root).resolve() if hasattr(args, "root") else Path(".").resolve()
-    )
+    workspace = Path(getattr(args, "root", ".")).resolve()
     try:
         result, code = _execute_first_lap_command(args, workspace, first_lap)
     except (
@@ -2626,7 +2618,7 @@ def _offline_scan_child():
 def _scan_staged(args: Any) -> dict:
     """Use the Janitor's bounded Git snapshot to scan index bytes offline."""
 
-    from .adoption import run_repo_scan
+    adoption = _adoption_module()
     from . import cli_ops
     from .security_sensors.fast_checks import (
         check_staged_text,
@@ -2671,7 +2663,7 @@ def _scan_staged(args: Any) -> dict:
         context = cli_scan_delta.staged_database_scope(
             root, commits, captured, packets, cli_ops
         )
-        result = run_repo_scan(
+        result = adoption.run_repo_scan(
             captured, deep=False, max_files=args.max_files, scan_scope=context
         )
         skipped.extend({"path": n, "reason_code": "reserved"} for n in reserved)
@@ -2718,12 +2710,11 @@ def _scan_staged(args: Any) -> dict:
 
 
 def _workspace_scan(args: Any, *, root=None, scan_scope=None) -> dict:
-    from .adoption import run_repo_scan
-
+    adoption = _adoption_module()
     partition = _scan_partition(getattr(args, "partition", None))
     if partition and args.check_deps:
         raise ValueError("--partition cannot use --check-deps")
-    return run_repo_scan(
+    return adoption.run_repo_scan(
         root or Path(args.root).resolve(),
         **({"scan_scope": scan_scope} if scan_scope else {}),
         max_files=args.max_files,
@@ -2773,28 +2764,39 @@ def _tty_status(message: str | None) -> None:
     """Show ephemeral single-line progress on interactive stderr without polluting stdout."""
     if not sys.stderr.isatty():
         return
-    if message is None:
-        sys.stderr.write("\r\033[K")
-    else:
-        sys.stderr.write(f"\r\033[K{message}")
+    sys.stderr.write("\r\033[K" + (message or ""))
     sys.stderr.flush()
+
+
+def _unmeasured_scan(result, args):
+    """Only an explicitly scoped static gate can omit unrequested deep lanes."""
+    if "INCOMPLETE" not in (result.get("state"), result.get("verdict")):
+        return False
+    if getattr(args, "deep", True) and not getattr(args, "staged", False):
+        return True
+    static = result.get("static_security") or {}
+    return static.get("state") == "INCOMPLETE" or bool(result.get("coverage_gaps"))
 
 
 def _apply_scan_gate(result: dict, args: Any, baseline, completed: bool) -> int:
     """Seal staged gates including measured scope. Workspace receipts exclude the gate."""
-    from .adoption import scan_gate
-
+    adoption = _adoption_module()
     fail_on = getattr(args, "fail_on", None)
-    gate = scan_gate(result, fail_on=fail_on, baseline=baseline)
+    gate = adoption.scan_gate(result, fail_on=fail_on, baseline=baseline)
     strict = getattr(args, "require_complete", False)
     cli_scan_delta.bind_semantic_coverage(result, gate, strict)
+    if gate["decision"] == "PASS" and _unmeasured_scan(result, args):
+        gate.update(decision="BLOCKED", reasons=["incomplete_coverage"])
     result["gate"] = gate
     if getattr(args, "staged", False):
         result.pop("scan_sha256", None)
         result.pop("run_receipt_sha256", None)
         result["scan_sha256"] = compat_sha(result)
         result["run_receipt_sha256"] = compat_sha(result)
-    if completed and gate["reasons"] == ["semantic_coverage"]:
+    if completed and gate["reasons"] in (
+        ["semantic_coverage"],
+        ["incomplete_coverage"],
+    ):
         return 2 if strict else 4
     if strict and result.get("coverage_gaps"):
         return 2
@@ -2843,16 +2845,18 @@ def _report_baseline_refusals(result, entries, policy, stream):
 
 
 def _update_scan_baseline(args: Any, result: dict, baseline, completed: bool) -> int:
-    from .adoption import accept_scan_findings, load_scan_baseline
+    adoption = _adoption_module()
     from .cli_review_surfaces import write_review_baseline
 
     relative = getattr(args, "baseline", None)
     try:
         if not completed:
             raise ValueError("this scan could not judge every finding; rerun it first")
-        document, added = accept_scan_findings(result, baseline, **_acceptance(args))
+        document, added = adoption.accept_scan_findings(
+            result, baseline, **_acceptance(args)
+        )
         path = write_review_baseline(Path(args.root), relative, document, baseline)
-        baseline = load_scan_baseline(
+        baseline = adoption.load_scan_baseline(
             Path(args.root), relative, policy=args.waiver_policy
         )
     except (OSError, ValueError) as exc:
@@ -3134,8 +3138,7 @@ def _run_scan(args: Any) -> int:
         code = _write_scan_sarif_out(args, result, code)
 
     if os.environ.get("FACTORY_LIVE_OPERATION") or os.environ.get("FACTORY_LIVE_HOST"):
-        from . import live_activity
-
+        live_activity = _live_module()
         cli_scan_delta.record_live_scan(
             args, result, code, live_activity, _watch_verify_blobs
         )
@@ -3248,7 +3251,7 @@ def _print_scan_exit(code: int, detailed: bool) -> None:
     print(
         f"exit     : {code}; 0=no blocking findings/checks (advisories may remain), "
         "1=--fail-on met by new findings, 2=blocked/invalid or --strict policy unmet. "
-        "Detailed codes also distinguish 1=findings, 4=incomplete, 5=budget."
+        "4=incomplete coverage. Detailed codes also distinguish 1=findings, 5=budget."
     )
 
 
@@ -3577,13 +3580,12 @@ def _daily_scan_status(root: Path) -> dict[str, Any]:
 
 def _daily_changes(root: Path) -> dict[str, Any]:
     """Files changed against the first default branch git can compare with."""
-    from .adoption import AdoptionError, first_proof_changed_lines
-
+    adoption = _adoption_module()
     if (root / ".git").exists():
         for base in _DAILY_BASES:
             try:
-                paths = sorted(first_proof_changed_lines(root, base))
-            except (AdoptionError, OSError):
+                paths = sorted(adoption.first_proof_changed_lines(root, base))
+            except (adoption.AdoptionError, OSError):
                 continue
             shown = "origin/main" if base == "origin/HEAD" else base
             return {
@@ -3929,8 +3931,7 @@ def run_entry(
 ) -> int | None:
     """The `factory` start screen. None means: show the regular home status instead."""
 
-    from .adoption import _proof_selection
-
+    adoption = _adoption_module()
     root = Path(root).resolve()
     if not _entry_allowed(
         stdin or sys.stdin,
@@ -3942,7 +3943,7 @@ def run_entry(
         return _returning_screen(root)
     print(_paint("Code Factory checks whether your tests catch real breaks.", "bold"))
     print()
-    candidates, survey = _proof_selection(root)
+    candidates, survey = adoption._proof_selection(root)
     _show_proof_routes(survey)
     args = argparse.Namespace(
         root=str(root),
@@ -3988,10 +3989,9 @@ def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
     if not getattr(session.config.option, "first_proof_changed", False):
         return
     try:
-        from .adoption import run_first_proof_on_repo
-
+        adoption = _adoption_module()
         root = Path(str(session.config.rootpath)).resolve()
-        result = run_first_proof_on_repo(root, since="HEAD")
+        result = adoption.run_first_proof_on_repo(root, since="HEAD")
         if result is not None:
             _print_repo_result(result)
     except Exception as exc:  # pragma: no cover - defensive pytest hook boundary

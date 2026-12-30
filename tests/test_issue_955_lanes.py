@@ -831,6 +831,39 @@ def read(conn):
         assert _project_db(altered)["gaps"]
 
 
+def test_sqlite_guard_checks_created_index_columns_without_assuming_index_inventory():
+    source = """import sqlite3
+def prepare(conn):
+    if type(conn) is not sqlite3.Connection:
+        raise TypeError
+    if not {"id"} <= {r[1] for r in conn.execute("PRAGMA table_info(records)")}:
+        return None
+    conn.execute("CREATE INDEX ix ON records(id)")
+"""
+    assert _project_db(source)["gaps"] == []
+    invalid = _project_db(source.replace("records(id)", "records(unproven)"))
+    assert "index_column_unresolved:db.py" in invalid["gaps"]
+
+
+def test_sqlite_index_maintenance_requires_one_literal_statement():
+    source = """import sqlite3
+def prepare(conn):
+    if type(conn) is not sqlite3.Connection:
+        raise TypeError
+    conn.execute("DROP INDEX IF EXISTS old_lookup")
+    conn.execute("PRAGMA index_list(records)")
+"""
+    clean = _project_db(source)
+    assert clean["gaps"] == []
+    assert [row["operation"] for row in clean["queries"]] == [
+        "drop_index",
+        "index_list",
+    ]
+    assert clean["queries"][0]["index"] == "old_lookup"
+    for altered in ("old_lookup; DROP TABLE records", "?", "old_lookup.other"):
+        assert _project_db(source.replace("old_lookup", altered))["gaps"]
+
+
 def test_sqlite_guarded_local_borrow_and_qualified_scopes():
     from factoryline.intent_quality import _database_structure
 

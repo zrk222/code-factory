@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.56.6 (2026-12-30)
+
+- **App handoff.** `factory app handoff` now checks Python exports for SQL injection and embedded credentials alongside frontend checks. It lists checked files by language and flags unresolved dynamic SQL and scanner errors for review. It never runs the app. Recheck exports you assessed with 0.56.5.
+- **Scan exit codes.** A default scan that would have exited 0 despite incomplete coverage now exits 4. With `--strict`, unmet coverage requirements exit 2. An explicit `--static-only` or `--staged` check covers only the selected scope.
+- **Language checks.** Added command execution and disabled TLS checks across Python, JavaScript, TypeScript, Go, Rust, Java, Kotlin, Swift, C, C++, C#, PHP, Ruby, shell and PowerShell. Python also flags direct request data in redirects and raw HTML markers. These rules detect specific patterns. They do not provide whole-program data flow in every language.
+- **Doctor.** Managed Git and IDE hooks allow missing optional companions and still check installed ones. Changes to the database configuration and companion executables invalidate cached IDE results. Inventory and SQLite now have separate time budgets. Doctor distinguishes fixed inspection limits from temporary failures, and repair notices no longer interrupt SARIF output.
+- **Agent stop checks.** A JavaScript or TypeScript change can use a current staged receipt when the configured compiler is trusted and every file matches. Unsupported inputs and stale evidence still block the strict gate.
+- **Live.** When the offline token counter is unavailable, Live shows report sizes in bytes and keeps earlier token totals readable. Open Details for recovery steps. Repeated reports count once.
+- **Local storage.** Scan preparation drops a redundant SQLite index and prunes stale cache entries after a full inventory. Live limits temporary size samples to the latest 256 sessions and keeps verified totals.
+- **Claude Code.** Project setup and the Live plugin use the same five events. Strict installation keeps the strict flag. The stop gate rejects ambiguous transcripts and mixed JavaScript and TypeScript evidence with incorrect file labels.
+- **SQLite analysis.** Checking an index against a guarded table no longer crashes when the guard supplies column names alone. Unknown columns still create a coverage gap.
+- **Report size and API costs.** At the [December 30 Codex checkpoint](docs/SAVINGS_TRACKER.md#api-cost-estimates), 1,590 distinct reports totaled 60,396,990 tokens in full and 457,871 as briefs. That is 59,939,119 fewer report tokens. The 30-day projection of about 345 million uses 85 hours, 20 minutes and 38 seconds on one machine. Charges depend on what reaches the model, pricing and caching. Subscription quotas vary.
+
 ## 0.56.5 (2026-12-29)
 
 - **First Proof exit codes.** `factory first-proof` now exits with code 1 when a test misses a deliberate break, including in the built-in demo. Use `--strict` to also fail on uncovered changed functions.

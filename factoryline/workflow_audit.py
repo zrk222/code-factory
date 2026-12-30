@@ -203,11 +203,12 @@ def _checked_live_hooks(name, row, scope, compiler, capture):
                     "type": "command",
                     "command": "factory agent " + command,
                     "timeout": timeout,
+                    **({"onFailure": "block"} if event == "PreToolUse" else {}),
                 }
             ]
         }
         if event == "PostToolUse":
-            group["matcher"] = "Bash|PowerShell"
+            group["matcher"] = "^(Bash|PowerShell)$"
         expected[event] = [group]
     if json.dumps(record, sort_keys=True) != json.dumps(
         {"hooks": expected}, sort_keys=True
@@ -965,10 +966,9 @@ def _agent_actions(
         check_id = error.split(":", 1)[0]
         check = checks.get(check_id)
         if check is not None:
-            category = check["category"]
             role = (
                 "specialty_ai_security_reviewer"
-                if category == "security_privacy"
+                if check["category"] == "security_privacy"
                 else "specialty_ai_test_reviewer"
             )
             requirement = check["requirement"]

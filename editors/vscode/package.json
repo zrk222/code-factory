@@ -2,7 +2,7 @@
   "name": "factoryline-vscode",
   "displayName": "FactoryLine",
   "description": "Review AI-assisted changes with source-bound findings and evidence from Code Factory.",
-  "version": "2.1.5",
+  "version": "2.1.6",
   "publisher": "zrk222",
   "sponsor": {
     "url": "https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00"
@@ -194,7 +194,7 @@
   },
   "overrides": {
     "brace-expansion": "5.0.12",
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.25",
     "@azure/msal-node": "7.1.1",
     "tinyglobby": "$tinyglobby"
   },

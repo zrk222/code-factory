@@ -78,6 +78,65 @@ def test_probe_hygiene_links(tmp_path, monkeypatch, kind):
     assert target.read_bytes() == b"outside"
 
 
+@pytest.mark.parametrize("elapsed,status", [(0.6, "ok"), (2.0, "transient")])
+def test_probe_hygiene_inventory_deadline(tmp_path, monkeypatch, elapsed, status):
+    folder = tmp_path / ".factory"
+    folder.mkdir()
+    (folder / "record").touch()
+    if status == "ok":
+        with closing(sqlite3.connect(folder / "state.db")) as db:
+            db.execute("CREATE TABLE example (x INTEGER)")
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(probes, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    original = probes._state_batch
+
+    def slow_batch(entries):
+        clock.now += elapsed
+        return original(entries)
+
+    monkeypatch.setattr(probes, "_state_batch", slow_batch)
+    check = probes.probe_factory_hygiene(tmp_path)
+    assert check["status"] == status
+    if status == "ok":
+        assert check["details"]["checked_dbs"] == 1
+    else:
+        assert "inventory timed out" in check["summary"]
+
+
+@pytest.mark.parametrize(
+    "kind,reason",
+    [("entries", "10,000 entries"), ("db", "64 MiB"), ("wal", "64 MiB combined")],
+)
+def test_probe_hygiene_fixed_limits(tmp_path, monkeypatch, kind, reason):
+    folder = tmp_path / ".factory"
+    folder.mkdir()
+    if kind == "entries":
+        monkeypatch.setattr(probes, "_MAX_STATE_ENTRIES", 1)
+        (folder / "one").touch()
+        (folder / "two").touch()
+    else:
+        monkeypatch.setattr(probes, "_MAX_SNAPSHOT_BYTES", 2)
+        (folder / "state.db").write_bytes(b"abc" if kind == "db" else b"ab")
+        if kind == "wal":
+            (folder / "state.db-wal").write_bytes(b"c")
+    check = probes.probe_factory_hygiene(tmp_path)
+    assert check["status"] == "fail"
+    assert reason in check["summary"]
+    assert "Back up" in check["remediation"]
+
+
+def test_probe_hygiene_rollback_journal_is_transient(tmp_path):
+    folder = tmp_path / ".factory"
+    folder.mkdir()
+    (folder / "state.db").touch()
+    journal = folder / "state.db-journal"
+    journal.write_bytes(b"active")
+    check = probes.probe_factory_hygiene(tmp_path)
+    assert check["status"] == "transient"
+    assert "rollback journal active" in check["summary"]
+    assert journal.read_bytes() == b"active"
+
+
 def test_probe_hygiene_sqlite_read_only(tmp_path):
     folder = tmp_path / ".factory"
     folder.mkdir()
@@ -254,29 +313,50 @@ def test_doctor_cli_hook_round_trip(tmp_path, capsys, flags):
     assert not (hooks / "pre-push").exists()
 
 
-@pytest.mark.parametrize("event", ["missing", "unreachable", "transient", "unsafe"])
+@pytest.mark.parametrize(
+    "event", ["missing", "mixed", "incompatible", "unreachable", "transient", "unsafe"]
+)
 def test_doctor_managed_hook_keeps_real_blocks(tmp_path, monkeypatch, capsys, event):
     check = SimpleNamespace(
-        installed=event != "missing",
+        installed=event not in {"missing", "mixed"},
         version=None,
         ok=False,
         package="optional",
         cli_reachable=event != "unreachable",
     )
     checks = [(check, dict(ok=False, transient=event == "transient"))] * 4
+    if event == "mixed":
+        compatible = SimpleNamespace(
+            installed=True, ok=True, version="1", package="present"
+        )
+        checks[0] = compatible, dict(ok=True, provenance_ok=True)
     monkeypatch.setattr(cli, "_doctor_checks", lambda **_: ([], checks))
     monkeypatch.setattr(cli_setup, "_doctor_probes", lambda *_: [])
     if event == "unsafe":
         (tmp_path / ".factory").write_bytes(b"unsafe")
     cmd = ["doctor", "--strict", "--root", str(tmp_path), "--managed-hook"]
-    expected = {"missing": 0, "unreachable": 1, "transient": 3, "unsafe": 2}
+    expected = {
+        "missing": 0,
+        "mixed": 0,
+        "incompatible": 1,
+        "unreachable": 1,
+        "transient": 3,
+        "unsafe": 2,
+    }
     assert cli.main(cmd) == expected[event]
     output = capsys.readouterr()
-    if event == "missing":
+    if event in {"missing", "mixed"}:
         assert not (output.out + output.err).strip()
         assert cli_setup._addon_probe(checks, {"ok": True})["status"] == "warn"
     else:
         assert "Doctor" in output.out + output.err
+    assert cli.main([*cmd, "--json"]) == expected[event]
+    structured = capsys.readouterr()
+    assert not structured.err
+    result = json.loads(structured.out)
+    assert result["scope"] == "managed_hook"
+    assert result["ok"] is (expected[event] == 0)
+    assert result["release_authority"] is False
 
 
 @pytest.mark.parametrize(
@@ -327,6 +407,28 @@ def test_doctor_git_hook_missing_runner_only(tmp_path, monkeypatch, capsys, addi
     assert cli.main([*cmd, "--managed-hook"]) == int(bool(additional))
     assert "Doctor" in capsys.readouterr().err
     assert cli.main([*cmd, "--json"]) == 1
+
+
+@pytest.mark.parametrize("quiet", [False, True])
+def test_doctor_hook_result_preserves_blockers_and_quiet_mode(capsys, quiet):
+    for code, probe, status, expected in (
+        (0, "runner_and_lanes", "ok", 0),
+        (1, "runner_and_lanes", "warn", 0),
+        (1, "janitor", "warn", 1),
+        (2, "database", "fail", 2),
+        (3, "addons", "transient", 3),
+    ):
+        report = {
+            "overall_status": status,
+            "checks": [{"probe_id": probe, "status": status}],
+        }
+        outcome = {"exit_code": code, "report": report}
+        assert cli_setup_plan.doctor_hook_result(outcome, quiet=quiet) == expected
+        output = capsys.readouterr()
+        assert not output.out
+        assert bool(output.err) == bool(code and not quiet)
+        if output.err:
+            assert ("optional test runner" if not expected else status) in output.err
 
 
 def test_doctor_hook_refuses_unsafe_targets(tmp_path):
