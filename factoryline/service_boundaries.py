@@ -369,7 +369,7 @@ def _db_adapter_sources():
         "factoryline.hosted_storage": "cf832cf4951926eefd76224ae983c3d363396bdcaf87729f0b2eebfe7b7f636a",
         "factoryline.hosted_control": "dd7366c66761f0bd8835a440fbb5d22bd77d275a44db970a6a4a38d1e1b7be23",
         "factoryline.entitlement_http_server": "635b351d884d76b1036784a4fcf6ff5d7b8084e5132bac4e57aeb4c979d15262",
-        "factoryline.meta_connector_api": "aeb5c53fdc18c741d3dc3f488cfc331ef388186c52432331d7f8efd1d8380145",
+        "factoryline.meta_connector_api": "4db6359e5bc5f3d763e5e588a6b7c2ff7eec876dacfe5e9d4d2f527e63c7216b",
         "api.index": "36f4c4ac5a4bd339c17a334811e1c0d6bf3c200791ef7a86d1e9e211f00bc864",
     }
 

@@ -854,11 +854,13 @@ class MetaConnectorAPI:
                 raise ConnectorError(
                     "401 Unauthorized", "ACCOUNT_REVOKED", "linked account is revoked"
                 )
-            checked_connection(db).execute(
-                "INSERT INTO meta_accounts(tenant, subject) VALUES (?,?) "
-                "ON CONFLICT(tenant,subject) DO NOTHING",
-                (tenant, subject),
-            )
+            # Existing accounts must remain readable while a quote holds the writer.
+            if row is None:
+                checked_connection(db).execute(
+                    "INSERT INTO meta_accounts(tenant, subject) VALUES (?,?) "
+                    "ON CONFLICT(tenant,subject) DO NOTHING",
+                    (tenant, subject),
+                )
         capture = environ.get(IDENTITY_CAPTURE)
         if capture is not None:
             capture.extend((tenant, subject))
