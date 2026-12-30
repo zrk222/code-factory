@@ -1032,6 +1032,7 @@ class SourceSnapshotIndex:
         self.validated, self.parents = {}, {}
         self._validation_inputs = {}
         self._relative_root, self._relative_paths = self.root, {}
+        self._module_paths_cache = None
         self.bounded = (
             isinstance(inventory, dict)
             and set(snapshots) == set(source_bytes) == set(inventory)
@@ -1103,28 +1104,45 @@ class SourceSnapshotIndex:
         except (ValueError, TypeError):
             return None
 
+    _stock_relative = relative
+
+    def _package_root_for(self, path, checked_inits):
+        directory, package_root = path.parent, None
+        while directory != self.root and (directory / "__init__.py") in self.snapshots:
+            init_p = directory / "__init__.py"
+            if init_p not in checked_inits:
+                if not self.validate(init_p):
+                    return False
+                checked_inits[init_p] = None
+            package_root = directory = directory.parent
+        return package_root
+
     def module_paths(self):
         """Index regular-package roots; ambiguous aliases stay unresolved locally."""
-        paths = {self.relative(path): path for path in self.snapshots}
-        if None in paths or not self.bounded:
+        if not self.bounded:
             return None
+        cached = self._module_paths_cache
+        keys = tuple(self.snapshots)
+        stock_rel = getattr(
+            self.relative, "__func__", None
+        ) is SourceSnapshotIndex._stock_relative and "relative" not in vars(self)
+        if cached and stock_rel and cached[0] == self.root and cached[1] == keys:
+            return dict(cached[3]) if all(self.validate(p) for p in cached[2]) else None
+        paths = {self.relative(path): path for path in self.snapshots}
+        if None in paths:
+            return None
+        checked_inits = {}
         for path in self.snapshots:
-            directory = path.parent
-            package_root = None
-            while (
-                directory != self.root and (directory / "__init__.py") in self.snapshots
-            ):
-                if not self.validate(directory / "__init__.py"):
-                    return None
-                package_root = directory.parent
-                directory = directory.parent
+            package_root = self._package_root_for(path, checked_inits)
+            if package_root is False:
+                return None
             if package_root is None:
                 continue
             alias = path.relative_to(package_root).as_posix()
-            if alias in paths and paths[alias] != path:
-                paths[alias] = None
-            else:
-                paths[alias] = path
+            paths[alias] = None if (alias in paths and paths[alias] != path) else path
+        if stock_rel:
+            pins = tuple(checked_inits)
+            self._module_paths_cache = self.root, keys, pins, paths.copy()
         return paths
 
 
@@ -5428,6 +5446,14 @@ def _spawn_scan_context(ctx, retained):
     return kept
 
 
+def _scan_bucket_cap(retained, resident, replicas, use_parent):
+    """Limit full-model resets when one child shares a large scan with the parent."""
+    if replicas == 1 and use_parent:
+        if sum(map(len, retained.values())) > _SPAWN_WIRE_BYTES:
+            return 6
+    return 32 if resident else 16
+
+
 def _spawn_scan_chunks(
     jobs,
     workers,
@@ -5459,7 +5485,7 @@ def _spawn_scan_chunks(
         cleaned.append((path, calls, bindings, kept))
     bucket_count = max(1, min(workers, len(cleaned)))
     if (resident or len(cleaned) >= 64) and workers > 1:
-        cap = 32 if resident else 16
+        cap = _scan_bucket_cap(retained, resident, replicas, use_parent)
         bucket_count = max(bucket_count, min(len(cleaned) // 12, workers * 6, cap))
     buckets, loads = [[] for _ in range(bucket_count)], [0] * bucket_count
     ranked = sorted(cleaned, key=lambda item: -len(retained.get(item[0]) or b""))

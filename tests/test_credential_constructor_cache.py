@@ -5076,3 +5076,43 @@ def test_bounded_parents_survives_helper_epoch_across_lru_eviction(tmp_path):
             ic._captured_import_candidates(index, p, snaps[p], "os")
         assert len(index._parent_cache) <= 24
     assert batch.accepted is True
+
+
+def test_module_paths_cache_copy_and_drift_detection(tmp_path):
+    """module_paths() returns shallow copy and re-validates __init__.py on AST drift."""
+    pkg = tmp_path / "src" / "mypkg"
+    pkg.mkdir(parents=True)
+    init_p = pkg / "__init__.py"
+    mod_p = pkg / "sub.py"
+    raw_i, raw_m = b"X = 1\n", b"Y = 2\n"
+    init_p.write_bytes(raw_i)
+    mod_p.write_bytes(raw_m)
+    dig_i = hashlib.sha256(raw_i).hexdigest()
+    dig_m = hashlib.sha256(raw_m).hexdigest()
+    t_i, t_m = ast.parse(raw_i), ast.parse(raw_m)
+    t_i._oracle_source_sha256 = dig_i
+    t_m._oracle_source_sha256 = dig_m
+    index = SourceSnapshotIndex(
+        tmp_path,
+        {init_p: t_i, mod_p: t_m},
+        {init_p: raw_i, mod_p: raw_m},
+        {init_p: dig_i, mod_p: dig_m},
+    )
+    m1 = index.module_paths()
+    assert m1["src/mypkg/sub.py"] == mod_p
+    assert m1["mypkg/sub.py"] == mod_p
+    m1["injected.py"] = tmp_path / "evil.py"
+    m2 = index.module_paths()
+    assert "injected.py" not in m2 and m2["mypkg/sub.py"] == mod_p
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SourceSnapshotIndex, "relative", lambda self, path: None)
+        assert index.module_paths() is None
+    assert index.module_paths() == m2
+    extra = tmp_path / "mypkg" / "sub.py"
+    index.snapshots[extra] = ast.parse(raw_m)
+    assert index.module_paths()["mypkg/sub.py"] is None
+    del index.snapshots[extra]
+    assert index.module_paths() == m2
+    # Mutate __init__.py bytes -> cached module_paths MUST revalidate and fail closed (None)
+    index.source_bytes[init_p] = b"X = 999\n"
+    assert index.module_paths() is None

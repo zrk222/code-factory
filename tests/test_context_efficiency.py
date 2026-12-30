@@ -13352,6 +13352,38 @@ def test_cached_oracle_prefetches_before_consumer_on_resume(tmp_path, monkeypatc
     assert calls == ["prefetch", "consume"]
 
 
+def test_large_single_replica_bounds_model_resets_without_losing_sources(
+    tmp_path, monkeypatch
+):
+    provider = scan_snapshot_provider
+    retained = {tmp_path / f"m{i}.py": b"x=1\n" * 128 for i in range(426)}
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    size = sum(map(len, retained.values()))
+    monkeypatch.setattr(provider, "_SPAWN_WIRE_BYTES", size - 1)
+    for wire in (None, "f" * 64):
+        chunks = provider._spawn_scan_chunks(
+            jobs,
+            4,
+            tmp_path,
+            retained,
+            (),
+            True,
+            {},
+            tuple(retained),
+            parent=True,
+            resident=wire,
+            replica_cap=1,
+        )
+        assert len(chunks) == 6
+        assert {len(c[6]) for c in chunks} == {71}
+        assert sorted(item[0] for c in chunks for item in c[6]) == sorted(retained)
+    assert provider._scan_bucket_cap(retained, None, 2, True) == 16
+    assert provider._scan_bucket_cap(retained, None, 1, False) == 16
+    monkeypatch.setattr(provider, "_SPAWN_WIRE_BYTES", size)
+    assert provider._scan_bucket_cap(retained, None, 1, True) == 16
+    assert provider._scan_bucket_cap(retained, "f" * 64, 1, True) == 32
+
+
 def test_resident_tail_checkpoints_are_bounded_and_ordered(tmp_path):
     retained = {tmp_path / f"{i}.py": b"x=1" for i in range(43)}
     jobs = [(p, (), {}, {}, None) for p in retained]
