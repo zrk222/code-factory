@@ -173,6 +173,101 @@ def test_changed_config_hashes_only_the_captured_read(tmp_path, monkeypatch):
     assert identity == f"changed:{root}:{scope._sha(expected)}"
 
 
+def test_context_change_invalidates_every_transitive_importer(tmp_path):
+    from factoryline import workspace_advisor as wa
+
+    modules = {
+        "edit.py": "def f(): return 2",
+        "bridge.py": "v = 3",
+        "consumer.py": "import bridge\nprint(bridge.v)",
+        "top.py": "from consumer import run",
+        "elsewhere.py": "ok = 1",
+    }
+    snapshots = {tmp_path / k: ast.parse(v) for k, v in modules.items()}
+    before = [dict(path=k, sha256="old") for k in modules]
+    after = [dict(row) for row in before]
+    after[0]["sha256"] = "updated"
+    scan = tmp_path, None, (None, after, None, True), None
+    prev = {"edit.py": (None, None, "a" * 32)}
+    ctx = dict.fromkeys(modules, "b" * 64)
+
+    def reuse(previous, current):
+        return wa._return_peers(prev, prev, scan, before, snapshots, previous, current)
+
+    assert reuse(ctx, ctx) == set(modules) - {"edit.py"}
+    assert not reuse(None, ctx)
+    for value in ("a" * 64, None, "", "truncated"):
+        changed = {**ctx, "bridge.py": value}
+        assert reuse(ctx, changed) == reuse(changed, ctx) == {"elsewhere.py"}
+    missing = dict(ctx)
+    missing.pop("bridge.py")
+    assert reuse(ctx, missing) == reuse(missing, ctx) == {"elsewhere.py"}
+
+
+def test_missing_context_cannot_use_standalone_reuse_fallback(tmp_path):
+    from factoryline import workspace_advisor as wa
+
+    data = b"value = 1"
+    digest = sha256(data).hexdigest()
+    app, bridge = tmp_path / "app.py", tmp_path / "bridge.py"
+    saved = [
+        {"path": p.name, "sha256": digest, "bytes": len(data)} for p in (app, bridge)
+    ]
+    current = [dict(saved[0], sha256="c" * 64), saved[1]]
+    scan = (
+        tmp_path,
+        None,
+        ({app: b"value = 2", bridge: data}, current, None, True),
+        None,
+    )
+    snapshots = {app: ast.parse("value = 2"), bridge: ast.parse(data)}
+    snapshots[bridge]._oracle_source_sha256 = digest
+    shape = {"app.py": (None, None, "a" * 32)}
+    ctx = {"bridge.py": "b" * 64}
+    reused = []
+    prepare = wa._local_python_reuse(
+        {"sources": saved, "findings": []}, reused, lambda *_: False, scan, shape, ctx
+    )
+    patterns = {"python_files": []}
+    assert prepare(shape, snapshots, ctx)(
+        "bridge.py", data, snapshots[bridge], patterns
+    )
+    assert (
+        prepare(shape, snapshots, {})("bridge.py", data, snapshots[bridge], patterns)
+        is None
+    )
+    assert reused == ["bridge.py"]
+
+
+def test_context_digests_preserve_nested_evidence_and_refuse_partial_values(tmp_path):
+    from factoryline import workspace_advisor as wa
+
+    def observed(value):
+        row = tmp_path / "consumer.py"
+        return wa._context_digests(tmp_path, {row: {"v": value}}).get("consumer.py")
+
+    for left, right in [
+        (ast.Constant(True), ast.Constant(False)),
+        (ast.parse("x=1"), ast.parse("x=2")),
+        ([[[[[[1]]]]]], [[[[[[2]]]]]]),
+        ({"items": ["x"]}, [("items", ["x"])]),
+        ({"sources": ["a.py"]}, {"sources": ["b.py"]}),
+        ({"1": 2}, {1: 2}),
+        (True, 1),
+        (tmp_path / "a" / "x", tmp_path / "b" / "x"),
+    ]:
+        assert observed(left) and observed(left) != observed(right)
+    assert observed({"a": 1, "b": 2}) == observed({"b": 2, "a": 1})
+    assert observed({"two", "one"}) == observed({"one", "two"})
+    circular = []
+    circular.append(circular)
+    assert observed(circular) is None
+    assert observed(object()) is None
+    assert observed(float("nan")) is None
+    assert observed([0] * 65537) is None
+    assert observed("stable") == observed("stable")
+
+
 def test_comment_append_preserves_repository_print_guard(tmp_path):
     from factoryline import workspace_advisor as wa
 

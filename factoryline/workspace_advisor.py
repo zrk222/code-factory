@@ -25,7 +25,11 @@ from .protocol import POLYGLOT_SUFFIXES
 from .runtime_audit_common import _linked_entry
 from . import compat_sha as _sha
 from . import CodedError, fast_ast_nodes
-from .proof_reuse import safe_edit_shapes
+from .proof_reuse import (
+    safe_edit_shapes,
+    _context_digests as _context_digests,
+    stale_contexts,
+)
 
 
 WORKSPACE_ADVISOR_SCHEMA = "factory.workspace_advisor.v1"
@@ -34,23 +38,8 @@ MAX_FILES = 20_000
 MAX_LARGE_FILES = 20
 MAX_TOP_LEVEL_DIRECTORIES = 20
 _SKIP_DIRECTORY_NAMES = {".git"}
-_GENERATED_DIRECTORY_NAMES = {
-    "build",
-    "dist",
-    "out",
-    "target",
-    ".next",
-    ".nuxt",
-    "coverage",
-}
-_DEPENDENCY_DIRECTORY_NAMES = {
-    "node_modules",
-    ".venv",
-    "venv",
-    "vendor",
-    ".gradle",
-    ".m2",
-}
+_GENERATED_DIRECTORY_NAMES = set(".next .nuxt build coverage dist out target".split())
+_DEPENDENCY_DIRECTORY_NAMES = set(".gradle .m2 .venv node_modules vendor venv".split())
 _IDE_DIRECTORY_NAMES = {".idea", ".fleet"}
 _MANIFESTS = {
     "pyproject.toml": "python",
@@ -67,27 +56,15 @@ _MANIFESTS = {
 
 
 def _manifest_paths(root: Path) -> list[str]:
-    names = {
-        "pyproject.toml",
-        "requirements.lock",
-        "poetry.lock",
-        "uv.lock",
-        "pipfile.lock",
-        "package.json",
-        "package-lock.json",
-        "pnpm-lock.yaml",
-        "yarn.lock",
-        "go.mod",
-        "go.sum",
-        "cargo.toml",
-        "cargo.lock",
-        "composer.json",
-        "composer.lock",
-        "pom.xml",
-        "build.gradle",
-        "build.gradle.kts",
-        "gemfile.lock",
-    }
+    names = set(
+        (
+            "build.gradle build.gradle.kts cargo.lock cargo.toml "
+            "composer.json composer.lock gemfile.lock go.mod go.sum "
+            "package-lock.json package.json pipfile.lock pnpm-lock.yaml "
+            "poetry.lock pom.xml pyproject.toml requirements.lock uv.lock "
+            "yarn.lock"
+        ).split()
+    )
     ignored = {".git", ".factory", ".venv", "venv", "node_modules", "dist", "build"}
     found: list[str] = []
     for directory, dirnames, filenames in os.walk(root, followlinks=False):
@@ -748,8 +725,13 @@ def _inert_single_edit(saved, inputs, shapes):
     prior = (shapes or {}).get(rel)
     # A single-file refresh cannot establish that other files leave print intact.
     if comment_only and rel in new_shapes:
-        if not (isinstance(prior, (list, tuple)) and len(prior) == 2 and prior[1]):
-            new_shapes[rel] = (new_shapes[rel][0], None)
+        if not (
+            isinstance(prior, (list, tuple))
+            and len(prior) == len(new_shapes[rel])
+            and type(prior[1]) is str
+            and re.fullmatch("[0-9a-f]{64}", prior[1])
+        ):
+            new_shapes[rel] = (new_shapes[rel][0], None, *new_shapes[rel][2:])
     elif not comment_only and _shape_match_kind(prior, new_shapes.get(rel)) != "prt":
         return None
     return root, sources, old, new, rel, data, tree, comment_only, new_shapes
@@ -838,20 +820,25 @@ def _return_dependencies(tree, relative, reverse, pending, decorated):
 
 
 def _shape_match_kind(old_shape, new_shape):
-    """Return 'prt' for unshadowed print-literal-only edits, 'ret' for int returns, else None."""
-    if not old_shape or not new_shape:
+    """Match the same schema and only reuse complete fingerprints."""
+    if type(old_shape) is str:
+        return "ret" if old_shape and old_shape == new_shape else None
+    if not all(isinstance(s, (list, tuple)) for s in (old_shape, new_shape)):
         return None
-    if isinstance(old_shape, (list, tuple)) and isinstance(new_shape, (list, tuple)):
-        if len(old_shape) == len(new_shape) == 2:
-            for i, kind in ((1, "prt"), (0, "ret")):
-                if old_shape[i] and old_shape[i] == new_shape[i]:
-                    return kind
+    if len(old_shape) != len(new_shape) or len(old_shape) not in (2, 3):
         return None
-    return "ret" if old_shape == new_shape else None
+    for i, kind in ((1, "prt"), (0, "ret"), (2, "body")):
+        if i < len(old_shape) and old_shape[i] == new_shape[i]:
+            pattern = "[0-9a-f]{32}" if i == 2 else "[0-9a-f]{64}"
+            if type(old_shape[i]) is str and re.fullmatch(pattern, old_shape[i]):
+                return kind
+    return None
 
 
-def _return_peers(previous, shapes, prescan, sources, snapshots):
-    """Only a proven return or inert print edit preserves imports. Revisit transitive importers."""
+def _return_peers(
+    previous, shapes, prescan, sources, snapshots, old_ctx=None, new_ctx=None
+):
+    """Propagate changes to code and context through the same reverse import graph."""
     if not previous or not shapes or not prescan:
         return set()
     root, _, (_, current, _, safe), _ = prescan
@@ -859,15 +846,17 @@ def _return_peers(previous, shapes, prescan, sources, snapshots):
     if not safe or len(edits) != 1:
         return set()
     changed = edits[0]
-    if not _shape_match_kind(previous.get(changed), shapes.get(changed)):
-        return set()
-    if any(snapshots.get(root / row["path"]) is None for row in current):
+    kind = _shape_match_kind(previous.get(changed), shapes.get(changed))
+    if not kind or any(snapshots.get(root / row["path"]) is None for row in current):
         return set()
     reverse, peers, pending, decorated = {}, set(), list(edits), set()
     for path, tree in snapshots.items():
         relative = path.relative_to(root).as_posix()
         peers.add(relative)
         _return_dependencies(tree, relative, reverse, pending, decorated)
+    pending.extend(decorated)
+    if kind == "body":
+        pending.extend(stale_contexts(peers, old_ctx, new_ctx))
     while pending:
         relative = pending.pop()
         if relative in peers:
@@ -875,22 +864,26 @@ def _return_peers(previous, shapes, prescan, sources, snapshots):
             path = Path(relative)
             key = path.parent.name if path.name == "__init__.py" else path.stem
             pending.extend(reverse.pop(key.casefold(), ()))
-    return peers - decorated
+    return peers
 
 
-def _local_python_reuse(saved, reused, matches_test, prescan, previous):
+def _local_python_reuse(saved, reused, matches_test, prescan, previous, old_ctx=None):
     """Reuse clean rows when project syntax is unchanged or the row stands alone."""
     flagged = {row["path"] for row in saved["findings"]}
     clean = {row["path"]: row for row in saved["sources"] if row["path"] not in flagged}
     equivalent = _only_comment_appends(saved["sources"], prescan)
     blocked = (ast.Import, ast.ImportFrom, ast.ClassDef, ast.Attribute, ast.Call)
+    sources = saved["sources"]
+    guarded = old_ctx is not None or any(
+        isinstance(s, (list, tuple)) and len(s) == 3 for s in (previous or {}).values()
+    )
     peers = set()
 
-    def prepare(shapes, snapshots):
+    def prepare(shapes, snapshots, new_ctx=None):
+        nonlocal peers
         if not equivalent:
-            peers.update(
-                _return_peers(previous, shapes, prescan, saved["sources"], snapshots)
-            )
+            args = previous, shapes, prescan, sources, snapshots
+            peers = _return_peers(*args, old_ctx, new_ctx)
         return lookup
 
     def lookup(relative, data, tree, patterns):
@@ -904,11 +897,14 @@ def _local_python_reuse(saved, reused, matches_test, prescan, previous):
             return None
         # Outside the proven independent set, preserve the standalone rule.
         if relative not in peers:
-            for node in ast.walk(tree):
-                if getattr(node, "decorator_list", None) or (
-                    not equivalent and isinstance(node, blocked)
-                ):
-                    return None
+            if guarded and not equivalent:
+                return None
+            if any(
+                getattr(n, "decorator_list", None)
+                or (not equivalent and isinstance(n, blocked))
+                for n in ast.walk(tree)
+            ):
+                return None
         if data is None and prescan and not prescan[2][0]:
             data = _unretained_source(prescan[0], relative)
         if data is None or sha256(data).hexdigest() != binding["sha256"]:

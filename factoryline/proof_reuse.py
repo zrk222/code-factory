@@ -1797,6 +1797,69 @@ def safe_edit_shapes(root, retained, snapshots, reader=None):
     return shapes
 
 
+def _context_value(value, remaining, depth=0):
+    """Freeze supported evidence without losing types, source positions or nested data."""
+    remaining[0] -= 1
+    if remaining[0] < 0 or depth > 48:
+        raise ValueError("context exceeds reuse budget")
+
+    def visit(item):
+        return _context_value(item, remaining, depth + 1)
+
+    kind = type(value)
+    if value is None or kind in (str, int, bool, float):
+        return value
+    if isinstance(value, Path):
+        return ("path", value.as_posix())
+    if isinstance(value, ast.AST) and getattr(ast, kind.__name__, None) is kind:
+        names = (*value._fields, *value._attributes, "_oracle_source_sha256")
+        return (
+            "ast",
+            kind.__name__,
+            [(k, visit(getattr(value, k))) for k in names if hasattr(value, k)],
+        )
+    if kind is dict:
+        return (
+            "map",
+            sorted(((visit(k), visit(v)) for k, v in value.items()), key=repr),
+        )
+    if kind in (set, frozenset):
+        return (kind.__name__, sorted(map(visit, value), key=repr))
+    if kind in (list, tuple):
+        return (kind.__name__, list(map(visit, value)))
+    raise TypeError("unknown context value")
+
+
+def _context_digests(root, contexts):
+    """Leave a module unpinned if its evidence cannot be represented exactly."""
+    out = {}
+    if type(contexts) is not dict:
+        return out
+    for path, evidence in contexts.items():
+        if not isinstance(path, Path) or type(evidence) is not dict:
+            continue
+        try:
+            key = path.relative_to(root).as_posix()
+            frozen = _context_value(evidence, [65536])
+            blob = json.dumps(frozen, allow_nan=False, separators=(",", ":"))
+            out[key] = hashlib.sha256(blob.encode("ascii")).hexdigest()
+        except (AttributeError, TypeError, ValueError, RecursionError, OverflowError):
+            continue
+    return out
+
+
+def stale_contexts(peers, old, new):
+    if type(old) is not dict or type(new) is not dict:
+        return peers
+    return [
+        p
+        for p in peers
+        if type(old.get(p)) is not str
+        or old[p] != new.get(p)
+        or not re.fullmatch("[0-9a-f]{64}", old[p])
+    ]
+
+
 def _merge_structural_maps(maps, value_cls, join_fn):
     missing = value_cls(unknown=True)
     if len(maps) == 2:
