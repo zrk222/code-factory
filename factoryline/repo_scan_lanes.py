@@ -1957,27 +1957,6 @@ def _seal_repo_scan_result(
     """Bind scanner errors and partition limits into the returned receipt."""
     if security_error:
         result["static_security_error"] = security_error
-    if not source_partition and (
-        rows := _polyglot_coverage(result, security_error, file_inputs, bind_local=True)
-    ):
-        from .security_sensors.core import EXT_LANG, RULES
-
-        result["coverage_gaps"] = [
-            row["language"]
-            for row in rows
-            if row["covered"] < row["sources"]
-            and (
-                row.get("local_checked") != row["sources"]
-                or any(
-                    not RULES.get(EXT_LANG.get(ext))
-                    for ext in protocol.POLYGLOT_SUFFIXES[row["language"]]
-                )
-            )
-        ]
-        result["worker_coverage"] = rows
-        result["worker_missing"] = {
-            r["language"]: r["sources"] - r["covered"] for r in rows
-        }
     if source_partition:
         index, count = source_partition
         inventory = result["assessment"]
@@ -1992,6 +1971,25 @@ def _seal_repo_scan_result(
             0,
             "Partial source scan. Files and context outside this partition are unmeasured.",
         )
+    elif rows := _polyglot_coverage(
+        result, security_error, file_inputs, bind_local=True
+    ):
+        from .security_sensors.core import EXT_LANG, RULES
+
+        unsupported = {
+            protocol.polyglot_language(item["path"])
+            for item in file_inputs
+            if not item.get("directory")
+            and not RULES.get(EXT_LANG.get(Path(item["path"]).suffix.lower()))
+        }
+        unsupported.update(
+            r["language"] for r in rows if r.get("local_checked") != r["sources"]
+        )
+        missing = {r["language"]: r["sources"] - r["covered"] for r in rows}
+        result["coverage_gaps"] = [
+            name for name, n in missing.items() if n > 0 and name in unsupported
+        ]
+        result.update(worker_coverage=rows, worker_missing=missing)
     identity = (
         result if result["deep_audit"] is None else _scan_identity_projection(result)
     )

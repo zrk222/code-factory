@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-## 0.56.6 (2026-12-30)
+## 0.56.7 (2026-12-30)
 
+- **Go command checks.** Restored detection when a quoted command prefix is joined to a variable inside a shell call. The scanner also checks multiline and context-aware calls. Fixed commands and examples in comments stay quiet.
+- **Cross-language checks.** Expanded shell checks in Java, Kotlin, Rust and Swift, and corrected TLS matching in Java, Kotlin and Swift. Python checks direct, unescaped request values in HTML returned by web routes. Local checks now cover C and C++ headers. App handoff and the GitHub scoreboard recognize shell launchers without file extensions. These pattern checks cover specific code shapes.
 - **App handoff.** `factory app handoff` now checks Python exports for SQL injection and embedded credentials alongside frontend checks. It lists checked files by language and flags unresolved dynamic SQL and scanner errors for review. It never runs the app. Recheck exports you assessed with 0.56.5.
 - **Scan exit codes.** A default scan that would have exited 0 despite incomplete coverage now exits 4. With `--strict`, unmet coverage requirements exit 2. An explicit `--static-only` or `--staged` check covers only the selected scope.
 - **Language checks.** Added command execution and disabled TLS checks across Python, JavaScript, TypeScript, Go, Rust, Java, Kotlin, Swift, C, C++, C#, PHP, Ruby, shell and PowerShell. Python also flags direct request data in redirects and raw HTML markers. These rules detect specific patterns. They do not provide whole-program data flow in every language.
@@ -14,6 +16,10 @@
 - **Claude Code.** Project setup and the Live plugin use the same five events. Strict installation keeps the strict flag. The stop gate rejects ambiguous transcripts and mixed JavaScript and TypeScript evidence with incorrect file labels.
 - **SQLite analysis.** Checking an index against a guarded table no longer crashes when the guard supplies column names alone. Unknown columns still create a coverage gap.
 - **Report size and API costs.** At the [December 30 Codex checkpoint](docs/SAVINGS_TRACKER.md#api-cost-estimates), 1,590 distinct reports totaled 60,396,990 tokens in full and 457,871 as briefs. That is 59,939,119 fewer report tokens. The 30-day projection of about 345 million uses 85 hours, 20 minutes and 38 seconds on one machine. Charges depend on what reaches the model, pricing and caching. Subscription quotas vary.
+
+## 0.56.6 (2026-12-30)
+
+Tagged but withheld from PyPI after a regression in the Go command check. The changes are included in 0.56.7 with the correction.
 
 ## 0.56.5 (2026-12-29)
 

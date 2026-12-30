@@ -78,8 +78,8 @@ EXT_LANG = {
         ("python", ".py .pyw"),
         ("java", ".java"),
         ("swift", ".swift"),
-        ("c", ".c"),
-        ("cpp", ".cc .cpp .cxx .c++"),
+        ("c", ".c .h"),
+        ("cpp", ".cc .cpp .cxx .c++ .hpp"),
         ("csharp", ".cs"),
         ("kotlin", ".kt .kts"),
         ("rust", ".rs"),
@@ -189,6 +189,7 @@ _C_TOKEN = re.compile(
     r'//[^\n]*|/\*|"""[\s\S]*?(?:"""|\Z)|\br(?P<raw>#{0,255})"[\s\S]*?(?:"(?P=raw)|\Z)'
     r"""|"(?:\\[\s\S]|[^"\\])*(?:"|\Z)|'(?:\\.|[^'\\\n])'"""
 )
+_GO_TOKEN = re.compile(_C_TOKEN.pattern + r"|`[^`]*(?:`|\Z)")
 _BLOCK = re.compile(r"/\*|\*/")
 _SH_TOKEN = re.compile(r"""(?<!\S)#[^\n]*|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[^\n]""")
 _PS_TOKEN = re.compile(
@@ -206,9 +207,26 @@ def _block_end(text, start):
     return len(text)
 
 
+def _command_operand(value, lang):
+    if value.startswith(("//", "/*")):
+        return " "
+    literal = value[1:-1]
+    if literal in {"sh", "bash", "/bin/sh", "/bin/bash", "-c"}:
+        return f'"{literal}"'
+    if lang == "go" and literal == "text/template":
+        return literal
+    if lang == "kotlin" and re.search(r"(?<!\\)(?:\\\\)*\$(?:\w|\{)", literal):
+        return " interpolated "
+    if lang == "swift" and re.search(r"(?<!\\)(?:\\\\)*\\\(", literal):
+        return " interpolated "
+    return " _ "
+
+
 def _mask_config(text, lang):
     """Keep physical line numbers. A literal is an operand, never whitespace."""
-    token = {"shell": _SH_TOKEN, "powershell": _PS_TOKEN}.get(lang, _C_TOKEN)
+    token = {"shell": _SH_TOKEN, "powershell": _PS_TOKEN, "go": _GO_TOKEN}.get(
+        lang, _C_TOKEN
+    )
     parts, offset = [], 0
     while match := token.search(text, offset):
         parts.append(text[offset : match.start()])
@@ -228,22 +246,8 @@ def _mask_config(text, lang):
             and re.search(r"\$(?:\w+|\{[^}]+\}|\()", value)
         ):
             parts.append(value[1:-1])
-        elif (
-            lang == "rust" and value[0] in "'\"" and value[1:-1] in {"sh", "bash", "-c"}
-        ):
-            parts.append(value[1:-1])
-        elif (
-            lang == "go"
-            and value[0] in "'\""
-            and value[1:-1] in {"sh", "bash", "-c", "text/template"}
-        ):
-            parts.append(value[1:-1])
-        elif (
-            lang == "swift"
-            and value[0] in "'\""
-            and value[1:-1] in {"/bin/sh", "/bin/bash", "-c"}
-        ):
-            parts.append(value[1:-1])
+        elif lang in {"go", "java", "kotlin", "swift", "rust"}:
+            parts.append(_command_operand(value, lang))
         else:
             parts.append(" " if value.startswith(("//", "/*", "#", "<#")) else " _ ")
         parts.append("\n" * text.count("\n", match.start(), offset))
@@ -327,8 +331,9 @@ def _config_hits(lines, lang, rules, native, cached):
     for rule in rules:
         index, offset, prior = 0, 0, -1
         for hit in rule["_re"].finditer(code):
-            index += code.count("\n", offset, hit.start())
-            offset = hit.start()
+            anchor = hit.start("anchor") if hit.lastgroup == "anchor" else hit.start()
+            index += code.count("\n", offset, anchor)
+            offset = anchor
             if index == prior or (allowed is not None and index not in allowed):
                 continue
             unless = rule.get("_unless")
@@ -375,26 +380,92 @@ def _dynamic_shell_call(node: ast.Call) -> bool:
     )
 
 
-def _python_shell_hits(text, hits):
-    """Use the actual call boundary, including keyword arguments on later lines."""
-    shell_lines = None
-    for index, rule in hits:
-        if rule["rule_id"] == "PY-CMD-003":
-            if shell_lines is None:
-                try:
-                    tree = ast.parse(text)
-                except (SyntaxError, ValueError, RecursionError):
-                    # A parse failure is handled by the Python coverage lane.
-                    shell_lines = set()
-                else:
-                    shell_lines = {
-                        call.lineno - 1
-                        for call in ast.walk(tree)
-                        if isinstance(call, ast.Call) and _dynamic_shell_call(call)
-                    }
-            if index not in shell_lines:
-                continue
-        yield index, rule
+def _direct_request_value(node):
+    if isinstance(node, ast.Subscript):
+        source = node.value
+    elif (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get"
+    ):
+        source = node.func.value
+    else:
+        return False
+    return (
+        isinstance(source, ast.Attribute)
+        and source.attr in {"args", "GET", "POST", "query_params", "form"}
+        and isinstance(source.value, ast.Name)
+        and source.value.id == "request"
+    )
+
+
+def _raw_html_return(statement):
+    if not isinstance(statement, ast.Return) or not isinstance(
+        statement.value, ast.JoinedStr
+    ):
+        return False
+    parts = statement.value.values
+    return any(
+        isinstance(part, ast.Constant) and re.search(r"<[A-Za-z]", part.value)
+        for part in parts
+    ) and any(
+        isinstance(part, ast.FormattedValue) and _direct_request_value(part.value)
+        for part in parts
+    )
+
+
+def _web_handler(fn):
+    return any(
+        isinstance(item, ast.Call)
+        and isinstance(item.func, ast.Attribute)
+        and item.func.attr in {"route", "get", "post", "put", "patch", "delete"}
+        for item in fn.decorator_list
+    )
+
+
+def _python_context_rows(text, shell, html):
+    """Share a single parse and traversal. Nested scopes own their return values."""
+    commands, returns = set(), set()
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return commands, returns
+    pending = [(tree, False)]
+    while pending:
+        node, handler = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            handler = html and _web_handler(node)
+        elif isinstance(node, ast.ClassDef):
+            handler = False
+        elif shell and isinstance(node, ast.Call) and _dynamic_shell_call(node):
+            commands.add(node.lineno - 1)
+        elif handler and _raw_html_return(node):
+            returns.add(node.lineno - 1)
+        pending.extend((child, handler) for child in ast.iter_child_nodes(node))
+    return commands, returns
+
+
+def _python_hits(text, hits, rules, cached):
+    # Literal masking hides f-string expressions from the line prefilter.
+    combined = list(hits)
+    shell = any(rule["rule_id"] == "PY-CMD-003" for _, rule in combined)
+    html = all(token in text for token in ("@", "request", "return", "<"))
+    if not (shell or html):
+        return combined
+    commands, rows = _python_context_rows(text, shell, html)
+    if shell:
+        combined = [
+            (i, r) for i, r in combined if r["rule_id"] != "PY-CMD-003" or i in commands
+        ]
+    if cached is not None:
+        rows.intersection_update(cached)
+    if not rows:
+        return combined
+    rows.difference_update(i for i, rule in combined if rule["rule_id"] == "PY-XSS-002")
+    for rule in rules:
+        if rule["rule_id"] == "PY-XSS-002":
+            combined.extend((i, rule) for i in sorted(rows))
+    return sorted(combined, key=lambda hit: hit[0])
 
 
 def _mask_python_noncode(text: str) -> list[str]:
@@ -471,7 +542,7 @@ def _scan_text(
             pattern_lines = _mask_python_noncode(text) if lang == "python" else lines
             hits = _line_hits(pattern_lines, rules, native, cached)
             if lang == "python":
-                hits = _python_shell_hits(text, hits)
+                hits = _python_hits(text, hits, rules, cached)
             if lang == "ruby":
                 hits = [
                     (index, rule)

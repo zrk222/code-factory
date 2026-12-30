@@ -2,7 +2,7 @@
 
 ## 2.1.6 - Candidate
 
-- Pair with Code Factory 0.56.6 to keep previous token totals visible in Live and see report sizes in bytes when the offline tokenizer is unavailable.
+- Pair with Code Factory 0.56.7 to keep previous token totals visible in Live and see report sizes in bytes when the offline tokenizer is unavailable.
 - Fix broken documentation links in the packaged extension and update the minimatch dependency used to build the VSIX.
 
 ## 2.1.5 - Candidate

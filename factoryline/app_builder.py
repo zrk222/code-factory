@@ -2508,10 +2508,24 @@ def _is_test_path(rel: str) -> bool:
     )
 
 
+def _launch_candidate(rel, extensions):
+    path = Path(rel)
+    return (
+        path.suffix.lower() in extensions
+        or path.name in _LAUNCH_RULE_NAMES
+        or rel in ("base44/config.jsonc", "base44/.app.jsonc")
+        or path.name.lower().startswith(".env")
+    )
+
+
 def _collect_launch_workspace(
     workspace: Path, max_files: int, *, extensions=_LAUNCH_CODE_EXTS
 ) -> tuple[dict[str, str], int, int]:
-    from .security_sensors.fast_checks import _launch_paths, _launch_text
+    from .security_sensors.fast_checks import (
+        _launch_paths,
+        _launch_text,
+        shell_launcher,
+    )
 
     files_text: dict[str, str] = {}
     test_count = skipped = 0
@@ -2522,12 +2536,13 @@ def _collect_launch_workspace(
             if Path(name).suffix.lower() in extensions - {".json", ".html"}:
                 test_count += 1
             continue
-        if not (
-            Path(name).suffix.lower() in extensions
-            or name in _LAUNCH_RULE_NAMES
-            or rel in ("base44/config.jsonc", "base44/.app.jsonc")
-            or name.lower().startswith(".env")
-        ):
+        try:
+            if not _launch_candidate(rel, extensions) and not (
+                ".sh" in extensions and shell_launcher(workspace, workspace / rel)
+            ):
+                continue
+        except OSError:
+            skipped += 1
             continue
         text = (
             _launch_text(workspace / rel, 262_144)
@@ -2839,12 +2854,15 @@ def _handoff_area(code):
 
 
 def _handoff_security(root, files, report, areas):
-    from .security_sensors.core import EXT_LANG, _scan_text
+    from .security_sensors.core import EXT_LANG, _scan_text, sensor_language
 
     counts = {"python": 0, "js_ts": 0, "incomplete": 0}
     for name, text in files.items():
-        language = EXT_LANG.get(Path(name).suffix.lower())
+        kind = EXT_LANG.get(Path(name).suffix.lower())
+        language = sensor_language(name, text[:4097].encode(), kind)
         if not language:
+            if kind:
+                counts["incomplete"] += 1
             continue
         try:
             if "\0" in text:
@@ -2880,8 +2898,7 @@ def _handoff_security(root, files, report, areas):
 
 def app_handoff(root: Path) -> dict:
     """Summarize a local export without uploading, launching or echoing project data."""
-    from .security_sensors.core import EXT_LANG
-    from .security_sensors.fast_checks import _private_env_name
+    from .security_sensors.fast_checks import EXT_LANG, _private_env_name
 
     root = root.resolve(strict=True)
     if not root.is_dir():

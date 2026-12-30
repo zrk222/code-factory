@@ -894,7 +894,7 @@ def _redteam_run(a) -> int:
         publish,
         render_scoreboard,
     )
-    from .security_sensors.core import scan_tree
+    from .security_sensors.core import scan_tree, shell_launcher
 
     root = Path(a.root).resolve()
     head = _commit_sha(root, a.head)
@@ -902,7 +902,11 @@ def _redteam_run(a) -> int:
     targets = [
         root / p
         for p in changed
-        if Path(p).suffix.lower() in SENSOR_EXTENSIONS and (root / p).is_file()
+        if (root / p).is_file()
+        and (
+            Path(p).suffix.lower() in SENSOR_EXTENSIONS
+            or shell_launcher(root, root / p)
+        )
     ]
     sensor_lane, findings = lane_sensors(scan_tree(root, files=targets), changed)
     mcp_lane, mcp_findings = lane_mcp(

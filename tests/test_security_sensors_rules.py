@@ -4,6 +4,7 @@ import inspect
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -565,6 +566,237 @@ def test_config_context_keeps_anchor_on_cold_and_warm_scans(
     assert scan_tree(tmp_path, cache_path=cache) == expected
     warm = scan_tree(tmp_path, cache_path=cache)
     assert warm["cache_hits"] == 1 and warm["observer"] == expected["observer"]
+
+
+class _CandidateLines:
+    """Exercise real prefilters without requiring the optional Rust extension."""
+
+    def __init__(self, patterns):
+        self.patterns = tuple(re.compile(pattern) for pattern in patterns)
+
+    def matching_lines(self, lines):
+        return [
+            index
+            for index, line in enumerate(lines)
+            if not line.isascii()
+            or any(pattern.search(line) for pattern in self.patterns)
+        ]
+
+
+@pytest.mark.parametrize(
+    "suffix,body,rule,line",
+    [
+        ("go", 'exec.Command("sh", "-c", "echo " + input)', "GO-EXEC-005", 1),
+        ("go", 'exec.Command("sh","-c","ping "+x)', "GO-EXEC-005", 1),
+        ("java", "Runtime.getRuntime().exec(new String(cmd));", "JAVA-CMD-001", 1),
+        (
+            "go",
+            'exec.CommandContext(context.WithValue(ctx, key, value), "sh", "-c", cmd)',
+            "GO-EXEC-005",
+            1,
+        ),
+        (
+            "swift",
+            'proc.launchPath = "/bin/bash"\nproc.currentDirectoryURL = dir\nproc.arguments = ["-c", input]',
+            "SW-CMD-001",
+            3,
+        ),
+        (
+            "java",
+            "client.setHostnameVerifier((host, session) -> { return true; });",
+            "JAVA-TLS-002",
+            1,
+        ),
+        (
+            "java",
+            'Runtime.getRuntime().exec(new String[]{"/bin/sh", "-c", "echo " + user});',
+            "JAVA-CMD-001",
+            1,
+        ),
+        (
+            "kt",
+            'ProcessBuilder(listOf("sh","-c",request.queryParameters["name"]))',
+            "KT-CMD-003",
+            1,
+        ),
+        (
+            "go",
+            'exec.Command("sh", "-c", fmt.Sprintf("ping %s", host))',
+            "GO-EXEC-005",
+            1,
+        ),
+        (
+            "go",
+            "func run(w http.ResponseWriter, r *http.Request) {\n"
+            '    exec.Command("sh", "-c", "ping " + r.URL.Query().Get("host"))\n}',
+            "GO-EXEC-005",
+            2,
+        ),
+        ("go", 'exec.Command(\n "sh", "-c", cmd)', "GO-EXEC-005", 1),
+        (
+            "go",
+            'exec.CommandContext(ctx,\n "/bin/sh", "-c", command)',
+            "GO-EXEC-005",
+            1,
+        ),
+        ("go", 'exec.Command("/bin/sh", "-c", command)', "GO-EXEC-005", 1),
+        (
+            "go",
+            'example := `exec.Command("sh", "-c", command)`\n'
+            '// exec.Command("sh", "-c", command)\n'
+            '/* exec.Command("sh", "-c", command) */\n'
+            'exec.Command("sh", "-c", "echo fixed")\n'
+            'exec.Command("sh", "-c", command)',
+            "GO-EXEC-005",
+            5,
+        ),
+        (
+            "java",
+            'Runtime.getRuntime().exec("fixed"); Runtime.getRuntime().exec(cmd);',
+            "JAVA-CMD-001",
+            1,
+        ),
+        (
+            "java",
+            'Runtime.getRuntime().exec(request.getParameter("cmd"));',
+            "JAVA-CMD-001",
+            1,
+        ),
+        (
+            "kt",
+            'Runtime.getRuntime().exec(request.getParameter("cmd"))',
+            "KT-CMD-003",
+            1,
+        ),
+        (
+            "kt",
+            "client.hostnameVerifier = { _, _ -> false }\n"
+            "client.hostnameVerifier = { _, _ -> true }",
+            "KT-TLS-004",
+            2,
+        ),
+        (
+            "kt",
+            'Runtime.getRuntime().exec("fixed"); Runtime.getRuntime().exec(cmd)',
+            "KT-CMD-003",
+            1,
+        ),
+        (
+            "java",
+            'new ProcessBuilder("sh", "-c", "echo fixed");\n'
+            'new ProcessBuilder("sh", "-c", cmd);',
+            "JAVA-CMD-001",
+            2,
+        ),
+        (
+            "kt",
+            'ProcessBuilder("sh", "-c", "echo fixed")\nProcessBuilder("sh", "-c", cmd)',
+            "KT-CMD-003",
+            2,
+        ),
+        (
+            "kt",
+            'Runtime.getRuntime().exec("echo fixed")\nRuntime.getRuntime().exec("echo $cmd")',
+            "KT-CMD-003",
+            2,
+        ),
+        (
+            "kt",
+            'ProcessBuilder("sh", "-c", "echo ${cmd}")',
+            "KT-CMD-003",
+            1,
+        ),
+        (
+            "rs",
+            'Command::new("sh").args(["-c", "echo fixed"]);\n'
+            'Command::new("sh").args(["-c", &cmd]);',
+            "RS-CMD-003",
+            2,
+        ),
+        (
+            "rs",
+            'Command::new("sh").arg("-c").arg("echo fixed");\n'
+            'Command::new("sh").arg("-c").arg(&format!("echo {}", input));',
+            "RS-CMD-003",
+            2,
+        ),
+        (
+            "swift",
+            'process.executableURL = URL(fileURLWithPath: "/bin/sh")\n'
+            'process.arguments = ["-c", command]',
+            "SW-CMD-001",
+            2,
+        ),
+        (
+            "swift",
+            r'Process.launchedProcess(launchPath: "/bin/sh", arguments: ["-c", "echo \(input)"])',
+            "SW-CMD-001",
+            1,
+        ),
+        (
+            "swift",
+            "config.certificateVerification = .fullVerification\n"
+            "config.certificateVerification = .none",
+            "SW-TLS-002",
+            2,
+        ),
+        (
+            "swift",
+            "let safe = [kCFStreamSSLValidatesCertificateChain: true]\n"
+            "let unsafe = [kCFStreamSSLValidatesCertificateChain: false]",
+            "SW-TLS-002",
+            2,
+        ),
+    ],
+)
+def test_command_and_tls_candidate_parity(tmp_path, suffix, body, rule, line):
+    import importlib.util
+
+    path = tmp_path / f"case.{suffix}"
+    path.write_text(body, encoding="utf8")
+    cache = tmp_path / "offsets.json"
+    cold = scan_tree(tmp_path, engine="python", cache_path=cache)
+    assert [(f["rule_id"], f["line"]) for f in cold["findings"]] == [(rule, line)]
+    assert scan_tree(tmp_path, engine="python", cache_path=cache) == dict(
+        cold, cache_hits=1
+    )
+    lang = EXT_LANG[path.suffix]
+    candidates = _CandidateLines(r.get("prefilter", r["pattern"]) for r in RULES[lang])
+    assert _scan_text(body, lang, path.name, native=candidates) == scan_file(
+        path, lang, root=tmp_path
+    )
+    if importlib.util.find_spec("factoryline.security_sensors.sensors_rs") is not None:
+        native = scan_tree(tmp_path, engine="rust", cache_path=cache)
+        assert native == dict(cold, engine="sensors-rs")
+        assert scan_tree(tmp_path, engine="rust", cache_path=cache) == dict(
+            native, cache_hits=1
+        )
+
+
+@pytest.mark.parametrize(
+    "lang,body",
+    [
+        ("go", 'example := `\nexec.Command("sh", "-c", cmd)\n`'),
+        ("go", 'exec.CommandContext(ctx, "/bin/sh", "-c", "echo fixed")'),
+        ("java", 'new ProcessBuilder("git", "status", path);'),
+        ("java", 'Runtime.getRuntime().exec(new String("fixed"));'),
+        ("java", "client.setHostnameVerifier((host, session) -> true && valid);"),
+        ("java", 'Runtime.getRuntime().exec(new String[]{"git", "status", path});'),
+        ("swift", 'proc.launchPath = "/bin/bash"\nother.arguments = ["-c", input]'),
+        ("go", 'exec.Command("sh", "-c", "echo " + "fixed")'),
+        ("kotlin", r'Runtime.getRuntime().exec("echo \$cmd")'),
+        ("rust", 'Command::new("sh").args(["-c", "echo fixed"]);'),
+        ("rust", 'Command::new("git").args(&["status", &path]);'),
+        ("rust", 'Command::new("tool").args(&["-c", &cmd]);'),
+        (
+            "swift",
+            'process.executableURL = URL(fileURLWithPath: "/bin/sh")\n'
+            'process.arguments = ["-c", "echo fixed"]',
+        ),
+    ],
+)
+def test_command_controls_stay_silent(lang, body):
+    assert _scan_text(body, lang, "sample") == []
 
 
 @pytest.mark.parametrize(

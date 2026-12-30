@@ -5167,6 +5167,10 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
             "0.56.6",
             "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
         ),
+        (
+            "0.56.7",
+            "Keep the original tag and approve a one-time v0.56.7 core cadence exception for the corrected release",
+        ),
     ],
 )
 def test_core_cadence_exception_is_owner_source_and_run_bound(

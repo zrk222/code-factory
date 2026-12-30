@@ -9,7 +9,7 @@
 Stage an edit in a trusted Git project. Check it locally, then see whether
 a passing test would catch a deliberate change to your code.
 
-**Python 3.11 or newer is required for core 0.56.6.** Python 3.10 cannot
+**Python 3.11 or newer is required for core 0.56.7.** Python 3.10 cannot
 install this release. An unpinned install on 3.10 can select the older 0.54.0
 instead. Use the explicit Python version below and check `factory --version`.
 
@@ -231,7 +231,7 @@ The [public ProofLab fixture](docs/OVERVIEW.md#run-the-five-brick-workflow)
 exercises five of the seven bricks in 0.56.1.
 **Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.56.4 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.56.4"` and check `factory --version`. The full `[factory]` install requires Python 3.11+.
 The [offline application bundle](docs/RELEASE_CHANNELS.md#install-the-six-local-bricks-offline)
-installs the core, AppForge and four separately distributed packages. Core 0.56.6
+installs the core, AppForge and four separately distributed packages. Core 0.56.7
 pins SpecLine 0.6.1, ForgeLine 0.10.10, HSF 0.6.1 and Prestige 0.9.1 in
 [`pyproject.toml`](pyproject.toml). Their source lives in the linked repositories.
 [Compare released and source-only changes](docs/OVERVIEW.md#release-and-source-status).
@@ -621,8 +621,10 @@ the full workspace passed.
 
 ## What changed
 
-**Code Factory 0.56.6**
+**Code Factory 0.56.7**
 
+- **Go command checks.** Restored detection when a quoted command prefix is joined to a variable inside a shell call. The scanner also checks multiline and context-aware calls. Fixed commands and examples in comments stay quiet.
+- **Cross-language checks.** Expanded shell checks in Java, Kotlin, Rust and Swift, and corrected TLS matching in Java, Kotlin and Swift. Python checks direct, unescaped request values in HTML returned by web routes. Local checks now cover C and C++ headers. App handoff and the GitHub scoreboard recognize shell launchers without file extensions. These pattern checks cover specific code shapes.
 - **App handoff.** `factory app handoff` now checks Python exports for SQL injection and embedded credentials alongside frontend checks. It lists checked files by language and flags unresolved dynamic SQL and scanner errors for review. It never runs the app. Recheck exports you assessed with 0.56.5.
 - **Scan exit codes.** A default scan that would have exited 0 despite incomplete coverage now exits 4. With `--strict`, unmet coverage requirements exit 2. An explicit `--static-only` or `--staged` check covers only the selected scope.
 - **Language checks.** Added command execution and disabled TLS checks across Python, JavaScript, TypeScript, Go, Rust, Java, Kotlin, Swift, C, C++, C#, PHP, Ruby, shell and PowerShell. Python also flags direct request data in redirects and raw HTML markers. These rules detect specific patterns. They do not provide whole-program data flow in every language.
@@ -634,7 +636,7 @@ the full workspace passed.
 - **SQLite analysis.** Checking an index against a guarded table no longer crashes when the guard supplies column names alone. Unknown columns still create a coverage gap.
 - **Report size and API costs.** At the [December 30 Codex checkpoint](docs/SAVINGS_TRACKER.md#api-cost-estimates), 1,590 distinct reports totaled 60,396,990 tokens in full and 457,871 as briefs. That is 59,939,119 fewer report tokens. The 30-day projection of about 345 million uses 85 hours, 20 minutes and 38 seconds on one machine. Charges depend on what reaches the model, pricing and caching. Subscription quotas vary.
 
-- [Changelog](CHANGELOG.md) · [Release notes after publication](https://github.com/zrk222/code-factory/releases/tag/v0.56.6)
+- [Changelog](CHANGELOG.md) · [Release notes after publication](https://github.com/zrk222/code-factory/releases/tag/v0.56.7)
 
 Check the [published files on PyPI](https://pypi.org/project/factoryline-code-factory/#files) before pinning a version.
 

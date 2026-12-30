@@ -500,6 +500,14 @@
         "monthly_cap": true
       },
       {
+        "version": "0.56.7",
+        "channel": "core",
+        "candidate_tag": "v0.56.7",
+        "environment": "pypi",
+        "owner_request": "Keep the original tag and approve a one-time v0.56.7 core cadence exception for the corrected release",
+        "monthly_cap": true
+      },
+      {
         "version": "2.1.6",
         "channel": "vscode",
         "candidate_tag": "vscode-v2.1.6",

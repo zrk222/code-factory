@@ -2,7 +2,7 @@
 
 ## 2.1.6 - Candidate
 
-- Pair with Code Factory 0.56.6 to keep previous token totals visible in Live. When the offline tokenizer is unavailable, Live shows report sizes in bytes and offers recovery steps in Details.
+- Pair with Code Factory 0.56.7 to keep previous token totals visible in Live. When the offline tokenizer is unavailable, Live shows report sizes in bytes and offers recovery steps in Details.
 - The core update also checks Python exports during app handoff and reports incomplete coverage to CI.
 
 ## 2.1.5 - Candidate
