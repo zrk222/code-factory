@@ -24,7 +24,8 @@ import stat
 from .protocol import POLYGLOT_SUFFIXES
 from .runtime_audit_common import _linked_entry
 from . import compat_sha as _sha
-from . import CodedError, fast_ast_nodes, safe_edit_shapes
+from . import CodedError, fast_ast_nodes
+from .proof_reuse import safe_edit_shapes
 
 
 WORKSPACE_ADVISOR_SCHEMA = "factory.workspace_advisor.v1"
@@ -739,17 +740,17 @@ def _inert_single_edit(saved, inputs, shapes):
     data = contents.get(root / rel) if contents else _unretained_source(root, rel)
     if data is None or sha256(data).hexdigest() != new["sha256"]:
         return None
-    comment_only = _only_comment_appends(saved["sources"], inputs)
-    tree = _parse_utf8_tree(data)
-    if tree is None:
+    comment_only = _comment_append(data, old, new)
+    if (tree := _parse_utf8_tree(data)) is None:
         return None
-    new_shapes = (
-        _return_shapes(root, {root / rel: data}, {root / rel: tree}) if shapes else {}
-    )
-    if (
-        not comment_only
-        and _shape_match_kind((shapes or {}).get(rel), new_shapes.get(rel)) != "prt"
-    ):
+    path = root / rel
+    new_shapes = _return_shapes(root, {path: data}, {path: tree}) if shapes else {}
+    prior = (shapes or {}).get(rel)
+    # A single-file refresh cannot establish that other files leave print intact.
+    if comment_only and rel in new_shapes:
+        if not (isinstance(prior, (list, tuple)) and len(prior) == 2 and prior[1]):
+            new_shapes[rel] = (new_shapes[rel][0], None)
+    elif not comment_only and _shape_match_kind(prior, new_shapes.get(rel)) != "prt":
         return None
     return root, sources, old, new, rel, data, tree, comment_only, new_shapes
 
@@ -760,8 +761,7 @@ def _comment_observations(saved, inputs, shapes=None):
         return None
     if saved.get("finding_conservation", {}).get("state") != "PASS":
         return None
-    matched = _inert_single_edit(saved, inputs, shapes)
-    if matched is None:
+    if (matched := _inert_single_edit(saved, inputs, shapes)) is None:
         return None
     root, sources, old, new, relative, data, tree, comment_only, new_shapes = matched
     from . import review_audits as audit
@@ -842,10 +842,10 @@ def _shape_match_kind(old_shape, new_shape):
     if not old_shape or not new_shape:
         return None
     if isinstance(old_shape, (list, tuple)) and isinstance(new_shape, (list, tuple)):
-        if old_shape[1] and old_shape[1] == new_shape[1]:
-            return "prt"
-        if old_shape[0] and old_shape[0] == new_shape[0]:
-            return "ret"
+        if len(old_shape) == len(new_shape) == 2:
+            for i, kind in ((1, "prt"), (0, "ret")):
+                if old_shape[i] and old_shape[i] == new_shape[i]:
+                    return kind
         return None
     return "ret" if old_shape == new_shape else None
 
@@ -856,16 +856,12 @@ def _return_peers(previous, shapes, prescan, sources, snapshots):
         return set()
     root, _, (_, current, _, safe), _ = prescan
     edits = [b["path"] for a, b in zip(sources, current, strict=True) if a != b]
-    kind = (
-        _shape_match_kind(previous.get(edits[0]), shapes.get(edits[0]))
-        if len(edits) == 1
-        else None
-    )
-    if (
-        not safe
-        or not kind
-        or any(snapshots.get(root / row["path"]) is None for row in current)
-    ):
+    if not safe or len(edits) != 1:
+        return set()
+    changed = edits[0]
+    if not _shape_match_kind(previous.get(changed), shapes.get(changed)):
+        return set()
+    if any(snapshots.get(root / row["path"]) is None for row in current):
         return set()
     reverse, peers, pending, decorated = {}, set(), list(edits), set()
     for path, tree in snapshots.items():

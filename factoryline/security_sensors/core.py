@@ -351,6 +351,9 @@ def _line_hits(lines, rules, native, cached):
             if rule["_re"].search(line) and not (
                 rule["_unless"] and rule["_unless"].search(line)
             ):
+                shell = rule["rule_id"] == "TSJS-SHELL-003"
+                if shell and _regex_use(lines, index, rule):
+                    continue
                 yield index, rule
 
 
@@ -512,6 +515,43 @@ def _ruby_command_is_code(line: str, rule) -> bool:
         if sink and _ruby_match_is_code(line, match.start() + sink.start()):
             return True
     return False
+
+
+def _js_regex_binding(text, name, index):
+    """Require a single literal declaration and exactly one use anywhere in the file."""
+    from ..polyglot_policy_audit import _JS_REGEX_BODY, _JS_TEXT, _can_precede_js_regex
+
+    if text.count(name) != 2 or re.search(r"\b(?:with|eval)\s*\(|(?<!\\)\\u", text):
+        return False
+    declaration = re.search(r"(?m)^[ \t]*const[ \t]+" + name + r"\s*=\s*(?=/)", text)
+    if not declaration or text.count("\n", 0, declaration.end()) > index:
+        return False
+    depth, pos = 0, text.find("\n") + 1 if text.startswith("#!") else 0
+    while (token := _JS_TEXT.search(text, pos)) and token.start() <= declaration.end():
+        code = text[pos : token.start()]
+        depth += code.count("{") - code.count("}")
+        pos = token.end()
+        if token[0] != "/" or not _can_precede_js_regex(text, token.start()):
+            continue
+        literal = _JS_REGEX_BODY.match(text, token.start())
+        if not literal:
+            return False
+        if token.start() == declaration.end():
+            return depth == 0 and text[literal.end() :].lstrip().startswith(";")
+        pos = literal.end()
+    return False
+
+
+def _regex_use(lines, index, rule):
+    before = "\n".join(lines[:index]).rstrip()
+    for match in rule["_re"].finditer(lines[index]):
+        prefix = before[-1:] + "\n" + lines[index][: match.start()]
+        receiver = re.search(r"(?:[;={}]|\breturn)\s*([A-Za-z_]\w*)\s*\.\s*\Z", prefix)
+        if not receiver or not match[0].startswith("exec("):
+            return False
+        if not _js_regex_binding("\n".join(lines), receiver[1], index):
+            return False
+    return True
 
 
 def _scan_text(
@@ -789,7 +829,7 @@ def _ruleset_fingerprint() -> str:
         },
         sort_keys=True,
     )
-    rules = json.dumps([5, EXT_LANG, blob], sort_keys=True)
+    rules = json.dumps([6, EXT_LANG, blob], sort_keys=True)
     return hashlib.sha256(rules.encode()).hexdigest()
 
 

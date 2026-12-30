@@ -15,6 +15,11 @@ from .database_context_audit import (
 )
 import hashlib
 import zlib
+from .type_intent_hollow import (
+    _index_source_tree,
+    record_fresh_ast,
+    snapshot_tree_matches,
+)
 import copy
 from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path
@@ -28,11 +33,8 @@ from .review_integrity import bind_source_call
 from urllib.parse import urlsplit
 from functools import cached_property, partial
 from . import (
-    _index_source_tree,
     finite_capture,
     import_context,
-    record_fresh_ast,
-    snapshot_tree_matches,
     credential_role_constructor_provider as _constructor_provider,
     finite_capture as _finite_capture,
 )

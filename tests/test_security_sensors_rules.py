@@ -379,6 +379,45 @@ def test_command_and_tls_patterns_ignore_comments_and_examples(lang, source):
     assert _scan_text(source, lang, "sample") == []
 
 
+@pytest.mark.parametrize(
+    "source,expected",
+    [
+        (
+            r'const probe = /^([a-z]+)\s*:\s*(["\x27])\2$/;\nprobe.exec(line.slice(1))',
+            [],
+        ),
+        (
+            "const probe = /abc/g;\nfunction check(line) { return probe.exec(line); }",
+            [],
+        ),
+        ("let probe = /abc/;\nprobe = service;\nprobe.exec(input)", [3]),
+        ("const probe = /abc/;\nfunction run(probe) { probe.exec(input); }", [2]),
+        ("const probe = /abc/;\nprobe.exec = exec;\nprobe.exec(input)", [3]),
+        ("/*\nconst probe = /abc/;\n*/\nprobe.exec(input)", [4]),
+        ("const probe = /abc/;\nprobe.exec(input); child_process.exec(cmd)", [2]),
+        ("const probe = /abc/;\nservice.probe.exec(cmd)", [2]),
+        ("const probe = /abc/;\nservice.\nprobe.exec(cmd)", [3]),
+        ("{\nconst probe = /abc/;\n}\nprobe.exec(cmd)", [4]),
+        ("const probe = /abc/\n&& service;\nprobe.exec(cmd)", [3]),
+        ("const probe = /abc/;\nprobe.execSync(cmd)", [2]),
+        ("const probe = /abc/;\nprobe.exec(input); spawn(tool, {shell: true})", [2]),
+        ("const probe = /abc/;\nprobe.exec(input); probe.exec(other)", [2]),
+        ("const probe = /abc/;\nfunction run(\\u0070robe) { probe.exec(input); }", [2]),
+    ],
+)
+def test_js_regex_command_receiver_boundaries(tmp_path, source, expected):
+    path = tmp_path / "service.mjs"
+    path.write_text(source.replace(r"\n", "\n"), encoding="utf8")
+    cache = tmp_path / "offsets.json"
+    cold = scan_tree(tmp_path, engine="python", cache_path=cache)
+    assert [
+        row["line"] for row in cold["findings"] if row["rule_id"] == "TSJS-SHELL-003"
+    ] == expected
+    assert scan_tree(tmp_path, engine="python", cache_path=cache) == dict(
+        cold, cache_hits=1
+    )
+
+
 def test_php_eval_reports_alias_at_sink(tmp_path):
     f = tmp_path / "t.php"
     f.write_text("$s = $_GET['x'];\neval($s);\n", encoding="utf-8")

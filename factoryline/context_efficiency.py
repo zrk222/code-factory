@@ -31,8 +31,8 @@ from . import (
     PrefixedCodedError,
     fast_ast_nodes,
     import_context,
-    release_tree_sidecars,
 )
+from .type_intent_hollow import release_tree_sidecars
 from .import_context import (
     _STOCK_AST_PARSE,
     CapturedImportInventory,

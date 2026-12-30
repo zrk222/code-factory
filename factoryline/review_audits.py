@@ -5445,7 +5445,7 @@ def _security_scan_tree(
 
     nodes = fast_ast_nodes(tree)
     aliases = _security_aliases(nodes)
-    _reset_scan_tree_sidecars(tree, nodes, _FINGERPRINT_EPOCH.get() is None)
+    targets = _reset_scan_tree_sidecars(tree, nodes, _FINGERPRINT_EPOCH.get() is None)
     source_sink_findings = integrity.security_source_sink_findings(
         relative, tree, nodes, aliases
     )
@@ -5492,7 +5492,7 @@ def _security_scan_tree(
             )
         )
     roundtrip_aliases = _unmodified_serialization_aliases(nodes, aliases)
-    for node in nodes:
+    for node in targets:
         findings.extend(
             _security_node_findings(relative, node, aliases, roundtrip_aliases)
         )

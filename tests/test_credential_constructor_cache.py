@@ -4641,8 +4641,8 @@ def test_role_replay_reuses_foreign_parse_only_inside_one_native_check(monkeypat
 
 
 def test_fast_provider_call_args_parity_and_monkeypatch_fallback(monkeypatch):
-    from factoryline import (
-        _fresh_tree_index,
+    from factoryline import _fresh_tree_index
+    from factoryline.type_intent_hollow import (
         fast_provider_call_args,
         provider_event_nodes,
     )
@@ -4687,7 +4687,8 @@ def test_fast_provider_call_args_parity_and_monkeypatch_fallback(monkeypatch):
 def test_fresh_ast_matches_detects_post_parse_mutation_and_monkeypatch(
     tmp_path, monkeypatch
 ):
-    from factoryline import import_context as ic, record_fresh_ast
+    from factoryline import import_context as ic
+    from factoryline.type_intent_hollow import record_fresh_ast
 
     src = b"def helper(x):\n    return x + 1\n"
     p = tmp_path / "m.py"
@@ -4752,7 +4753,7 @@ def test_fresh_ast_matches_detects_post_parse_mutation_and_monkeypatch(
 
 
 def test_loop_can_exhaust_preserves_65_var_incomplete_finding(tmp_path):
-    from factoryline import loop_can_exhaust
+    from factoryline.type_intent_hollow import loop_can_exhaust
 
     simple = ast.parse(
         "def f(xs):\n    out = []\n    for x in xs:\n        out.append(x)\n    return out\n"
@@ -4785,7 +4786,8 @@ def test_loop_can_exhaust_preserves_65_var_incomplete_finding(tmp_path):
 
 
 def test_release_tree_sidecars_preserves_cross_file_yaml_consumer_binding(tmp_path):
-    from factoryline import audit_action_refs as aar, release_tree_sidecars
+    from factoryline import audit_action_refs as aar
+    from factoryline.type_intent_hollow import release_tree_sidecars
 
     (tmp_path / "consumer.py").write_text(
         "import yaml\ndef parse_it(raw):\n    return yaml.parse(raw, Loader=yaml.CSafeLoader)\n",
@@ -4875,7 +4877,7 @@ def test_work_stealing_collect_scan_batches_fail_closed_on_worker_error(tmp_path
 
 def test_loop_can_exhaust_catches_match_and_nested_for_bypasses(tmp_path):
     """Regression for EGM H1: ast.Match bindings and nested for-loops must never skip exhaustion."""
-    from factoryline import loop_can_exhaust
+    from factoryline.type_intent_hollow import loop_can_exhaust
 
     # H1A: 65-variable shift chain using match/case bindings
     matches = "\n".join(
@@ -4985,10 +4987,46 @@ def test_dynamic_work_stealing_over_4_chunks_and_none_max_workers(tmp_path):
     assert len(parts2) == 6 and all(part is not None for part in parts2)
 
 
+@pytest.mark.parametrize("sidecars", [False, True])
+def test_security_dispatch_matches_full_walk_order_and_findings(sidecars):
+    tree = ast.parse(
+        "def run(value):\n"
+        "    token: str = value\n"
+        "    try:\n"
+        "        output = eval(value)\n"
+        "    except:\n"
+        "        pass\n"
+    )
+    call = tree.body[0].body[1].body[0].value
+    tree.body.append(ast.Expr(value=call))
+    nodes = list(ast.walk(tree))
+    call._security_supported_precondition = "stale"
+    call._security_structural_values = {"stale"}
+    targets = audit._reset_scan_tree_sidecars(tree, nodes, sidecars)
+    assert targets == [
+        node
+        for node in nodes
+        if isinstance(node, (ast.Call, ast.ExceptHandler, ast.Assign, ast.AnnAssign))
+    ]
+    assert targets.count(call) == 2
+    assert not hasattr(call, "_security_supported_precondition")
+    assert not hasattr(call, "_security_structural_values")
+
+    def findings(items):
+        return [
+            hit
+            for node in items
+            for hit in audit._security_node_findings("demo.py", node, {}, {})
+        ]
+
+    expected = findings(nodes)
+    assert expected and findings(targets) == expected
+
+
 def test_fast_code_identity_sentinel_fallback_and_custom_inspect():
     """Regression for EGM M3: object() default falls back deterministically & honors inspect.getsource."""
     import inspect
-    from factoryline import fast_code_identity
+    from factoryline.capability_evidence import fast_code_identity
 
     sentinel = object()
 
@@ -5011,7 +5049,8 @@ def test_fast_code_identity_sentinel_fallback_and_custom_inspect():
 
 def test_bounded_parents_survives_helper_epoch_across_lru_eviction(tmp_path):
     """Regression for EGM H4: >24-file analysis_batch with _BoundedParents must accept."""
-    from factoryline import _BoundedParents, import_context as ic
+    from factoryline import import_context as ic
+    from factoryline.type_intent_hollow import _BoundedParents
     from factoryline.credential_role_constructor_provider import ClassChainMemo
 
     snaps, raw_map, inv = {}, {}, {}

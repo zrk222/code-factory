@@ -46,7 +46,8 @@ from .context_protocol_audit import (
     _enroll_stmt_bound_names,
     _sqlite_tree_status,
 )
-from . import fast_ast_nodes, fast_code_identity, tree_index
+from . import fast_ast_nodes, tree_index
+from .capability_evidence import fast_code_identity
 from .database_context_audit import (
     migration,
     _DB_PROJECTION,
@@ -3816,7 +3817,7 @@ def _oracle_source_snapshots(
 ):
     """Parse bounded retained oracle inputs while preserving their exact byte identity."""
     from .atomic_review_audit import take_prefetched_tree
-    from .runtime_audit_stateful import remember_import_roots
+    from .capability_evidence import remember_import_roots
     from .credential_role_constructor_provider import (
         _STOCK_AST_PARSE,
         _STOCK_MEASURE_PARSE,

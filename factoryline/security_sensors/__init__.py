@@ -139,17 +139,11 @@ _CTYPES_SINKS = frozenset(
     {"memmove", "memset", "cast", "string_at", "wstring_at", "c_void_p"}
 )
 _CFFI_SINKS = frozenset({"from_buffer", "cast", "memmove", "dlopen", "new"})
+_FFI_SINKS = _CTYPES_SINKS | _CFFI_SINKS
+_FFI_HANDLES = ("CDLL", "WinDLL", "PyDLL", "dlopen", "FFI")
 _RAW_PTR_CALLS = frozenset({"addressof", "id"})
-_NATIVE_BRIDGE_HINTS = (
-    "pyo3",
-    "ctypes",
-    "cffi",
-    "cdll",
-    "windll",
-    "native",
-    "_rust",
-    "_ext",
-    "_ffi",
+_NATIVE_BRIDGE_HINTS = tuple(
+    "pyo3 ctypes cffi cdll windll native _rust _ext _ffi".split()
 )
 
 # Polyglot FFI markers & sinks
@@ -311,7 +305,7 @@ class _PythonFFIScope:
         if isinstance(node.value, ast.Call):
             name = _call_dotted_name(node.value.func)
             leaf = name.rsplit(".", 1)[-1]
-            if name.endswith(("CDLL", "WinDLL", "PyDLL", "dlopen", "FFI")):
+            if name.endswith(_FFI_HANDLES):
                 self.handles.update(names)
             if leaf in _RAW_PTR_CALLS:
                 self.raw_pointers.update(names)
@@ -393,20 +387,15 @@ def _ffi_tainted_params(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str
 
 
 def _tree_has_ffi_call_candidate(nodes: list[ast.AST], aliases: set[str]) -> bool:
-    handle_suffixes = ("CDLL", "WinDLL", "PyDLL", "dlopen", "FFI")
     for node in nodes:
         if not isinstance(node, ast.Call):
             continue
         name = _call_dotted_name(node.func)
-        if not name:
-            continue
-        parts = name.split(".")
-        root, leaf = parts[0], parts[-1]
+        tail = name.rsplit(".", 1)[-1]
         if (
-            leaf in _CTYPES_SINKS
-            or leaf in _CFFI_SINKS
-            or root in aliases
-            or name.endswith(handle_suffixes)
+            tail in _FFI_SINKS
+            or name.partition(".")[0] in aliases
+            or name.endswith(_FFI_HANDLES)
         ):
             return True
     return False
@@ -494,19 +483,8 @@ def scan_python_ast_ffi(
     text: str, rel: str, *, tree: ast.AST | None = None
 ) -> list[dict[str, Any]]:
     """AST-based intraprocedural taint & cross-FFI boundary check for Python."""
-    if not any(
-        tok in text
-        for tok in (
-            "ctypes",
-            "cffi",
-            "CDLL",
-            "WinDLL",
-            "addressof",
-            "from_buffer",
-            "memmove",
-            "pyo3",
-        )
-    ):
+    markers = "ctypes cffi CDLL WinDLL addressof from_buffer memmove pyo3".split()
+    if not any(token in text for token in markers):
         return []
     if tree is None:
         try:
@@ -783,17 +761,9 @@ def _save_disk_cache(
 
 
 def _enterprise_inventory(workspace, max_files):
-    skip = {
-        ".git",
-        ".factory",
-        "node_modules",
-        "__pycache__",
-        "dist",
-        "build",
-        ".venv",
-        "venv",
-        "vendor",
-    }
+    skip = set(
+        ".git .factory node_modules __pycache__ dist build .venv venv vendor".split()
+    )
     targets: list[tuple[str, str, Path]] = []
     truncated_files, skipped_symlinks, unreadable_dirs = 0, [], []
 

@@ -173,6 +173,47 @@ def test_changed_config_hashes_only_the_captured_read(tmp_path, monkeypatch):
     assert identity == f"changed:{root}:{scope._sha(expected)}"
 
 
+def test_comment_append_preserves_repository_print_guard(tmp_path):
+    from factoryline import workspace_advisor as wa
+
+    app = tmp_path / "app.py"
+    helper = tmp_path / "helper.py"
+    original = b'def run():\n    print("ok")\n    return 1\n'
+    commented = original + b"# note\n"
+
+    def edit(before, after, shapes):
+        def rows(data):
+            return [
+                {
+                    "path": "app.py",
+                    "bytes": len(data),
+                    "sha256": sha256(data).hexdigest(),
+                }
+            ]
+
+        saved = {"sources": rows(before), "findings": []}
+        inputs = tmp_path, None, ({app: after}, rows(after), None, True), None
+        return wa._inert_single_edit(saved, inputs, shapes)
+
+    for broken in ([], ["truncated"], ["ret", "prt", "extra"]):
+        fresh = edit(original, commented, {"app.py": broken})[-1]
+        assert fresh["app.py"][1] is None
+        assert wa._shape_match_kind(broken, ("ret", "prt")) is None
+
+    for guarded in (False, True):
+        files = {
+            app: original,
+            helper: b"import builtins\nbuiltins.print = custom\n" if guarded else b"",
+        }
+        trees = {path: ast.parse(data) for path, data in files.items()}
+        shapes = wa._return_shapes(tmp_path, files, trees)
+        assert bool(shapes["app.py"][1]) != guarded
+        updated = edit(original, commented, shapes)[-1]
+        assert updated["app.py"][0] and updated["app.py"][0] != shapes["app.py"][0]
+        match = edit(commented, commented.replace(b"ok", b"new"), updated)
+        assert (match is None) == guarded
+
+
 def test_prt_safe_edit_fast_path_parity_and_fail_closed(tmp_path, capsys, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -239,7 +280,10 @@ def test_prt_safe_edit_fast_path_parity_and_fail_closed(tmp_path, capsys, monkey
         assert bad["timing"]["python_files_reused"] < 2
 
     # 5. Parameter, wildcard, builtins, except, and match shadowing MUST reject prt shape (EGM H3).
-    from factoryline import _print_is_shadowed, safe_edit_shapes
+    from factoryline.proof_reuse import (
+        _print_is_shadowed,
+        safe_edit_shapes,
+    )
 
     for snippet in (
         'def run(print):\n    print("ok")\n',

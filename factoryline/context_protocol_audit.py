@@ -24,6 +24,14 @@ from typing import Any
 from . import canonical_ascii_json_compat_bytes, fast_ast_nodes
 from .repo_coordination import _static_scan_cache_dir
 from .worker_budget import _scan_auth_key
+from .proof_reuse import (
+    _merge_structural_maps as _merge_structural_maps,
+    _relative_binding_impl as _relative_binding_impl,
+    _reset_scan_tree_sidecars as _reset_scan_tree_sidecars,
+    _db_verified_trees as _db_verified_trees,
+    _enroll_stmt_bound_names as _enroll_stmt_bound_names,
+    _sqlite_tree_status as _sqlite_tree_status,
+)
 
 _PROTOCOL_EXTERNAL_BINDINGS = frozenset(
     "abc abc.ABC abc.ABCMeta contextlib contextlib.suppress typing typing.TYPE_CHECKING sys sys.version_info".split()
@@ -42,10 +50,7 @@ def protocol_call_context(
     eligible=None,
 ):
     """Describe captured repr dispatch; never grant an assertion or suppress a finding."""
-    from .context_efficiency import (
-        MAX_AST_NODES,
-    )
-
+    from .context_efficiency import MAX_AST_NODES
     from . import review_audits as audit
 
     limit = MAX_AST_NODES if max_nodes is None else max_nodes
@@ -86,137 +91,6 @@ def protocol_call_context(
     return result
 
 
-def _merge_structural_maps(maps, value_cls, join_fn):
-    missing = value_cls(unknown=True)
-    if len(maps) == 2:
-        m0, m1 = maps
-        out = {}
-        for name in m0.keys() | m1.keys():
-            a, b = m0.get(name, missing), m1.get(name, missing)
-            if (
-                (a is b or a == b)
-                and type(a) is type(b) is value_cls
-                and not a._exact_scalar
-                and len(a.trace) <= 64
-            ):
-                out[name] = a
-            else:
-                out[name] = join_fn([a, b])
-        return out
-    out = {}
-    for name in set().union(*maps):
-        vals = [m.get(name, missing) for m in maps]
-        first = vals[0]
-        if (
-            len(vals) <= 2
-            and type(first) is type(vals[-1]) is value_cls
-            and not first._exact_scalar
-            and len(first.trace) <= 64
-            and (first is vals[-1] or first == vals[-1])
-        ):
-            out[name] = first
-        else:
-            out[name] = join_fn(vals)
-    return out
-
-
-def _scope_has_relative_import(owner, head, body_fn):
-    cached = getattr(owner, "_security_rel_import_names", None)
-    if cached is None:
-        names = set()
-        for stmt in body_fn(owner):
-            if isinstance(stmt, ast.ImportFrom) and getattr(stmt, "level", 0):
-                for alias in stmt.names:
-                    names.add(alias.asname or alias.name.partition(".")[0])
-        cached = frozenset(names)
-        if isinstance(owner, ast.AST):
-            owner._security_rel_import_names = cached
-    return head in cached or "*" in cached
-
-
-def _relative_binding_impl(node, head, module_scope_fn, body_fn, bound_names_fn):
-    scope = getattr(node, "_security_lexical_scope", None)
-    module = module_scope_fn(scope)
-    if not any(
-        o is not None and _scope_has_relative_import(o, head, body_fn)
-        for o in (scope, module)
-    ):
-        return False
-    for owner in (scope, module):
-        relative = None
-        for statement in body_fn(owner):
-            if owner is scope and statement is getattr(
-                node, "_security_flow_statement", None
-            ):
-                break
-            if isinstance(
-                statement, (ast.Import, ast.ImportFrom)
-            ) and head in bound_names_fn(statement):
-                relative = bool(getattr(statement, "level", 0))
-        if relative is not None:
-            return relative
-    return False
-
-
-def _reset_scan_tree_sidecars(tree, nodes, sidecars):
-    tree._oracle_layout = None
-    tree.__dict__.pop("_security_rel_import_names", None)
-    stmt_cls, call_cls = ast.stmt, ast.Call
-    scope_cls = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-    for node in nodes:
-        if isinstance(node, call_cls):
-            nd = node.__dict__
-            nd.pop("_security_supported_precondition", None)
-            nd.pop("_security_structural_values", None)
-        elif isinstance(node, stmt_cls):
-            if sidecars or "_scan_bound_names" in node.__dict__:
-                node._scan_bound_names = None
-            if isinstance(node, scope_cls):
-                node._oracle_layout = None
-                node._oracle_module = tree
-                node.__dict__.pop("_security_rel_import_names", None)
-
-
-def _db_verified_trees(
-    root, python_sources, oracle_snapshots, streamed_trees, released
-):
-    if oracle_snapshots is None and not released:
-        return None
-    return streamed_trees | {
-        p.relative_to(root).as_posix(): tree
-        for p, raw in python_sources.items()
-        if isinstance((tree := (oracle_snapshots or {}).get(p)), ast.Module)
-        and getattr(tree, "_oracle_source_sha256", None)
-        == hashlib.sha256(raw).hexdigest()
-    }
-
-
-def _enroll_stmt_bound_names(tree):
-    for node in fast_ast_nodes(tree):
-        if isinstance(node, ast.stmt):
-            node.__dict__["_scan_bound_names"] = None
-
-
-def _sqlite_tree_status(tree, drivers, safe_fn):
-    imports, calls = set(), []
-    for node in fast_ast_nodes(tree):
-        if isinstance(node, ast.alias):
-            imports.add(node.name)
-        elif isinstance(node, ast.ImportFrom):
-            imports.add(node.module)
-        elif isinstance(node, ast.Call):
-            calls.append(node)
-    if any(name and name.startswith(drivers) for name in imports):
-        return None
-    has_sqlite, has_exec = "sqlite3" in imports, False
-    for node in calls:
-        if not safe_fn(node, imports, drivers):
-            return None
-        if has_sqlite and getattr(node.func, "attr", "") == "execute":
-            has_exec = True
-    return has_exec
-
-
 def _protocol_test_summaries(path, test, direct_calls, has_repr, state):
     if not has_repr and not direct_calls:
         return []
@@ -226,16 +100,9 @@ def _protocol_test_summaries(path, test, direct_calls, has_repr, state):
         test_nodes,
         any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in test_nodes),
     )
-    if not has_repr:
-        out = []
-        for call in direct_calls:
-            summary = _protocol_demand_summary(path, test, call, state)
-            if summary is not None:
-                out.append(summary)
-        return out
     direct_set = set(direct_calls)
     out = []
-    for call in test_nodes:
+    for call in test_nodes if has_repr else direct_calls:
         if not isinstance(call, ast.Call):
             continue
         if isinstance(call.func, ast.Name) and call.func.id == "repr":
@@ -254,18 +121,11 @@ def _protocol_context_for_snapshot(path, state):
         record = _protocol_source_record(path, state)
     except ValueError as exc:
         return dict(schema="factory.protocol-context.v1", summaries=[], gaps=[str(exc)])
-    nodes = record["nodes"]
-    tests = [
-        node
-        for node in nodes
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name.startswith("test_")
-    ]
-    if not tests:
+    if not (tests := record["tests"]):
         return None
     has_repr = any(
         isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "repr"
-        for n in nodes
+        for n in record["nodes"]
     )
     summaries = []
     for test in tests:
@@ -284,11 +144,7 @@ def _protocol_context_for_snapshot(path, state):
 
 def _protocol_source_record(path, state):
     """Reuse producer trees and the established import resolver without another parser."""
-    from .context_efficiency import (
-        _bounded_ast_nodes,
-        _is_sha256,
-        _require,
-    )
+    from .context_efficiency import _bounded_ast_nodes, _is_sha256, _require
 
     if path in state["records"]:
         return state["records"][path]
@@ -309,18 +165,20 @@ def _protocol_source_record(path, state):
         != source_sha
     ):
         raise ValueError("SOURCE_IDENTITY_DRIFT")
-    has_test = any(
-        isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and n.name.startswith("test_")
+    tests = [
+        n
         for n in nodes
-    )
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and n.name.startswith("test_")
+    ]
     record = {
+        "tests": tests,
         "tree": tree,
         "nodes": nodes,
         "sha256": source_sha,
         "imports": (
             state["import_resolver"](state["root"], path, tree, state["eligible"])
-            if has_test
+            if tests
             else None
         ),
         "dependency_digests": {},
@@ -934,11 +792,7 @@ def _protocol_constructor_callee(call, path, scope, state):
 
 def protocol_call_helpers():
     """Bind the producer, deterministic local helper inventory, and inventory code."""
-    from .context_efficiency import (
-        _capability_reflection_names,
-        _require,
-    )
-
+    from .context_efficiency import _capability_reflection_names, _require
     from .review_integrity import source_binding_helpers
     from .context_efficiency import protocol_call_context
     from . import test_oracle_misuse as oracle

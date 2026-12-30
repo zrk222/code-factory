@@ -7,7 +7,8 @@ from .context_protocol_audit import _merge_structural_maps
 from .import_context import (
     security_literal_branch_blocks as security_literal_branch_blocks,
 )
-from . import _fresh_tree_index, fast_ast_nodes, import_context, provider_event_nodes
+from . import _fresh_tree_index, fast_ast_nodes, import_context
+from .type_intent_hollow import provider_event_nodes
 from .import_context import _SecurityFlowState as _SecurityFlowState
 from .import_context import _security_structural_bounded
 import copy

@@ -51,6 +51,7 @@ from .import_context import binding_walker_epoch
 from .import_context import prepared_security_snapshot_batch, with_discarded_sources
 from .runtime_audit_common import RuntimeAuditError
 from collections import defaultdict
+from functools import lru_cache
 from .runtime_audit_stateful import (
     database_note as database_note,
     record_database_note as record_database_note,
@@ -3661,18 +3662,9 @@ def provider_expr_root(expr):
     return expr.id if isinstance(expr, ast.Name) else None
 
 
-_EMPTY_ROOTS = frozenset()
-_SINGLE_ROOTS: dict[str, frozenset[str]] = {}
-
-
+@lru_cache(maxsize=4096)
 def _single_root(name):
-    if not name:
-        return _EMPTY_ROOTS
-    if (hit := _SINGLE_ROOTS.get(name)) is None:
-        if len(_SINGLE_ROOTS) >= 4096:
-            _SINGLE_ROOTS.clear()
-        hit = _SINGLE_ROOTS[name] = frozenset((name,))
-    return hit
+    return frozenset((name,)) if name else frozenset()
 
 
 def provider_event_roots(node):
@@ -3686,24 +3678,11 @@ def provider_event_roots(node):
             if isinstance(node.func, ast.Attribute)
             else None
         )
-        return (
-            _single_root(rec)
-            if not first
-            else (
-                _single_root(first)
-                if not rec or rec == first
-                else frozenset((first, rec))
-            )
-        )
-    val = (
-        node
-        if (
-            isinstance(node, ast.Attribute)
-            and not isinstance(node.ctx, (ast.Store, ast.Del))
-        )
-        else getattr(node, "value", None)
-    )
-    return _single_root(provider_expr_root(val))
+        if first and rec and first != rec:
+            return frozenset((first, rec))
+        return _single_root(first or rec)
+    value = node if _predicate_argument(node) else getattr(node, "value", None)
+    return _single_root(provider_expr_root(value))
 
 
 def provider_reachable_names(aliases, binding_roots):
@@ -3741,10 +3720,10 @@ def _provider_event_index(nodes, parents):
         return cached[2:]
     events, bindings = _provider_events(nodes, parents), _provider_alias_bindings(nodes)
     roots = tuple(map(provider_event_roots, events))
-    by_root: dict[str, list[int]] = {}
+    by_root = defaultdict(list)
     for idx, root_set in enumerate(roots):
         for name in root_set:
-            by_root.setdefault(name, []).append(idx)
+            by_root[name].append(idx)
     values = {
         n: frozenset(filter(None, map(provider_expr_root, b)))
         for n, b in bindings.items()
@@ -3774,12 +3753,7 @@ def provider_reachable_events(
         return events, bindings
     reachable = provider_reachable_names(aliases, values)
     if pure_capture and not argument:
-        if not reachable:
-            return (), bindings
-        hit: set[int] = set()
-        for name in reachable:
-            if idxs := by_root.get(name):
-                hit.update(idxs)
+        hit = {i for name in reachable for i in by_root.get(name, ())}
         return tuple(events[i] for i in sorted(hit)), bindings
     gated = (ast.Assign, ast.AnnAssign, ast.NamedExpr) if capture else ()
     kept = tuple(
@@ -3876,13 +3850,8 @@ def _build_foreign_provider_batch_entry(fc, module, state, *analysis):
         by_hash[source_hash] = file_facts
         for fact in file_facts:
             fact_counts[fact] += 1
-    return (
-        by_hash,
-        dict(fact_counts),
-        frozenset(fact_counts.keys()),
-        wildcard_for_all,
-        frozenset(error_hashes),
-    )
+    counts = dict(fact_counts)
+    return by_hash, counts, frozenset(counts), wildcard_for_all, frozenset(error_hashes)
 
 
 def _provider_batch_index(module, sources, capture, argument, projector):
@@ -3891,11 +3860,9 @@ def _provider_batch_index(module, sources, capture, argument, projector):
     ):
         return None
     context = getattr(module, "_security_oracle_context", None)
-    return (
-        context.get("_security_provider_batch_index")
-        if isinstance(context, dict)
-        else None
-    )
+    if isinstance(context, dict):
+        return context.get("_security_provider_batch_index")
+    return None
 
 
 _STOCK_SILENT = import_context._foreign_source_silent
@@ -4026,10 +3993,5 @@ def _current_ast_name_resolver():
 
 def _provider_batch_key(sources, base_key, arg_token):
     resolver = _current_ast_name_resolver() if arg_token is not None else None
-    return (
-        id(sources),
-        base_key,
-        arg_token,
-        resolver,
-        getattr(resolver, "__code__", None),
-    )
+    code = getattr(resolver, "__code__", None)
+    return (id(sources), base_key, arg_token, resolver, code)

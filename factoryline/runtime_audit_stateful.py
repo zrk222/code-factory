@@ -3,13 +3,35 @@
 from __future__ import annotations
 
 import ast
-from weakref import WeakKeyDictionary
 import hashlib
-import json
-import os
 from contextlib import ExitStack
 from pathlib import Path
-from . import record_fresh_ast, release_tree_sidecars, worker_budget as budget
+from . import worker_budget as budget
+from .type_intent_hollow import (
+    record_fresh_ast,
+    release_tree_sidecars,
+    _BoundedParents as _BoundedParents,
+    _FP_EMPTY_EMITTERS as _FP_EMPTY_EMITTERS,
+    _fp_ctx_str as _fp_ctx_str,
+    _fp_emit_constant as _fp_emit_constant,
+    _fp_emit_name as _fp_emit_name,
+    _fp_loc_tail as _fp_loc_tail,
+    loop_can_exhaust as loop_can_exhaust,
+    mark_computed_fp as mark_computed_fp,
+)
+from .capability_evidence import (
+    ast_disk_entries as ast_disk_entries,
+    write_ast_disk_entries as write_ast_disk_entries,
+    _database_utf8 as _database_utf8,
+    _PROVIDER_ROOTS as _PROVIDER_ROOTS,
+    _owned_import_roots as _owned_import_roots,
+    remember_import_roots as remember_import_roots,
+    _scope_has_import_or_global as _scope_has_import_or_global,
+)
+from .capability_evidence import (
+    _sources_cache_digest,
+    _precomputed_cache_digest,
+)
 from .runtime_audit_recovery import (
     PinnedLocation as PinnedLocation,
     pin_causal_span as pin_causal_span,
@@ -361,44 +383,6 @@ def _resident_scan_wire(retained, replicas):
     return None
 
 
-def ast_disk_entries(path, max_bytes):
-    """Read bounded structural fingerprints for the current cache format."""
-    if path.is_symlink() or not path.is_file():
-        return {}
-    with path.open("rb") as stream:
-        raw = stream.read(max_bytes + 1)
-    if len(raw) > max_bytes:
-        return {}
-    doc = json.loads(raw.decode("utf-8"))
-    if not isinstance(doc, dict) or doc.get("v") != 3:
-        return {}
-    entries = doc.get("entries")
-    return entries if isinstance(entries, dict) else {}
-
-
-def write_ast_disk_entries(path, snapshot, max_bytes, replace):
-    """Publish the bounded fingerprint snapshot by atomic replacement."""
-    try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        raw = json.dumps({"v": 3, "entries": snapshot}, separators=(",", ":")).encode(
-            "utf-8"
-        )
-        if len(raw) > max_bytes:
-            return
-        tmp = path.parent / f".astfp-{os.urandom(12).hex()}.tmp"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-        fd = os.open(tmp, flags, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(raw)
-            replace(tmp, path)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-    except OSError:
-        return
-
-
 def _stock_worker_helpers(audit, own_fn):
     return (
         ast.parse is _STOCK_AST_PARSE
@@ -407,67 +391,6 @@ def _stock_worker_helpers(audit, own_fn):
         and getattr(audit._oracle_tree_fingerprint, "__module__", None)
         == "factoryline.review_audits"
     )
-
-
-def _sources_cache_digest(payload):
-    if isinstance(payload, dict):
-        if any(
-            not isinstance(p, Path) or type(raw) is not bytes
-            for p, raw in payload.items()
-        ):
-            return None
-        parts = sorted(
-            (str(p), hashlib.sha256(raw).hexdigest()) for p, raw in payload.items()
-        )
-        return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
-    if (
-        isinstance(payload, tuple)
-        and len(payload) == 2
-        and isinstance(payload[0], dict)
-        and isinstance(payload[1], dict)
-        and payload[0].keys() == payload[1].keys()
-    ):
-        return _packed_sources_digest(payload[0], payload[1])
-    return None
-
-
-def _packed_sources_digest(bindings, packed):
-    parts = []
-    for p in sorted(bindings, key=str):
-        entry, raw = bindings[p], packed[p]
-        if (
-            not isinstance(p, Path)
-            or not isinstance(entry, tuple)
-            or len(entry) != 2
-            or type(entry[0]) is not int
-            or type(entry[1]) is not bytes
-            or type(raw) is not bytes
-        ):
-            return None
-        parts.append(
-            (str(p), entry[0], entry[1].hex(), hashlib.sha256(raw).hexdigest())
-        )
-    return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
-
-
-def _precomputed_cache_digest(precomputed):
-    if precomputed is None:
-        return ("none",)
-    if not isinstance(precomputed, dict):
-        return None
-    parts = []
-    for k, fp in precomputed.items():
-        if (
-            not isinstance(k, tuple)
-            or len(k) != 2
-            or not isinstance(k[0], Path)
-            or type(k[1]) is not str
-            or type(fp) is not str
-        ):
-            return None
-        parts.append((str(k[0]), k[1], fp))
-    parts.sort()
-    return ("dict", hashlib.sha256(repr(parts).encode("utf-8")).hexdigest())
 
 
 def _worker_cache_key(audit, workspace, raw_retained, model_paths, precomputed, own_fn):
@@ -542,65 +465,6 @@ def _worker_cached_inputs(audit, key, items, workspace, own_fn):
         _WORKER_BATCH_INDEX.pop(key, None)
         return None
     return retained, snapshots, fingerprints, selected, model
-
-
-# Private, tree-lifetime evidence from the stock parser, never AST sidecars.
-def _database_utf8(data):
-    """The DB worker parses decoded text. Keep BOMs and source codecs local."""
-    import io
-    import tokenize
-
-    try:
-        return tokenize.detect_encoding(io.BytesIO(data).readline)[0] == "utf-8"
-    except (SyntaxError, UnicodeError):
-        return False
-
-
-_PROVIDER_ROOTS = WeakKeyDictionary()
-
-
-def remember_import_roots(tree, raw, digest):
-    """Overestimate import roots reachable by the stock alias reader."""
-    if (
-        ast.parse is not _STOCK_AST_PARSE
-        or type(tree) is not ast.Module
-        or type(raw) is not bytes
-        or not _database_utf8(raw)
-    ):
-        return
-    roots, stack = set(), [tree]
-    while stack:
-        node = stack.pop()
-        if type(node) in (ast.Import, ast.ImportFrom):
-            module = getattr(node, "module", None)
-            roots.update((module or item.name).partition(".")[0] for item in node.names)
-        else:
-            for field in ("body", "orelse", "handlers", "finalbody", "cases"):
-                suite = getattr(node, field, None)
-                if type(suite) is list:
-                    stack.extend(suite)
-    _PROVIDER_ROOTS[tree] = digest, frozenset(roots)
-
-
-def _owned_import_roots(epoch, sources):
-    model = epoch.index
-    if not model.bounded or sources.keys() != model.snapshots.keys():
-        return None
-    if any(type(raw) is not bytes for raw in sources.values()):
-        return None
-    bindings = tuple(sources.items()), tuple(model.snapshots.items())
-    cached = getattr(epoch, "_all_provider_roots", None)
-    if cached and cached[0] == bindings:
-        return cached[1]
-    roots = set()
-    for path, raw in bindings[0]:
-        tree = model.snapshots[path]
-        digest, names = _PROVIDER_ROOTS.get(tree, (None, None))
-        if not digest or epoch.provider_digests.get(raw) != digest:
-            return None
-        roots.update(names)
-    epoch._all_provider_roots = bindings, frozenset(roots)
-    return epoch._all_provider_roots[1]
 
 
 def _spawn_snapshots(audit, retained, model_paths, precomputed=None):
@@ -1057,24 +921,6 @@ def _collect_scan_batches_impl(
     finally:
         settle(pending)
     return parts
-
-
-def _scope_has_import_or_global(scope: ast.AST, memo: dict[str, Any]) -> bool:
-    flags = memo.setdefault("scope_imp", {})
-    if scope in flags:
-        return flags[scope]
-    skip = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-    hit, pending = False, list(getattr(scope, "body", ()))
-    while pending:
-        node = pending.pop()
-        if isinstance(node, skip):
-            continue
-        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal)):
-            hit = True
-            break
-        pending.extend(ast.iter_child_nodes(node))
-    flags[scope] = hit
-    return hit
 
 
 def _eligible_pin(item, path):
