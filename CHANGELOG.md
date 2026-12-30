@@ -16,7 +16,9 @@ Recheck exports assessed with 0.56.5. Run `factory app handoff` for the export s
 - **App handoff.** `factory app handoff` now checks Python exports for SQL injection and embedded credentials alongside frontend findings. It reports file counts by language and flags unresolved SQL checks without running the app.
 - **Language checks.** Expanded command and TLS checks across 14 language groups. Python also flags direct request input in redirects, raw HTML markers and HTML returned by web routes.
 - **Coverage.** Local checks now include C and C++ headers. App handoff and the GitHub scoreboard recognize shell scripts without file extensions. Worker verification remains separate.
-- **Scan exit codes.** Incomplete coverage now returns `4` by default. Unmet strict requirements return `2`. `--static-only` and `--staged` report on their selected scope.
+- **Scan exit codes.** A completed default scan exits with code `4` when incomplete coverage is the only blocker. With `--require-complete`, the same result exits with code `2`. Findings and execution failures can produce other exit codes. `--static-only` and `--staged` report on their selected scope.
+
+**SQL coverage.** SQLite checks retain the connection alias tracking and column validation against available schema evidence introduced in 0.56.5. If the scanner cannot identify the database connection or cursor receiving a query, SQL coverage remains incomplete even when every file was read.
 
 ### IDEs and agent hooks
 

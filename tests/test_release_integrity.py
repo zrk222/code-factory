@@ -539,6 +539,8 @@ def test_editor_dispatch_receipt_matches_runtime_policy(
             (WORKFLOW.parents[2] / "release-train.json").read_bytes()
         )
     tag = channel + "-v" + version
+    if tag == "vscode-v2.1.6":
+        tag += "+build.1"
     for key, value in {
         "EXCEPTION_VERSION": version,
         "EXCEPTION_REASON": "Exact owner-approved release",
@@ -565,6 +567,20 @@ def test_editor_dispatch_receipt_matches_runtime_policy(
     )
     payload = json.loads(Path(".factory/release-cadence-exception.json").read_text())
     assert payload["environment"] == environment
+    assert payload["candidate_tag"] == tag
+    if tag == "vscode-v2.1.6+build.1":
+        for stale in ("vscode-v2.1.6", "vscode-v2.1.6+build.2"):
+            with pytest.raises(ValueError):
+                candidate._exception_environments(
+                    tmp_path,
+                    dict(
+                        channel=channel,
+                        version=version,
+                        candidate_tag=stale,
+                        requesting_actor="zrk222",
+                    ),
+                    dict(payload, candidate_tag=stale),
+                )
     assert result["one_time_version_opt_in"] == version
     assert result["source_commit"] == "d" * 40
 

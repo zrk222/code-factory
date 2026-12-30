@@ -170,7 +170,7 @@ jobs:
               test "$RELEASE_REF" = vscode-v2.1.5
               test "$(node -p "require('./package.json').version")" = 2.1.5
             elif [[ "$EXCEPTION_VERSION" == "2.1.6" ]]; then
-              test "$RELEASE_REF" = vscode-v2.1.6
+              test "$RELEASE_REF" = vscode-v2.1.6+build.1
               test "$(node -p "require('./package.json').version")" = 2.1.6
             elif [[ -z "$EXCEPTION_VERSION" ]]; then
               echo "A cadence exception must name its exact version." >&2
