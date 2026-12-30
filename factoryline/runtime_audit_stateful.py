@@ -76,6 +76,44 @@ _ARTIFACT_KEYS = {
 }
 
 
+_FP_HELPERS = (
+    "_bounded_dump_digest",
+    "_subtree_ast_sizes",
+    "_fast_subtree_ast_sizes",
+    "_measure_ast_branch",
+    "_fp_is_plain_leaf",
+    "_py_structural_ast_fingerprint",
+)
+
+
+def fingerprint_helpers(mod):
+    return (*(getattr(mod, name, None) for name in _FP_HELPERS), mod.hashlib.sha256)
+
+
+def fingerprint_helpers_current(mod, effects):
+    return (
+        ast.dump is effects._AST_DUMP
+        and ast.iter_child_nodes is effects._ORIG_ITER_CHILD_NODES
+        and ast.iter_fields is effects._ORIG_ITER_FIELDS
+        and all(
+            a is b for a, b in zip(fingerprint_helpers(mod), mod._FP_STOCK, strict=True)
+        )
+    )
+
+
+def native_fingerprint(tree, mod, effects):
+    if budget._ast_accelerator() is None or not fingerprint_helpers_current(
+        mod, effects
+    ):
+        return None
+    result = budget.native_ast_result(
+        "structural_ast_fingerprint", tree, effects._SHOW_NONE
+    )
+    if result is not None:
+        mark_computed_fp(tree, result)
+    return result
+
+
 def _identity_result(
     artifact: dict[str, Any], engine: str, engine_version: str
 ) -> dict[str, Any] | None:
@@ -498,8 +536,8 @@ def _spawn_replica_limit(retained, workers, _SPAWN_WIRE_BYTES):
     return max(1, min(workers, workers * _SPAWN_WIRE_BYTES // size))
 
 
-def _late_parent_rows(jobs, retained, scan, replicas):
-    """Checkpoint short jobs first for serial runs or a small unsplittable tail."""
+def _late_parent_rows(jobs, retained, scan, replicas, chunker=None):
+    """Stream short jobs first, even when a supervised serial scan cannot persist."""
 
     stats = budget._SCAN_STATS.get() or {}
     deadline = stats.get("_scan_deadline")
@@ -507,7 +545,10 @@ def _late_parent_rows(jobs, retained, scan, replicas):
         replicas > 1
         or scan is None
         or deadline is None
-        or not stats.get("keep_row")
+        or (
+            not stats.get("keep_row")
+            and (replicas or budget._SCAN_PROGRESS.get() is None)
+        )
         or (replicas == 1 and (len(jobs) >= 64 or deadline - budget.monotonic() >= 30))
     ):
         return None
@@ -515,7 +556,15 @@ def _late_parent_rows(jobs, retained, scan, replicas):
     # against the already verified parent model, retaining canonical row order.
     reason = stats.get("_resident_miss") or stats.get("worker_prefetch", "absent")
     why = stats.get("_spawn_miss", "no spawn")
-    budget.scan_progress(phase=f"Python parent analysis ({why}, prefetch: {reason})")
+    phase = f"Python parent analysis ({why}, prefetch: {reason})"
+    budget.scan_progress(
+        phase=phase,
+        replicas=0,
+        checkpoint=int(bool(stats.get("keep_row"))),
+    )
+    if chunker and len(jobs) >= 32:
+        sizes = [len(retained.get(job[0]) or b"") for job in jobs]
+        return chunker(jobs, scan, sizes, 1024 * 1024, budget, phase=phase)
     rows = [None] * len(jobs)
     for index in sorted(
         range(len(jobs)), key=lambda i: len(retained.get(jobs[i][0]) or b"")

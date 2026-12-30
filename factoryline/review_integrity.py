@@ -4623,7 +4623,9 @@ def pressure_scan_rows(jobs, retained, scan):
     return _scan_chunks(jobs, scan, sizes, limit, budget)
 
 
-def _scan_chunks(jobs, scan, sizes, limit, budget):
+def _scan_chunks(
+    jobs, scan, sizes, limit, budget, *, phase="Python low-memory analysis"
+):
     epoch = import_context._FINGERPRINT_EPOCH.get()
     rows = [None] * len(jobs)
     used = count = 0
@@ -4632,8 +4634,7 @@ def _scan_chunks(jobs, scan, sizes, limit, budget):
             budget._release_scan_chunk(epoch)
             used = count = 0
         if not count:
-            phase = f"Python low-memory analysis ({done}/{len(jobs)} files)"
-            budget.scan_progress(phase=phase)
+            budget.scan_progress(phase=f"{phase} ({done}/{len(jobs)} files)")
         job = jobs[index]
         rows[index] = job[0], budget.scan_file_progress(job[0], scan(*job))
         used += sizes[index]
@@ -4813,6 +4814,8 @@ def foreign_import_absent(module, sources, root, reader, resolver):
 
 def _silent_import(module, path, data, digest, root):
     """Even if a sibling mentions this name, only imports can bind a provider."""
+    if type(root) is not str or not root or "." in root:
+        return False
     epoch, silent = _provider_lookup(module)
     if silent(module, path, data, digest, root):
         return True

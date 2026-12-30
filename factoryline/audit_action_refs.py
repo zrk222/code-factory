@@ -3518,7 +3518,11 @@ def _dispatch_pool_matches(pool, replicas, chunks):
 
 def _dispatch_spawn_chunks(chunks, jobs, retained, replicas, scan):
     local = (jobs, scan, retained)
-    worker_budget.scan_progress(phase="Python spawn analysis")
+    worker_budget.scan_progress(
+        phase="Python spawn analysis",
+        replicas=replicas,
+        checkpoint=int(bool((_SCAN_STATS.get() or {}).get("keep_row"))),
+    )
     pool = None
     try:
         if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
@@ -3868,15 +3872,33 @@ def _provider_batch_index(module, sources, capture, argument, projector):
 _STOCK_SILENT = import_context._foreign_source_silent
 
 
-def _root_filter(reader, resolver, argument, projector):
+def _stock_provider_arg_helpers(fc):
+    from . import finite_capture
+
+    return (
+        fc is finite_capture
+        and fc._provider_paths is fc._STOCK_PROVIDER_PATHS
+        and fc._provider_argument_escapes is fc._STOCK_PROVIDER_ESCAPES
+    )
+
+
+def _root_filter(reader, resolver, argument, projector, foreign_root=None, fc=None):
     from .review_audits import integrity
 
     silent = import_context._foreign_source_silent
     if (
-        argument is None
-        and projector is None
-        and silent is _STOCK_SILENT
-        and integrity._original_readers(reader, resolver)
+        projector is not None
+        or silent is not _STOCK_SILENT
+        or not integrity._original_readers(reader, resolver)
+        or type(foreign_root) is not str
+        or not foreign_root
+        or "." in foreign_root
+    ):
+        return silent
+    if argument is None or (
+        _pure_argument_predicate_token(argument) is not None
+        and getattr(argument, "_only_provider_root", None) == foreign_root
+        and _stock_provider_arg_helpers(fc)
     ):
         return integrity._silent_import
     return silent
@@ -3953,6 +3975,8 @@ def foreign_provider_batch_aggregate(
                 audit._resolved_ast_name,
                 argument_predicate,
                 inventory_projector,
+                foreign_root=foreign_root,
+                fc=fc,
             ),
         )
         return foreign_provider_lazy_batch(

@@ -893,17 +893,21 @@ def _dispatch_security_scan_jobs(
     workers = pool.scan_workers(len(jobs))
     pool.note_scan_dispatch(mode="fork" if workers > 1 else "serial", workers=workers)
     if workers == 1:
-        rows = pool._late_parent_rows(jobs, retained, scan_one, 0)
+        rows = pool._late_parent_rows(
+            jobs, retained, scan_one, 0, audit.integrity._scan_chunks
+        )
         if rows is not None:
             return rows
     return pool.map_scan_jobs(jobs, scan_one, *pool.scan_batch_bridge(source_model_out))
 
 
-def _snapshot_reuse(files, snapshots, workspace, retained):
+def _snapshot_reuse(files, snapshots, workspace, retained, contexts=None):
     """Only a complete parse can support reuse of previously finished rows."""
     start = (_SCAN_STATS.get() or {}).get("reuse_rows")
     complete = len(snapshots) == len(files)
-    return start(workspace, retained, snapshots) if start and complete else None
+    return (
+        start(workspace, retained, snapshots, contexts) if start and complete else None
+    )
 
 
 def _consume_security_snapshots(
@@ -942,7 +946,7 @@ def _consume_security_snapshots(
             oracle.callback_batch(snapshots, fingerprints, security_only) as state,
         ):
             rows = {}
-            reuse = _snapshot_reuse(files, snapshots, workspace, retained)
+            reuse = _snapshot_reuse(files, snapshots, workspace, retained, contexts)
             model = source_model_out or {}
             jobs = []
             for path in files:

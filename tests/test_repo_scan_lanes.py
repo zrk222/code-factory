@@ -424,3 +424,125 @@ def test_prt_safe_edit_fast_path_parity_and_fail_closed(tmp_path, capsys, monkey
         snaps[pkg / "pkg" / "consumer.py"], "pkg/consumer.py", rev, pending, dec
     )
     assert "pkg/consumer.py" in pending
+
+
+def test_arithmetic_edit_reuses_only_independent_peers(tmp_path, capsys, monkeypatch):
+    from factoryline import workspace_advisor as wa
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
+    files = {
+        "edited.py": "def calc(x):\n    total = x + 1\n    return total\n",
+        "direct.py": "from edited import calc\ndef run(x): return calc(x)\n",
+        "top.py": "from direct import run\ndef go(x): return run(x)\n",
+        "peer.py": "def independent(x): return x + 4\n",
+        "shadow.py": "def property(f): return f\n@property\ndef g(): return 1\n",
+    }
+    for name, source in files.items():
+        (repo / name).write_text(source, encoding="utf-8")
+
+    def scan():
+        code = main(["scan", "--root", str(repo), "--full", "--json"])
+        return code, json.loads(capsys.readouterr().out)
+
+    code, cold = scan()
+    assert cold["timing"]["python_files_reused"] == 0
+    (repo / "edited.py").write_text(
+        "def calc(x):\n"
+        "    if x > 0:\n        bonus = x * 2\n        total = x + bonus + 3\n"
+        "    else:\n        total = x - 1\n    return total\n",
+        encoding="utf-8",
+    )
+    edited_code, edited = scan()
+    assert edited_code == code
+    assert edited["timing"]["python_files_reused"] == 1
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "fresh"))
+    fresh_code, fresh = scan()
+    assert fresh_code == code
+    assert fresh["static_security"]["findings"] == edited["static_security"]["findings"]
+    assert (
+        fresh["static_security"]["audit_coverage"]
+        == edited["static_security"]["audit_coverage"]
+    )
+
+    # Changing only a peer's evidence must prevent its reuse.
+    original = wa._context_digests
+
+    def changed_context(root, contexts, sources):
+        contexts = dict(contexts)
+        peer = root / "peer.py"
+        contexts[peer] = {**contexts[peer], "extra_evidence": ast.parse("x = 2")}
+        return original(root, contexts, sources)
+
+    monkeypatch.setattr(wa, "_context_digests", changed_context)
+    (repo / "edited.py").write_text(files["edited.py"], encoding="utf-8")
+    _, changed = scan()
+    assert changed["timing"]["python_files_reused"] == 0
+
+
+def test_return_only_shapes_do_not_walk_the_repository_for_print(tmp_path, monkeypatch):
+    from factoryline import proof_reuse as reuse
+
+    def unexpected(*args):
+        raise AssertionError("no print span needs shadow analysis")
+
+    path = tmp_path / "number.py"
+    data = b"def f():\n    return 1\n"
+    monkeypatch.setattr(reuse, "_repo_mutates_print_builtin", unexpected)
+    monkeypatch.setattr(reuse, "_print_is_shadowed", unexpected)
+    result = reuse.safe_edit_shapes(tmp_path, {path: data}, {path: ast.parse(data)})
+    assert result[path.name][0]
+    assert result[path.name][1] is None
+
+
+def test_arithmetic_shape_rejects_ambiguous_channel_changes(tmp_path):
+    from factoryline.proof_reuse import safe_edit_shapes
+
+    path = tmp_path / "edited.py"
+
+    def shape(source):
+        data = source.encode()
+        return safe_edit_shapes(tmp_path, {path: data}, {path: ast.parse(data)}).get(
+            path.name
+        )
+
+    baseline = shape("def f(x):\n    total = x + 1\n    return total\n")
+    assert baseline[2]
+    assert shape("def f(x):\n    total = x + 3\n    return total\n")[2] == baseline[2]
+    for source in (
+        "def f(x):\n    return x\n",
+        "def f(x):\n    return 0\n",
+        "def f(x):\n    total = eval(x)\n    return total\n",
+        "def f(x):\n    total = PROV + x\n    return total\n",
+        "def f(x):\n    total = x + 1\n    return x\n",
+        "def f(x):\n    total = x + 1\n    return 0\n",
+        "def f(x, y):\n    total = x + y\n    return total\n",
+        "@property\ndef f(x):\n    total = x + 1\n    return total\n",
+    ):
+        assert (shape(source) or (None, None, None))[2] != baseline[2]
+
+
+def test_context_inventory_pins_reject_tampering(tmp_path):
+    from factoryline.proof_reuse import _context_digests, _inventory_pins
+
+    path = tmp_path / "peer.py"
+    sources = {path.name: sha256(b"ok = 1").hexdigest()}
+    ctx = {
+        "mock_provider_capability_paths": [],
+        "provider_source_inventory_complete": True,
+    }
+    _, manifest, provider = _inventory_pins(sources, {path: ctx})
+    profile = {"complete": True, "sources_sha256": manifest, "nodes_examined": 4}
+    ctx.update(fixed_program_workspace=profile, mock_provider_inventory_sha256=provider)
+    assert _context_digests(tmp_path, {path: ctx}, sources)
+    for change in (
+        {"mock_provider_inventory_sha256": "0" * 64},
+        {"mock_provider_capability_paths": [path.name]},
+        {"provider_source_inventory_complete": False},
+        {"fixed_program_workspace": {**profile, "sources_sha256": "0" * 64}},
+        {"fixed_program_workspace": {**profile, "complete": False}},
+        {"fixed_program_workspace": {**profile, "nodes_examined": 200001}},
+    ):
+        assert not _context_digests(tmp_path, {path: {**ctx, **change}}, sources)

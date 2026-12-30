@@ -1756,12 +1756,72 @@ def _tree_has_safe_edit_candidate(tree):
     return False
 
 
+_LOCAL_ARITHMETIC = (
+    ast.Assign,
+    ast.If,
+    ast.Name,
+    ast.Load,
+    ast.Store,
+    ast.Constant,
+    ast.BinOp,
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.Compare,
+    ast.Gt,
+    ast.Lt,
+    ast.GtE,
+    ast.LtE,
+)
+
+
+def _local_arithmetic(fn, result):
+    """Permit local arithmetic only, with no calls, external names or extra exits."""
+    args = {a.arg for a in fn.args.args}
+    assigned = set()
+    reads = set()
+    for stmt in fn.body[:-1]:
+        for node in fast_ast_nodes(stmt):
+            if not isinstance(node, _LOCAL_ARITHMETIC):
+                return False
+            if isinstance(node, ast.Constant) and type(node.value) is not int:
+                return False
+            if isinstance(node, ast.Name):
+                (assigned if isinstance(node.ctx, ast.Store) else reads).add(node.id)
+    return result in assigned - args and reads <= args | assigned
+
+
+def _arithmetic_body_digest(tree, data):
+    """Mask only a single local computation, preserving the exact signature and return."""
+    if len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef):
+        return None
+    fn = tree.body[0]
+    if fn.decorator_list or fn.name.startswith(("__", "test_", "pytest_")):
+        return None
+    if len(fn.body) < 2 or not isinstance(fn.body[-1], ast.Return):
+        return None
+    result = fn.body[-1].value
+    if not isinstance(result, ast.Name) or not _local_arithmetic(fn, result.id):
+        return None
+    first, last = fn.body[0].lineno, fn.body[-1].lineno
+    lines = data.split(b"\n")
+    if (
+        first <= fn.lineno
+        or first >= last
+        or any(b"#" in line or b";" in line for line in lines[first - 1 : last - 1])
+    ):
+        return None
+    return hashlib.sha256(
+        b"\n".join(lines[: first - 1] + lines[last - 1 :])
+    ).hexdigest()[:32]
+
+
 def safe_edit_shapes(root, retained, snapshots, reader=None):
-    """Bind every byte except proven-inert return digits or unshadowed print string literals."""
+    """Bind return digits, unshadowed print strings or restricted local arithmetic."""
     shapes = {}
     if not snapshots:
         return shapes
-    allow_prt = not _repo_mutates_print_builtin(snapshots)
+    allow_prt = None
     items = retained.items() if retained else snapshots.items()
     for path, item in items:
         tree = snapshots.get(path) if retained else item
@@ -1782,18 +1842,17 @@ def safe_edit_shapes(root, retained, snapshots, reader=None):
             ):
                 continue
         spans = _body_literal_spans(tree, data)
-        if not spans:
-            continue
+        body_h = _arithmetic_body_digest(tree, data)
         ret_spans = [s for s in spans if s[3] == b"?"]
-        prt_spans = (
-            [s for s in spans if s[3] == b'""']
-            if allow_prt and not _print_is_shadowed(tree)
-            else []
-        )
+        prt_spans = [s for s in spans if s[3] == b'""']
+        if prt_spans and allow_prt is None:
+            allow_prt = not _repo_mutates_print_builtin(snapshots)
+        if prt_spans and (not allow_prt or _print_is_shadowed(tree)):
+            prt_spans = []
         ret_h = _mask_spans(data, ret_spans) if ret_spans else None
         prt_h = _mask_spans(data, prt_spans) if prt_spans else None
-        if ret_h or prt_h:
-            shapes[rel] = (ret_h, prt_h)
+        if ret_h or prt_h or body_h:
+            shapes[rel] = (ret_h, prt_h, body_h)
     return shapes
 
 
@@ -1830,16 +1889,83 @@ def _context_value(value, remaining, depth=0):
     raise TypeError("unknown context value")
 
 
-def _context_digests(root, contexts):
+def _inventory_pins(sources, contexts):
+    """Compute the shared inventory once, requiring identical provider capabilities."""
+    if not contexts or not sources:
+        return None
+    paths = next(iter(contexts.values())).get("mock_provider_capability_paths")
+    if (
+        type(paths) is not list
+        or paths != sorted(set(paths))
+        or not sources.keys() >= set(paths)
+    ):
+        return None
+    capable = set(paths)
+    rows = [
+        dict(
+            path=name,
+            state="read",
+            retained=True,
+            sha256=digest,
+            mock_provider_capability=name in capable,
+        )
+        for name, digest in sources.items()
+    ]
+    source_bytes = json.dumps(sorted(sources.items()), separators=(",", ":")).encode()
+    provider_bytes = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()
+    return (
+        paths,
+        hashlib.sha256(source_bytes).hexdigest(),
+        hashlib.sha256(provider_bytes).hexdigest(),
+    )
+
+
+def _verified_context(evidence, pins):
+    """Normalize only redundant inventory fields verified against captured bytes."""
+    paths, source_digest, provider_digest = pins
+    profile = evidence.get("fixed_program_workspace")
+    if type(profile) is not dict or profile.get("complete") is not True:
+        raise ValueError("incomplete workspace profile")
+    if profile.get("sources_sha256") != source_digest:
+        raise ValueError("workspace inventory mismatch")
+    count = profile.get("nodes_examined")
+    if type(count) is not int or not 0 < count <= 200_000:
+        raise ValueError("invalid node count")
+    if (
+        evidence.get("provider_source_inventory_complete") is not True
+        or evidence.get("mock_provider_capability_paths") != paths
+        or evidence.get("mock_provider_inventory_sha256") != provider_digest
+    ):
+        raise ValueError("provider inventory mismatch")
+    clean = dict(evidence)
+    del clean["mock_provider_inventory_sha256"]
+    clean["fixed_program_workspace"] = {
+        k: v
+        for k, v in profile.items()
+        if k not in ("sources_sha256", "nodes_examined")
+    }
+    return clean
+
+
+def _context_digests(root, contexts, sources=None):
     """Leave a module unpinned if its evidence cannot be represented exactly."""
     out = {}
     if type(contexts) is not dict:
         return out
+    if sources is not None:
+        try:
+            pins = _inventory_pins(sources, contexts)
+        except (AttributeError, TypeError, ValueError):
+            return out
+        if pins is None:
+            return out
     for path, evidence in contexts.items():
         if not isinstance(path, Path) or type(evidence) is not dict:
             continue
         try:
             key = path.relative_to(root).as_posix()
+            if sources is not None:
+                evidence = _verified_context(evidence, pins)
             frozen = _context_value(evidence, [65536])
             blob = json.dumps(frozen, allow_nan=False, separators=(",", ":"))
             out[key] = hashlib.sha256(blob.encode("ascii")).hexdigest()

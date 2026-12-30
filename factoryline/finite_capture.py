@@ -4804,6 +4804,8 @@ def _provider_call_argument(node, parents):
 
 
 _STOCK_PROVIDER_CALL_ARGUMENT = _provider_call_argument
+_STOCK_PROVIDER_PATHS = _provider_paths
+_STOCK_PROVIDER_ESCAPES = _provider_argument_escapes
 
 
 def _reflective_provider_write(call, aliases, audit, bindings, facts):

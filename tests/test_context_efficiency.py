@@ -1150,6 +1150,43 @@ def test_oracle_source_input_facade_matches_bound_helper(tmp_path):
     assert review_audits._oracle_source_inputs(tmp_path, [path]) == expected
 
 
+def test_worker_scrub_checks_every_layout_and_preserves_source_pins():
+    import copy
+
+    from factoryline import intent_quality as db
+
+    tree = copy.deepcopy(ast.parse("a = f(1)\nb = f(2)\n"))
+    nodes = list(ast.walk(tree))
+    for n, node in enumerate(nodes):
+        node._oracle_source_sha256 = "pinned"
+        node._oracle_source_lines = ["a", "b"]
+        node._unrelated = 42
+        setattr(
+            node,
+            ("_scan_x", "_db_y", "_oracle_z", "_security_p", "_implementation_q")[
+                n % 5
+            ],
+            n,
+        )
+    db._clear_analysis_sidecars(tree, enroll=True)
+    for node in nodes:
+        assert node._oracle_source_sha256 == "pinned"
+        assert node._oracle_source_lines == ["a", "b"]
+        assert node._unrelated == 42
+        assert not vars(node).keys() & {
+            "_scan_x",
+            "_db_y",
+            "_oracle_z",
+            "_security_p",
+            "_implementation_q",
+        }
+        assert hasattr(node, "_scan_bound_names") == isinstance(node, ast.stmt)
+    tree.body[1].value._security_new = 1
+    db._clear_analysis_sidecars(tree)
+    assert not hasattr(tree.body[1].value, "_security_new")
+    assert all(not hasattr(node, "_scan_bound_names") for node in nodes)
+
+
 def test_database_symbols_ignore_stale_sidecars_and_recheck_mutations():
     import ast
 
@@ -8992,6 +9029,35 @@ def test_pressure_scan_uses_daily_deadline_without_progress(monkeypatch):
     assert [path for path, row in rows] == [1, 2]
 
 
+def test_serial_supervisor_trims_by_bytes_and_count_without_disk_cache(monkeypatch):
+    import os
+
+    from factoryline import review_integrity, worker_budget as budget
+
+    sizes = [1024 * 1024, 1] + [2] * 32
+    jobs = [(i,) for i in range(len(sizes))]
+    releases, visited = [], []
+    monkeypatch.setattr(
+        budget, "_release_scan_chunk", lambda _: releases.append(len(visited))
+    )
+    token = budget._SCAN_STATS.set({"_scan_deadline": budget.monotonic() + 50})
+    progress = budget._SCAN_PROGRESS.set((os.getpid(), lambda _: None))
+    try:
+        rows = scan_pool._late_parent_rows(
+            jobs,
+            {i: b"x" * size for i, size in enumerate(sizes)},
+            lambda i: (visited.append(i), [], "audited"),
+            0,
+            review_integrity._scan_chunks,
+        )
+    finally:
+        budget._SCAN_PROGRESS.reset(progress)
+        budget._SCAN_STATS.reset(token)
+    assert visited == [*range(1, 34), 0]
+    assert releases == [32, 33, 34]
+    assert [i for i, _ in rows] == list(range(34))
+
+
 def test_scan_worker_memory_guidance_is_provisional():
     from factoryline import compat_sha, worker_budget as budget
 
@@ -11818,6 +11884,16 @@ def test_serial_checkpoint_schedules_small_rows_but_restores_canonical_order(
         sizes = [event for event in events if "slots" in event]
         expected_event = {"jobs": 4, "slots": 1, "retained_bytes": 10}
         assert sizes == ([] if interrupted else [expected_event])
+        assert any(e.get("checkpoint") == 1 for e in events)
+        calls.clear()
+        saved.clear()
+        events.clear()
+        stats.pop("keep_row")
+        assert dispatch() == expected
+        assert calls == [paths[2], paths[1], paths[3], paths[0]]
+        assert not saved
+        assert any(e.get("checkpoint") == e.get("replicas") == 0 for e in events)
+        assert [e["file"] for e in events if "file" in e] == list(map(str, calls))
         calls.clear()
         stats.pop("_scan_deadline")
         assert dispatch() == expected
@@ -11835,14 +11911,17 @@ def test_incomplete_scan_reports_dispatch_inputs_without_releasing_evidence():
         b'CF_SCAN {"jobs":347,"slots":3,"retained_bytes":29791710,"secret":"hidden"}'
     )
     assert progress.observe(
-        b'CF_SCAN {"jobs":true,"slots":-1,"retained_bytes":"stale"}'
+        b'CF_SCAN {"jobs":true,"slots":-1,"retained_bytes":"stale","replicas":1,"checkpoint":0}'
     )
+    assert progress.observe(b'CF_SCAN {"replicas":-1,"checkpoint":true}')
     result = progress.partial(90, True)
     assert result["state"] == "INCOMPLETE"
     assert result["deadline"]["dispatch"] == {
         "jobs": 347,
         "slots": 3,
         "retained_bytes": 29791710,
+        "replicas": 1,
+        "checkpoint": 0,
     }
     assert not result["static_security"]["audit_coverage"]["complete"]
 
@@ -13350,6 +13429,38 @@ def test_cached_oracle_prefetches_before_consumer_on_resume(tmp_path, monkeypatc
         tmp_path, files, security_snapshot_consumer=lambda *_: calls.append("consume")
     )
     assert calls == ["prefetch", "consume"]
+
+
+def test_large_single_replica_bounds_model_resets_without_losing_sources(
+    tmp_path, monkeypatch
+):
+    provider = scan_snapshot_provider
+    retained = {tmp_path / f"m{i}.py": b"x=1\n" * 128 for i in range(426)}
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    size = sum(map(len, retained.values()))
+    monkeypatch.setattr(provider, "_SPAWN_WIRE_BYTES", size - 1)
+    for wire in (None, "f" * 64):
+        chunks = provider._spawn_scan_chunks(
+            jobs,
+            4,
+            tmp_path,
+            retained,
+            (),
+            True,
+            {},
+            tuple(retained),
+            parent=True,
+            resident=wire,
+            replica_cap=1,
+        )
+        assert len(chunks) == 6
+        assert {len(c[6]) for c in chunks} == {71}
+        assert sorted(item[0] for c in chunks for item in c[6]) == sorted(retained)
+    assert provider._scan_bucket_cap(retained, None, 2, True) == 16
+    assert provider._scan_bucket_cap(retained, None, 1, False) == 16
+    monkeypatch.setattr(provider, "_SPAWN_WIRE_BYTES", size)
+    assert provider._scan_bucket_cap(retained, None, 1, True) == 16
+    assert provider._scan_bucket_cap(retained, "f" * 64, 1, True) == 32
 
 
 def test_resident_tail_checkpoints_are_bounded_and_ordered(tmp_path):

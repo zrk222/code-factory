@@ -3861,22 +3861,21 @@ def _clear_analysis_sidecars(tree, *, enroll=False):
     """Remove transient oracle and security annotations before tree reuse."""
     preserved = {"_oracle_source_lines", "_oracle_source_sha256"}
     prefixes = ("_oracle_", "_scan_", "_security_", "_implementation_", "_db_")
-    ast_cls, list_cls = ast.AST, list
-    pending = [tree]
-    while pending:
-        node = pending.pop()
+    # Walk every node, including providers outside the previous job list. Cache
+    # only which keys to remove for an exact attribute layout within this tree.
+    layouts = {}
+    for node in fast_ast_nodes(tree):
         ndict = node.__dict__
-        for field in node._fields:
-            val = ndict.get(field)
-            if type(val) is list_cls:
-                for item in val:
-                    if isinstance(item, ast_cls):
-                        pending.append(item)
-            elif isinstance(val, ast_cls):
-                pending.append(val)
-        for name in tuple(ndict):
-            if name[:1] == "_" and name.startswith(prefixes) and name not in preserved:
-                del ndict[name]
+        keys = tuple(ndict)
+        remove = layouts.get(keys)
+        if remove is None:
+            remove = tuple(
+                k for k in keys if k.startswith(prefixes) and k not in preserved
+            )
+            if len(layouts) < 256:
+                layouts[keys] = remove
+        for name in remove:
+            del ndict[name]
         if enroll and isinstance(node, ast.stmt):
             ndict["_scan_bound_names"] = None
 

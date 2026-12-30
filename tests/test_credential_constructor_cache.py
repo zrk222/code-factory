@@ -5076,3 +5076,225 @@ def test_bounded_parents_survives_helper_epoch_across_lru_eviction(tmp_path):
             ic._captured_import_candidates(index, p, snaps[p], "os")
         assert len(index._parent_cache) <= 24
     assert batch.accepted is True
+
+
+def test_module_paths_cache_copy_and_drift_detection(tmp_path):
+    """module_paths() returns shallow copy and re-validates __init__.py on AST drift."""
+    pkg = tmp_path / "src" / "mypkg"
+    pkg.mkdir(parents=True)
+    init_p = pkg / "__init__.py"
+    mod_p = pkg / "sub.py"
+    raw_i, raw_m = b"X = 1\n", b"Y = 2\n"
+    init_p.write_bytes(raw_i)
+    mod_p.write_bytes(raw_m)
+    dig_i = hashlib.sha256(raw_i).hexdigest()
+    dig_m = hashlib.sha256(raw_m).hexdigest()
+    t_i, t_m = ast.parse(raw_i), ast.parse(raw_m)
+    t_i._oracle_source_sha256 = dig_i
+    t_m._oracle_source_sha256 = dig_m
+    index = SourceSnapshotIndex(
+        tmp_path,
+        {init_p: t_i, mod_p: t_m},
+        {init_p: raw_i, mod_p: raw_m},
+        {init_p: dig_i, mod_p: dig_m},
+    )
+    m1 = index.module_paths()
+    assert m1["src/mypkg/sub.py"] == mod_p
+    assert m1["mypkg/sub.py"] == mod_p
+    m1["injected.py"] = tmp_path / "evil.py"
+    m2 = index.module_paths()
+    assert "injected.py" not in m2 and m2["mypkg/sub.py"] == mod_p
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SourceSnapshotIndex, "relative", lambda self, path: None)
+        assert index.module_paths() is None
+    assert index.module_paths() == m2
+    extra = tmp_path / "mypkg" / "sub.py"
+    index.snapshots[extra] = ast.parse(raw_m)
+    assert index.module_paths()["mypkg/sub.py"] is None
+    del index.snapshots[extra]
+    assert index.module_paths() == m2
+    # Mutate __init__.py bytes -> cached module_paths MUST revalidate and fail closed (None)
+    index.source_bytes[init_p] = b"X = 999\n"
+    assert index.module_paths() is None
+
+
+def test_single_root_filter_requires_original_implementation(monkeypatch):
+    """_silent_import rejects dotted/empty roots; _root_filter admits only proven single-root predicates."""
+    from factoryline import (
+        audit_action_refs as aar,
+        finite_capture as fc,
+        import_context as ic,
+        review_audits as ra,
+        review_integrity as ri,
+    )
+    from factoryline.review_audits import integrity
+
+    assert ri._silent_import(object(), None, None, None, "") is False
+    assert ri._silent_import(object(), None, None, None, "a.b") is False
+    assert ri._silent_import(object(), None, None, None, 123) is False
+
+    reader, resolver = ra._PROVIDER_READERS[0][0], ra._PROVIDER_READERS[1][0]
+
+    def pure_arg(node):
+        return True
+
+    pure_arg._pure_provider_predicate = "test_yaml_only"
+    pure_arg._only_provider_root = "yaml"
+    assert (
+        aar._root_filter(reader, resolver, pure_arg, None, "yaml", fc)
+        is integrity._silent_import
+    )
+    assert (
+        aar._root_filter(reader, resolver, pure_arg, None, "json", fc)
+        is ic._foreign_source_silent
+    )
+    assert (
+        aar._root_filter(reader, resolver, pure_arg, None, "yaml.safe", fc)
+        is ic._foreign_source_silent
+    )
+    assert (
+        aar._root_filter(reader, resolver, lambda n: True, None, "yaml", fc)
+        is ic._foreign_source_silent
+    )
+
+    for helper in ("_provider_paths", "_provider_argument_escapes"):
+        with monkeypatch.context() as changed:
+            changed.setattr(fc, helper, lambda *a: None)
+            assert (
+                aar._root_filter(reader, resolver, pure_arg, None, "yaml", fc)
+                is ic._foreign_source_silent
+            )
+    assert (
+        aar._root_filter(reader, resolver, pure_arg, None, "yaml")
+        is ic._foreign_source_silent
+    )
+
+
+def test_trim_scan_epoch_preserves_query_facts_nodes():
+    """trim_scan_epoch keeps query_facts.nodes alive while capping secondary caches."""
+    from types import SimpleNamespace
+    from factoryline.worker_budget import _trim_scan_epoch
+
+    qf = SimpleNamespace(
+        nodes={1: ("n", "m")},
+        waiting={"m": None},
+        top_level={2: "m"},
+        imports={"m": ()},
+        bindings={i: i for i in range(9000)},
+        bound_names={i: i for i in range(100)},
+    )
+    epoch = SimpleNamespace(
+        query_facts=qf,
+        provider_walks={i: i for i in range(80)},
+        provider_parents={i: i for i in range(80)},
+        provider_inputs={i: i for i in range(80)},
+        provider_digests={i: i for i in range(80)},
+        registry_syntax={i: i for i in range(80)},
+    )
+    _trim_scan_epoch(epoch)
+    assert epoch.query_facts is qf
+    assert qf.nodes == {1: ("n", "m")}
+    assert qf.bindings == {}
+    assert len(qf.bound_names) == 100
+    assert epoch.provider_walks == {}
+    assert epoch.provider_inputs == {}
+
+
+def test_optional_ast_walk_index_and_fingerprint_parity(monkeypatch):
+    """Preserve ordered nodes, parent identity and fingerprints with and without the optional backend."""
+    import factoryline as fl
+    from factoryline import import_context as ic, worker_budget as wb
+
+    cases = [
+        ast.parse("def f(x, y=1):\n    return [x + y, {'a': None, 'b': True}]\n"),
+        ast.parse("def g():\n    pass\n    return\n"),
+    ]
+    m_const = ast.parse("x = 1")
+    m_const.body[0].value = ast.Constant(
+        value=ast.Name(id="y", ctx=ast.Load()),
+        lineno=1,
+        col_offset=4,
+        end_lineno=1,
+        end_col_offset=5,
+    )
+    cases.append(m_const)
+    m_fields = ast.parse("x = 1")
+    m_fields._fields = ("body", "extra")
+    m_fields.extra = ast.Name(id="z", ctx=ast.Load())
+    cases.append(m_fields)
+
+    class _ListSub(list):
+        pass
+
+    m_sub = ast.parse("x = 1")
+    m_sub.body = _ListSub(m_sub.body)
+    cases.append(m_sub)
+
+    for tree in cases:
+        monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", "force_py")
+        py_walk = fl.fast_ast_nodes(tree)
+        py_idx = fl._fresh_tree_index(tree)
+        py_fp = ic._uncached_structural_ast_fingerprint(tree)
+
+        monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+        rs_walk = fl.fast_ast_nodes(tree)
+        rs_idx = fl._fresh_tree_index(tree)
+        rs_fp = ic._uncached_structural_ast_fingerprint(tree)
+
+        assert fl.fast_ast_nodes(tree, limit=len(py_walk)) == py_walk
+        assert fl.fast_ast_nodes(tree, limit=len(py_walk) - 1) is None
+        assert len(py_walk) == len(rs_walk)
+        assert all(a is b for a, b in zip(py_walk, rs_walk))
+        assert len(py_idx[0]) == len(rs_idx[0]) and py_idx[1] == rs_idx[1]
+        assert py_fp == rs_fp
+        assert wb._NATIVE_ACCEL_FAILED is None
+
+    # Cyclic AST must raise ValueError without tripping _NATIVE_ACCEL_FAILED
+    m_cyc = ast.parse("x = 1")
+    m_cyc.body.append(m_cyc)
+    monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+    with pytest.raises(ValueError, match="cyclic"):
+        ic._uncached_structural_ast_fingerprint(m_cyc)
+    assert wb._NATIVE_ACCEL_FAILED is None
+
+    # Monkeypatched ast.walk must bypass native acceleration cleanly
+    walk_calls = []
+    orig_walk = ast.walk
+    monkeypatch.setattr(ast, "walk", lambda t: (walk_calls.append(1), orig_walk(t))[1])
+    fl.fast_ast_nodes(ast.parse("a = 1"))
+    assert walk_calls == [1]
+
+
+def test_missing_accelerator_is_probed_once_and_bad_results_recomputed(monkeypatch):
+    import factoryline as fl
+    import sys
+    from types import SimpleNamespace
+    from factoryline import worker_budget as wb, import_context as ic
+
+    tree = ast.parse("def choose(x):\n    return x + 1\n")
+    expected = list(ast.walk(tree))
+    digest = ic._py_structural_ast_fingerprint(tree)
+    calls = []
+    monkeypatch.delitem(sys.modules, "_cf_fast", raising=False)
+    monkeypatch.setattr(wb, "_AST_MODULE", object())
+    monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+    monkeypatch.setattr(
+        wb, "_native_mod", lambda: calls.append(1) or sys.modules.get("_cf_fast")
+    )
+    for _ in range(3):
+        assert fl.fast_ast_nodes(tree) == expected
+    assert calls == [1]
+    bad = SimpleNamespace(
+        fast_ast_nodes=lambda *args: (True, []),
+        fast_tree_index=lambda tree: ((), {}),
+        structural_ast_fingerprint=lambda *args: "invalid",
+    )
+    monkeypatch.setitem(sys.modules, "_cf_fast", bad)
+    assert fl.fast_ast_nodes(tree) == expected
+    assert wb._NATIVE_ACCEL_FAILED == "ValueError"
+    monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+    assert fl._fresh_tree_index(tree)[0] == tuple(expected)
+    assert wb._NATIVE_ACCEL_FAILED == "ValueError"
+    monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+    assert ic._uncached_structural_ast_fingerprint(tree) == digest
+    assert wb._NATIVE_ACCEL_FAILED == "ValueError"

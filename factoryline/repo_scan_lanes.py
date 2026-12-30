@@ -259,7 +259,7 @@ class _KeptScanRows:
         found = (os.stat(self.root / name) for name in self.sources)
         return [(row.st_size, row.st_mtime_ns, row.st_ino) for row in found]
 
-    def start(self, root, retained, snapshots):
+    def start(self, root, retained, snapshots, contexts=None):
         """Trust kept rows only while the captured bytes match the input key."""
         self.root = root
         try:
@@ -275,8 +275,10 @@ class _KeptScanRows:
                 self._resume()
                 shapes = advisor._return_shapes(root, retained, snapshots)
                 self.stats["_returns"] = shapes
+                digests = advisor._context_digests(root, contexts, self.sources)
+                self.stats["_ctx_digests"] = digests
                 if self.clean:
-                    self.clean = self.clean(shapes, snapshots)
+                    self.clean = self.clean(shapes, snapshots, digests)
             else:
                 self.clean = None
         except (OSError, ValueError, KeyError, TypeError):
@@ -398,8 +400,10 @@ def _cached_python_lane(scan, root, **options):
 def _match_python_scan(memo, stats, reused, matches_test, unchanged):
     saved = _read_python_scan(*memo)
     inputs = stats.get("_prescan")
+    shapes, digests = {}, {}
     if saved:
         shapes = saved.pop("_returns", {})
+        digests = saved.pop("_ctx_digests", {})
         exact = saved["sources"] == memo[2][1]
         result = (
             saved if exact else advisor._comment_observations(saved, inputs, shapes)
@@ -410,6 +414,7 @@ def _match_python_scan(memo, stats, reused, matches_test, unchanged):
         if result:
             if not exact:
                 stats["_returns"] = shapes
+                # A fast edit did not rebuild per-file evidence. Do not carry stale pins.
                 _store_python_scan(memo, result, stats)
             stats.update(
                 cache="reused",
@@ -417,7 +422,7 @@ def _match_python_scan(memo, stats, reused, matches_test, unchanged):
             )
             return result
     clean = saved and advisor._local_python_reuse(
-        saved, reused, matches_test, inputs, shapes
+        saved, reused, matches_test, inputs, shapes, old_ctx=digests
     )
     stats["reuse_rows"] = _KeptScanRows(memo, stats, reused, clean, unchanged).start
     return None
@@ -425,8 +430,9 @@ def _match_python_scan(memo, stats, reused, matches_test, unchanged):
 
 def _store_python_scan(memo, result, stats):
     """Store a complete result; its partial rows are then no longer needed."""
-    if shapes := stats.get("_returns"):
-        result = dict(result, _returns=shapes)
+    for name in ("_returns", "_ctx_digests"):
+        if stats.get(name):
+            result = {**result, name: stats[name]}
     if _save_python_scan(*memo, result):
         stats["cache"] = "stored"
         memo[0].with_name("observations-partial.bin").unlink(missing_ok=True)
@@ -434,6 +440,7 @@ def _store_python_scan(memo, result, stats):
 
 def _drop_scan_hooks(stats):
     stats.pop("_returns", None)
+    stats.pop("_ctx_digests", None)
     for name in ("reuse_rows", "keep_row", "second_pass", "serial_rows", "_prescan"):
         stats.pop(name, None)
 

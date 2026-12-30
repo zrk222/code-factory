@@ -128,13 +128,37 @@ def scan_file_progress(path, row):
     return row
 
 
+def _trim_scan_epoch(epoch):
+    """Keep the syntax index, but evict oversized rebuildable query tables."""
+    epoch._trim_count = getattr(epoch, "_trim_count", 0) + 1
+    for name in (
+        "provider_walks",
+        "provider_parents",
+        "provider_inputs",
+        "terminal_events",
+        "registry_candidates",
+    ):
+        table = getattr(epoch, name, None)
+        if isinstance(table, dict) and len(table) > 64:
+            table.clear()
+    facts = getattr(epoch, "query_facts", None)
+    for name in ("bindings", "bound_names", "valid_roots"):
+        table = getattr(facts, name, None)
+        if isinstance(table, dict) and len(table) > 8192:
+            table.clear()
+
+
 def _release_scan_chunk(epoch):
-    # Derived queries rebuild lazily. Keep the owned snapshot and its verification ledger.
+    """Trim oversized derived caches without wiping cross-file query_facts."""
     if epoch is not None and epoch.active:
-        epoch.query_facts = None
+        _trim_scan_epoch(epoch)
     if _freeze_full_collection_survivors in gc.callbacks:
-        gc.unfreeze()
-        gc.collect()
+        count = getattr(epoch, "_trim_count", 0) if epoch is not None else 0
+        if count % 8 == 0:
+            gc.unfreeze()
+            gc.collect()
+        else:
+            gc.collect(0)
 
 
 def _provisional_polyglot(event, validate_rows):
@@ -176,7 +200,7 @@ class _ScanProgress:
             self.polyglot = _provisional_polyglot(event, self.validate_rows)
         known = ("phase", "kept", "python_files_reused", "checkpoint_gain")
         self.stats.update((k, event[k]) for k in known if k in event)
-        for key in ("jobs", "slots", "retained_bytes"):
+        for key in ("jobs", "slots", "retained_bytes", "replicas", "checkpoint"):
             if type(event.get(key)) is int and event[key] >= 0:
                 self.dispatch[key] = event[key]
         if self.finished is not None:
@@ -868,6 +892,7 @@ def retire_spawn_pool(reason: str | None = None, *, expected=...) -> None:
 
 
 _NATIVE_ACCEL_FAILED: str | None = None
+_AST_MODULE = object()
 
 
 def _note_native_failure(exc):
@@ -893,6 +918,65 @@ def _native_mod():
         if not isinstance(exc, ModuleNotFoundError) or exc.name != "_cf_fast":
             _note_native_failure(exc)
     return None
+
+
+def _ast_accelerator():
+    """Probe once per module identity, including when the extension is absent."""
+    global _AST_MODULE
+    if _NATIVE_ACCEL_FAILED is not None:
+        return None
+    if sys.modules.get("_cf_fast") is not _AST_MODULE:
+        _AST_MODULE = _native_mod()
+    return _AST_MODULE
+
+
+def native_ast_result(operation, tree, *args):
+    """A missing method, unsupported tree or failed acceleration uses Python."""
+    fn = getattr(_ast_accelerator(), operation, None)
+    if fn is None:
+        return None
+    try:
+        result = fn(tree, *args)
+        if result is None:
+            return None
+        if operation == "structural_ast_fingerprint":
+            return _batch_value(result, False)
+        return _checked_walk(operation, tree, result, args)
+    except (MemoryError, RecursionError):
+        raise
+    except ValueError as exc:
+        if str(exc).startswith("cyclic"):
+            raise
+        _note_native_failure(exc)
+        return None
+    except Exception as exc:
+        _note_native_failure(exc)
+        return None
+
+
+def _checked_walk(operation, tree, result, args):
+    if operation == "fast_ast_nodes":
+        ok, nodes = result
+        if ok is False or nodes is None:
+            return None
+        limit = args[0]
+        if (
+            ok is True
+            and type(nodes) is list
+            and (limit is None or len(nodes) <= limit)
+        ):
+            if nodes and nodes[0] is tree:
+                return nodes
+    else:
+        nodes, parents = result
+        if (
+            type(nodes) is tuple
+            and nodes
+            and nodes[0] is tree
+            and type(parents) is dict
+        ):
+            return nodes, parents
+    raise ValueError("Invalid native AST result")
 
 
 def native_accelerator_status() -> dict[str, Any]:

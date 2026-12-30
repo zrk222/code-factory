@@ -123,6 +123,9 @@ from .runtime_audit_stateful import (
     _fp_emit_constant,
     _fp_emit_name,
     _fp_loc_tail,
+    fingerprint_helpers,
+    fingerprint_helpers_current,
+    native_fingerprint,
     loop_can_exhaust,
     mark_computed_fp,
 )
@@ -349,12 +352,7 @@ def _stock_fingerprint_helpers(audit, code):
         is _STOCK_STRUCTURAL_AST_FINGERPRINT
         and structural_ast_fingerprint is _STOCK_STRUCTURAL_AST_FINGERPRINT
         and _uncached_structural_ast_fingerprint is _STOCK_UNCACHED_FP
-        and _bounded_dump_digest is _STOCK_BOUNDED_DUMP_DIGEST
-        and _subtree_ast_sizes is _STOCK_SUBTREE_AST_SIZES
-        and _fast_subtree_ast_sizes is _STOCK_FAST_SIZES
-        and _measure_ast_branch is _STOCK_MEASURE_BRANCH
-        and _fp_is_plain_leaf is _STOCK_PLAIN_LEAF
-        and ast.dump is _effects._AST_DUMP
+        and fingerprint_helpers_current(sys.modules[__name__], _effects)
     )
 
 
@@ -511,7 +509,8 @@ def _fingerprint_epoch_helpers():
             mod,
             "fingerprint_epoch bind_fingerprint_epoch _fingerprint_epoch_helpers "
             "structural_ast_fingerprint _provider_source_digest _is_plain_const "
-            "_uncached_structural_ast_fingerprint _structural_ast_leaf_digest "
+            "_uncached_structural_ast_fingerprint _py_structural_ast_fingerprint "
+            "_structural_ast_leaf_digest native_fingerprint fingerprint_helpers_current "
             "_bounded_dump_digest _fp_loc_tail _fp_ctx_str _push_ast_children "
             "_stock_ast_fields _subtree_ast_sizes _node_subtree_total "
             "_fast_subtree_ast_sizes _measure_ast_branch _fp_is_plain_leaf "
@@ -899,11 +898,6 @@ def _fast_subtree_ast_sizes(root) -> dict[int, int]:
     return sizes
 
 
-_STOCK_FAST_SIZES = _fast_subtree_ast_sizes
-_STOCK_MEASURE_BRANCH = _measure_ast_branch
-_STOCK_PLAIN_LEAF = _fp_is_plain_leaf
-
-
 def _fp_class_meta(t):
     meta = _FP_FAST_META.get(t)
     if meta is None and t.__module__ in _effects._STDLIB_AST_MODS:
@@ -1058,6 +1052,12 @@ def _bounded_dump_digest(value):
 
 def _uncached_structural_ast_fingerprint(tree):
     """Hash declared syntax with bounded per-call reuse, excluding sidecars."""
+    return native_fingerprint(
+        tree, sys.modules[__name__], _effects
+    ) or _py_structural_ast_fingerprint(tree)
+
+
+def _py_structural_ast_fingerprint(tree):
     memo, active = {}, set()
     sizes = (
         _fast_subtree_ast_sizes(tree)
@@ -1130,7 +1130,7 @@ def _uncached_structural_ast_fingerprint(tree):
 
 
 _STOCK_UNCACHED_FP = _uncached_structural_ast_fingerprint
-_STOCK_BOUNDED_DUMP_DIGEST = _bounded_dump_digest
+_FP_STOCK = fingerprint_helpers(sys.modules[__name__])
 
 
 def _structural_ast_leaf_digest(value):

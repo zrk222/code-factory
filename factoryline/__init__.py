@@ -229,6 +229,13 @@ _ORIG_ITER_CHILD_NODES = ast.iter_child_nodes
 _ORIG_ITER_FIELDS = ast.iter_fields
 
 
+@lru_cache(maxsize=1)
+def _ast_runtime():
+    from . import worker_budget
+
+    return worker_budget
+
+
 def fast_ast_nodes(tree, *, limit=None) -> list | None:
     """Walk breadth first, refusing over-budget trees as soon as nodes are queued."""
     if limit is not None and limit < 1:
@@ -239,6 +246,10 @@ def fast_ast_nodes(tree, *, limit=None) -> list | None:
         or ast.iter_fields is not _ORIG_ITER_FIELDS
     ):
         return _instrumented_nodes(tree, limit)
+    if limit is None or type(limit) is int and limit <= 2**62:
+        nodes = _ast_runtime().native_ast_result("fast_ast_nodes", tree, limit)
+        if nodes is not None:
+            return nodes
     return _walk_syntax(tree, limit)
 
 
@@ -343,6 +354,9 @@ def _fresh_tree_index(tree):
                 nodes.append(child)
                 parents[id(child)] = parent
         return tuple(nodes), parents
+    native = _ast_runtime().native_ast_result("fast_tree_index", tree)
+    if native is not None:
+        return native
     parents = {}
     return tuple(_walk_syntax(tree, None, parents)), parents
 

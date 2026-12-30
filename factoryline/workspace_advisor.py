@@ -855,7 +855,7 @@ def _return_peers(
         peers.add(relative)
         _return_dependencies(tree, relative, reverse, pending, decorated)
     pending.extend(decorated)
-    if kind == "body":
+    if kind == "body" or old_ctx is not None or new_ctx is not None:
         pending.extend(stale_contexts(peers, old_ctx, new_ctx))
     while pending:
         relative = pending.pop()
