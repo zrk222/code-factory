@@ -217,6 +217,110 @@ def test_scoreboard_paths_route_to_the_same_sensor_inventory(tmp_path):
     assert _by_language([{"uri": path.name} for path in paths])["ts_js"] == 2
 
 
+@pytest.mark.parametrize(
+    "expression,expected",
+    [
+        ("mark_safe(request.POST.get('body'))", True),
+        ("Markup(request.POST['body'])", True),
+        ("mark_safe(escape(request.POST['body']))", False),
+        ("f\"<p>{request.args.get('name')}</p>\"", True),
+        ("f\"<p>{escape(request.args.get('name'))}</p>\"", False),
+        ("f\"Name: {request.args.get('name')}\"", False),
+        ("'<p>{request.args.get(\\'name\\')}</p>'", False),
+    ],
+)
+def test_python_html_rendering_requires_direct_unescaped_input(expression, expected):
+    from factoryline.security_sensors.core import _scan_text
+
+    source = f"@app.get('/')\ndef page():\n    return {expression}\n"
+    findings = _scan_text(source, "python", "view.py")
+    assert [(item.rule_id, item.line) for item in findings] == (
+        [("PY-XSS-002", 3)] if expected else []
+    )
+
+
+def test_python_route_keeps_control_flow_and_isolates_nested_scopes(monkeypatch):
+    from factoryline.security_sensors import core
+
+    source = """@app.get('/')
+def page():
+    def example():
+        return f"<p>{request.args['a']}</p>"
+    if enabled:
+        os.system(command)
+        return f"<p>{request.args['b']}</p>"
+"""
+    calls, parse = [], core.ast.parse
+
+    def recorded(*args, **kwargs):
+        calls.append(1)
+        return parse(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(core.ast, "parse", recorded)
+        hits = core._python_hits(
+            source, [(5, {"rule_id": "PY-CMD-003"})], core.RULES["python"], None
+        )
+    assert calls == [1]
+    assert [(rule["rule_id"], index + 1) for index, rule in hits] == [
+        ("PY-CMD-003", 6),
+        ("PY-XSS-002", 7),
+    ]
+
+
+def test_python_html_example_outside_route_is_not_a_rendering_sink():
+    from factoryline.security_sensors.core import _scan_text
+
+    source = "def example():\n    return f\"<p>{request.args.get('name')}</p>\"\n"
+    assert _scan_text(source, "python", "example.py") == []
+
+
+def test_python_html_route_cold_and_warm_match(tmp_path):
+    from factoryline.security_sensors.core import scan_tree
+
+    for name, expression in (
+        ("view", "request.args.get('name')"),
+        ("escaped", "escape(request.args.get('name'))"),
+    ):
+        (tmp_path / f"{name}.py").write_text(
+            f"@app.get('/')\ndef page():\n    return f\"<p>{{{expression}}}</p>\"\n",
+            encoding="utf8",
+        )
+    cache = tmp_path / "results.json"
+    cold = scan_tree(tmp_path, cache_path=cache, engine="python")
+    warm = scan_tree(tmp_path, cache_path=cache, engine="python")
+    assert (cold["cache_hits"], warm["cache_hits"]) == (0, 2)
+    assert warm["findings"] == cold["findings"]
+    assert [(f["uri"], f["rule_id"], f["line"]) for f in cold["findings"]] == [
+        ("view.py", "PY-XSS-002", 3)
+    ]
+
+
+def test_scoreboard_routes_observed_extensionless_launcher(tmp_path):
+    from factoryline.redteam_bridge import lane_sensors
+    from factoryline.security_sensors.core import scan_tree
+
+    (tmp_path / "launcher").write_bytes(b"#!/bin/sh\nexit 0\n")
+    (tmp_path / "notes").write_bytes(b"ordinary text\n")
+    report = scan_tree(tmp_path, engine="python")
+    assert report["files_scanned"] == 1
+    assert report["observer"]["files"][0]["language"] == "shell"
+    assert lane_sensors(report, ["notes"])[0]["verdict"] == "skip"
+    lane, findings = lane_sensors(report, ["launcher"])
+    assert lane["verdict"] == "pass" and not findings
+
+
+def test_handoff_includes_extensionless_launcher_but_not_plain_notes(tmp_path):
+    from factoryline.app_builder import app_handoff
+
+    (tmp_path / "notes").write_text('eval "$value"\n', encoding="utf8")
+    (tmp_path / "launch").write_text('#!/bin/sh\neval "$value"\n', encoding="utf8")
+    report = app_handoff(tmp_path)
+    assert report["static_checks"]["shell"] == 1
+    assert report["blockers"] >= 1
+    assert "code security" in report["review"]
+
+
 def test_sql_sensor_keeps_concatenation_inside_the_same_expression(tmp_path):
     from factoryline.security_sensors.core import scan_tree
 

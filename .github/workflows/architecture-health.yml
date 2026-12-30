@@ -71,7 +71,11 @@ jobs:
           python -m venv "$env_dir"
           "$env_dir/bin/python" -m pip install import-linter==2.5.2 uv==0.12.5
           PYTHONPATH="factoryline:packages/factory-mcp:packages/factory-ui:packages/factory-assembly" "$env_dir/bin/lint-imports" --no-cache
-          "$env_dir/bin/uv" build --all-packages --wheel --out-dir "$env_dir/dist"
+          # Setuptools writes build/lib beside workspace packages. Build the
+          # same commit outside the tree measured by the architecture guard.
+          git worktree add --detach "$env_dir/source" HEAD
+          (cd "$env_dir/source" && "$env_dir/bin/uv" build --all-packages --wheel --out-dir "$env_dir/dist")
+          test ! -e factoryline/factory_core/build/lib
           for name in core mcp ui assembly; do
             python -m pip install --no-index --find-links "$env_dir/dist" --target "$env_dir/$name" "factoryline-$name"
           done

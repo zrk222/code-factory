@@ -12,8 +12,8 @@
       "severity": "warning",
       "rule_id": "PY-XSS-002",
       "cwe": "79",
-      "message": "request input passed directly to a raw HTML marker",
-      "pattern": "\\b(?:mark_safe|Markup)\\s*\\(\\s*request\\s*\\.\\s*(?:args|GET|query_params|form)\\s*(?:\\.\\s*get\\s*\\(|\\[)",
+      "message": "unescaped request input in raw HTML output",
+      "pattern": "\\b(?:mark_safe|Markup)\\s*\\(\\s*request\\s*\\.\\s*(?:args|GET|POST|query_params|form)\\s*(?:\\.\\s*get\\s*\\(|\\[)",
       "unless": "^\\s*#"
     },
     {
@@ -244,7 +244,8 @@
       "rule_id": "GO-EXEC-005",
       "cwe": "78",
       "message": "dynamic command passed to a shell process",
-      "pattern": "\\bexec\\.Command(?:Context)?\\s*\\(\\s*sh\\s*,\\s*-c\\s*,\\s*[A-Za-z][A-Za-z0-9_]*"
+      "pattern": "\\bexec\\s*\\.\\s*Command(?:\\s*\\(|Context\\s*\\([^,();]{0,160}(?:\\([^();]{0,200}\\)[^,();]{0,80}){0,3},)\\s*\"(?:/bin/)?(?:ba)?sh\"\\s*,\\s*\"-c\"\\s*,\\s*(?:_\\s*\\+\\s*)*(?:[A-Za-z$]\\w*|_\\w+)",
+      "prefilter": "\\bexec\\b"
     },
     {
       "severity": "warning",
@@ -260,10 +261,9 @@
       "severity": "error",
       "rule_id": "JAVA-CMD-001",
       "cwe": "78",
-      "message": "dynamic string passed to Runtime.exec",
-      "prefilter": "Runtime",
-      "pattern": "\\bRuntime\\s*\\.\\s*getRuntime\\s*\\(\\s*\\)\\s*\\.\\s*exec\\s*\\(\\s*[A-Za-z_$][\\w$]*",
-      "unless": "\\.exec\\s*\\(\\s*_\\s*\\)"
+      "message": "dynamic command passed to Runtime.exec or a shell process",
+      "prefilter": "Runtime|ProcessBuilder",
+      "pattern": "\\b(?:Runtime\\s*\\.\\s*getRuntime\\s*\\(\\s*\\)\\s*\\.\\s*exec\\s*\\(\\s*(?:(?:new\\s+String\\s*\\(\\s*)?(?!(?:new|arrayOf|listOf)\\b)(?:_\\s*\\+\\s*)*(?:[A-Za-z$]\\w*|_\\w+)|(?:new\\s+String\\s*\\[\\s*\\]\\s*\\{|arrayOf\\s*\\()\\s*\"(?:/bin/)?(?:ba)?sh\"\\s*,\\s*\"-c\"\\s*,\\s*(?:_\\s*\\+\\s*)*(?:[A-Za-z$]\\w*|_\\w+))|ProcessBuilder\\s*\\(\\s*(?:listOf\\s*\\(\\s*)?\"(?:/bin/)?(?:ba)?sh\"\\s*,\\s*\"-c\"\\s*,\\s*(?:_\\s*\\+\\s*)*(?:[A-Za-z$]\\w*|_\\w+))"
     },
     {
       "severity": "warning",
@@ -271,7 +271,7 @@
       "cwe": "295",
       "message": "Java hostname verifier unconditionally accepts peers",
       "prefilter": "HostnameVerifier",
-      "pattern": "\\b(?:setDefaultHostnameVerifier|setHostnameVerifier)\\s*\\([^;\\n]*->\\s*true\\b"
+      "pattern": "\\b(?:setDefaultHostnameVerifier|setHostnameVerifier)\\s*\\([^;{}]{0,220}?->\\s*(?:true\\s*\\)|\\{\\s*return\\s+true\\s*;\\s*\\}\\s*\\))"
     }
   ],
   "csharp": [
@@ -299,16 +299,16 @@
       "rule_id": "SW-CMD-001",
       "cwe": "78",
       "message": "dynamic command passed to a shell process",
-      "prefilter": "Process",
-      "pattern": "\\bProcess\\.launchedProcess\\s*\\(\\s*launchPath\\s*:\\s*/bin/(?:sh|bash)\\s*,\\s*arguments\\s*:\\s*\\[\\s*-c\\s*,\\s*[A-Za-z][A-Za-z0-9_]*"
+      "prefilter": "Process|\\barguments\\b",
+      "pattern": "\\b(?:Process\\s*\\.\\s*launchedProcess\\s*\\(\\s*launchPath\\s*:\\s*\"(?:/bin/)?(?:ba)?sh\"\\s*,\\s*arguments\\s*:|(?P<proc>[A-Za-z_]\\w*)\\s*\\.\\s*(?:executableURL\\s*=\\s*URL\\s*\\(\\s*fileURLWithPath\\s*:\\s*\"(?:/bin/)?(?:ba)?sh\"\\s*\\)|launchPath\\s*=\\s*\"(?:/bin/)?(?:ba)?sh\")(?:\\s*;\\s*|\\s+)(?:(?P=proc)\\s*\\.\\s*(?:currentDirectoryURL|environment|standardInput|standardOutput|standardError|qualityOfService)\\s*=[^;\\n]{1,256}[;\\n]\\s*){0,6}(?P<anchor>(?P=proc)[ \\t]*\\.[ \\t]*arguments\\s*=))\\s*\\[\\s*\"-c\"\\s*,\\s*(?:_\\s*\\+\\s*)*(?:[A-Za-z$]\\w*|_\\w+)"
     },
     {
       "severity": "warning",
       "rule_id": "SW-TLS-002",
       "cwe": "295",
       "message": "Swift trust evaluator explicitly disables certificate checks",
-      "prefilter": "DisabledTrustEvaluator",
-      "pattern": "\\bDisabledTrustEvaluator\\s*\\(|\\bcertificateVerification\\s*=\\s*\\.none\\b|\\bkCFStreamSSLValidatesCertificateChain\\s*:\\s*(?:false|0)\\b"
+      "prefilter": "DisabledTrustEvaluator|certificateVerification|kCFStreamSSLValidatesCertificateChain|ServerTrustPolicy",
+      "pattern": "\\bDisabledTrustEvaluator\\s*\\(|\\bcertificateVerification\\s*[:=]\\s*\\.none\\b|\\bkCFStreamSSLValidatesCertificateChain\\s*(?:as\\s+String\\s*)?:\\s*(?:false|0)\\b|\\bServerTrustPolicy\\s*\\.\\s*disableEvaluation\\b"
     }
   ],
   "c": [
@@ -354,18 +354,17 @@
       "severity": "error",
       "rule_id": "KT-CMD-003",
       "cwe": "78",
-      "message": "dynamic string passed to Runtime.exec",
-      "prefilter": "Runtime",
-      "pattern": "\\bRuntime\\s*\\.\\s*getRuntime\\s*\\(\\s*\\)\\s*\\.\\s*exec\\s*\\(\\s*[A-Za-z_$][\\w$]*",
-      "unless": "\\.exec\\s*\\(\\s*_\\s*\\)"
+      "message": "dynamic command passed to Runtime.exec or a shell process",
+      "prefilter": "Runtime|ProcessBuilder",
+      "pattern": "\\b(?:Runtime\\s*\\.\\s*getRuntime\\s*\\(\\s*\\)\\s*\\.\\s*exec\\s*\\(\\s*(?:(?:new\\s+String\\s*\\(\\s*)?(?!(?:new|arrayOf|listOf)\\b)(?:_\\s*\\+\\s*)*(?:[A-Za-z$]\\w*|_\\w+)|(?:new\\s+String\\s*\\[\\s*\\]\\s*\\{|arrayOf\\s*\\()\\s*\"(?:/bin/)?(?:ba)?sh\"\\s*,\\s*\"-c\"\\s*,\\s*(?:_\\s*\\+\\s*)*(?:[A-Za-z$]\\w*|_\\w+))|ProcessBuilder\\s*\\(\\s*(?:listOf\\s*\\(\\s*)?\"(?:/bin/)?(?:ba)?sh\"\\s*,\\s*\"-c\"\\s*,\\s*(?:_\\s*\\+\\s*)*(?:[A-Za-z$]\\w*|_\\w+))"
     },
     {
       "severity": "warning",
       "rule_id": "KT-TLS-004",
       "cwe": "295",
       "message": "Kotlin hostname verifier unconditionally accepts peers",
-      "prefilter": "HostnameVerifier",
-      "pattern": "\\b(?:HostnameVerifier|setDefaultHostnameVerifier|setHostnameVerifier)\\s*(?:\\([^)]*\\)\\s*)?(?:\\{\\s*[^}\\n]*?->\\s*true|=\\s*\\{[^}\\n]*?->\\s*true)\\b"
+      "prefilter": "[hH]ostnameVerifier",
+      "pattern": "\\b(?:[hH]ostnameVerifier|setDefaultHostnameVerifier|setHostnameVerifier)\\s*(?:\\([^)]*\\)\\s*)?(?:=\\s*)?\\{\\s*[^{}\\n]*?->\\s*true\\s*;?\\s*\\}"
     },
     {
       "rule_id": "KT-WEBVIEW-001",
@@ -391,7 +390,7 @@
       "rule_id": "RS-CMD-003",
       "message": "dynamic command passed to a shell process",
       "prefilter": "Command",
-      "pattern": "\\bCommand\\s*::\\s*new\\s*\\(\\s*(?:sh|bash)\\s*\\)\\s*\\.arg\\s*\\(\\s*-c\\s*\\)\\s*\\.arg\\s*\\(\\s*[A-Za-z][A-Za-z0-9_]*",
+      "pattern": "\\bCommand\\s*::\\s*new\\s*\\(\\s*\"(?:/bin/)?(?:ba)?sh\"\\s*\\)\\s*\\.\\s*(?:arg\\s*\\(\\s*\"-c\"\\s*\\)\\s*\\.\\s*arg\\s*\\(|args\\s*\\(\\s*&?\\s*\\[\\s*\"-c\"\\s*,)\\s*&?\\s*(?:_\\s*\\+\\s*)*(?:[A-Za-z$]\\w*|_\\w+)",
       "severity": "warning",
       "cwe": "78",
       "unless": "^\\s*(?://|#)"

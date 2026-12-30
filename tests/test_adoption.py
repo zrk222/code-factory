@@ -1038,6 +1038,39 @@ def test_polyglot_gap_requires_current_local_policy(change, gap):
     assert result["worker_coverage"][0]["state"] == "NOT_RUN"
 
 
+@pytest.mark.parametrize("suffix", ["c", "cpp", "h", "hpp"])
+def test_c_cpp_static_scan_binds_actual_sources(tmp_path, capsys, suffix):
+    path = tmp_path / f"sample.{suffix}"
+    path.write_text("int valid(void) { return 1; }\n", encoding="utf-8")
+    args = ["scan", "--static-only", "--json", "--root", str(tmp_path)]
+    assert main(args) == 0
+    scan = json.loads(capsys.readouterr().out)
+    assert scan["coverage_gaps"] == []
+    assert scan["worker_missing"] == {"c_cpp": 1}
+    [row] = scan["worker_coverage"]
+    assert row["local_checked"] == row["sources"] == 1
+    assert row["covered"] == 0 and row["state"] == "NOT_RUN"
+    path.write_text("int run(char *cmd) { return system(cmd); }\n", encoding="utf-8")
+    assert main(args) == 2
+    scan = json.loads(capsys.readouterr().out)
+    assert any(
+        finding["rule_id"] == "CC-CMD-001" and finding["path"] == path.name
+        for finding in scan["fast_checks"]["findings"]
+        if finding["source"] == "pattern"
+    )
+
+
+@pytest.mark.parametrize("suffix", [".h", ".hpp"])
+def test_c_cpp_gap_requires_supported_header_rules(tmp_path, monkeypatch, suffix):
+    from factoryline.security_sensors.core import EXT_LANG
+
+    monkeypatch.delitem(EXT_LANG, suffix, raising=False)
+    (tmp_path / "sample.c").write_text("int ok;\n", encoding="utf-8")
+    assert run_repo_scan(tmp_path, deep=False)["coverage_gaps"] == []
+    (tmp_path / f"sample{suffix}").write_text("int missing;\n", encoding="utf-8")
+    assert run_repo_scan(tmp_path, deep=False)["coverage_gaps"] == ["c_cpp"]
+
+
 def test_polyglot_coverage_requires_unique_current_inventory():
     from factoryline.adoption import _polyglot_coverage
 

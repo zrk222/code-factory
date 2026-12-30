@@ -116,6 +116,23 @@ def test_pr_workflows_cancel_superseded_pr_runs_only(filename):
     )
 
 
+def test_architecture_build_uses_the_measured_commit_outside_the_source_tree():
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/architecture-health.yml").read_bytes()
+    )
+    steps = [step for job in workflow["jobs"].values() for step in job["steps"]]
+    (build,) = [
+        step["run"] for step in steps if "build --all-packages" in step.get("run", "")
+    ]
+    checkout = 'git worktree add --detach "$env_dir/source" HEAD'
+    build_in_copy = '(cd "$env_dir/source" && "$env_dir/bin/uv" build --all-packages'
+    clean = "test ! -e factoryline/factory_core/build/lib"
+    assert build.index(checkout) < build.index(build_in_copy) < build.index(clean)
+    assert build.count("build --all-packages") == 1
+
+
 def _run_review_script(repo, step):
     code = step.split("<<'PY'", 1)[1].split("\n", 1)[1].rsplit("\nPY", 1)[0]
     return subprocess.run(

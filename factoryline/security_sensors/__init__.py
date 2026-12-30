@@ -1,9 +1,7 @@
 """Polyglot security sensors, cross-FFI AST taint, prompt-injection/BiDi, provenance & ABI checks.
 
-Doctrine: lean core (factoryline/security_sensors/core.py), data-driven rule
-tables, triptych canaries, SARIF via deep_audit_sarif seam. Pack identity
-lives in builtin_packs/security-sensors/pack.yaml under the signed-pack trust
-chain (capability_packs.py).
+Rules live in core.py and its data table. The signed pack identity lives in
+builtin_packs/security-sensors/pack.yaml (capability_packs.py).
 """
 
 from __future__ import annotations
@@ -33,7 +31,6 @@ from .library_breaches import (
     extract_c_abi_symbols,
     extract_ts_exports,
 )
-from .selftest import run_selftest
 
 __all__ = [
     "RULES",
@@ -85,6 +82,12 @@ _ENTERPRISE_EXT_LANG = {
     ".mjs": "ts_js",
     ".cjs": "ts_js",
 }
+
+
+def run_selftest() -> dict:
+    from .selftest import run_selftest as run
+
+    return run()
 
 
 def enterprise_cache_stats() -> dict[str, int]:

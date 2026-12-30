@@ -9,7 +9,7 @@
 Stage an edit in a trusted Git project. Check it locally, then see whether
 a passing test would catch a deliberate change to your code.
 
-**Python 3.11 or newer is required for core 0.56.6.** Python 3.10 cannot
+**Python 3.11 or newer is required for core 0.56.7.** Python 3.10 cannot
 install this release. An unpinned install on 3.10 can select the older 0.54.0
 instead. Use the explicit Python version below and check `factory --version`.
 
@@ -231,7 +231,7 @@ The [public ProofLab fixture](docs/OVERVIEW.md#run-the-five-brick-workflow)
 exercises five of the seven bricks in 0.56.1.
 **Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.56.4 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.56.4"` and check `factory --version`. The full `[factory]` install requires Python 3.11+.
 The [offline application bundle](docs/RELEASE_CHANNELS.md#install-the-six-local-bricks-offline)
-installs the core, AppForge and four separately distributed packages. Core 0.56.6
+installs the core, AppForge and four separately distributed packages. Core 0.56.7
 pins SpecLine 0.6.1, ForgeLine 0.10.10, HSF 0.6.1 and Prestige 0.9.1 in
 [`pyproject.toml`](pyproject.toml). Their source lives in the linked repositories.
 [Compare released and source-only changes](docs/OVERVIEW.md#release-and-source-status).
@@ -621,20 +621,22 @@ the full workspace passed.
 
 ## What changed
 
-**Code Factory 0.56.6**
+**Code Factory 0.56.7**
 
-- **App handoff.** `factory app handoff` now checks Python exports for SQL injection and embedded credentials alongside frontend checks. It lists checked files by language and flags unresolved dynamic SQL and scanner errors for review. It never runs the app. Recheck exports you assessed with 0.56.5.
-- **Scan exit codes.** A default scan that would have exited 0 despite incomplete coverage now exits 4. With `--strict`, unmet coverage requirements exit 2. An explicit `--static-only` or `--staged` check covers only the selected scope.
-- **Language checks.** Added command execution and disabled TLS checks across Python, JavaScript, TypeScript, Go, Rust, Java, Kotlin, Swift, C, C++, C#, PHP, Ruby, shell and PowerShell. Python also flags direct request data in redirects and raw HTML markers. These rules detect specific patterns. They do not provide whole-program data flow in every language.
-- **Doctor.** Managed Git and IDE hooks allow missing optional companions and still check installed ones. Changes to the database configuration and companion executables invalidate cached IDE results. Inventory and SQLite now have separate time budgets. Doctor distinguishes fixed inspection limits from temporary failures, and repair notices no longer interrupt SARIF output.
-- **Agent stop checks.** A JavaScript or TypeScript change can use a current staged receipt when the configured compiler is trusted and every file matches. Unsupported inputs and stale evidence still block the strict gate.
-- **Live.** When the offline token counter is unavailable, Live shows report sizes in bytes and keeps earlier token totals readable. Open Details for recovery steps. Repeated reports count once.
-- **Local storage.** Scan preparation drops a redundant SQLite index and prunes stale cache entries after a full inventory. Live limits temporary size samples to the latest 256 sessions and keeps verified totals.
-- **Claude Code.** Project setup and the Live plugin use the same five events. Strict installation keeps the strict flag. The stop gate rejects ambiguous transcripts and mixed JavaScript and TypeScript evidence with incorrect file labels.
-- **SQLite analysis.** Checking an index against a guarded table no longer crashes when the guard supplies column names alone. Unknown columns still create a coverage gap.
-- **Report size and API costs.** At the [December 30 Codex checkpoint](docs/SAVINGS_TRACKER.md#api-cost-estimates), 1,590 distinct reports totaled 60,396,990 tokens in full and 457,871 as briefs. That is 59,939,119 fewer report tokens. The 30-day projection of about 345 million uses 85 hours, 20 minutes and 38 seconds on one machine. Charges depend on what reaches the model, pricing and caching. Subscription quotas vary.
+- **Go command checks.** Restored detection of shell commands built with an inline string prefix and a variable. Checks also cover multiline calls and `exec.CommandContext`.
+- **App handoff.** `factory app handoff` now checks Python exports for SQL injection and embedded credentials alongside frontend findings. It reports file counts by language and flags unresolved SQL checks without running the app.
+- **Language checks.** Expanded command and TLS checks across 14 language groups. Python also flags direct request input in redirects, raw HTML markers and HTML returned by web routes.
+- **Coverage.** Local checks now include C and C++ headers. App handoff and the GitHub scoreboard recognize shell scripts without file extensions. Worker verification remains separate.
+- **Scan exit codes.** Incomplete coverage now returns `4` by default. Unmet strict requirements return `2`. `--static-only` and `--staged` report on their selected scope.
+- **Doctor.** Managed hooks work on core-only installations. Doctor still verifies installed companions and refreshes IDE checks when database settings or executable paths change.
+- **Claude Code.** Project setup and the Live plugin now register the same five hook events. Strict mode persists after installation. Ambiguous transcripts and mislabeled evidence block completion.
+- **JavaScript and TypeScript.** A strict stop check can accept a current staged receipt when the compiler is trusted and every changed file matches.
+- **Live meters.** If the offline tokenizer is unavailable, Live keeps earlier totals visible, shows new report sizes in bytes and offers recovery steps in Details. Duplicate reports count once.
+- **Local storage.** Scan preparation removes a redundant SQLite index and prunes stale entries after a full inventory. Live retains up to 256 temporary samples while preserving verified totals.
+- **SQLite checks.** An index on a guarded table no longer crashes analysis when only column names are available. Unknown columns still count as coverage gaps.
+- **Build isolation.** CI builds workspace wheels in a separate checkout of the same commit so generated copies cannot inflate the architecture count.
 
-- [Changelog](CHANGELOG.md) · [Release notes after publication](https://github.com/zrk222/code-factory/releases/tag/v0.56.6)
+- [Changelog](CHANGELOG.md) · [Release notes after publication](https://github.com/zrk222/code-factory/releases/tag/v0.56.7)
 
 Check the [published files on PyPI](https://pypi.org/project/factoryline-code-factory/#files) before pinning a version.
 

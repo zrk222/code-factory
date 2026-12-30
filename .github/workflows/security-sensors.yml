@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "factoryline/security_sensors/**"
+      - "factoryline/data/security-sensor-rules.json"
       - "examples/security-sensors-rust/**"
       - "factoryline/builtin_packs/security-sensors/**"
       - "tests/test_security_sensors_*.py"

@@ -3,7 +3,7 @@ import re
 import stat
 import time
 
-__version__ = "0.56.6"
+__version__ = "0.56.7"
 
 import ast
 import hashlib

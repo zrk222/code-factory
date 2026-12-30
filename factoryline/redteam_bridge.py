@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import re
 import subprocess
 from typing import Callable
@@ -1265,13 +1266,44 @@ def lane_sabotage(payload: object) -> dict:
     return _not_checked(*args, "First Proof finished without a verdict.")
 
 
+def _observed_launchers(report):
+    observer = report.get("observer")
+    rows = observer.get("files") if isinstance(observer, dict) else None
+    if not isinstance(rows, list):
+        return set()
+    return {
+        row["path_sha256"]
+        for row in rows
+        if isinstance(row, dict)
+        and row.get("language") in ("shell", "powershell")
+        and isinstance(row.get("path_sha256"), str)
+    }
+
+
+def _changed_sensor_paths(report, changed, extensions):
+    """Include extensionless sources only when observed or explicitly omitted."""
+    launchers = _observed_launchers(report)
+    omitted = {
+        item["path"]
+        for item in report.get("omitted") or ()
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    }
+    return [
+        path
+        for path in changed
+        if Path(path).suffix.lower() in extensions
+        or path in omitted
+        or (launchers and hashlib.sha256(path.encode()).hexdigest() in launchers)
+    ]
+
+
 def lane_sensors(report: object, changed: list[str]) -> tuple[dict, list[dict]]:
     """Keep sensor findings in changed files only and map them to a lane."""
     args = ("sensors", "security sensors", "Security sensors")
     if not isinstance(report, dict) or not isinstance(report.get("findings"), list):
         return _not_checked(*args, "The security sensors did not run."), []
     extensions, rules = _sensor_inventory()
-    relevant = [path for path in changed if Path(path).suffix.lower() in extensions]
+    relevant = _changed_sensor_paths(report, changed, extensions)
     if not relevant:
         return _lane(
             *args,

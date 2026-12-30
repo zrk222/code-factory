@@ -364,11 +364,11 @@ def service_boundary_template() -> dict[str, Any]:
 # Reviewed boundary implementations are bound to their LF-normalized source.
 def _db_adapter_sources():
     return {
-        "tests.test_commercial_packaging": "0847db8d16fce4c86f0279788cf758b5dea2906840c3817cef6a2d7eeb899f92",
+        "tests.test_commercial_packaging": "5e0946183998d30db2218c55494ccec4c49d66740a0c441fec1423b4480075a8",
         "tests.test_hosted_postgres": "acdf9cbb63589e2002f46f5ef6210ef56f10ed5109431260eacd33e6f5c32e07",
         "factoryline.hosted_storage": "cf832cf4951926eefd76224ae983c3d363396bdcaf87729f0b2eebfe7b7f636a",
         "factoryline.hosted_control": "dd7366c66761f0bd8835a440fbb5d22bd77d275a44db970a6a4a38d1e1b7be23",
-        "factoryline.entitlement_http_server": "7d6fa64fb39009e1ff669709b15220110ee524b108022686a799075ab45b0d0c",
+        "factoryline.entitlement_http_server": "635b351d884d76b1036784a4fcf6ff5d7b8084e5132bac4e57aeb4c979d15262",
         "factoryline.meta_connector_api": "aeb5c53fdc18c741d3dc3f488cfc331ef388186c52432331d7f8efd1d8380145",
         "api.index": "36f4c4ac5a4bd339c17a334811e1c0d6bf3c200791ef7a86d1e9e211f00bc864",
     }

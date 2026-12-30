@@ -43,7 +43,7 @@ not turn a source merge into release approval.
 | Channel | Artifact or surface | Release path | Success evidence |
 | --- | --- | --- | --- |
 | GitHub | Source tag, wheel, sdist, media and any editor packages included in the selected release mode | Dispatch `publish.yml` with an existing draft tag; its protected publisher attaches the verified bundle and publishes the release after PyPI | Public release URL and green workflow |
-| PyPI | `factoryline-code-factory==0.56.6` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
+| PyPI | `factoryline-code-factory==0.56.7` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
 | Official MCP Registry | `io.github.zrk222/code-factory` local stdio descriptor | Protected registry workflow after core publication | Public registry entry and green registry job |
 | Hugging Face | Static Code Factory Space | Manually dispatch the `huggingface` environment workflow | Green Space workflow and public Space |
 | Zenodo | Versioned source archive under concept DOI | GitHub release integration | Public version record; concept DOI remains stable |
@@ -52,7 +52,7 @@ not turn a source merge into release approval.
 | Devin | `code-factory-evidence` plugin 2.1.6 | Source-pinned contribution to `CognitionAI/devin-marketplace`, after live plugin tool acceptance | Accepted marketplace contribution and indexed entry; a submitted PR is pending review, not public availability |
 | OpenCode | Native `code-factory-opencode` plugin 2.1.6 | Build a self-contained module and install under `.opencode/plugins/`; publish a registry package only after registry authentication and independent receipt | Project plugin loads and CF/ForgeLine lanes run or report exact limits |
 | Muse | 2.1.6 candidate. Published [Code Factory Build Audit 2.0.2](https://github.com/zrk222/code-factory/releases/download/v0.55.0/code-factory-build-audit-2.0.2.zip) | The plugin ZIP stays on its original release when core updates | Verify the plugin version locally and record Meta moderation independently |
-| Codex and Claude Code | Code Factory for LangGraph 2.1.6 | Local MCP plugin for core 0.56.6 | A local install does not establish directory approval |
+| Codex and Claude Code | Code Factory for LangGraph 2.1.6 | Local MCP plugin for core 0.56.7 | A local install does not establish directory approval |
 | Product Hunt | Product page, gallery, and YouTube link | Signed-in maker editor | Public page visibly reflects the new copy/media |
 
 ### Verify the release handoff
@@ -114,7 +114,7 @@ manifest and the Muse MCP handshake against its plugin version. Devin,
 the session recorder and both LangGraph clients carry the same candidate
 version. Public downloads stay on their released versions until accepted.
 
-Use `vscode-v2.1.6` for both VSIX channels and `jetbrains-v2.1.6` for the ZIP. Pair these candidates with core 0.56.6. The owner approved one-time cadence exceptions for these exact editor tags and core `v0.56.6`. Each channel still requires its protected checks.
+Use `vscode-v2.1.6` for both VSIX channels and `jetbrains-v2.1.6` for the ZIP. Pair these candidates with core 0.56.7. The owner approved one-time cadence exceptions for these exact editor tags and core `v0.56.6`. Each channel still requires its protected checks.
 
 ### Previous editor exceptions
 
@@ -132,9 +132,13 @@ The owner-approved cooldown exception applies only to `vscode-v2.0.0` on VS Code
 Marketplace and Open VSX and `jetbrains-v2.0.0` on JetBrains Marketplace.
 All other release checks and the monthly cap remain in effect.
 
-### Core 0.56.6 candidate
+### Core 0.56.7 candidate
 
-Verify the package hashes for `factoryline-code-factory==0.56.6` on PyPI before updating the MCP Registry and Hugging Face. Record each channel result separately.
+The original `v0.56.6` tag stays on the unreleased draft. The owner approved
+a separate one-time cadence exception for the corrected core release. Dispatch
+with `core_only=true` and `cadence_exception_tag=v0.56.7` after the required checks.
+
+Verify the package hashes for `factoryline-code-factory==0.56.7` on PyPI before updating the MCP Registry and Hugging Face. Record each channel result separately.
 
 ### Core 0.56.4 candidate
 
