@@ -594,7 +594,7 @@ def test_publish_workflow_uses_trusted_publishing_without_stored_credentials():
     )
     assert "attestations: true" in workflow
     assert (
-        "gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92"
+        "gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb"
         in workflow
     )
     assert ".[dev,enterprise,hosted]" in workflow
@@ -1168,7 +1168,7 @@ def test_marketplace_workflow_uses_current_gradle_action_and_scoped_secret():
     assert "needs: [validate, attested-source]" in workflow
     assert "environment: jetbrains-marketplace" in workflow
     assert (
-        "gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92"
+        "gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb"
         in workflow
     )
     assert "gradle/actions/setup-gradle@v4" not in workflow
@@ -1210,7 +1210,7 @@ def test_intellij_compatibility_reuses_verified_package_with_cached_dependencies
 
     assert (
         workflow.count(
-            "gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92"
+            "gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb"
         )
         == 2
     )
