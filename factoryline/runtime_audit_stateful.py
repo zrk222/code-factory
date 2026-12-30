@@ -401,6 +401,18 @@ _WORKER_PARSE_CACHE: dict[tuple, tuple] = {}
 _WORKER_BATCH_INDEX: dict[tuple, dict] = {}
 
 
+def model_in_flight(stats, retained):
+    """Avoid a second upload to the same single worker during preparation."""
+    identity = stats.get("_resident_scan")
+    return bool(
+        identity
+        and stats.get("worker_prefetch") in ("pending", "ready")
+        and identity[0] == id(budget._SPAWN_POOL)
+        and identity[1]
+        and identity[1] == _sources_cache_digest(retained)
+    )
+
+
 def _resident_scan_wire(retained, replicas):
     """A single worker can address its own verified snapshot without another upload."""
     stats = budget._SCAN_STATS.get() or {}

@@ -13164,6 +13164,166 @@ def test_inventory_prefetch_before_pressure_drop(tmp_path, monkeypatch, slots):
         budget._SCAN_STATS.reset(token)
 
 
+def test_single_worker_early_window_keeps_every_pin_and_file():
+    head = ("root", "d" * 64, {}, True, {}, (), list(range(71)), {"f": "pin"})
+    chunks = [head, head[:6] + (list(range(71, 142)),) + head[7:]]
+    first, rest, next_chunk = scan_pool._first_scan_window(chunks, 1)
+    assert first[6] == list(range(0, 71, 3))
+    assert sorted(first[6] + rest[6]) == head[6]
+    assert first[:6] == rest[:6] == head[:6]
+    assert first[7:] == rest[7:] == head[7:]
+    assert next_chunk is chunks[1]
+    assert scan_pool._first_scan_window(chunks, 2) is chunks
+    assert scan_pool._first_scan_window([rest], 1) == [rest]
+    raw = [("root", {}, *head[2:])]
+    assert scan_pool._first_scan_window(raw, 1) is raw
+
+
+def test_scan_admits_one_model_before_capacity_falls(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+    from factoryline import review_integrity as ras
+    from factoryline import runtime_audit_stateful as state, worker_budget as budget
+
+    files = tuple(tmp_path / f"m{i}.py" for i in range(64))
+    retained = dict.fromkeys(files, b"x = 1\n" + b" " * 114)
+    future, sent = Future(), []
+    stats = {"_scan_deadline": 100, "_prescan": (tmp_path, files, (retained,))}
+    pool = _Namespace_refactor(_max_workers=1)
+
+    def allocate(count, **kwargs):
+        assert count == 1
+        budget._SPAWN_POOL = pool
+        return pool
+
+    def submit(fn, *args):
+        sent.append((fn, args))
+        return future
+
+    pool.submit = submit
+    monkeypatch.setattr(budget, "monotonic", lambda: 10)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", None)
+    monkeypatch.setattr(budget, "_SPAWN_POOL_FAILURE", None)
+    monkeypatch.setattr(budget, "persistent_spawn_pool", allocate)
+    monkeypatch.setattr(budget, "_scan_warmup_slots", lambda *_: 1)
+    monkeypatch.setattr(scan_pool, "scan_workers", lambda _: 1)
+    monkeypatch.setattr(
+        scan_pool,
+        "spawn_scan_workers",
+        lambda *_: 2 if budget.spawn_pool_running() else 4,
+    )
+    monkeypatch.setattr(scan_snapshot_provider, "_SPAWN_WIRE_BYTES", 2048)
+    token = budget._SCAN_STATS.set(stats)
+    try:
+        scan_pool.warm_scan_pool(stats, (tmp_path, files, ras.prefetch_worker_model))
+        assert len(sent) == 1 and sent[0][0] is ras._warm_worker_model
+        assert scan_snapshot_provider._restore_scan_sources(sent[0][1][1]) == retained
+        assert stats["worker_prefetch"] == "pending"
+        assert state.model_in_flight(stats, dict(retained))
+        assert not state.model_in_flight(stats, {**retained, files[0]: b"changed"})
+        assert ras.prefetch_worker_model(tmp_path, files, retained, stats) is None
+        assert ras.prefetch_python_database(tmp_path, files, retained, stats) is None
+        future.set_result(True)
+        assert state._resident_scan_wire(retained, 1) == stats["_resident_scan"][2]
+        assert len(sent) == 1
+        budget._SPAWN_POOL = None
+        assert not state.model_in_flight(stats, retained)
+    finally:
+        budget._SCAN_STATS.reset(token)
+
+
+def test_model_worker_warms_database_by_reference(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+    from factoryline import intent_quality as iq, review_integrity as ras
+    from factoryline import worker_budget as budget
+
+    path = tmp_path / "db.py"
+    raw = {path: b"import sqlite3\n"}
+    submitted = []
+
+    def submit(*args):
+        submitted.append(args)
+        return Future()
+
+    pool = _Namespace_refactor(_max_workers=1, submit=submit)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", pool)
+    monkeypatch.setattr(budget, "optimal_worker_count", lambda *a, **kw: 2)
+    monkeypatch.setattr(iq, "_database_prefetch_available", lambda: True)
+    wire = "a" * 64
+    stats = dict(
+        _resident_scan=(id(pool), ras._sources_cache_digest(raw), wire),
+        _scan_deadline=budget.monotonic() + 60,
+        worker_prefetch="pending",
+    )
+    assert ras.prefetch_python_database(tmp_path, [path], raw, stats)[0] is pool
+    assert submitted == [(scan_pool._prime_resident_database, tmp_path, wire)]
+    monkeypatch.setattr(budget, "optimal_worker_count", lambda *a, **kw: 1)
+    assert ras.prefetch_python_database(tmp_path, [path], raw, stats) is None
+    assert len(submitted) == 1
+
+
+def test_worker_database_uses_pinned_trees_and_parent_rechecks_sql(
+    tmp_path, monkeypatch
+):
+    from factoryline import context_efficiency as context, review_audits as audit
+    from factoryline import runtime_audit_stateful as state, intent_quality as iq
+
+    path = tmp_path / "db.py"
+    path.write_bytes(b"import sqlite3\n")
+    (tmp_path / "factory.database.json").write_text(
+        '{"schema":"factory.database-context-config.v1","dialect":"sqlite","migration_order":["schema.sql"]}'
+    )
+    sql = tmp_path / "schema.sql"
+    sql.write_text("CREATE TABLE reports (id INTEGER);")
+    raw = {path: path.read_bytes()}
+    trees, pins = state._spawn_snapshots(audit, raw, (path,))
+    wire = "b" * 64
+    monkeypatch.setattr(
+        state, "_WORKER_PARSE_CACHE", {(tmp_path, wire): (raw, trees, pins)}
+    )
+    monkeypatch.setattr(iq, "_DB_CACHE", {})
+    scan_pool._prime_resident_database(tmp_path, "c" * 64)
+    assert not iq._DB_CACHE
+    scan_pool._prime_resident_database(tmp_path, wire)
+    assert len(iq._DB_CACHE) == 1
+    sources, _, manifest, _ = audit._oracle_source_inputs(tmp_path, [path])
+    inventory = context.provider_source_inventory(tmp_path, sources, manifest)
+
+    def project():
+        return context._database_workspace_context(
+            tmp_path, sources, audit._security_source_bytes, inventory, trees
+        )
+
+    before = project()
+    assert len(iq._DB_CACHE) == 1 and before["status"] == "COMPLETE"
+    sql.write_text("CREATE TABLE reports (id INTEGER, tag TEXT);")
+    after = project()
+    assert len(iq._DB_CACHE) == 2
+    assert after["graph_digest"] != before["graph_digest"]
+    assert pins[path] == audit._oracle_tree_fingerprint(trees[path])
+
+
+def test_scan_early_model_requires_exact_inventory(tmp_path):
+    path = tmp_path / "module.py"
+    paths = (path,)
+    bundle = tmp_path, paths, ({path: bytes(31)},)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("must not submit unverified inputs")
+
+    for root, files in [
+        (tmp_path.parent, paths),
+        (tmp_path, ()),
+        (tmp_path, (path, path)),
+    ]:
+        assert not scan_pool._prime_scan_replica(
+            {}, bundle, (root, files, unexpected), 4, 8
+        )
+    request = tmp_path, paths, unexpected
+    assert not scan_pool._prime_scan_replica({}, bundle, request, 4, 31)
+    bundle[2][0][path] = None
+    assert not scan_pool._prime_scan_replica({}, bundle, request, 4, 8)
+
+
 def test_pending_single_replica_survives_tighter_dispatch(tmp_path, monkeypatch):
     from concurrent.futures import Future
     from factoryline import review_integrity as ras

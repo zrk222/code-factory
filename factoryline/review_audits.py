@@ -3990,6 +3990,20 @@ def _project_oracle_context(
             source_bindings,
             model_out=producer_source_model_out,
         )
+        ty_identity = config_identity["typecheck"].get("ty", {})
+        ty_sources = {root / item for item in ty_identity.get("selected", [])}
+        import_views = contracts.new_import_views(len(files))
+        collection_known = pytest_collection_authoritative(collection_identity)
+        scan_progress(phase="Python import context")
+        contexts, edges = _build_oracle_context(
+            root,
+            files,
+            snapshots,
+            typecheck_sources,
+            ty_sources,
+            import_views,
+            collection_known=collection_known,
+        )
     finally:
         integrity.finish_database_prefetch(prefetch, stats)
     source_hashes = {root / row["path"]: row["sha256"] for row in source_bindings}
@@ -4003,20 +4017,6 @@ def _project_oracle_context(
         _security_source_bytes,
         python_inventory,
         snapshots,
-    )
-    ty_identity = config_identity["typecheck"].get("ty", {})
-    ty_sources = {root / item for item in ty_identity.get("selected", [])}
-    import_views = contracts.new_import_views(len(files))
-    collection_known = pytest_collection_authoritative(collection_identity)
-    scan_progress(phase="Python import context")
-    contexts, edges = _build_oracle_context(
-        root,
-        files,
-        snapshots,
-        typecheck_sources,
-        ty_sources,
-        import_views,
-        collection_known=collection_known,
     )
     scan_progress(phase="Python fixture context")
     type_intent_hollow.bind_negative_checker_context(
@@ -5698,6 +5698,12 @@ def _scan_security_sources_inner(
     findings: list[dict[str, Any]] = []
     bindings: list[dict[str, Any]] = []
     outcomes = {"syntax_error": 0, "unreadable": 0, "too_large": 0, "audited": 0}
+    stats = _SCAN_STATS.get()
+    if stats and stats.get("_scan_deadline") is not None:
+        from .audit_action_refs import warm_scan_pool
+
+        request = (workspace, tuple(files), integrity.prefetch_worker_model)
+        warm_scan_pool(stats, request if cache_enabled else None)
     if test_file_patterns is None:
         test_file_patterns, collection_identity = _pytest_collection_config(
             workspace, files, allow_unknown=_SECURITY_ONLY_SCAN.get() is True
@@ -5711,11 +5717,6 @@ def _scan_security_sources_inner(
     python_inventory, database_projection, snapshot_rows = [], {}, {}
 
     scan_progress(phase="Python context", total=len(files))
-    stats = _SCAN_STATS.get()
-    if stats and stats.get("_scan_deadline") is not None:
-        from .audit_action_refs import warm_scan_pool
-
-        warm_scan_pool(stats)
 
     def consume_security_snapshots(snapshots, fingerprints, contexts, retained):
         """Publish staged rows only after the owned producer batch is accepted."""

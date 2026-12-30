@@ -57,6 +57,7 @@ from .runtime_audit_stateful import (
     record_database_note as record_database_note,
     _security_scan_action_summary as _security_scan_action_summary,
     _WORKER_MODEL_CACHE as _WORKER_MODEL_CACHE,
+    _database_utf8,
     _checkpoint_chunk,
     _collect_windowed_batches as _windowed,
     _LocalScanError,
@@ -3407,8 +3408,76 @@ def _warm_scan_imports():
     return _security_scan_file_snapshot.__name__
 
 
-def warm_scan_pool(stats):
-    """Overlap Windows imports with preparation, respecting the replica budget."""
+def _prime_resident_database(root, wire):
+    """Warm the authenticated DB cache from the child's existing verified trees."""
+    from . import context_efficiency, review_audits, runtime_audit_stateful
+
+    cached = runtime_audit_stateful._WORKER_PARSE_CACHE.get((root, wire))
+    if cached is None:
+        return
+    retained, snapshots, _ = cached
+    if retained.keys() != snapshots.keys():
+        return
+    inventory = [
+        dict(
+            path=p.relative_to(root).as_posix(),
+            state="read",
+            retained=True,
+            sha256=tree._oracle_source_sha256,
+        )
+        for p, tree in snapshots.items()
+    ]
+    with review_audits._scan_gc_budget(len(retained)):
+        worker_budget.run_scan_child(
+            context_efficiency._database_workspace_context,
+            root,
+            retained,
+            review_audits._security_source_bytes,
+            inventory,
+            snapshots,
+        )
+
+
+def queue_resident_database(root, retained, stats):
+    """Send only a cache reference. The parent still validates every input."""
+    from . import intent_quality as iq
+
+    pool = worker_budget._SPAWN_POOL
+    owner, _, wire = stats["_resident_scan"]
+    if (
+        id(pool) != owner
+        or not wire
+        or getattr(pool, "_max_workers", None) != 1
+        or not all(map(_database_utf8, retained.values()))
+        or not any(sig in data for data in retained.values() for sig in iq._DB_SIGNALS)
+        or not iq._database_prefetch_available()
+        or worker_budget.optimal_worker_count(
+            "process_pool", items=len(retained), env_var="FACTORY_SCAN_WORKERS", cap=8
+        )
+        < 2
+    ):
+        return None
+    return pool, pool.submit(_prime_resident_database, root, wire)
+
+
+def _prime_scan_replica(stats, bundle, request, workers, limit):
+    """Submit one compressed snapshot at admission, before parent AST growth."""
+    if request is None or bundle[:2] != request[:2]:
+        return False
+    root, paths, submit = request
+    retained = bundle[2][0]
+    if len(paths) != len(retained) or any(
+        type(retained.get(p)) is not bytes for p in paths
+    ):
+        return False
+    size = sum(map(len, retained.values()))
+    if not limit < size <= min(workers * limit, 32 * 1024 * 1024):
+        return False
+    return submit(root, paths, retained, stats, admitted=workers) is not None
+
+
+def warm_scan_pool(stats, request=None):
+    """Overlap Windows imports and a bounded model with parent preparation."""
     from .credential_role_constructor_provider import _SPAWN_WIRE_BYTES
 
     bundle = stats.get("_prescan")
@@ -3423,6 +3492,7 @@ def warm_scan_pool(stats):
         return
     size = sum(map(len, retained.values()))
     workers = spawn_scan_workers(len(retained), size)
+    worker_budget.scan_progress(warm_slots=workers)
     if workers < 2 or size > workers * _SPAWN_WIRE_BYTES:
         return
     slots = worker_budget._scan_warmup_slots(workers, size, _SPAWN_WIRE_BYTES)
@@ -3430,6 +3500,10 @@ def warm_scan_pool(stats):
     executor = None
     try:
         executor = worker_budget.persistent_spawn_pool(count)
+        if count == 1 and _prime_scan_replica(
+            stats, bundle, request, workers, _SPAWN_WIRE_BYTES
+        ):
+            return
         for _ in range(count):
             executor.submit(_warm_scan_imports)
     except (OSError, RuntimeError) as exc:
@@ -3478,7 +3552,22 @@ def _settle_scan(pending):
     _drain_scan_siblings(pending, (_SCAN_STATS.get() or {}).get("_scan_deadline"))
 
 
+def _first_scan_window(chunks, limit):
+    """Checkpoint a representative first slice without resetting every batch."""
+    if limit != 1 or not chunks or type(chunks[0][1]) is not str:
+        return chunks
+    head = chunks[0]
+    items = head[6]
+    if len(items) < 48:
+        return chunks
+    # LPT orders files by size. Interleave so both slices retain heavy work.
+    early = items[::3]
+    rest = [item for i, item in enumerate(items) if i % 3]
+    return [(*head[:6], part, *head[7:]) for part in (early, rest)] + chunks[1:]
+
+
 def _collect_windowed_batches(pool, chunks, local, max_in_flight):
+    chunks = _first_scan_window(chunks, max_in_flight)
     callbacks = _run_spawned_scan_chunk, scan_file_progress, _settle_scan
     return _windowed(pool, chunks, local, max_in_flight, *callbacks)
 

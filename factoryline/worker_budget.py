@@ -200,7 +200,14 @@ class _ScanProgress:
             self.polyglot = _provisional_polyglot(event, self.validate_rows)
         known = ("phase", "kept", "python_files_reused", "checkpoint_gain")
         self.stats.update((k, event[k]) for k in known if k in event)
-        for key in ("jobs", "slots", "retained_bytes", "replicas", "checkpoint"):
+        for key in (
+            "jobs",
+            "slots",
+            "retained_bytes",
+            "replicas",
+            "checkpoint",
+            "warm_slots",
+        ):
             if type(event.get(key)) is int and event[key] >= 0:
                 self.dispatch[key] = event[key]
         if self.finished is not None:
