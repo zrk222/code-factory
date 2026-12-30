@@ -114,7 +114,7 @@ manifest and the Muse MCP handshake against its plugin version. Devin,
 the session recorder and both LangGraph clients carry the same candidate
 version. Public downloads stay on their released versions until accepted.
 
-Use `vscode-v2.1.6` for both VSIX channels and `jetbrains-v2.1.6` for the ZIP. Pair these candidates with core 0.56.7. The owner approved one-time cadence exceptions for these exact editor tags and core `v0.56.6`. Each channel still requires its protected checks.
+Use `vscode-v2.1.6+build.1` for both VSIX channels and `jetbrains-v2.1.6` for the ZIP. Both ship as 2.1.6 and link to core 0.56.7. The original VSIX tag points to the withheld 0.56.6 installer. Only the corrected VSIX build is eligible for the one-time 2.1.6 cadence exception. Each channel still requires its protected checks.
 
 ### Previous editor exceptions
 

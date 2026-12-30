@@ -510,7 +510,7 @@
       {
         "version": "2.1.6",
         "channel": "vscode",
-        "candidate_tag": "vscode-v2.1.6",
+        "candidate_tag": "vscode-v2.1.6+build.1",
         "environment": "vscode-marketplace",
         "owner_request": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
         "monthly_cap": true
@@ -518,7 +518,7 @@
       {
         "version": "2.1.6",
         "channel": "vscode",
-        "candidate_tag": "vscode-v2.1.6",
+        "candidate_tag": "vscode-v2.1.6+build.1",
         "environment": "openvsx",
         "owner_request": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
         "monthly_cap": true

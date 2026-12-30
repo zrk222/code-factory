@@ -625,11 +625,11 @@ def _require_cadence_exceptions_enabled(
         ("vscode", "1.3.6", "vscode-v1.3.6", "openvsx"),
         ("vscode", "2.1.1", "vscode-v2.1.1", "openvsx"),
         ("vscode", "2.1.5", "vscode-v2.1.5", "openvsx"),
-        ("vscode", "2.1.6", "vscode-v2.1.6", "openvsx"),
+        ("vscode", "2.1.6", "vscode-v2.1.6+build.1", "openvsx"),
         ("vscode", "1.3.6", "vscode-v1.3.6", "vscode-marketplace"),
         ("vscode", "2.1.1", "vscode-v2.1.1", "vscode-marketplace"),
         ("vscode", "2.1.5", "vscode-v2.1.5", "vscode-marketplace"),
-        ("vscode", "2.1.6", "vscode-v2.1.6", "vscode-marketplace"),
+        ("vscode", "2.1.6", "vscode-v2.1.6+build.1", "vscode-marketplace"),
         ("jetbrains", "1.3.6", "jetbrains-v1.3.6", "jetbrains-marketplace"),
         ("jetbrains", "2.1.1", "jetbrains-v2.1.1", "jetbrains-marketplace"),
         ("jetbrains", "2.1.5", "jetbrains-v2.1.5", "jetbrains-marketplace"),
@@ -669,9 +669,10 @@ def _exception_environments(root: Path, identity: dict, value: dict) -> set[str]
     version = identity["version"]
     if version in {"1.5.1", "2.0.0", "2.1.1", "2.1.2", "2.1.5", "2.1.6"}:
         expected = (channel, version, candidate_tag, value.get("environment"))
+        vsix_tag = {"2.1.6": "vscode-v2.1.6+build.1"}.get(version, f"vscode-v{version}")
         allowed = _manifest_allowed(root) & {
-            ("vscode", version, f"vscode-v{version}", "openvsx"),
-            ("vscode", version, f"vscode-v{version}", "vscode-marketplace"),
+            ("vscode", version, vsix_tag, "openvsx"),
+            ("vscode", version, vsix_tag, "vscode-marketplace"),
             ("jetbrains", version, f"jetbrains-v{version}", "jetbrains-marketplace"),
         }
         if (
@@ -831,11 +832,11 @@ def _cadence_exception_payload(
         ("vscode", "1.3.6", "vscode-v1.3.6", "openvsx"),
         ("vscode", "2.1.1", "vscode-v2.1.1", "openvsx"),
         ("vscode", "2.1.5", "vscode-v2.1.5", "openvsx"),
-        ("vscode", "2.1.6", "vscode-v2.1.6", "openvsx"),
+        ("vscode", "2.1.6", "vscode-v2.1.6+build.1", "openvsx"),
         ("vscode", "1.3.6", "vscode-v1.3.6", "vscode-marketplace"),
         ("vscode", "2.1.1", "vscode-v2.1.1", "vscode-marketplace"),
         ("vscode", "2.1.5", "vscode-v2.1.5", "vscode-marketplace"),
-        ("vscode", "2.1.6", "vscode-v2.1.6", "vscode-marketplace"),
+        ("vscode", "2.1.6", "vscode-v2.1.6+build.1", "vscode-marketplace"),
         ("jetbrains", "1.3.6", "jetbrains-v1.3.6", "jetbrains-marketplace"),
         ("jetbrains", "2.1.1", "jetbrains-v2.1.1", "jetbrains-marketplace"),
         ("jetbrains", "2.1.5", "jetbrains-v2.1.5", "jetbrains-marketplace"),
@@ -1002,7 +1003,7 @@ def _cadence_admission(
                 ("vscode", "1.3.6", "vscode-v1.3.6"),
                 ("vscode", "2.1.1", "vscode-v2.1.1"),
                 ("vscode", "2.1.5", "vscode-v2.1.5"),
-                ("vscode", "2.1.6", "vscode-v2.1.6"),
+                ("vscode", "2.1.6", "vscode-v2.1.6+build.1"),
                 ("jetbrains", "1.3.6", "jetbrains-v1.3.6"),
                 ("jetbrains", "2.1.1", "jetbrains-v2.1.1"),
                 ("jetbrains", "2.1.5", "jetbrains-v2.1.5"),
