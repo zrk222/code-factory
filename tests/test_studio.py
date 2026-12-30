@@ -15325,6 +15325,117 @@ def test_live_reconnect_replaces_pending_request_and_recovers(tmp_path):
         assert page.evaluate("latestLive.restored && !failures && !inFlight && !!timer")
 
 
+def test_live_inline_script_is_fully_scanned_without_shell_false_positives(tmp_path):
+    from factoryline.release_route_integrity import _inline_body
+    from factoryline.security_sensors.fast_checks import captured_patterns
+
+    page = (Path(__file__).parents[1] / "factoryline/studio_live.html").read_bytes()
+    inline = _inline_body(page)
+    assert inline is not None
+    script = inline[1]
+    target = tmp_path / "inline.js"
+    for body, expected in (
+        (script, 0),
+        (script + b"\nchild_process.exec(userCommand);\n", 1),
+    ):
+        target.write_bytes(body)
+        pins = {target.name: hashlib.sha256(body).hexdigest()}
+        result = captured_patterns(tmp_path, pins, [])
+        assert result["state"] == "OK" and result["files_scanned"] == 1
+        assert result["omitted_count"] == 0 and result["lead_count"] == expected
+
+
+def test_live_check_profiles_copy_only_and_preserve_staged_rechecks(tmp_path):
+    before = """window.copied = [];
+      Object.defineProperty(navigator, "clipboard", {value: {
+        writeText: async command => window.copied.push(command)
+      }});
+      if (!localStorage.getItem("cf.live.checkProfile"))
+        localStorage.setItem("cf.live.checkProfile", "team; invalid");"""
+    with _factory_scene(tmp_path, 456, 686, before=before) as (page, expect):
+        group = page.get_by_role("group", name="Check profile")
+        solo = group.get_by_role("button", name="Solo")
+        team = group.get_by_role("button", name="Team")
+        copy = page.locator("#profile-copy")
+        scope = page.locator("#profile-scope")
+        posts = []
+        page.on(
+            "request",
+            lambda req: posts.append(req.url) if req.method == "POST" else None,
+        )
+        expect(solo).to_have_attribute("aria-pressed", "true")
+        expect(scope).to_contain_text("Offline")
+        copy.click()
+        expect(copy).to_have_text("Copied")
+        team.press("Space")
+        expect(team).to_have_attribute("aria-pressed", "true")
+        expect(solo).to_have_attribute("aria-pressed", "false")
+        expect(scope).to_contain_text("origin/main")
+        expect(scope).to_contain_text("240s")
+        expect(copy).to_have_text("Copy check")
+        copy.click()
+        expect(copy).to_have_text("Copied")
+        assert [s.split(" -- factory check ")[1] for s in page.evaluate("copied")] == [
+            "--solo",
+            "--team",
+        ]
+        assert page.evaluate("starterCommand('codex')").endswith("check --staged")
+        assert page.evaluate("starterCommand('codex','abc')").endswith(
+            "check --since abc"
+        )
+        page.reload()
+        expect(team).to_have_attribute("aria-pressed", "true")
+        page.evaluate("""() => {
+            navigator.clipboard.writeText=()=>new Promise((_,reject)=>window.denyCopy=reject);
+        }""")
+        copy.click()
+        solo.click()
+        page.evaluate("window.denyCopy(new Error('late denial'))")
+        expect(page.locator("#profile-command")).to_be_hidden()
+        team.click()
+        page.evaluate("""() => {
+            navigator.clipboard.writeText=async()=>{throw Error('denied')};
+        }""")
+        copy.click()
+        field = page.locator("#profile-command")
+        expect(field).to_be_focused()
+        assert field.input_value().endswith(" -- factory check --team")
+        solo.press("Enter")
+        expect(field).to_be_hidden()
+        expect(field).to_have_value("")
+        assert not posts
+
+
+def test_live_check_profile_fits_and_survives_unavailable_storage(tmp_path):
+    before = """Object.defineProperty(window, "localStorage", {
+      get() {throw new Error("Storage unavailable")}
+    });"""
+    with _factory_scene(tmp_path, 534, 686, before=before) as (page, expect):
+        for mode, theme, width in (
+            ("factory", "dark", 534),
+            ("balanced", "light", 390),
+            ("senior", "dark", 320),
+        ):
+            page.set_viewport_size({"width": width, "height": 686})
+            page.evaluate(
+                "theme => document.documentElement.dataset.theme=theme", theme
+            )
+            page.locator(f'[data-cf-set-mode="{mode}"]').click()
+            for profile in ("team", "solo"):
+                button = page.locator(f'[data-check-profile="{profile}"]')
+                button.click()
+                expect(button).to_have_attribute("aria-pressed", "true")
+                assert page.locator("#check-profile").evaluate(
+                    """bar => bar.scrollWidth <= bar.clientWidth &&
+                    bar.getBoundingClientRect().right <= innerWidth &&
+                    [...bar.querySelectorAll('button')].every(b => {
+                      const r = b.getBoundingClientRect();
+                      return [-21,21].every(dy => b.contains(document.elementFromPoint(
+                        r.x+r.width/2, r.y+r.height/2+dy)));
+                    })"""
+                )
+
+
 def test_live_factory_header_keeps_two_aligned_rows_at_534px(tmp_path):
     with _factory_scene(tmp_path, width=534, height=686) as (page, expect):
         expect(page.locator("#pause")).to_have_accessible_name("Pause updates")

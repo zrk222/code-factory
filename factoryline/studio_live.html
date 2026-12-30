@@ -2472,9 +2472,13 @@
           header.bar .brand {flex:1 0 calc(100% - 114px)}
         }
         @media(max-width:440px) {
-          header.bar .controls :is(#appforge-gallery,#share-report-btn,#theme-toggle) {order:1}
+          /* Keep the theme beside Pause so it doesn't take a whole row above the profile. */
+          header.bar .brand {flex-basis:calc(100% - 152px)}
+          header.bar .controls #theme-toggle {order:-2}
+          header.bar .controls :is(#appforge-gallery,#share-report-btn) {order:1}
           header.bar .controls #factory-tools {order:1}
           header.bar .controls #turbo-settings-bar {margin-right:auto}
+          &[data-panel="true"] #foundry-floor {grid-template-rows:auto auto minmax(clamp(138px,28vh - 18px,320px),auto) auto}
         }
         @media(max-width:349px) {
           header.bar .brand {flex-basis:100%}
@@ -2559,6 +2563,37 @@
     #gallery-page {color:var(--text);white-space:nowrap;text-decoration:underline}
     #gallery-dialog iframe {display:block;width:100%;height:100%;border:0}
     html.gallery-open {overflow:hidden}
+    #check-profile {
+      display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px 10px;
+      margin:6px 0;padding:4px 7px;background:var(--panel);border:1px solid var(--border);
+      border-radius:9px;font-size:.84rem;line-height:1.5;
+    }
+    #check-profile .cf-mode-pill {flex-wrap:nowrap;padding:2px;gap:2px}
+    #check-profile button {position:relative;min-height:36px;padding:3px 10px;font-size:inherit;font-weight:700}
+    #check-profile button::after {content:"";position:absolute;inset:-6px 0}
+    #check-profile [aria-pressed="true"] {box-shadow:inset 0 -3px 0 var(--accent)}
+    #profile-scope {color:var(--muted);overflow-wrap:anywhere}
+    #profile-scope strong {color:var(--text);margin-inline-end:.35em}
+    #profile-copy {display:flex;align-items:center;justify-content:center;gap:6px}
+    #profile-copy::before {
+      content:"";width:8px;height:9px;border:1px solid currentColor;border-radius:2px;
+      margin:3px 0 0 3px;box-shadow:-3px -3px 0 -1px var(--panel-2),-3px -3px 0 0 currentColor;
+    }
+    #profile-command {grid-column:1/-1;width:100%;min-width:0}
+    @media(max-width:519px) {
+      #check-profile {margin-top:12px}
+    }
+    @media(max-width:480px) {
+      #check-profile {column-gap:6px;padding:3px 4px}
+      #check-profile button {padding-inline:7px}
+      #profile-scope strong {display:block}
+      #profile-copy::before {display:none}
+    }
+    @media(max-width:340px) {
+      #check-profile {grid-template-columns:1fr auto}
+      #profile-scope {grid-row:2;grid-column:1/-1}
+      #profile-scope strong {display:inline}
+    }
   </style>
 </head>
 <body data-unbound>
@@ -3585,13 +3620,13 @@
           if (!res.ok) return false;
           const html = await res.text();
           // A replacement process may have reused the port for a different project.
-          const binding = /const viewerBinding = "([a-f0-9]{64})";/.exec(html);
+          const binding = html.match(/const viewerBinding = "([a-f0-9]{64})";/);
           if (!binding) return false;
           if (binding[1] !== viewerBinding) {
-            const scope = /const viewerScope = "([a-f0-9]{64})";/.exec(html);
+            const scope = html.match(/const viewerScope = "([a-f0-9]{64})";/);
             return scope && scope[1] === viewerScope ? newViewer : false;
           }
-          const match = /\b(?:let|const)\s+token\s*=\s*("(?:[^"\\]|\\.)*")/.exec(html);
+          const match = html.match(/\b(?:let|const)\s+token\s*=\s*("(?:[^"\\]|\\.)*")/);
           if (!match) return false;
           return JSON.parse(match[1]);
         } catch { return false; }
@@ -4460,7 +4495,7 @@
     function writeRemedy(text) {
       const remedy=pilotNode("brick-remedy");
       if (remedy.textContent===text) return;
-      const [,facts,next]=/^(Timed out after .*(?:remaining|unknown)\. )(.+)$/.exec(text) || [];
+      const [,facts,next]=String(text).match(/^(Timed out after .*(?:remaining|unknown)\. )(.+)$/) || [];
       if (!facts) { remedy.textContent=text; return; }
       const detail=document.createElement("span");
       detail.textContent=facts;
@@ -5150,9 +5185,9 @@
       });
     }
     const firstCommand = document.getElementById("first-command");
-    function starterCommand(label,base) {
+    function starterCommand(label,base,profile) {
       const app = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(label || "") ? " --app "+label : "";
-      const scope = base ? "--since "+base : "--staged";
+      const scope = base ? "--since "+base : profile==="team" ? "--team" : profile==="solo" ? "--solo" : "--staged";
       return "factory live --root ."+app+" -- factory check "+scope;
     }
     async function copyCheck(base, dependencies=false) {
@@ -5373,7 +5408,7 @@
     }
     function retryTime(value) {
       // Live timestamps retain microseconds. Date.parse truncates to milliseconds.
-      const match=typeof value==="string" && /T\d\d:\d\d:\d\d(?:\.(\d{1,6}))?(?:Z|[+-]\d\d:\d\d)$/.exec(value);
+      const match=typeof value==="string" && value.match(/T\d\d:\d\d:\d\d(?:\.(\d{1,6}))?(?:Z|[+-]\d\d:\d\d)$/);
       return match ? Date.parse(value)*1000+Number((match[1] || "").padEnd(6,"0").slice(3)) : NaN;
     }
     function rerunLabel(row,recent) {
@@ -5838,6 +5873,68 @@
         else return localStorage.getItem("cf.live."+key);
       } catch { /* Embedded panels can disable storage. */ }
     }
+    function mountCheckProfile() {
+      const bar = Object.assign(document.createElement("div"), {id:"check-profile"});
+      const group = Object.assign(document.createElement("div"), {className:"cf-mode-pill"});
+      for (const [node,label] of [[bar,"Terminal check"],[group,"Check profile"]]) {
+        node.setAttribute("role","group");
+        node.setAttribute("aria-label",label);
+      }
+      const scope = Object.assign(document.createElement("span"), {id:"profile-scope"});
+      scope.setAttribute("role","status");
+      const copy = Object.assign(document.createElement("button"), {id:"profile-copy",type:"button"});
+      copy.setAttribute("aria-describedby",scope.id);
+      const field = Object.assign(document.createElement("input"), {
+        id:"profile-command",className:"search",readOnly:true,hidden:true
+      });
+      field.setAttribute("aria-label","Copy this check into your project terminal");
+      let profile, generation=0;
+      function select(value) {
+        const team = value==="team";
+        profile = team ? "team" : "solo";
+        for (const b of group.children) b.setAttribute("aria-pressed",String(b.dataset.checkProfile===profile));
+        const title = document.createElement("strong");
+        title.textContent = team ? "Strict · origin/main" : "Staged files";
+        scope.replaceChildren(title, team ? " Clean branch · 240s limit" : " Offline · 10s limit");
+        generation++;
+        field.hidden=true;
+        field.value="";
+        copy.title="Copy factory check --"+profile+" to run in your terminal";
+        copy.textContent="Copy check";
+      }
+      for (const [name,title] of [["Solo","Check staged changes offline"],["Team","Strict check against origin/main on a clean branch"]]) {
+        const button = Object.assign(document.createElement("button"),{type:"button",textContent:name,title});
+        button.dataset.checkProfile=name.toLowerCase();
+        button.addEventListener("click",()=>{
+          select(button.dataset.checkProfile);
+          displayChoice("checkProfile",profile);
+        });
+        group.append(button);
+      }
+      select(displayChoice("checkProfile"));
+      copy.addEventListener("click",async()=>{
+        const current=++generation;
+        const command=starterCommand(latestLive?.workflow_label,null,profile);
+        try {
+          await navigator.clipboard.writeText(command);
+          if (current!==generation) return;
+          field.hidden=true;
+          copy.textContent="Copied";
+          announce("Check copied. Paste it in your project terminal.");
+          setTimeout(()=>{if (current===generation) copy.textContent="Copy check";},1600);
+        } catch {
+          if (current!==generation) return;
+          field.value=command;
+          field.hidden=false;
+          field.focus();
+          field.select();
+          announce("Copy the selected command into your project terminal.");
+        }
+      });
+      bar.append(group,scope,copy,field);
+      document.getElementById("reconnect-help").before(bar);
+    }
+    mountCheckProfile();
     function setMode(mode) {
       mode=({focused:"guided",professional:"pro"})[mode] || mode;
       if (!modes.some(b => b.dataset.mode === mode)) mode = "guided";
@@ -8181,7 +8278,7 @@
               if (current()) {
                 paintConnected(frame);
                 streamFailures = 0;
-                frameId = /^event: frame\nid: ([a-f0-9]{64})\n/.exec(chunk)?.[1];
+                frameId = chunk.match(/^event: frame\nid: ([a-f0-9]{64})\n/)?.[1];
                 ++streamRevision;
                 setStreamState(true);
                 clearTimeout(timer);
