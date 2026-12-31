@@ -882,6 +882,8 @@ def _cold_output_digest(report: dict[str, Any]) -> str:
     sealed = {k: v for k, v in core.items() if k not in ("gate", "fast_checks")}
     if compat_sha(sealed) != receipt:
         raise ValueError("invalid timed scan receipt")
+    if core.get("fast_checks", {}).get("patterns", {}).get("cache_hits", 0) != 0:
+        raise ValueError("unexpected pattern cache reuse in cold scan")
     core["timing"] = {
         k: v
         for k, v in timing.items()

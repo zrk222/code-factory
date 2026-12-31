@@ -296,6 +296,30 @@ def test_python_html_route_cold_and_warm_match(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("switch", ["0", "false", " OFF ", "None"])
+def test_cold_workspace_scan_avoids_pattern_cache(tmp_path, monkeypatch, switch):
+    from factoryline.security_sensors.fast_checks import _sensor_section
+
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / "app.js").write_text("eval(userInput);\n", encoding="utf8")
+    cache = tmp_path / ".factory" / "cache" / "security-sensors.v1.json"
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", switch)
+    cold, findings = _sensor_section(tmp_path)
+    assert findings and cold["files_scanned"] == 1 and cold["cache_hits"] == 0
+    assert not cache.exists()
+
+    monkeypatch.delenv("FACTORY_SCAN_CACHE_DIR")
+    assert _sensor_section(tmp_path) == (cold, findings)
+    assert _sensor_section(tmp_path) == ({**cold, "cache_hits": 1}, findings)
+    previous = cache.read_bytes()
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", switch)
+    assert _sensor_section(tmp_path) == (cold, findings)
+    (tmp_path / "app.js").write_text("const value = 1;\n", encoding="utf8")
+    fresh, cleared = _sensor_section(tmp_path)
+    assert fresh["cache_hits"] == 0 and fresh["files_scanned"] == 1 and not cleared
+    assert cache.read_bytes() == previous
+
+
 def test_scoreboard_routes_observed_extensionless_launcher(tmp_path):
     from factoryline.redteam_bridge import lane_sensors
     from factoryline.security_sensors.core import scan_tree

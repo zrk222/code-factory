@@ -902,6 +902,10 @@ def test_generated_scan_corpus_and_incomplete_measurement(tmp_path, monkeypatch)
     del report["fast_checks"]
     report["gate"] = {"state": "BLOCK"}
     assert lab._cold_scan(root, 1)["digest"] != run["digest"]
+    report["fast_checks"] = {"patterns": {"cache_hits": 1}}
+    with pytest.raises(ValueError, match="pattern cache reuse"):
+        lab._cold_scan(root, 1)
+    del report["fast_checks"]
     report["timing"]["python_files_reused"] = 1
     with pytest.raises(ValueError, match="reuse"):
         lab._cold_scan(root, 1)
