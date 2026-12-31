@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextvars import ContextVar
+from . import type_intent_provider_provenance as batch_rows
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 import ast
 import inspect
@@ -441,7 +441,7 @@ def _verify_session(workspace: Path, value: dict, relative: str) -> dict:
 
 # Only file-local sensors cross this boundary. No worker receives the project
 # model, or the authority to report that a file or a workspace passed.
-_LOCAL_SENSORS = ContextVar("scan_local_sensors", default=None)
+_LOCAL_SENSORS = batch_rows._LOCAL_SENSORS
 _SENSOR_BATCH_BYTES = 256 * 1024
 _SENSOR_RESULT_BYTES = 4 * 1024 * 1024
 
@@ -468,10 +468,9 @@ def _sensor_tag(digest):
     return digest("local-python-v1", [])
 
 
-def _local_sensor_batch(batch, prompts, ffi, digest):
+def _local_sensor_batch(batch, prompts, ffi, digest, check=None):
     """Run just the local Python checks, without retaining a second worker LRU."""
-    rows = []
-    remaining = _SENSOR_BATCH_BYTES
+    rows, remaining = [], _SENSOR_BATCH_BYTES
     for relative, raw in batch:
         try:
             codec, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
@@ -479,10 +478,12 @@ def _local_sensor_batch(batch, prompts, ffi, digest):
             hits = prompts(text, relative)
             if len(hits) > 512:
                 continue
-            hits.extend(ffi(text, relative))
+            extra, projection = batch_rows.project(relative, raw, text, check, ffi)
+            hits.extend(extra)
             if len(hits) > 512:
                 continue
-            payload = json.dumps(hits, separators=(",", ":")).encode()
+            doc = dict(rows=hits, projection=projection) if projection else hits
+            payload = json.dumps(doc, separators=(",", ":")).encode()
             size = len(payload) + len(relative.encode()) + 32
             if size <= remaining:
                 rows.append((relative, hashlib.sha256(text.encode()).digest(), payload))
@@ -628,11 +629,9 @@ def _pattern_workers(count, budget):
 
 
 def _pattern_capacity(files, filters, worker_count):
-    if (
-        filters
-        or not isinstance(files, list)
-        or not (slots := worker_count(len(files)))
-    ):
+    if filters or not isinstance(files, list):
+        return 0
+    if not (slots := worker_count(len(files))):
         return 0
     # Avoid spawn overhead on small projects. This is only a scheduling hint.
     size = 0
@@ -647,9 +646,9 @@ def _pattern_capacity(files, filters, worker_count):
 
 
 def _local_sensor_slots(files, stats, budget):
-    if stats.get("prewarm"):
+    if stats.get("prewarm") or len(files) < 64:
         return 0
-    if len(files) < 64 or not all(type(raw) is bytes for raw in files.values()):
+    if not all(type(raw) is bytes for raw in files.values()):
         return 0
     if budget.spawn_pool_failure() or multiprocessing.current_process().daemon:
         return 0
@@ -669,25 +668,25 @@ def _local_sensor_slots(files, stats, budget):
 def prepare_local_sensors(root, files, stats, owner, sensors):
     """Overlap a bounded file-local pass with the parent's cross-file work."""
     budget, stack = owner.worker_state.budget, owner._MODEL_TASKS.get()
-    if not stack or not stats or _LOCAL_SENSORS.get() is not None:
-        return
-    deadline = stats.get("_scan_deadline") or 0
-    if deadline - budget.monotonic() < 30:
+    deadline = (stats or {}).get("_scan_deadline") or 0
+    if not stack or _LOCAL_SENSORS.get() or deadline - budget.monotonic() < 30:
         return
     try:
         slots = _local_sensor_slots(files, stats, budget)
         if slots < 2:
             return
-        checks = (
-            sensors.scan_prompt_injection_and_bidi,
-            sensors.scan_python_ast_ffi,
-            sensors._cache_entry_digest,
-        )
+        project = prep = None
+        if len(files) >= 128:
+            project = owner.implementation_completeness_findings
+            prep = stats.get("_cache_prep")
+        prompts = sensors.scan_prompt_injection_and_bidi
+        digest = sensors._cache_entry_digest
+        checks = prompts, sensors.scan_python_ast_ffi, digest, project
         stop = owner._ScanDrainTimeout().stop_workers
         context = multiprocessing.get_context("spawn")
         pool = ProcessPoolExecutor(slots, mp_context=context)
         window = _SensorWindow(pool, slots, deadline, stop)
-        prep = stats.get("_cache_prep") if len(files) >= 128 else None
+        window.version = _sensor_tag(digest)
         cache = (budget, root, *prep) if prep else None
         args = _sensor_batches(root, files), checks, cache
         thread = threading.Thread(target=window.run, args=args, daemon=True)
@@ -711,7 +710,8 @@ def _take_sensor_rows(state, relative, text, sensors):
             return None
         if sha != hashlib.sha256(text.encode()).digest():
             return None
-        rows = json.loads(payload)
+        doc = json.loads(payload)
+        rows = doc["rows"] if isinstance(doc, dict) else doc
         if isinstance(rows, list) and all(
             sensors._valid_cached_finding(r, relative) for r in rows
         ):

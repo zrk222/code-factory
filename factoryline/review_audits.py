@@ -3978,9 +3978,6 @@ def _project_oracle_context(
     integrity.prefetch_worker_model(root, files, source_bytes, stats, busy=prefetch)
     _local.prepare_local_sensors(root, source_bytes, stats, integrity, _sensors)
     try:
-        python_inventory = provider_source_inventory(
-            root, source_bytes, manifest, python_inventory_out
-        )
         scan_progress(phase="Python syntax and fingerprints")
         snapshots, snapshot_fingerprints = security_source_snapshots(
             sys.modules[__name__],
@@ -3989,6 +3986,9 @@ def _project_oracle_context(
             source_bytes,
             source_bindings,
             model_out=producer_source_model_out,
+        )
+        python_inventory = provider_source_inventory(
+            root, source_bytes, manifest, python_inventory_out
         )
         ty_identity = config_identity["typecheck"].get("ty", {})
         ty_sources = {root / item for item in ty_identity.get("selected", [])}

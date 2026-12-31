@@ -47,7 +47,7 @@ from .context_protocol_audit import (
     _sqlite_tree_status,
 )
 from . import fast_ast_nodes, tree_index
-from .capability_evidence import fast_code_identity
+from .capability_evidence import fast_code_identity, batch_rows
 from .database_context_audit import (
     migration,
     _DB_PROJECTION,
@@ -320,17 +320,14 @@ def _stdlib_http_base(owner, parents, module):
     )
 
 
-# Static source contracts supplement the natural-language boundary checks.
-
-
 def implementation_findings(relative, tree, data, context):
     """Apply project contracts only to empty-body findings, never other rules."""
-    from .review_integrity import implementation_completeness_findings
+    from .review_integrity import implementation_completeness_findings as check
 
     lines = (context or {}).get("implementation_contract_lines", ())
     return [
         f
-        for f in implementation_completeness_findings(relative, tree, data)
+        for f in batch_rows.projected_implementation(relative, tree, data, check)
         if f["code"] != "QUALITY_EMPTY_IMPLEMENTATION" or f["line"] not in lines
     ]
 

@@ -13699,7 +13699,7 @@ def test_large_single_replica_bounds_model_resets_without_losing_sources(
     assert provider._scan_bucket_cap(retained, "f" * 64, 1, True) == 32
 
 
-def test_large_resident_model_balances_four_windows_without_resplitting(
+def test_large_resident_model_batches_bound_checkpoints_for_all_427_files(
     tmp_path, monkeypatch
 ):
     provider = scan_snapshot_provider
@@ -13711,11 +13711,74 @@ def test_large_resident_model_balances_four_windows_without_resplitting(
     chunks = provider._spawn_scan_chunks(
         jobs, 6, tmp_path, files, (), True, {}, tuple(files), parent=True, resident=pin
     )
-    assert len(chunks) == 4 and all(c[1] == pin for c in chunks)
-    assert scan_pool._first_scan_window(chunks, 1) is chunks
-    assert sorted(len(c[6]) for c in chunks) == [106, 107, 107, 107]
-    assert sorted(item[0] for c in chunks for item in c[6]) == sorted(files)
+    assert len(chunks) == 6 and all(c[1] == pin for c in chunks)
+    windows = scan_pool._first_scan_window(chunks, 1)
+    assert len(windows) == 9
+    assert max(len(c[6]) for c in windows) <= 72
+    assert sorted(item[0] for c in windows for item in c[6]) == sorted(files)
+    assert all(c[1] == pin and c[5] == tuple(files) for c in windows)
     assert provider._scan_bucket_cap({"a": b"x" * (limit * 3)}, pin, 1, True) == 6
+
+
+def test_scan_local_sensor_ast_batches_rebind_and_fail_back(tmp_path):
+    import hashlib
+    from factoryline import capability_evidence as lane, security_sensors as sensors
+    from factoryline import type_intent_provider_provenance as projection
+    from factoryline.review_integrity import implementation_completeness_findings
+
+    files = {"a.py": b"import unittest.mock\nx = 1\n", "b.py": b"def run(): pass\n"}
+    result = lane._local_sensor_batch(
+        list(files.items()),
+        sensors.scan_prompt_injection_and_bidi,
+        sensors.scan_python_ast_ffi,
+        sensors._cache_entry_digest,
+        implementation_completeness_findings,
+    )
+    state = lane._SensorWindow(None, 4, 0, None)
+    state.version = result[1]
+    state.retain(result)
+    token = lane._LOCAL_SENSORS.set(state)
+    try:
+        from factoryline.intent_quality import implementation_findings
+
+        body = files["b.py"].decode()
+        stub = ast.parse(body)
+        stub._oracle_source_sha256 = hashlib.sha256(files["b.py"]).hexdigest()
+        expected = implementation_completeness_findings("b.py", ast.parse(body), body)
+        assert [row["code"] for row in expected] == ["QUALITY_EMPTY_IMPLEMENTATION"]
+        assert implementation_findings("b.py", stub, body, {}) == expected
+        contract = {"implementation_contract_lines": [1]}
+        assert implementation_findings("b.py", stub, body, contract) == []
+        name = "a.py"
+        text = files[name].decode()
+        tree = ast.parse(text)
+        digest = tree._oracle_source_sha256 = hashlib.sha256(files[name]).hexdigest()
+        assert projection._local_facts(name, digest)[:2] == (True, True)
+        assert projection._local_facts(name, "0" * 64) is None
+        verify = projection.projected_implementation
+        calls = []
+
+        def check(*args):
+            calls.append(args[0])
+            return implementation_completeness_findings(*args)
+
+        assert verify(name, tree, text, check) == [] and not calls
+        assert verify(name, tree, text + " ", check) == [] and calls == [name]
+        chunk = (tmp_path, "pin", (), False, {}, (), [(tmp_path / name,)], {})
+        (packet,) = projection.attach_batch_rows([chunk])
+
+        def replay(value):
+            assert value == chunk and set(lane._LOCAL_SENSORS.get().ready) == {name}
+            assert projection._local_facts(name, digest)[:2] == (True, True)
+            return True
+
+        assert projection.run_batch_rows(replay, packet)
+        assert lane._LOCAL_SENSORS.get() is state
+        state.version = "changed"
+        assert projection._local_facts(name, digest) is None
+        assert verify(name, tree, text, check) == [] and calls == [name, name]
+    finally:
+        lane._LOCAL_SENSORS.reset(token)
 
 
 def test_resident_tail_checkpoints_are_bounded_and_ordered(tmp_path):

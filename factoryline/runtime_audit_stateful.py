@@ -7,6 +7,8 @@ import hashlib
 from contextlib import ExitStack
 from pathlib import Path
 from . import worker_budget as budget
+from .type_intent_provider_provenance import run_batch_rows as run_batch_rows
+from .type_intent_provider_provenance import attach_batch_rows as attach_batch_rows
 from .type_intent_hollow import (
     _FP_HELPERS as _FP_HELPERS,
     fingerprint_helpers,

@@ -5452,8 +5452,8 @@ def _spawn_scan_context(ctx, retained):
 def _scan_bucket_cap(retained, resident, replicas, use_parent):
     """Limit full-model resets when one child shares a large scan with the parent."""
     if replicas == 1 and use_parent:
-        if (size := sum(map(len, retained.values()))) > _SPAWN_WIRE_BYTES:
-            return 4 if size > 3 * _SPAWN_WIRE_BYTES else 6
+        if sum(map(len, retained.values())) > _SPAWN_WIRE_BYTES:
+            return 6
     return 32 if resident else 16
 
 

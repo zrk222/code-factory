@@ -9,7 +9,7 @@ import gc
 import sys
 import re
 import json
-from . import worker_budget
+from . import worker_budget, runtime_audit_stateful as _local_batch
 from .worker_budget import _SCAN_STATS, run_scan_child, scan_file_progress
 import threading
 from collections import Counter, OrderedDict
@@ -3258,7 +3258,7 @@ def _run_spawned_scan_chunk(payload):
     try:
         if tune:
             gc.set_threshold(20000, 50, 50)
-        return run_scan_child(_scan_chunk, payload)
+        return run_scan_child(_local_batch.run_batch_rows, _scan_chunk, payload)
     finally:
         if tune:
             gc.set_threshold(*previous)
@@ -3430,7 +3430,7 @@ def _first_scan_window(chunks, limit):
     if limit != 1 or not chunks or type(chunks[0][1]) is not str:
         return chunks
     head, items = chunks[0], chunks[0][6]
-    if len(items) < 48 or len(chunks) == 4:
+    if len(items) < 48:
         return chunks
     parts = items[::3], [item for i, item in enumerate(items) if i % 3]
     result = [(*head[:6], part, *head[7:]) for part in parts]
@@ -3443,7 +3443,7 @@ def _first_scan_window(chunks, limit):
 
 
 def _collect_windowed_batches(pool, chunks, local, max_in_flight):
-    chunks = _first_scan_window(chunks, max_in_flight)
+    chunks = _local_batch.attach_batch_rows(_first_scan_window(chunks, max_in_flight))
     callbacks = _run_spawned_scan_chunk, scan_file_progress, _settle_scan
     return _windowed(pool, chunks, local, max_in_flight, *callbacks)
 
