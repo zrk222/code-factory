@@ -7455,6 +7455,51 @@ def test_provider_shadow_queries_whole_body_without_changing_bindings(
     assert not batch.accepted
 
 
+@pytest.mark.parametrize("directives", [False, True])
+@pytest.mark.parametrize(
+    "instrumented", [None, "walk", "iter_child_nodes", "iter_fields"]
+)
+def test_owned_scope_inventory_preserves_lexical_declarations(
+    tmp_path, monkeypatch, directives, instrumented
+):
+    import hashlib
+    from factoryline import import_context as ic, review_audits as audit
+    from factoryline import credential_role_constructor_provider as provider
+
+    code = "def outer():\n    a = 1\n    def nested():\n"
+    if directives:
+        code += "        if True:\n            nonlocal a\n            global b\n"
+    raw = (code + "        a = b = c = 2\n").encode()
+    tree, path = ast.parse(raw), tmp_path / "module.py"
+    digest = tree._oracle_source_sha256 = hashlib.sha256(raw).hexdigest()
+    scope = tree.body[0].body[1]
+    expected = ({"c"}, {"a"}) if directives else ({"a", "b", "c"}, set())
+    names = ic._security_scope_local_and_nonlocal_names
+    assert names(scope) == expected
+    index = provider.SourceSnapshotIndex(
+        tmp_path, {path: tree}, {path: raw}, {path: digest}
+    )
+    if instrumented:
+        original = getattr(ast, instrumented)
+        monkeypatch.setattr(ast, instrumented, lambda node: original(node))
+    memo = provider.ClassChainMemo(index, {}, {}, audit)
+    with memo.analysis_batch() as batch:
+        epoch = ic._FINGERPRINT_EPOCH.get()
+        facts = ic._owned_ast_query_facts(epoch, (tree,))
+        if instrumented == "walk":
+            assert facts is None
+        else:
+            assert (tree in facts.no_declarations) is (
+                not directives and not instrumented
+            )
+        assert names(scope) == expected
+        assert names(tree.body[0]) == ({"a", "nested"}, set())
+        other = ast.parse("def f():\n    global c\n    c = 1").body[0]
+        assert names(other) == (set(), set())
+    assert batch.accepted
+    assert names(scope) == expected
+
+
 @pytest.mark.parametrize("instrumented", [False, True])
 def test_provider_walk_shares_only_current_validation(
     tmp_path, monkeypatch, instrumented
