@@ -105,6 +105,37 @@ def test_scan_interface_format_conflicts_precede_execution(monkeypatch, other):
     assert error.value.code == 2
 
 
+@pytest.mark.parametrize(
+    "flags,structured",
+    [
+        ([], False),
+        (["--json"], True),
+        (["--sarif"], True),
+        (["--", "--json"], False),
+        (["--", "--sarif"], False),
+    ],
+)
+def test_scan_preflight_respects_output_format_and_separator(
+    tmp_path, monkeypatch, flags, structured
+):
+    from factoryline import cli
+
+    def preflight(root, command, dispatch, *, as_json):
+        assert command == "scan" and root == tmp_path
+        assert as_json is structured
+        return 17
+
+    original = cli._lazy_import
+
+    def resolve(module, symbol):
+        if (module, symbol) == ("cli_setup", "command_preflight"):
+            return preflight
+        return original(module, symbol)
+
+    monkeypatch.setattr(cli, "_lazy_import", resolve)
+    assert main(["scan", "--root", str(tmp_path), *flags]) == 17
+
+
 @pytest.mark.parametrize("option", ["--output-contract", "--output-contr"])
 def test_scan_output_contract_is_bound_and_discovery_does_not_scan(
     tmp_path, monkeypatch, capsys, option
