@@ -36,11 +36,13 @@ def test_staged_worker_closes_all_pipes_after_shutdown(monkeypatch):
 )
 def test_started_observer_matches_native_child_output_once(tmp_path):
     observed = []
+    # A Windows venv launcher spawns another process with a different PID.
+    native = getattr(sys, "_base_executable", None) or sys.executable
     payload = b"stdin-sentinel-939:\x00\xff\n"
     stdin_seen = []
     with pytest.raises(TypeError, match="stdin_bytes must be bytes"):
         run_cli_detailed(
-            sys.executable,
+            native,
             ["-c", "pass"],
             tmp_path,
             stdin_bytes="text",
@@ -49,7 +51,7 @@ def test_started_observer_matches_native_child_output_once(tmp_path):
         )
     assert not observed
     result = run_cli_detailed(
-        sys.executable,
+        native,
         [
             "-c",
             "import os, sys, time; print(os.getpid(), flush=True); "
@@ -485,8 +487,34 @@ def test_cleanup_accepts_later_confirmed_empty_state_after_terminate_failure(
     assert len(termination_requests) == 1
 
 
-@pytest.mark.parametrize("group_status", [False, None])
-def test_cleanup_rejects_live_or_unknown_bound_group(monkeypatch, group_status):
+@pytest.mark.parametrize(
+    "snapshots,confirmed",
+    [
+        ([None, True], True),
+        ([None, False], False),
+        ([None, None], False),
+        ([False], False),
+    ],
+)
+def test_cleanup_requires_positive_descendant_snapshot(
+    monkeypatch, snapshots, confirmed
+):
+    pending = iter(snapshots)
+    monkeypatch.setattr(assembly_process, "_unit_status", lambda *_: True)
+    monkeypatch.setattr(
+        assembly_process, "_escaped_descendant_status", lambda _: next(pending)
+    )
+    unit = assembly_process._CleanupUnit(pgid=100)
+    assert assembly_process._await_cleanup(None, unit, terminate=False) is confirmed
+    assert list(pending) == []
+
+
+@pytest.mark.parametrize(
+    "group_status,expected", [(False, False), (None, False), (True, True)]
+)
+def test_cleanup_rejects_live_or_unknown_bound_group(
+    monkeypatch, group_status, expected
+):
     class Child:
         pid = 100
 
@@ -506,7 +534,7 @@ def test_cleanup_rejects_live_or_unknown_bound_group(monkeypatch, group_status):
     )
     monkeypatch.setattr(assembly_process.time, "sleep", lambda _: None)
 
-    assert assembly_process._await_cleanup(Child(), unit, terminate=False) is False
+    assert assembly_process._await_cleanup(Child(), unit, terminate=False) is expected
 
 
 def test_unbound_windows_cleanup_uses_bounded_tree_fallback(monkeypatch):
@@ -1469,6 +1497,56 @@ def _run_ci_verdicts(step, rows, tmp_path):
     return [
         (int(fields[i + 1]), fields[i].strip()) for i in range(0, len(fields) - 1, 2)
     ]
+
+
+def test_macos_shards_install_only_the_matching_shared_wheel(tmp_path):
+    import hashlib
+    import yaml
+
+    workflows = Path(".github/workflows")
+    jobs = yaml.safe_load((workflows / "ci.yml").read_bytes())["jobs"]
+    builder, shards = jobs["macos-wheel"], jobs["macos-shards"]
+    assert builder["needs"] == "registered-recall-scope"
+    assert "outputs.test_scope == 'full'" in builder["if"]
+    assert set(shards["needs"]) == {"registered-recall-scope", "macos-wheel"}
+    assert "needs.macos-wheel.result == 'success'" in shards["if"]
+    assert builder["runs-on"] == shards["runs-on"] == "macos-15-intel"
+    pin, setup, build, upload = builder["steps"]
+    digest = pin["run"].split("--hash=sha256:")[1].split("'")[0]
+    assert (
+        len(digest) == 64
+        and "#sha256=" + digest in (workflows / "publish.yml").read_text()
+    )
+    assert setup["with"]["cache-dependency-path"] == "intel.txt"
+    assert "--require-hashes" in build["run"] and "checkout" not in str(builder)
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert upload["with"]["retention-days"] == 30
+    download, install = shards["steps"][3:5]
+    assert (
+        download["with"]["artifact-ids"] == "${{ needs.macos-wheel.outputs.artifact }}"
+    )
+    assert install["env"] == {
+        "EXPECTED_SHA256": "${{ needs.macos-wheel.outputs.sha256 }}"
+    }
+    # Exercise the real guard in Bash without installing anything.
+    setup_shell = "RUNNER_TEMP=$PWD\npython() { echo installed; }\n"
+    if os.name == "nt":
+        setup_shell += 'shasum() { sha256sum "$3"; }\n'
+    step = dict(install, run=setup_shell + install["run"])
+    folder = tmp_path / "intel"
+    folder.mkdir()
+    wheel = folder / "cryptography-51.0.1-cp312-abi3-macosx_10_12_x86_64.whl"
+    good = {"EXPECTED_SHA256": hashlib.sha256(b"candidate").hexdigest()}
+    assert _run_ci_verdicts(step, [good], tmp_path) == [(1, "")]
+    wheel.write_bytes(b"candidate")
+    rows = [good, {"EXPECTED_SHA256": "0" * 64}, {"EXPECTED_SHA256": ""}]
+    assert _run_ci_verdicts(step, rows, tmp_path) == [
+        (0, "installed"),
+        (1, ""),
+        (1, ""),
+    ]
+    wheel.with_name(wheel.name.replace("cp312", "cp311")).write_bytes(b"other")
+    assert _run_ci_verdicts(step, [good], tmp_path) == [(1, "")]
 
 
 @pytest.mark.parametrize("job_name", ["ubuntu-test", "windows-test", "macos-test"])

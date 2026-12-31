@@ -1,0 +1,34 @@
+name: Verify public release listings
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows:
+      - publish
+      - Publish VS Code Marketplace extension
+      - Publish Open VSX extension
+      - Publish JetBrains Marketplace plugin
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  distribution:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # Use the default branch only. Read run metadata, never artifact contents.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+      - name: Compare public versions with the release and installation pins
+        env:
+          CF_VERIFY_PUBLIC_LISTINGS: '1'
+          CF_RUN_TOKEN: ${{ github.event_name == 'workflow_run' && github.token || '' }}
+        run: node --test scripts/check_distribution.test.mjs

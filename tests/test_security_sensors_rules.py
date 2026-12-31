@@ -419,6 +419,59 @@ def test_js_regex_command_receiver_boundaries(tmp_path, source, expected):
     )
 
 
+def test_text_scan_distinguishes_cold_clean_and_positive_cache(monkeypatch):
+    from factoryline.security_sensors import core
+
+    source = "raw = 1\nYAML.load(params[:b])\n"
+    cold = _scan_text(source, "ruby", "sample.rb")
+    assert [(row.rule_id, row.line) for row in cold] == [("RB-YAML-002", 2)]
+    assert _scan_text(source, "ruby", "sample.rb", cached=[1]) == cold
+    assert _scan_text(source, "ruby", "sample.rb", cached=[2]) == cold
+
+    def forbidden(*args):
+        pytest.fail("a cached clean file reran the pattern matcher")
+
+    monkeypatch.setattr(core, "_line_hits", forbidden)
+    assert _scan_text("raw = 1\n", "ruby", "sample.rb", cached=[]) == []
+
+
+def test_disabled_pattern_cache_releases_parsed_modules(tmp_path, monkeypatch):
+    import ast
+    import gc
+    import weakref
+
+    from factoryline.security_sensors import fast_checks
+
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", "0")
+    (tmp_path / ".factory").mkdir()
+    sources = []
+    for i in range(4):
+        path = tmp_path / f"route{i}.py"
+        path.write_text(f"subprocess.run(cmd{i}, shell=True)\n", encoding="utf-8")
+        sources.append(path)
+
+    original = ast.parse
+    parsed = []
+
+    def capture(text, *args, **kwargs):
+        tree = original(text, *args, **kwargs)
+        if isinstance(text, str) and text.startswith("subprocess.run(cmd"):
+            parsed.append(weakref.ref(tree))
+        return tree
+
+    monkeypatch.setattr(ast, "parse", capture)
+    for _ in range(2):
+        parsed.clear()
+        cache = fast_checks._sensor_cache_path(tmp_path)
+        assert cache is None
+        report = scan_tree(tmp_path, files=sources, cache_path=cache)
+        assert report["cache_hits"] == 0 and report["files_scanned"] == 4
+        assert len(parsed) >= 4
+        gc.collect()
+        assert all(ref() is None for ref in parsed)
+    assert not (tmp_path / ".factory" / "cache").exists()
+
+
 def test_php_eval_reports_alias_at_sink(tmp_path):
     f = tmp_path / "t.php"
     f.write_text("$s = $_GET['x'];\neval($s);\n", encoding="utf-8")

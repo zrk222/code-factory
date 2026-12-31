@@ -6,6 +6,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { corpusDigest, summarize, scanCosts } from './scan_benchmark.mjs';
 
+test('cold matrix excludes editor tags and still exercises scanner changes before release', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/audit-benchmark.yml', import.meta.url), 'utf8');
+  const tag = workflow.match(/^    tags: \['([^']+)'\]/m)?.[1];
+  assert.equal(tag, 'v[0-9]+.[0-9]+.[0-9]+');
+  const pattern = new RegExp('^' + tag.replaceAll('.', '\\.') + '$');
+  for (const name of ['v0.56.7', 'v12.300.101']) assert.match(name, pattern);
+  for (const name of ['vscode-v2.1.6', 'vscode-v2.1.6+build.1', 'jetbrains-v2.1.6', 'v1x2x3'])
+    assert.doesNotMatch(name, pattern);
+  assert.match(workflow, /--generate 10 --workers 1 --runs 2/);
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.match(workflow, /files: \[10, 100, 1000\]/);
+});
+
 test('one-worker release timing pools only two matching five-run shards', t => {
   const workflow = readFileSync(new URL('../.github/workflows/audit-benchmark.yml', import.meta.url), 'utf8');
   const source = workflow.split("node --input-type=module <<'JS'")[1].split(/\r?\n +JS\b/)[0];

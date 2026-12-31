@@ -691,7 +691,7 @@ def _unit_status(child: subprocess.Popen, unit: _CleanupUnit) -> bool | None:
         if counts[0] > 1:
             _windows_snapshot(unit, counts)
         if unit.snapshot_total is not None and counts[0] != unit.snapshot_total:
-            # A child joined after enumeration. Its exit was never observed.
+            # An unobserved child joined.
             return None
         return _windows_members_exited(unit.members)
     return _posix_group_status(unit.pgid)
@@ -699,7 +699,7 @@ def _unit_status(child: subprocess.Popen, unit: _CleanupUnit) -> bool | None:
 
 def _terminate_unit(child: subprocess.Popen, unit: _CleanupUnit) -> bool:
     clean = True
-    # Capture children that called setsid before killing the group erases parentage.
+    # Record setsid children before killing the group.
     _observe_descendants(child, unit, force=True)
     try:
         if os.name == "nt":
@@ -733,15 +733,17 @@ def _await_cleanup(
     if terminate:
         _terminate_unit(child, unit)
     deadline = time.monotonic() + CLEANUP_TIMEOUT_SECONDS
+    retried = False
     while True:
         status = _unit_status(child, unit)
         escaped = _escaped_descendant_status(unit)
-        if escaped is not True:
+        if escaped is False or (escaped is None and retried):
             return False
-        if status is True:
+        if status is True and escaped is True:
             return True
         if time.monotonic() >= deadline:
             return False
+        retried |= escaped is None
         time.sleep(0.01)
 
 

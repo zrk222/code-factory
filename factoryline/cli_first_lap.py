@@ -2313,18 +2313,21 @@ def _out_of_time(args, report, budget, exc):
         return "BLOCK"
     required = args.strict or args.agent or args.task or report.get("required_security")
     progress = "Check incomplete" if lanes else "Nothing was judged"
-    report["actions"].append(
-        f"{exc} {progress} within {budget}s."
-        + (
-            ""
-            if args.since
-            else " Review the slow lane or run a clean PR check with --since origin/main."
-        )
+    help_text = (
+        " Review the slow lane or run a clean PR check with --since origin/main."
     )
+    hint = "" if args.since else help_text
+    report["actions"].append(f"{exc} {progress} within {budget}s.{hint}")
     return "BLOCK" if required else "INCOMPLETE"
 
 
 def _run_check(args):
+    if getattr(args, "team", False) or getattr(args, "solo", False):
+        if args.diff or args.lanes or args.install_hooks or args.watch or args.skip:
+            print("Choose a profile or a separate workflow.", file=sys.stderr)
+            return 2
+        if args.team:
+            args.since, args.strict = "origin/main", True
     if args.diff or args.lanes or args.install_hooks:
         from .cli_deep_audit import run_check_lanes
 
@@ -2337,13 +2340,10 @@ def _run_check(args):
 def _evaluate_check(args, *, preparing=False):
     if getattr(args, "require_complete", False):
         args.strict = True
-
     start = time.monotonic()
-    budget = (
-        args.budget
-        if args.budget is not None
-        else (_DAILY_DEFAULT_LIMIT if args.since else 10)
-    )
+    team = getattr(args, "team", False)
+    default = _DAILY_DEFAULT_LIMIT if args.since else 10
+    budget = args.budget if args.budget is not None else (240 if team else default)
     report = {
         "schema": "factory.check.v1",
         "scope": "pr" if args.since else "staged",
@@ -2353,8 +2353,10 @@ def _evaluate_check(args, *, preparing=False):
         "actions": [],
         "release_approval": False,
     }
+    if team or getattr(args, "solo", False):
+        report["profile"] = "team" if team else "solo"
     try:
-        _validate_check_args(args, budget, 300)
+        _validate_check_args(args, budget, 240 if team else 300)
         report["task"] = args.task
         if getattr(args, "auto_audit", False):
             report["schema"] = "factory.auto-audit.v1"
@@ -2365,7 +2367,7 @@ def _evaluate_check(args, *, preparing=False):
     except UnknownCheckBase as exc:
         report["verdict"] = "BLOCK"
         report["nothing_selected"] = "snapshot" not in report
-        report["actions"].append(str(exc))
+        report["actions"].append("Missing origin/main. Fetch it." if team else str(exc))
     except CheckDeadline as exc:
         if lane := getattr(exc, "lane", None):
             report["timed_out_lane"] = lane
@@ -2406,14 +2408,13 @@ def _emit_check(args, report):
         print(json.dumps(report, sort_keys=True), flush=True)
     elif report["verdict"] != "PASS" or getattr(args, "explain", False) or args.strict:
         _print_daily_check(report)
+    elif report.get("profile") == "solo":
+        count, ms = len(report["snapshot"]["paths"]), report["elapsed_ms"]
+        print(_paint(f"PASS · Solo · staged files only ({count}) · {ms} ms", "green"))
+        print(next(iter(report["actions"]), "Review with git diff --cached."))
     else:
-        label = (
-            "changed files only"
-            if any(
-                row.get("scan_scope") == "committed_changes" for row in report["lanes"]
-            )
-            else "local scope"
-        )
+        scopes = {r.get("scan_scope") for r in report["lanes"]}
+        label = "changed files only" if "committed_changes" in scopes else "local scope"
         summary = (
             f"PASS · {report['scope']} check · {report['elapsed_ms']} ms · {label}"
         )

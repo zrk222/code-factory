@@ -2,7 +2,7 @@
 
 **Code Factory checks the code you’re about to commit and can show you a specific bug that slips past a passing test.** Use it in an existing Git project, assemble a feature from a brief, or let a passing staged check start the build. Local CLI audits are free and unlimited.
 
-**[Core 0.56.4](https://github.com/zrk222/code-factory/releases/tag/v0.56.4) · 28 December 2026 · Python 3.11+**
+**[Core 0.56.7](https://github.com/zrk222/code-factory/releases/tag/v0.56.7) · 30 December 2026 · Python 3.11+**
 
 [Try the demo](#try-the-checkout-example) · [Choose a workflow](#choose-a-workflow) · [See all seven bricks](#what-the-seven-bricks-do) · [Open Live](#follow-a-change-in-code-factory-live) · [Release status](#release-and-source-status)
 
@@ -11,7 +11,7 @@
 With [uv](https://docs.astral.sh/uv/) installed, try the bundled checkout example. It runs locally without a project, account or model key.
 
 ```sh
-uvx --python 3.11 --from factoryline-code-factory==0.56.4 factory first-proof
+uvx --python 3.11 --from factoryline-code-factory==0.56.7 factory first-proof
 ```
 
 A $60 order should ship free. The example breaks that rule. A test that checks only the return type still passes. The test that checks the customer’s outcome fails.
@@ -24,7 +24,7 @@ A $60 order should ship free. The example breaks that rule. A test that checks o
 
 Install the CLI once with Python 3.11 or newer. Run the next two commands at the root of a trusted Git project after staging a change.
 
-Core 0.56.4 requires Python 3.11+. Python 3.10 cannot install this release.
+Core 0.56.7 requires Python 3.11+. Python 3.10 cannot install this release.
 An unpinned install on 3.10 can select the older 0.54.0 instead. Use the explicit
 Python version below and check `factory --version`.
 
@@ -36,7 +36,7 @@ factory first-proof --mine
 
 The staged check reads the Git index offline. If no changes are staged, the check has nothing to review. First Proof runs project tests in a temporary copy. Only run those tests in a checkout you trust.
 
-In this checkout, a missed break exits 1, including the deliberately hollow built-in sample. With the published 0.56.4 CLI, use `factory first-proof --mine --strict` to fail CI on missed breaks.
+First Proof exits 1 when a test misses a deliberate break. The bundled example demonstrates this exit on purpose. Use `factory first-proof --mine --strict` to also fail CI on changed functions without a test.
 
 | Your goal | Start here | What happens next |
 | --- | --- | --- |
@@ -161,7 +161,7 @@ The optional [RED-TEAM bridge](EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) con
 
 ## Release and source status
 
-[Core 0.56.4 is available on PyPI](https://pypi.org/project/factoryline-code-factory/0.56.4/). Live paid redemption and production tenant isolation remain unverified.
+[Core 0.56.7 is available on PyPI](https://pypi.org/project/factoryline-code-factory/0.56.7/). Live paid redemption and production tenant isolation remain unverified.
 
 **Claude Code workaround for 0.56.2.** If a push leaves only new Governor files, add the following patterns to the file printed by `git rev-parse --git-path info/exclude`. Rerun the same `factory check --since` command and review any other changes separately. The [0.56.4 patch](../CHANGELOG.md) handles these paths automatically.
 
@@ -179,7 +179,7 @@ The optional [RED-TEAM bridge](EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) con
 
 Run `factory --version` before comparing your installation with the repository. Python 3.10 can resolve an unpinned install to 0.54.0.
 
-The core 0.56.4 `[factory]` extra pins SpecLine 0.6.1, ForgeLine
+The core 0.56.7 `[factory]` extra pins SpecLine 0.6.1, ForgeLine
 0.10.10, HSF 0.6.1 and Prestige 0.9.1. The companion packages keep their own versions. The published
 ProofLab fixture exercises ForgeLine in Python. Its optional TypeScript lanes
 remain unverified in the shipped build.
@@ -232,7 +232,7 @@ The [ProofLab fixture](../examples/prooflab) exercises five of the seven bricks.
 From this repository’s root, run the isolated example with uv.
 
 ```sh
-uv run --isolated --no-project --python 3.11 --with 'factoryline-code-factory[factory]==0.56.1' python -I scripts/prooflab_e2e.py
+uv run --isolated --no-project --python 3.11 --with 'factoryline-code-factory[factory]==0.56.7' python -I scripts/prooflab_e2e.py
 ```
 
 Look for `"verified": true` and `"cases_passed": 5`. The case `approval-at-threshold` shows why the boundary matters. Changing `>= 75` to `> 75` incorrectly denies an applicant who scored exactly 75. [Inspect the runner](../scripts/prooflab_e2e.py)

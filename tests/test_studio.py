@@ -9120,21 +9120,39 @@ def _serve_live_ports(studio, live, monkeypatch):
     return ports
 
 
+@pytest.mark.parametrize("busy", [False, True])
 def test_live_viewer_keeps_its_workspace_port_across_build_restarts(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, busy
 ):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import errno
+
     from factoryline import live_activity as live, studio
 
     directory = live.live_directory(tmp_path, create=True)
     ports = _serve_live_ports(studio, live, monkeypatch)
     expected = _workspace_port(tmp_path)
-    assert _workspace_port(tmp_path) == expected
+    base, span = studio._WORKSPACE_PORT_BASE, studio._WORKSPACE_PORT_SPAN
+    selected = base + (expected - base + int(busy)) % span
+    attempts = []
+
+    def bind(address, handler):
+        host, port = address
+        assert host == studio.LOOPBACK_HOST
+        attempts.append(port)
+        if busy and port == expected:
+            raise OSError(errno.EADDRINUSE, "busy workspace port")
+        return nullcontext(SimpleNamespace(server_port=port))
+
+    monkeypatch.setattr(studio, "_LiveServer", bind)
     for _ in range(2):
         # A new build leaves no reusable marker. The open tab must still work.
         for name in ("viewer.json", "viewer-builds.json"):
             (directory / name).unlink(missing_ok=True)
         studio.serve_activity(tmp_path, directory, 0, background=True)
-    assert ports == [expected, expected]
+    assert attempts == ([expected, selected] if busy else [expected]) * 2
+    assert ports == [selected, selected]
 
 
 def test_live_retiring_build_retries_registered_port_only(tmp_path, monkeypatch):
@@ -15850,6 +15868,129 @@ def test_live_reconnect_replaces_pending_request_and_recovers(tmp_path):
         expect(page.locator("#reconnect-help")).to_be_hidden()
         expect(page.locator("#foundry-status-pill")).not_to_have_text("Disconnected")
         assert page.evaluate("latestLive.restored && !failures && !inFlight && !!timer")
+
+
+def test_live_inline_script_is_fully_scanned_without_shell_false_positives(tmp_path):
+    from factoryline.release_route_integrity import _inline_body
+    from factoryline.security_sensors.fast_checks import captured_patterns
+
+    page = (Path(__file__).parents[1] / "factoryline/studio_live.html").read_bytes()
+    inline = _inline_body(page)
+    assert inline is not None
+    script = inline[1]
+    target = tmp_path / "inline.js"
+    for body, expected in (
+        (script, 0),
+        (script + b"\nchild_process.exec(userCommand);\n", 1),
+    ):
+        target.write_bytes(body)
+        pins = {target.name: hashlib.sha256(body).hexdigest()}
+        result = captured_patterns(tmp_path, pins, [])
+        assert result["state"] == "OK" and result["files_scanned"] == 1
+        assert result["omitted_count"] == 0 and result["lead_count"] == expected
+
+
+def test_live_check_profiles_copy_only_and_preserve_staged_rechecks(tmp_path):
+    before = """window.copied = [];
+      Object.defineProperty(navigator, "clipboard", {value: {
+        writeText: async command => window.copied.push(command)
+      }});
+      if (!localStorage.getItem("cf.live.checkProfile"))
+        localStorage.setItem("cf.live.checkProfile", "team; invalid");"""
+    with _factory_scene(tmp_path, 456, 686, before=before) as (page, expect):
+        header = page.locator("header.bar")
+        group = header.get_by_role("group", name="Check profile")
+        solo = group.get_by_role("button", name="Solo")
+        team = group.get_by_role("button", name="Team")
+        copy = header.locator("#profile-copy")
+        scope = page.locator("#profile-scope")
+        posts = []
+        page.on(
+            "request",
+            lambda req: posts.append(req.url) if req.method == "POST" else None,
+        )
+        expect(solo).to_have_attribute("aria-pressed", "true")
+        expect(scope).to_contain_text("Offline")
+        copy.click()
+        expect(copy).to_have_text("Copied")
+        team.press("Space")
+        expect(team).to_have_attribute("aria-pressed", "true")
+        expect(solo).to_have_attribute("aria-pressed", "false")
+        expect(scope).to_contain_text("origin/main")
+        expect(scope).to_contain_text("240s")
+        expect(copy).to_have_text("Copy check")
+        copy.click()
+        expect(copy).to_have_text("Copied")
+        assert [s.split(" -- factory check ")[1] for s in page.evaluate("copied")] == [
+            "--solo",
+            "--team",
+        ]
+        assert page.evaluate("starterCommand('codex')").endswith("check --staged")
+        assert page.evaluate("starterCommand('codex','abc')").endswith(
+            "check --since abc"
+        )
+        page.reload()
+        expect(team).to_have_attribute("aria-pressed", "true")
+        page.evaluate("""() => {
+            navigator.clipboard.writeText=()=>new Promise((_,reject)=>window.denyCopy=reject);
+        }""")
+        copy.click()
+        solo.click()
+        page.evaluate("window.denyCopy(new Error('late denial'))")
+        expect(page.locator("#profile-command")).to_be_hidden()
+        team.click()
+        page.evaluate("""() => {
+            navigator.clipboard.writeText=async command=>window.copied.push(command);
+        }""")
+        copy.click()
+        expect(copy).to_have_text("Copied")
+        page.evaluate("""() => {
+            navigator.clipboard.writeText=async()=>{throw Error('denied')};
+        }""")
+        copy.click()
+        field = page.locator("#profile-command")
+        expect(field).to_be_focused()
+        expect(copy).to_have_text("Copy check")
+        assert copy.get_attribute("data-copied") is None
+        assert field.input_value().endswith(" -- factory check --team")
+        solo.press("Enter")
+        expect(field).to_be_hidden()
+        expect(field).to_have_value("")
+        assert not posts
+
+
+def test_live_check_profile_fits_and_survives_unavailable_storage(tmp_path):
+    before = """Object.defineProperty(window, "localStorage", {
+      get() {throw new Error("Storage unavailable")}
+    });"""
+    with _factory_scene(tmp_path, 534, 686, before=before) as (page, expect):
+        for mode, theme, width in (
+            ("factory", "dark", 534),
+            ("balanced", "light", 390),
+            ("senior", "dark", 320),
+        ):
+            page.set_viewport_size({"width": width, "height": 686})
+            page.evaluate(
+                "theme => document.documentElement.dataset.theme=theme", theme
+            )
+            page.locator(f'[data-cf-set-mode="{mode}"]').click()
+            for profile in ("team", "solo"):
+                button = page.locator(f'[data-check-profile="{profile}"]')
+                button.click()
+                expect(button).to_have_attribute("aria-pressed", "true")
+                assert page.locator("header.bar #check-profile").evaluate(
+                    """bar => {
+                    const header=bar.closest("header").getBoundingClientRect();
+                    const box=bar.getBoundingClientRect();
+                    return bar.scrollWidth <= bar.clientWidth &&
+                    box.top >= header.top && box.bottom <= header.bottom &&
+                    box.left >= header.left && box.right <= Math.min(innerWidth,header.right) &&
+                    [...bar.querySelectorAll('button')].every(b => {
+                      const r = b.getBoundingClientRect();
+                      return [-21,21].every(dy => b.contains(document.elementFromPoint(
+                        r.x+r.width/2, r.y+r.height/2+dy)));
+                    })}"""
+                )
 
 
 def test_live_factory_header_keeps_two_aligned_rows_at_534px(tmp_path):

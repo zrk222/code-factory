@@ -1930,6 +1930,8 @@ def _check_options(sub: Any) -> None:
         help="project interpreter with pytest (requires --trust-tests)",
     )
     scope = check.add_mutually_exclusive_group()
+    scope.add_argument("--solo", action="store_true", help="check staged files offline")
+    scope.add_argument("--team", action="store_true", help="strict PR on origin/main")
     scope.add_argument("--staged", action="store_true", help="check the index offline")
     check.add_argument("--reject-hollow", action="store_true", help="reject hollow")
     scope.add_argument(
@@ -1959,7 +1961,7 @@ def _check_options(sub: Any) -> None:
         "--budget",
         "--budget-seconds",
         type=int,
-        help="set a shared 1-300s deadline (default 10s per staged path or 128 KiB of Python, whichever is greater, up to 90s, 90s PR)",
+        help="shared deadline in seconds (staged 10–90, PR 90, Team 240 by default, maximum 240 for Team or 300 otherwise)",
     )
     check.add_argument(
         "--explain", action="store_true", help="show the per-lane verdict and evidence"

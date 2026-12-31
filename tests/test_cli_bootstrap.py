@@ -3066,6 +3066,63 @@ def test_daily_pr_keeps_workspace_proof_and_security_requests(tmp_path, monkeypa
     assert calls[-1] == ("--deep", "--worker-config", "signed.json", "--check-deps")
 
 
+@pytest.mark.parametrize(
+    "flags",
+    [["--team", "--solo"], ["--team", "--since", "HEAD"], ["--solo", "--staged"]],
+)
+def test_daily_check_profiles_reject_mixed_scopes(flags):
+    from factoryline import cli
+
+    with pytest.raises(SystemExit) as error:
+        cli._build_parser().parse_args(["check", *flags])
+    assert error.value.code == 2
+
+
+def test_daily_check_profiles_use_index_and_branch(tmp_path, capsys):
+    _git(tmp_path, "init", "-q")
+    path = tmp_path / "value.py"
+    path.write_text("value = 1\n", encoding="utf8")
+    base = _commit(tmp_path, "base")
+    args = ["check", "--root", str(tmp_path)]
+    assert main([*args, "--solo"]) == 0
+    assert "NO_CHANGES" in capsys.readouterr().out
+    path.write_text("value = 2\n", encoding="utf8")
+    _git(tmp_path, "add", "value.py")
+    solo = _daily_verdict(tmp_path, capsys, "--solo")
+    assert solo["profile"] == "solo" and solo["scope"] == "staged"
+    assert solo["snapshot"]["paths"] == ["value.py"]
+    assert main([*args, "--solo"]) == 0
+    assert "Solo · staged files only (1)" in capsys.readouterr().out
+    _commit(tmp_path, "edit")
+    missing = _daily_verdict(tmp_path, capsys, "--team")
+    assert missing["verdict"] == "BLOCK" and "origin/main" in missing["actions"][0]
+    _git(tmp_path, "update-ref", "refs/remotes/origin/main", base)
+    team = _daily_verdict(tmp_path, capsys, "--team")
+    assert team["profile"] == "team" and team["scope"] == "pr"
+    assert team["budget_seconds"] == 10
+    assert team["snapshot"]["base"] == base and team["policy"] == "block"
+    assert team["lanes"][0]["scan_scope"] == "workspace"
+    assert all(row["lane"] != "first-proof" for row in team["lanes"])
+    assert main([*args, "--team", "--json", "--budget", "241"]) == 2
+    assert "240" in capsys.readouterr().out
+
+
+def test_team_profile_uses_full_budget_and_solo_preserves_blocks(
+    tmp_path, monkeypatch, capsys
+):
+    _, git, report = _daily_fixture(tmp_path, monkeypatch)
+    args = ["check", "--root", str(tmp_path)]
+    assert main([*args, "--team", "--json"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["budget_seconds"] == 240
+    report["state"] = "BLOCK"
+    report["static_security"]["state"] = "BLOCK"
+    assert main([*args, "--solo", "--strict"]) == 2
+    output = capsys.readouterr().out
+    assert "Required evidence missing" in output or "Next:" in output
+    assert "Review with git diff" not in output
+
+
 def test_daily_check_empty_index_and_generated_receipts(tmp_path, monkeypatch, capsys):
     import time
 
