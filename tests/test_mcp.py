@@ -6252,6 +6252,182 @@ def test_context_brief_prioritizes_failures_and_bounds_visible_manifests(
     assert "--staged" not in blocked["next_action"]
 
 
+def _staged_brief_fixture(tmp_path, monkeypatch, *, panel=True):
+    import time
+    from factoryline import ide_playbook, live_activity as live, repo_coordination
+
+    root = _agy_workspace(tmp_path, "work.py", "n = 1\n")
+    (root / ".git/info/exclude").write_text(".factory/\n", encoding="utf-8")
+    if panel:
+        _agy_edit(root, "work.py", "n = 2\n")
+    else:
+        (root / "work.py").write_text("n = 2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "work.py"], cwd=root, check=True)
+    snapshot = repo_coordination._check_snapshot(
+        root, time.monotonic() + 10, None, False
+    )
+    check = dict(
+        verdict="PASS",
+        scope="staged",
+        receipt_bound=True,
+        receipt_sha256="a" * 64,
+        binding=dict(
+            view_sha256=live._workspace_hash(root),
+            snapshot_sha256=live.compat_sha(snapshot),
+        ),
+    )
+    operations = []
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: None)
+    monkeypatch.setattr(
+        live, "_workspace_operations", lambda *a, **kw: (operations, check)
+    )
+    return root, check, operations
+
+
+def _ide_brief(root, *, antigravity=False):
+    from factoryline import mcp
+
+    params = {"name": "factory.context_brief", "arguments": {}}
+    if antigravity:
+        params["name"] = "factory_context_brief"
+        result = _agy_call(root, "tools/call", **params)["result"]
+    else:
+        result = mcp._tools_call(root, params)
+    (only,) = result["content"]
+    assert len(only["text"].encode()) < 2048
+    assert "work.py" not in only["text"]
+    return json.loads(only["text"])
+
+
+@pytest.mark.parametrize("panel", [True, False])
+def test_context_brief_reuses_only_the_same_staged_snapshot(
+    tmp_path, monkeypatch, panel
+):
+    root, check, _ = _staged_brief_fixture(tmp_path, monkeypatch, panel=panel)
+    brief = _ide_brief(root)
+    assert brief == _ide_brief(root, antigravity=True)
+    assert brief["staged_receipt"] == {
+        "receipt_sha256": check["receipt_sha256"],
+        "files": 1,
+    }
+    assert "Reuse" in brief["next_action"] and not any(brief["authority"].values())
+    (root / "work.py").write_text("n = 3\n", encoding="utf-8")
+    assert "staged_receipt" not in _ide_brief(root)
+    subprocess.run(["git", "add", "work.py"], cwd=root, check=True)
+    assert "staged_receipt" not in _ide_brief(root)
+
+
+def test_context_brief_rejects_other_scopes_gaps_and_active_runs(tmp_path, monkeypatch):
+    from factoryline import ide_playbook
+
+    root, check, rows = _staged_brief_fixture(tmp_path, monkeypatch)
+    original = check.copy()
+    for change in (
+        dict(verdict="WARN"),
+        dict(scope="pr"),
+        dict(receipt_bound=False),
+        dict(receipt_sha256="short"),
+        dict(thread_state="unverified"),
+        dict(external=True),
+        dict(file_limits=[{"count": 1}]),
+        dict(binding={}),
+        dict(dependency_check="BLOCK"),
+    ):
+        check.clear()
+        check.update(original | change)
+        assert "staged_receipt" not in _ide_brief(root), change
+    check.update(original | {"dependency_check": "PASS"})
+    rows.append({"status": "running"})
+    assert "staged_receipt" not in _ide_brief(root)
+    rows.clear()
+    assert "staged_receipt" in _ide_brief(root)
+    monkeypatch.setattr(
+        ide_playbook, "_open_failure", lambda *_: ("id", "check failed")
+    )
+    assert _ide_brief(root, antigravity=True)["marker"] == "OPEN_FAILURE_FIRST"
+
+
+def test_staged_brief_receipt_preserves_worker_review_and_rejects_partial_coverage(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+
+    root, check, _ = _staged_brief_fixture(tmp_path, monkeypatch)
+    operation = tmp_path / "operation-1.json"
+    binding = check["binding"]
+    head = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=root, text=True
+    ).strip()
+    row = dict(status="finished", exit_code=0)
+    worker = dict(language="go", state="REVIEW_REQUIRED", sources=1, covered=1)
+    for coverage in (worker, worker | dict(state="INCOMPLETE", covered=0)):
+        daily = dict(
+            **binding,
+            scope="staged",
+            task=None,
+            verdict="PASS",
+            weekly={},
+            receipt_sha256="b" * 64,
+            base_commit=head,
+            elapsed_ms=20,
+            lanes=1,
+            worker_coverage=[coverage],
+        )
+        daily["summary_sha256"] = live.compat_sha(daily)
+        live.write_live_record(operation.with_suffix(".daily"), daily)
+        check.clear()
+        check.update(live._daily_summary(operation, row))
+        brief = _ide_brief(root)
+        if coverage == worker:
+            assert brief["staged_receipt"]["worker_review_required"] is True
+        else:
+            assert "staged_receipt" not in brief
+
+
+def test_context_brief_rejects_head_change_and_new_untracked_file(
+    tmp_path, monkeypatch
+):
+    root, _, _ = _staged_brief_fixture(tmp_path, monkeypatch, panel=False)
+    new_file = root / "untracked.py"
+    new_file.write_text("a = 2\n", encoding="utf-8")
+    assert "staged_receipt" not in _ide_brief(root)
+    subprocess.run(["git", "add", new_file.name], cwd=root, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-qm",
+            "new base",
+            "--only",
+            new_file.name,
+        ],
+        cwd=root,
+        check=True,
+    )
+    assert "staged_receipt" not in _ide_brief(root)
+
+
+def test_antigravity_brief_puts_blockers_before_panel_overflow(tmp_path, monkeypatch):
+    from factoryline import agui
+
+    warning = dict(
+        new=True, severity="warning", line=1, lane="local", rule="W", message="review"
+    )
+    rows = [("first.py", warning)] * agui._AGY_MAX_LINES
+    rows.append(("last.py", warning | dict(severity="error")))
+    monkeypatch.setattr(agui, "_agy_take_fresh", lambda *_: rows)
+    message = agui._agy_pre_invocation(_agy_payload(_agy_workspace(tmp_path)))[
+        "injectSteps"
+    ][0]["systemMessage"]
+    listing = message["systemMessage"]
+    assert listing.index("last.py") < listing.index("first.py")
+    assert "1 more in factory_live_panel" in listing
+
+
 def test_mcp_puts_an_open_failure_before_every_answer(tmp_path, monkeypatch):
     from factoryline import ide_playbook, mcp
 
