@@ -4,7 +4,7 @@
 // Exit 0 for measured targets and full PASS, 1 for misses, 2 for unusable evidence.
 // This diagnostic never starts a scan, changes worker settings or approves delivery.
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
@@ -163,6 +163,17 @@ function replay(dir) {
   }
 }
 
+function liveSamples(path) {
+  const fd = openSync(path, 'r');
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || Date.now() - stat.mtimeMs > 10000) throw Error('stale telemetry');
+    return readFileSync(fd, 'utf8').split('\n').slice(0,-1).map(line => JSON.parse(line));
+  } finally {
+    closeSync(fd);
+  }
+}
+
 // Watch the collector's append-only samples. Never execute the recorded command.
 async function watch(dir) {
   const samples = join(dir, 'memory.jsonl');
@@ -171,8 +182,7 @@ async function watch(dir) {
     try {
       const stamp = JSON.parse(readFileSync(join(dir, 'timing.json'), 'utf8'));
       if (stamp.result_sha256) return replay(dir);
-      if (Date.now() - statSync(samples).mtimeMs > 10000) throw Error('stale telemetry');
-      const data = readFileSync(samples, 'utf8').split('\n').slice(0,-1).map(line => JSON.parse(line));
+      const data = liveSamples(samples);
       const mark = milestones(readFileSync(join(dir, 'progress.txt'), 'utf8')).at(-1);
       if (data.length < 2 || !mark) continue;
       invalidReads = 0;

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -78,6 +78,17 @@ test('worker speed waits for children and handles a partial sample during startu
   assert.equal(JSON.parse(line.toString()).active,null);
   f.save();
   assert.equal((await finished)[0],0);
+});
+
+test('worker speed rejects a stale live stream without reporting activity', t => {
+  const f = trial(t);
+  const path = join(f.save(), 'memory.jsonl');
+  f.write('timing.json','{}');
+  utimesSync(path, 1, 1);
+  const stale = f.cli('--watch-run');
+  assert.equal(stale.status,2);
+  assert.equal(stale.stdout,'');
+  assert.doesNotMatch(stale.stderr, /"active"/);
 });
 
 test('worker speed rejects partial, reused, drifted and late evidence even with exit zero', t => {
