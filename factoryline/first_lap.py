@@ -27,6 +27,7 @@ from . import canonical_or_bytes_sha as _sha
 from . import file_sha256 as _file_sha
 from . import assembly_process
 from .assembly_process import _pinned_staged_node, _run_staged_node
+from .assembly_process import _JS_SUFFIXES, _isolated_js_source, _staged_node_configured
 from . import CodedMessageError
 from .proof_delta_telemetry import (
     _declaration_rename as _declaration_rename,
@@ -1646,9 +1647,6 @@ process.stdout.write('CHECKED:'+checked);
 """
 
 
-_JS_SUFFIXES = (".js", ".mjs", ".cjs")
-
-
 def _isolated_ts_source(name, data):
     return (
         name.endswith(".ts")
@@ -1656,14 +1654,6 @@ def _isolated_ts_source(name, data):
         and 0 < len(data) <= 262144
         and b"\0" not in data
         and b"@ts-" not in data.lower()
-    )
-
-
-def _isolated_js_source(name, data):
-    return (
-        Path(name).suffix.lower() in _JS_SUFFIXES
-        and 0 < len(data) <= 262144
-        and b"\0" not in data
     )
 
 
@@ -1909,11 +1899,16 @@ def _remaining_workflow_gaps(other, paths, row, scan, compiler, policy):
     return other
 
 
-def _staged_node_configured(key):
-    if key == "typescript":
-        return os.getenv("FACTORY_STAGED_TS_LIB")
-    env = "FACTORY_STAGED_BASH" if key == "shell" else "FACTORY_STAGED_NODE"
-    return os.getenv(env) and os.getenv(env + "_SHA256")
+def staged_scope_valid(result, packets, live):
+    if result["static_security"]["state"] == "NO_SOURCES":
+        valid = assembly_process.staged_javascript_inventory(result, packets)
+        return valid and live._static_receipt_current(result)
+    semantic = result["gate"]["semantic_coverage"]
+    return (
+        live._static_scope_clean(result)
+        and semantic["status"] == "complete"
+        and semantic["partial_lanes"] == []
+    )
 
 
 def _staged_language_scope(compiler, row, scan):

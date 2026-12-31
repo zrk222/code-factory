@@ -178,12 +178,14 @@ function liveSamples(path) {
 async function watch(dir) {
   const samples = join(dir, 'memory.jsonl');
   let invalidReads = 0;
+  let initialized = false;
   for (const began = Date.now(); Date.now() - began < 280000; await delay(1500)) {
     try {
       const stamp = JSON.parse(readFileSync(join(dir, 'timing.json'), 'utf8'));
       if (stamp.result_sha256) return replay(dir);
       const data = liveSamples(samples);
       const mark = milestones(readFileSync(join(dir, 'progress.txt'), 'utf8')).at(-1);
+      initialized = true;
       if (data.length < 2 || !mark) continue;
       invalidReads = 0;
       const [elapsed, free] = data.at(-1);
@@ -195,6 +197,10 @@ async function watch(dir) {
         visited:mark.done, total:mark.total, files_per_second:mark.done && seconds(mark.done / elapsed),
         below_floor:analysis && (!last?.observed || last.active < 4)}));
     } catch (err) {
+      if (!initialized && err.code === 'ENOENT' && Date.now() - began < 5000) {
+        console.error('Waiting for initial worker samples');
+        continue;
+      }
       if (err instanceof SyntaxError && ++invalidReads <= 2) continue; // timing.json may be mid-write
       console.error('Worker telemetry unavailable', err.code ?? err.name);
       return 2;

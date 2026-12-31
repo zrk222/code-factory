@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 
 from .runtime_audit_stateful import summarize_scan_coverage
-from . import compat_sha, is_sha256_hex
+from . import compat_sha, first_lap, is_sha256_hex
 from .context_protocol_audit import _scan_auth_key
 from .proof_reuse import (
     _db_adapter_rows as _load_adapter_rows,
@@ -48,7 +48,6 @@ def _database_inputs(other, paths, row, scan, compiler):
         or not scan.get("staged_scope")
     ):
         return other
-    from .first_lap import _staged_source_blobs
 
     names = [
         p
@@ -69,7 +68,7 @@ def _database_inputs(other, paths, row, scan, compiler):
     }
     if not all(pins.get(p) and pins[p] == checked.get(p) for p in names):
         return other
-    blobs = _staged_source_blobs(
+    blobs = first_lap._staged_source_blobs(
         *compiler, names, scan["staged_scope"], None, "database"
     )
     inputs = {p: sha256(raw).hexdigest() for p, raw in blobs.items()}
@@ -149,7 +148,6 @@ def _proof_request_count(raw):
 
 
 def _request_documents(names, row, scope, compiler):
-    from .first_lap import _staged_source_blobs
     from .release_route_integrity import _document_fully_checked
 
     policy = row.get("file_policy") or {}
@@ -166,7 +164,9 @@ def _request_documents(names, row, scope, compiler):
         or {f["path"] for f in files} != set(names)
     ):
         return None
-    blobs = _staged_source_blobs(*compiler, names, scope, None, "proof request")
+    blobs = first_lap._staged_source_blobs(
+        *compiler, names, scope, None, "proof request"
+    )
     for item in files:
         raw = blobs[item["path"]]
         if len(raw) != item.get("bytes") or sha256(raw).hexdigest() != item.get(
@@ -703,8 +703,6 @@ def _staged_observer(root, expected, patterns):
 
 
 def _staged_language_proof(root, deadline, result, paths):
-    from .first_lap import staged_language_gaps
-
     _, text_kind, _ = _staged_fast_checks()
     unsupported = sorted(
         {
@@ -721,7 +719,7 @@ def _staged_language_proof(root, deadline, result, paths):
         pattern_state=patterns["state"],
         pattern_files=patterns["files_scanned"],
     )
-    return not unsupported or not staged_language_gaps(
+    return not unsupported or not first_lap.staged_language_gaps(
         unsupported, paths, row, result, (root, deadline)
     )
 
@@ -742,7 +740,7 @@ def _staged_live_checks(result, live):
         return None
     if (
         not _staged_source_proof(result)
-        or not live._static_scope_clean(result)
+        or not first_lap.staged_scope_valid(result, packets, live)
         or result.get("commit_scope") is not None
     ):
         return None
@@ -753,8 +751,6 @@ def _staged_live_checks(result, live):
         or gate["reasons"] != []
         or gate["advisory"] != []
         or not _same_count(gate["accepted"])
-        or gate["semantic_coverage"]["status"] != "complete"
-        or gate["semantic_coverage"]["partial_lanes"] != []
     ):
         return None
     if result["assessment"]["files_truncated"] is not False:
@@ -810,6 +806,9 @@ def _staged_live_bindings(result, packets):
     ):
         return None
     audit = result["static_security"]
+    if audit["state"] == "NO_SOURCES":
+        # All captured files still require observer, index and compiler proof below.
+        return expected
     coverage = audit["audit_coverage"]
     python = {name: digest for name, digest in expected.items() if name.endswith(".py")}
     supporting = result.get("supporting_inputs", {})

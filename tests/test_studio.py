@@ -17900,3 +17900,49 @@ def test_live_staged_static_only_revalidates_exact_index(tmp_path, monkeypatch, 
         != result["staged_scope"]["change_sha256"]
     )
     assert live.live_view_snapshot(tmp_path)["operations"][0]["verdict"] == "INCOMPLETE"
+
+
+def test_live_staged_js_requires_current_pinned_node_for_every_blob(
+    tmp_path, monkeypatch, capsys
+):
+    import shutil
+    import subprocess
+    from factoryline import cli_bootstrap, live_activity as live
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not installed")
+    node = Path(node_bin).resolve()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FACTORY_LIVE_HOST", "codex")
+    monkeypatch.setenv("FACTORY_LIVE_APP", "staged-js")
+    monkeypatch.delenv("FACTORY_LIVE_OPERATION", raising=False)
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(node))
+    monkeypatch.delenv("FACTORY_STAGED_NODE_SHA256", raising=False)
+    subprocess.run(["git", "init", "-q", "--template="], check=True)
+    directory = live.live_directory(tmp_path, create=True)
+    live.write_live_record(directory / "viewer.json", {"port": 4567})
+    source = tmp_path / "app.mjs"
+    source.write_bytes(b"export const ok = true;\n")
+    (tmp_path / "util.cjs").write_bytes(b"module.exports = 12;\n")
+    subprocess.run(["git", "add", "--", "app.mjs", "util.cjs"], check=True)
+
+    def run(*extra):
+        args = ["scan", "--root", ".", "--staged", "--json", *extra]
+        assert cli_bootstrap.main(args) == (2 if extra else 0)
+        result = json.loads(capsys.readouterr().out)
+        assert result["verdict"] == "INCOMPLETE"
+        assert result["worker_missing"] == {"javascript": 2}
+        return live.live_view_snapshot(tmp_path)["operations"][0]["verdict"]
+
+    assert run() == "INCOMPLETE"
+    monkeypatch.setenv("FACTORY_STAGED_NODE_SHA256", "0" * 64)
+    assert run() == "INCOMPLETE"
+    monkeypatch.setenv(
+        "FACTORY_STAGED_NODE_SHA256", hashlib.sha256(node.read_bytes()).hexdigest()
+    )
+    source.write_bytes(b"export const ok = ;\n")
+    assert run() == "STATIC_CLEAN"
+    assert run("--require-complete") == "INCOMPLETE"
+    subprocess.run(["git", "add", "--", "app.mjs"], check=True)
+    assert run() == "INCOMPLETE"

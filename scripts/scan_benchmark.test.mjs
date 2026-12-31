@@ -34,7 +34,7 @@ function trial(t, workers = 4, wall = 20) {
     return dir;
   };
   const cli = flag => spawnSync(process.execPath, ['evals/scan_workers.mjs', flag, dir], {encoding:'utf8'});
-  return {marks, memory, state, report, save, write, cli};
+  return {dir, marks, memory, state, report, save, write, cli};
 }
 
 test('worker speed accepts 4 and 8 active children and exactly 270 seconds', t => {
@@ -68,12 +68,15 @@ test('worker speed monitors the tail after all visits until the phase changes', 
 
 test('worker speed waits for children and handles a partial sample during startup', {timeout:12000}, async t => {
   const f = trial(t);
-  const root = f.save();
+  const root = f.dir;
   f.write('timing.json','{}');
   f.write('memory.jsonl','[2,3000,[[1,0,50,1]]]\n[4,3000,[[1,0,50,2]]]\n[6,');
   const child = spawn(process.execPath, ['evals/scan_workers.mjs','--watch-run',root]);
   t.after(() => child.kill());
   const finished = once(child, 'close');
+  const [waiting] = await once(child.stderr, 'data');
+  assert.match(waiting.toString(), /Waiting for initial worker samples/);
+  f.write('progress.txt',f.marks.join('\n'));
   const [line] = await once(child.stderr, 'data');
   assert.equal(JSON.parse(line.toString()).active,null);
   f.save();
