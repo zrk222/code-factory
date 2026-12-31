@@ -1362,6 +1362,7 @@ fn clear_ast_sidecars(py: Python<'_>, tree: &Bound<'_, PyAny>, enroll: bool) -> 
     let mut types = HashSet::new();
     let mut largest = 0;
     let mut needs_cleanup = enroll;
+    let mut may_release_objects = false;
     // Reject unsupported layouts before any mutation. Keep the whole walk alive
     // while deletions can release objects and invoke Python finalizers.
     for node in &nodes {
@@ -1393,6 +1394,8 @@ fn clear_ast_sidecars(py: Python<'_>, tree: &Bound<'_, PyAny>, enroll: bool) -> 
                 if !ffi::PyType_GetSlot(ffi::Py_TYPE(value), ffi::Py_tp_finalize).is_null() {
                     return Ok(false);
                 }
+                // Exact built-in scalars cannot own nested Python finalizers.
+                may_release_objects |= !is_exact_plain_scalar_ptr(value);
                 if ffi::PyUnicode_AsUTF8AndSize(key, std::ptr::null_mut()).is_null() {
                     let error = PyErr::fetch(py);
                     if error.is_instance_of::<pyo3::exceptions::PyUnicodeEncodeError>(py) {
@@ -1437,8 +1440,18 @@ fn clear_ast_sidecars(py: Python<'_>, tree: &Bound<'_, PyAny>, enroll: bool) -> 
             dict.set_item(&bound_names, py.None())?;
         }
     }
-    // Nested finalizers can modify nodes already processed. Verify live
-    // dictionaries before declaring success, without retrying partial work.
+    // Dropping a container can invoke a nested finalizer that replaces a
+    // statement or grows the tree. Bound the second walk to the original
+    // count and compare identities while the original nodes are still held.
+    if may_release_objects {
+        let Some((true, current, _)) = fast_bfs_walk(py, tree, Some(nodes.len()), false)? else {
+            return Err(PyValueError::new_err("AST tree changed during cleanup"));
+        };
+        if current.len() != nodes.len() || current.iter().zip(&nodes).any(|(a, b)| !a.is(b)) {
+            return Err(PyValueError::new_err("AST tree changed during cleanup"));
+        }
+    }
+    // Also reject reinjected sidecars on nodes already processed.
     for node in &nodes {
         let attrs = unsafe { get_instance_dict(node.as_ptr()) };
         if attrs.as_ptr().is_null() {

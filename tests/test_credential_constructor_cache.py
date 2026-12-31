@@ -5275,6 +5275,30 @@ def test_native_sidecar_nested_finalizer_fails_closed(replace):
         intent_quality._clear_analysis_sidecars(node, enroll=True)
 
 
+@pytest.mark.parametrize("enroll", [False, True])
+@pytest.mark.parametrize("append", [False, True])
+def test_native_sidecar_rejects_changed_tree_during_cleanup(enroll, append):
+    from factoryline import intent_quality, worker_budget
+
+    if not hasattr(worker_budget._ast_accelerator(), "clear_ast_sidecars"):
+        pytest.skip("native cleanup unavailable")
+    tree = ast.parse("pass")
+    replacement = ast.Pass()
+    replacement._scan_cache = 1
+
+    class ChangeBody:
+        def __del__(self):
+            if append:
+                tree.body.append(replacement)
+            else:
+                tree.body[0] = replacement
+
+    tree._scan_cache = [ChangeBody()]
+    with pytest.raises(ValueError, match="during cleanup"):
+        intent_quality._clear_analysis_sidecars(tree, enroll=enroll)
+    assert tree.body[-1] is replacement
+
+
 def test_native_sidecar_oversized_layout_falls_back_before_mutation():
     from factoryline import intent_quality, worker_budget
 
