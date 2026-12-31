@@ -8919,9 +8919,9 @@ def _scan_with_workers(audit, root, monkeypatch, workers):
     return audit.security_scan(root)
 
 
-@pytest.mark.parametrize("workers", [2, 3])
+@pytest.mark.parametrize("workers, replica_cap", [(2, None), (3, None), (3, 1)])
 def test_spawned_scan_workers_match_serial_audit_digest_exactly(
-    tmp_path, monkeypatch, spawn_pool_state, workers
+    tmp_path, monkeypatch, spawn_pool_state, workers, replica_cap
 ):
     """The spawn pool must run and match the serial digest and findings exactly."""
     from factoryline import review_audits as audit
@@ -8945,10 +8945,17 @@ def test_spawned_scan_workers_match_serial_audit_digest_exactly(
     serial = _scan_with_workers(audit, tmp_path, monkeypatch, 1)
     assert serial["state"] == "BLOCKED"
     assert scan_pool.last_scan_dispatch()["mode"] in ("serial", "fork")
+    if replica_cap:
+        monkeypatch.setattr(scan_pool, "_spawn_replica_limit", lambda *_: replica_cap)
     pooled = _scan_with_workers(audit, tmp_path, monkeypatch, workers)
-    assert pooled.scan_dispatch == {
+    dispatch = pooled.scan_dispatch.copy()
+    parent_jobs = dispatch.pop("parent_jobs")
+    child_jobs = dispatch.pop("child_jobs")
+    assert parent_jobs > 0 and child_jobs > 0
+    assert parent_jobs + child_jobs == 68
+    assert dispatch == {
         "mode": "spawn",
-        "workers": workers,
+        "workers": replica_cap or workers,
         "fallback": None,
     }
     assert pooled["audit_sha256"] == serial["audit_sha256"]
@@ -10170,7 +10177,10 @@ def test_scan_dispatch_is_detached_and_serial_work_never_starts_pool(monkeypatch
         assert scan_pool._bind_scan_dispatch(plain, record) is plain and not plain
         return result.scan_dispatch
 
-    assert Context().run(observe) == {"mode": "serial"}
+    assert Context().run(observe) == {
+        "mode": "serial",
+        "fallback": "spawn admission below two slots",
+    }
 
 
 def test_supervised_prescan_retains_only_transferable_large_inputs(tmp_path):

@@ -231,9 +231,13 @@ _ORIG_ITER_FIELDS = ast.iter_fields
 
 @lru_cache(maxsize=1)
 def _ast_runtime():
-    from . import worker_budget
-
-    return worker_budget
+    try:
+        from .worker_budget import native_ast_result
+    except ModuleNotFoundError as exc:
+        if exc.name != __name__ + ".worker_budget":
+            raise
+        return None  # The minimal adapter image runs without the worker pool.
+    return native_ast_result
 
 
 def fast_ast_nodes(tree, *, limit=None) -> list | None:
@@ -246,8 +250,9 @@ def fast_ast_nodes(tree, *, limit=None) -> list | None:
         or ast.iter_fields is not _ORIG_ITER_FIELDS
     ):
         return _instrumented_nodes(tree, limit)
-    if limit is None or type(limit) is int and limit <= 2**62:
-        nodes = _ast_runtime().native_ast_result("fast_ast_nodes", tree, limit)
+    native = _ast_runtime()
+    if native and (limit is None or type(limit) is int and limit <= 2**62):
+        nodes = native("fast_ast_nodes", tree, limit)
         if nodes is not None:
             return nodes
     return _walk_syntax(tree, limit)
@@ -262,24 +267,11 @@ def _instrumented_nodes(tree, limit):
     return nodes
 
 
-def _walk_syntax(tree, limit, parents=None):
-    # Keep repeated nodes and the last parent of each shared node, like ast.walk.
-    ast_cls, list_cls = ast.AST, list
+def _walk_syntax(tree, limit):
     nodes = [tree]
-    append = nodes.append
     if limit is None:
-        if parents is None:
-            return _walk_unbounded(nodes, append, ast_cls, list_cls)
-        return _walk_with_parents(nodes, append, parents, ast_cls, list_cls)
-    if parents is None:
-        return _walk_bounded(nodes, append, limit, ast_cls, list_cls)
-    for parent in nodes:
-        for child in ast.iter_child_nodes(parent):
-            if len(nodes) >= limit:
-                return None
-            append(child)
-            parents[id(child)] = parent
-    return nodes
+        return _walk_unbounded(nodes, nodes.append, ast.AST, list)
+    return _walk_bounded(nodes, nodes.append, limit, ast.AST, list)
 
 
 _FIELD_MISSING = object()
@@ -323,29 +315,12 @@ def _walk_unbounded(nodes, append, ast_cls, list_cls):
     return nodes
 
 
-def _walk_with_parents(nodes, append, parents, ast_cls, list_cls):
-    missing = _FIELD_MISSING
-    for parent in nodes:
-        ndict = parent.__dict__
-        for field in parent._fields:
-            val = ndict.get(field, missing)
-            if val is missing:
-                val = getattr(parent, field, None)
-            if isinstance(val, ast_cls):
-                append(val)
-                parents[id(val)] = parent
-            elif isinstance(val, list_cls):
-                for child in val:
-                    if isinstance(child, ast_cls):
-                        append(child)
-                        parents[id(child)] = parent
-    return nodes
-
-
 def _fresh_tree_index(tree):
     """Read syntax once in breadth-first order, ignoring any analysis sidecars."""
+    native = _ast_runtime()
     if (
-        ast.iter_child_nodes is not _ORIG_ITER_CHILD_NODES
+        native is None
+        or ast.iter_child_nodes is not _ORIG_ITER_CHILD_NODES
         or ast.iter_fields is not _ORIG_ITER_FIELDS
     ):
         nodes, parents = [tree], {}
@@ -354,11 +329,13 @@ def _fresh_tree_index(tree):
                 nodes.append(child)
                 parents[id(child)] = parent
         return tuple(nodes), parents
-    native = _ast_runtime().native_ast_result("fast_tree_index", tree)
-    if native is not None:
-        return native
+    result = native("fast_tree_index", tree)
+    if result is not None:
+        return result
+    from .worker_budget import walk_with_parents
+
     parents = {}
-    return tuple(_walk_syntax(tree, None, parents)), parents
+    return tuple(walk_with_parents(tree, parents)), parents
 
 
 def tree_index(tree):

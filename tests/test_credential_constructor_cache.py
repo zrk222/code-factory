@@ -5200,6 +5200,98 @@ def test_trim_scan_epoch_preserves_query_facts_nodes():
     assert epoch.provider_inputs == {}
 
 
+@pytest.mark.parametrize("enroll", [False, True])
+def test_native_sidecar_cleanup_matches_python(monkeypatch, enroll):
+    from copy import deepcopy
+
+    from factoryline import intent_quality, worker_budget
+
+    native = worker_budget._ast_accelerator()
+    if not hasattr(native, "clear_ast_sidecars"):
+        pytest.skip("native cleanup unavailable")
+    # Parser-owned operator and context singletons must never acquire test attributes.
+    tree = deepcopy(ast.parse("def f(x):\n    return x + 1\n"))
+    assert native.clear_ast_sidecars(tree, False) is True
+    nodes = list(ast.walk(tree))
+    for node in nodes:
+        node._oracle_source_lines = ("source",)
+        node._oracle_source_sha256 = "digest"
+        node._keep = True
+        for prefix in ("_oracle_", "_scan_", "_security_", "_implementation_", "_db_"):
+            setattr(node, prefix + "cache", 1)
+    before = [vars(node).copy() for node in nodes]
+    monkeypatch.setattr(worker_budget, "_ast_accelerator", lambda: None)
+    intent_quality._clear_analysis_sidecars(tree.body[0], enroll=enroll)
+    expected = [vars(node).copy() for node in nodes]
+    for node, attrs in zip(nodes, before):
+        vars(node).clear()
+        vars(node).update(attrs)
+    assert native.clear_ast_sidecars(tree.body[0], enroll) is True
+    assert [vars(node) for node in nodes] == expected
+
+
+def test_native_sidecar_preflight_rejects_callbacks_before_mutation():
+    from factoryline import intent_quality, worker_budget
+
+    native = worker_budget._ast_accelerator()
+    if not hasattr(native, "clear_ast_sidecars"):
+        pytest.skip("native cleanup unavailable")
+    tree = ast.parse("pass")
+    tree._scan_cache = 1
+    child = tree.body[0]
+
+    class Detach:
+        def __del__(self):
+            tree.body.clear()
+
+    child._security_cache = Detach()
+    assert native.clear_ast_sidecars(tree, True) is False
+    assert tree._scan_cache == 1
+    intent_quality._clear_analysis_sidecars(tree, enroll=True)
+    assert not tree.body and not hasattr(child, "_security_cache")
+    assert child._scan_bound_names is None
+    tree.body.append(tree)
+    with pytest.raises(ValueError, match="cyclic"):
+        native.clear_ast_sidecars(tree, True)
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_native_sidecar_nested_finalizer_fails_closed(replace):
+    from factoryline import intent_quality, worker_budget
+
+    if not hasattr(worker_budget._ast_accelerator(), "clear_ast_sidecars"):
+        pytest.skip("native cleanup unavailable")
+    node = ast.Pass()
+
+    class Detach:
+        def __del__(self):
+            if replace:
+                node.__dict__ = {}
+            else:
+                node._security_injected = True
+
+    node._scan_cache = [Detach()]
+    with pytest.raises(ValueError, match="during cleanup"):
+        intent_quality._clear_analysis_sidecars(node, enroll=True)
+
+
+def test_native_sidecar_oversized_layout_falls_back_before_mutation():
+    from factoryline import intent_quality, worker_budget
+
+    native = worker_budget._ast_accelerator()
+    if not hasattr(native, "clear_ast_sidecars"):
+        pytest.skip("native cleanup unavailable")
+    tree = ast.parse("pass")
+    tree._scan_cache = 1
+    child = tree.body[0]
+    vars(child).update({f"_scan_{index}": index for index in range(257)})
+    assert native.clear_ast_sidecars(tree, True) is False
+    assert tree._scan_cache == 1 and child._scan_256 == 256
+    intent_quality._clear_analysis_sidecars(tree, enroll=True)
+    assert not hasattr(tree, "_scan_cache") and not hasattr(child, "_scan_256")
+    assert child._scan_bound_names is None
+
+
 def test_optional_ast_walk_index_and_fingerprint_parity(monkeypatch):
     """Preserve ordered nodes, parent identity and fingerprints with and without the optional backend."""
     import factoryline as fl

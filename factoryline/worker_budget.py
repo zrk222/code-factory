@@ -937,6 +937,27 @@ def _ast_accelerator():
     return _AST_MODULE
 
 
+def native_clear_sidecars(tree, enroll):
+    """Only a preflight refusal can safely retry cleanup in Python."""
+    import ast
+
+    from . import _ORIG_AST_WALK, _ORIG_ITER_CHILD_NODES, _ORIG_ITER_FIELDS
+
+    if (
+        ast.walk is not _ORIG_AST_WALK
+        or ast.iter_child_nodes is not _ORIG_ITER_CHILD_NODES
+        or ast.iter_fields is not _ORIG_ITER_FIELDS
+    ):
+        return False
+    clear = getattr(_ast_accelerator(), "clear_ast_sidecars", None)
+    if clear is None:
+        return False
+    result = clear(tree, enroll)
+    if type(result) is not bool:
+        raise ValueError("Invalid native sidecar cleanup result")
+    return result
+
+
 def native_ast_result(operation, tree, *args):
     """A missing method, unsupported tree or failed acceleration uses Python."""
     fn = getattr(_ast_accelerator(), operation, None)
@@ -1089,3 +1110,27 @@ def _scan_auth_key(workspace):
         return None
     key = path.read_bytes() if meta.st_size == 32 else b""
     return key if len(key) == 32 else None
+
+
+def walk_with_parents(tree, parents):
+    """Keep the last parent of each repeated node, matching ast.walk order."""
+    import ast
+
+    nodes = [tree]
+    append, ast_cls, list_cls = nodes.append, ast.AST, list
+    missing = object()
+    for parent in nodes:
+        ndict = parent.__dict__
+        for field in parent._fields:
+            val = ndict.get(field, missing)
+            if val is missing:
+                val = getattr(parent, field, None)
+            if isinstance(val, ast_cls):
+                append(val)
+                parents[id(val)] = parent
+            elif isinstance(val, list_cls):
+                for child in val:
+                    if isinstance(child, ast_cls):
+                        append(child)
+                        parents[id(child)] = parent
+    return nodes

@@ -1301,6 +1301,167 @@ fn scan_text_signals_parallel(py: Python<'_>, paths: Vec<String>) -> Vec<(String
     })
 }
 
+const MAX_SIDECAR_LAYOUT: usize = 256;
+
+// Called only with exact Unicode keys. Non-ASCII keys use the full UTF-8 check.
+unsafe fn may_be_sidecar(key: *mut ffi::PyObject) -> bool {
+    ffi::PyUnicode_IS_ASCII(key) == 0
+        || (ffi::PyUnicode_GET_LENGTH(key) > 0 && *ffi::PyUnicode_DATA(key).cast::<u8>() == b'_')
+}
+
+fn collect_sidecars<'py>(
+    py: Python<'py>,
+    attrs: &OwnedDict,
+    remove: &mut Vec<Bound<'py, PyAny>>,
+) -> PyResult<()> {
+    // A callback may have grown the dictionary since preflight.
+    if unsafe { ffi::PyDict_Size(attrs.as_ptr()) } as usize > remove.capacity() {
+        return Err(PyValueError::new_err("AST layout grew during cleanup"));
+    }
+    unsafe {
+        let mut pos = 0;
+        let mut key = std::ptr::null_mut();
+        while ffi::PyDict_Next(attrs.as_ptr(), &mut pos, &mut key, std::ptr::null_mut()) != 0 {
+            if !is_exact_str_ptr(key) {
+                return Err(PyValueError::new_err(
+                    "AST dictionary changed during cleanup",
+                ));
+            }
+            if !may_be_sidecar(key) {
+                continue;
+            }
+            let mut size = 0;
+            let ptr = ffi::PyUnicode_AsUTF8AndSize(key, &mut size);
+            if ptr.is_null() {
+                return Err(PyErr::fetch(py));
+            }
+            let name = std::slice::from_raw_parts(ptr.cast::<u8>(), size as usize);
+            if (name.starts_with(b"_oracle_")
+                || name.starts_with(b"_scan_")
+                || name.starts_with(b"_security_")
+                || name.starts_with(b"_implementation_")
+                || name.starts_with(b"_db_"))
+                && name != b"_oracle_source_lines"
+                && name != b"_oracle_source_sha256"
+            {
+                remove.push(Bound::from_borrowed_ptr(py, key));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn clear_ast_sidecars(py: Python<'_>, tree: &Bound<'_, PyAny>, enroll: bool) -> PyResult<bool> {
+    let Some((true, nodes, _)) = fast_bfs_walk(py, tree, None, false)? else {
+        return Ok(false);
+    };
+    let ast = py.import("ast")?;
+    let stmt = ast.getattr("stmt")?;
+    let bound_names = PyString::intern(py, "_scan_bound_names");
+    let mut types = HashSet::new();
+    let mut largest = 0;
+    let mut needs_cleanup = enroll;
+    // Reject unsupported layouts before any mutation. Keep the whole walk alive
+    // while deletions can release objects and invoke Python finalizers.
+    for node in &nodes {
+        let ty = node.get_type();
+        if types.insert(ty.as_ptr()) && !ast.getattr(ty.name()?).is_ok_and(|cls| cls.is(&ty)) {
+            return Ok(false);
+        }
+        let attrs = unsafe { get_instance_dict(node.as_ptr()) };
+        if attrs.as_ptr().is_null() {
+            return Ok(false);
+        }
+        largest = largest.max(unsafe { ffi::PyDict_Size(attrs.as_ptr()) } as usize);
+        if largest > MAX_SIDECAR_LAYOUT {
+            return Ok(false);
+        }
+        // No Python callbacks while iterating borrowed keys.
+        unsafe {
+            let mut pos = 0;
+            let mut key = std::ptr::null_mut();
+            let mut value = std::ptr::null_mut();
+            while ffi::PyDict_Next(attrs.as_ptr(), &mut pos, &mut key, &mut value) != 0 {
+                if !is_exact_str_ptr(key) {
+                    return Ok(false);
+                }
+                if !may_be_sidecar(key) {
+                    continue;
+                }
+                needs_cleanup = true;
+                if !ffi::PyType_GetSlot(ffi::Py_TYPE(value), ffi::Py_tp_finalize).is_null() {
+                    return Ok(false);
+                }
+                if ffi::PyUnicode_AsUTF8AndSize(key, std::ptr::null_mut()).is_null() {
+                    let error = PyErr::fetch(py);
+                    if error.is_instance_of::<pyo3::exceptions::PyUnicodeEncodeError>(py) {
+                        return Ok(false);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+    }
+    // Only early-out when the entire tree had no candidate keys and no
+    // enrollment was requested. A mutating pass always gets post-checked.
+    if !needs_cleanup {
+        return Ok(true);
+    }
+    let mut remove = Vec::new();
+    if remove.try_reserve_exact(largest + 1).is_err() {
+        return Ok(false);
+    }
+    for node in &nodes {
+        let attrs = unsafe { get_instance_dict(node.as_ptr()) };
+        if attrs.as_ptr().is_null() {
+            return Err(PyValueError::new_err(
+                "AST dictionary changed during cleanup",
+            ));
+        }
+        collect_sidecars(py, &attrs, &mut remove)?;
+        let enroll_node = enroll && node.is_instance(&stmt)?;
+        if remove.is_empty() && !enroll_node {
+            continue;
+        }
+        let dict = unsafe { Bound::from_borrowed_ptr(py, attrs.as_ptr()) }.cast_into::<PyDict>()?;
+        for key in remove.drain(..) {
+            dict.del_item(&key)?;
+        }
+        if unsafe { get_instance_dict(node.as_ptr()) }.as_ptr() != attrs.as_ptr() {
+            return Err(PyValueError::new_err(
+                "AST dictionary replaced during cleanup",
+            ));
+        }
+        if enroll_node {
+            dict.set_item(&bound_names, py.None())?;
+        }
+    }
+    // Nested finalizers can modify nodes already processed. Verify live
+    // dictionaries before declaring success, without retrying partial work.
+    for node in &nodes {
+        let attrs = unsafe { get_instance_dict(node.as_ptr()) };
+        if attrs.as_ptr().is_null() {
+            return Err(PyValueError::new_err(
+                "AST dictionary changed during cleanup",
+            ));
+        }
+        collect_sidecars(py, &attrs, &mut remove)?;
+        if enroll && node.is_instance(&stmt)? {
+            let value = unsafe { dict_get_borrowed(attrs.as_ptr(), bound_names.as_ptr()) };
+            if value != unsafe { ffi::Py_None() } || remove.len() != 1 {
+                return Err(PyValueError::new_err(
+                    "AST enrollment changed during cleanup",
+                ));
+            }
+        } else if !remove.is_empty() {
+            return Err(PyValueError::new_err("AST sidecars changed during cleanup"));
+        }
+        remove.clear();
+    }
+    Ok(true)
+}
+
 #[pymodule(gil_used = true)]
 fn _cf_fast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
@@ -1308,6 +1469,7 @@ fn _cf_fast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(python_file_stats_parallel, m)?)?;
     m.add_function(wrap_pyfunction!(scan_text_signals_parallel, m)?)?;
     m.add_function(wrap_pyfunction!(fast_ast_nodes, m)?)?;
+    m.add_function(wrap_pyfunction!(clear_ast_sidecars, m)?)?;
     m.add_function(wrap_pyfunction!(fast_tree_index, m)?)?;
     m.add_function(wrap_pyfunction!(structural_ast_fingerprint, m)?)?;
     Ok(())

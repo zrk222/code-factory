@@ -3606,7 +3606,15 @@ def _dispatch_pool_matches(pool, replicas, chunks):
 
 
 def _dispatch_spawn_chunks(chunks, jobs, retained, replicas, scan):
-    local = (jobs, scan, retained)
+    parent_jobs = 0
+
+    def scan_parent(*job):
+        nonlocal parent_jobs
+        row = scan(*job)
+        parent_jobs += 1
+        return row
+
+    local = (jobs, scan_parent if scan is not None else None, retained)
     worker_budget.scan_progress(
         phase="Python spawn analysis",
         replicas=replicas,
@@ -3619,7 +3627,8 @@ def _dispatch_spawn_chunks(chunks, jobs, retained, replicas, scan):
         pool = worker_budget.persistent_spawn_pool(replicas)
         if not _dispatch_pool_matches(pool, replicas, chunks):
             return _spawn_fallback("worker pool changed or exceeds replica budget")
-        return _collect_spawned_parts(pool, chunks, local, max_in_flight=replicas)
+        parts = _collect_spawned_parts(pool, chunks, local, max_in_flight=replicas)
+        return (parts, parent_jobs) if parts is not None else None
     except _LocalScanError as exc:
         raise exc.cause from None
     except Exception as exc:  # noqa: BLE001 - retain serial fallback for this scan
@@ -3634,11 +3643,16 @@ def _dispatch_spawn_chunks(chunks, jobs, retained, replicas, scan):
         return _spawn_fallback(reason)
 
 
-def _finish_spawn_batch(parts, jobs, replicas, model):
-    if parts is None:
+def _finish_spawn_batch(batch, jobs, replicas, model):
+    if batch is None:
         return None
+    parts, parent_jobs = batch
     if any(part is None for part in parts):
         return _spawn_fallback("worker could not verify the full snapshot")
+    # Workers is the pool limit. Count completed files separately by execution site.
+    if parent_jobs:
+        child_jobs = sum(len(part[0]) for part in parts) - parent_jobs
+        note_scan_dispatch(parent_jobs=parent_jobs, child_jobs=child_jobs)
     note_scan_dispatch(mode="spawn", workers=min(replicas, len(parts)), fallback=None)
     order = {job[0]: idx for idx, job in enumerate(jobs)}
     return _merge_spawned_chunks(model, parts, order=order)
@@ -3668,7 +3682,7 @@ def map_scan_jobs_spawned(
     size = sum(map(len, retained.values()))
     worker_budget.scan_progress(jobs=len(jobs), slots=workers, retained_bytes=size)
     if workers < 2:
-        return None
+        return note_scan_dispatch(fallback="spawn admission below two slots")
     if (failure := worker_budget.spawn_pool_failure()) is not None:
         return note_scan_dispatch(fallback="pool disabled: " + failure)
     if not _SPAWN_JOB_LOCK.acquire(blocking=False):
@@ -3700,8 +3714,8 @@ def map_scan_jobs_spawned(
         )
         if chunks is None:
             return note_scan_dispatch(fallback="context not transferable")
-        parts = _dispatch_spawn_chunks(chunks, jobs, retained, replicas, scan)
-        return _finish_spawn_batch(parts, jobs, replicas, model)
+        batch = _dispatch_spawn_chunks(chunks, jobs, retained, replicas, scan)
+        return _finish_spawn_batch(batch, jobs, replicas, model)
     finally:
         _SPAWN_JOB_LOCK.release()
 

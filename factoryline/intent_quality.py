@@ -3859,6 +3859,10 @@ def _oracle_source_snapshots(
 
 def _clear_analysis_sidecars(tree, *, enroll=False):
     """Remove transient oracle and security annotations before tree reuse."""
+    from .worker_budget import native_clear_sidecars
+
+    if native_clear_sidecars(tree, enroll):
+        return
     preserved = {"_oracle_source_lines", "_oracle_source_sha256"}
     prefixes = ("_oracle_", "_scan_", "_security_", "_implementation_", "_db_")
     # Walk every node, including providers outside the previous job list. Cache
