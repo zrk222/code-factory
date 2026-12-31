@@ -14103,6 +14103,47 @@ def test_retire_only_idle_owned_model_before_fast_checks(monkeypatch):
         budget._SCAN_PROGRESS.reset(token)
 
 
+@pytest.mark.parametrize("shutdown_failed", [False, True])
+def test_retire_only_owned_model_overlaps_checks_and_joins(
+    monkeypatch, shutdown_failed
+):
+    from threading import current_thread, Event
+    from factoryline import cli_scan_scope, worker_budget as budget
+
+    started, checked, joined = Event(), Event(), Event()
+
+    def shutdown(*, wait, cancel_futures):
+        assert wait and cancel_futures
+        started.set()
+        assert checked.wait(5)
+        joined.set()
+        if shutdown_failed:
+            raise RuntimeError("worker cleanup failed")
+
+    def attach(result, args):
+        assert started.wait(5)
+        assert not budget.spawn_pool_running()
+        result["checked"] = True
+        checked.set()
+
+    owner = (123, lambda event: None)
+    pool = _Namespace_refactor(
+        _pending_work_items={}, _scan_owner=(owner, current_thread()), shutdown=shutdown
+    )
+    monkeypatch.setattr(budget, "_SPAWN_POOL", pool)
+    token = budget._SCAN_PROGRESS.set(owner)
+    try:
+        params = _Namespace_refactor(), {}, lambda args: {}, attach
+        if shutdown_failed:
+            with pytest.raises(RuntimeError, match="worker cleanup failed"):
+                cli_scan_scope.analyze(*params)
+        else:
+            assert cli_scan_scope.analyze(*params) == {"checked": True}
+        assert joined.is_set()
+    finally:
+        budget._SCAN_PROGRESS.reset(token)
+
+
 def test_scan_sensor_batches_bounded(tmp_path):
     from factoryline import capability_evidence as lane
 

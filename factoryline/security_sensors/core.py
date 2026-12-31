@@ -558,8 +558,7 @@ def _scan_text(
         return findings
     from . import scan_enterprise_source
 
-    for row in scan_enterprise_source(text, lang, rel):
-        findings.append(Finding(**row))
+    findings.extend(Finding(**row) for row in scan_enterprise_source(text, lang, rel))
     if lang == "ts_js":
         add_js_credential_findings(text, rel, findings, Finding)
     return findings

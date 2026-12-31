@@ -407,30 +407,12 @@ def _scan_partition(value: str | None) -> tuple[int, int] | None:
 
 def default_changed(args):
     """Choose the Git change set only for compatible everyday scan options."""
-    selected = args.deep and not any(
-        getattr(args, flag, None)
-        for flag in (
-            "full",
-            "staged",
-            "worktree",
-            "partition",
-            "max_files",
-            "require_complete",
-            "worker_config",
-            "oracle_evidence",
-            "oracle_trust_root",
-            "oracle_trust_sha256",
-            "oracle_environment_sha256",
-            "check_deps",
-            "update_baseline",
-            "fix",
-            "triage",
-            "sarif",
-            "sarif_out",
-            "fail_on",
-            "baseline",
-        )
+    explicit = (
+        "full staged worktree partition max_files require_complete worker_config "
+        "oracle_evidence oracle_trust_root oracle_trust_sha256 oracle_environment_sha256 "
+        "check_deps update_baseline fix triage sarif sarif_out fail_on baseline"
     )
+    selected = args.deep and not any(getattr(args, k, None) for k in explicit.split())
     if getattr(args, "since_last", False) and not (selected or args.full):
         raise ValueError("--since-last requires a default or --full workspace scan")
     return selected
@@ -455,10 +437,13 @@ def analyze(args, stats, workspace_scan, attach_fast_checks):
                 return result
         scope = {"scope": "full"}
     result = workspace_scan(args, scan_scope=scope) if scope else workspace_scan(args)
-    retire_spawn_pool(idle=True)
-    stats["phase"] = "fast checks"
-    scan_progress(phase=stats["phase"])
-    attach_fast_checks(result, args)
+    with ThreadPoolExecutor(1) as cleanup:
+        drain = retire_spawn_pool(idle=True, submit=cleanup.submit)
+        stats["phase"] = "fast checks"
+        scan_progress(phase=stats["phase"])
+        attach_fast_checks(result, args)
+        if drain is not None:
+            drain.result()
     return result
 
 

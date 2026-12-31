@@ -148,13 +148,8 @@ def scan_file_progress(path, row):
 def _trim_scan_epoch(epoch):
     """Keep the syntax index, but evict oversized rebuildable query tables."""
     epoch._trim_count = getattr(epoch, "_trim_count", 0) + 1
-    for name in (
-        "provider_walks",
-        "provider_parents",
-        "provider_inputs",
-        "terminal_events",
-        "registry_candidates",
-    ):
+    providers = ("provider_walks", "provider_parents", "provider_inputs")
+    for name in (*providers, "terminal_events", "registry_candidates"):
         table = getattr(epoch, name, None)
         if isinstance(table, dict) and len(table) > 64:
             table.clear()
@@ -768,7 +763,9 @@ def persistent_spawn_pool(workers: int, replica_bytes: int | None = None):
     return pool
 
 
-def retire_spawn_pool(reason: str | None = None, *, expected=..., idle=False) -> None:
+def retire_spawn_pool(
+    reason: str | None = None, *, expected=..., idle=False, submit=None
+):
     """Retire a scan's own idle pool, or disable spawn on a reported failure."""
     global _SPAWN_POOL, _SPAWN_POOL_FAILURE
     with _SPAWN_POOL_LOCK:
@@ -784,7 +781,8 @@ def retire_spawn_pool(reason: str | None = None, *, expected=..., idle=False) ->
         if reason is not None:
             _SPAWN_POOL_FAILURE = reason
     if current is not None:
-        current.shutdown(wait=idle, cancel_futures=True)
+        stop = partial(current.shutdown, wait=idle, cancel_futures=True)
+        return submit(stop) if submit else stop()
 
 
 _NATIVE_ACCEL_FAILED: str | None = None
