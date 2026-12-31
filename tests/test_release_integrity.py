@@ -436,6 +436,8 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
     )
     assert result["monthly_cap_exception"] is True
     assert result["one_time_version_opt_in"] == version
+    if version.startswith("0.56."):
+        _check_core_exception_limits(tmp_path, path, result, monkeypatch)
     record = value["owner_request_record"]
     if version == "0.50.1":
         assert record["request"] == "apply to this one"
@@ -508,6 +510,46 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
     assert value["owner_request_record"]["candidate_sha"] == "c" * 40
     assert value["source_commit"] == "c" * 40
     assert "signed_receipts fetch-ci" in WORKFLOW.read_text(encoding="utf-8")
+
+
+def _check_core_exception_limits(root, path, result, monkeypatch):
+    """Exercise the actual publisher output against the admission and replay guards."""
+    cadence = {
+        "release_train_status": "valid",
+        "available": True,
+        "admission": False,
+        "state": "rate_limited",
+        "max_releases_30d": 4,
+        "recent_count": 5,
+    }
+    assert candidate._cadence_admission(cadence, result)[0] is True
+    assert (
+        candidate._cadence_admission({**cadence, "available": False}, result)[0]
+        is False
+    )
+
+    def load(version=result["one_time_version_opt_in"], sha="c" * 40):
+        return candidate._cadence_exception_payload(
+            root,
+            path,
+            {"version": version, "commit": sha},
+            "core",
+            f"v{version}",
+            {"approved_by": "zrk222"},
+        )
+
+    with pytest.raises(ValueError, match="candidate identity"):
+        load(sha="d" * 40)
+    with pytest.raises(ValueError, match="exact approved"):
+        load(version="0.53.2")
+    for key, value, error in (
+        ("GITHUB_ACTOR", "other", "owner dispatch"),
+        ("GITHUB_RUN_ATTEMPT", "3", "run attempt"),
+    ):
+        with monkeypatch.context() as change:
+            change.setenv(key, value)
+            with pytest.raises(ValueError, match=error):
+                load()
 
 
 @pytest.mark.parametrize(
