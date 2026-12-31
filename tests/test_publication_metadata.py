@@ -667,25 +667,25 @@ def test_vscode_supply_chain_is_patched_and_audited_before_tests():
     assert "requireSuccessfulScan(spawnSync" in auditor
     assert "--omit" not in auditor
     assert package["overrides"] == {
-        "brace-expansion": "5.0.12",
-        "minimatch": "11.0.25",
+        "brace-expansion": "5.1.6",
+        "minimatch": "11.0.31",
         "@azure/msal-node": "7.1.1",
         "tinyglobby": "$tinyglobby",
     }
-    assert lock["packages"]["node_modules/minimatch"]["version"] == "11.0.25"
+    assert lock["packages"]["node_modules/minimatch"]["version"] == "11.0.31"
     assert all(
-        package["version"] == "11.0.25"
+        package["version"] == "11.0.31"
         for path, package in lock["packages"].items()
         if path.endswith("node_modules/minimatch")
     )
     assert lock["packages"]["node_modules/@azure/msal-node"]["version"] == "7.1.1"
-    assert lock["packages"]["node_modules/brace-expansion"]["version"] == "5.0.12"
+    assert lock["packages"]["node_modules/brace-expansion"]["version"] == "5.1.6"
     assert lock["packages"]["node_modules/@vscode/vsce"]["version"] == "4.1.1"
     assert package["devDependencies"]["tinyglobby"] == "file:../packaging-glob"
     assert (
         lock["packages"]["node_modules/tinyglobby"]["name"] == "@factoryline/vsce-glob"
     )
-    assert lock["packages"]["node_modules/glob"]["version"] == "14.0.6"
+    assert lock["packages"]["node_modules/glob"]["version"] == "15.0.20"
     assert not any(path.endswith("/picomatch") for path in lock["packages"])
     assert (ROOT / "editors/vscode/.npmrc").read_text().strip() == "install-links=true"
     assert "node_modules/braces" not in lock["packages"]
