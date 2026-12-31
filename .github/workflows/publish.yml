@@ -300,6 +300,7 @@ jobs:
               "v0.56.5": "core-only",
               "v0.56.6": "core-only",
               "v0.56.7": "core-only",
+              "v0.56.8": "core-only",
           }
           mode = historical_modes.get(exception)
           if exception:
@@ -801,6 +802,7 @@ jobs:
               "0.56.5": "Approve these exact cadence exceptions as zrk222",
               "0.56.6": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
               "0.56.7": "Keep the original tag and approve a one-time v0.56.7 core cadence exception for the corrected release",
+              "0.56.8": "Approve the one-time core v0.56.8 cadence exception as zrk222",
           }
           if version in core_requests and os.environ["CORE_ONLY"] != "true":
               raise SystemExit("The approved cadence exception requires core-only mode")

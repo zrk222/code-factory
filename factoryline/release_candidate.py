@@ -491,6 +491,7 @@ _CORE_CADENCE_TARGETS = frozenset(
         ("core", "0.56.5", "v0.56.5", "pypi"),
         ("core", "0.56.6", "v0.56.6", "pypi"),
         ("core", "0.56.7", "v0.56.7", "pypi"),
+        ("core", "0.56.8", "v0.56.8", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -592,6 +593,7 @@ def _require_cadence_exceptions_enabled(
         "0.56.5": ["core 0.56.5"],
         "0.56.6": ["core 0.56.6"],
         "0.56.7": ["core 0.56.7"],
+        "0.56.8": ["core 0.56.8"],
     }
     if version in owner_scopes:
         request = value.get("owner_request_record")
@@ -632,6 +634,7 @@ def _require_cadence_exceptions_enabled(
             "0.56.5": "Approve these exact cadence exceptions as zrk222",
             "0.56.6": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
             "0.56.7": "Keep the original tag and approve a one-time v0.56.7 core cadence exception for the corrected release",
+            "0.56.8": "Approve the one-time core v0.56.8 cadence exception as zrk222",
         }.get(version, "published now")
         try:
             recorded_at = datetime.fromisoformat(

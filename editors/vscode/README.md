@@ -28,6 +28,9 @@ pairs with Code Factory core 0.56.7. Install the CLI separately from the
 [signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.56.7)
 or PyPI, then configure the native workers you need.
 
+Code Factory core 0.56.8 is a release candidate. The bundle linked above
+contains the published 0.56.7 CLI.
+
 Use **FactoryLine: Scan Current File** for supported single-file static checks,
 or **FactoryLine: Run CF + ForgeLine Audits** to start a broader review. Open
 findings at their source and inspect what was checked before deciding what to

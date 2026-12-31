@@ -43,7 +43,7 @@ not turn a source merge into release approval.
 | Channel | Artifact or surface | Release path | Success evidence |
 | --- | --- | --- | --- |
 | GitHub | Source tag, wheel, sdist, media and any editor packages included in the selected release mode | Dispatch `publish.yml` with an existing draft tag; its protected publisher attaches the verified bundle and publishes the release after PyPI | Public release URL and green workflow |
-| PyPI | `factoryline-code-factory==0.56.7` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
+| PyPI | `factoryline-code-factory==0.56.8` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
 | Official MCP Registry | `io.github.zrk222/code-factory` local stdio descriptor | Protected registry workflow after core publication | Public registry entry and green registry job |
 | Hugging Face | Static Code Factory Space | Manually dispatch the `huggingface` environment workflow | Green Space workflow and public Space |
 | Zenodo | Versioned source archive under concept DOI | GitHub release integration | Public version record; concept DOI remains stable |
@@ -131,6 +131,14 @@ JetBrains adapts checks to indexing and Power Save Mode and prepares a focused J
 The owner-approved cooldown exception applies only to `vscode-v2.0.0` on VS Code
 Marketplace and Open VSX and `jetbrains-v2.0.0` on JetBrains Marketplace.
 All other release checks and the monthly cap remain in effect.
+
+### Core 0.56.8 candidate
+
+The owner approved a one-time cadence exception for core `v0.56.8` on PyPI.
+After the required checks and release authorization, dispatch with `core_only=true`
+and `cadence_exception_tag=v0.56.8`.
+
+Verify the package hashes for `factoryline-code-factory==0.56.8` on PyPI before updating the MCP Registry and Hugging Face. Record each channel result separately.
 
 ### Core 0.56.7 candidate
 

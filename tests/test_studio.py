@@ -15890,6 +15890,97 @@ def test_live_inline_script_is_fully_scanned_without_shell_false_positives(tmp_p
         assert result["omitted_count"] == 0 and result["lead_count"] == expected
 
 
+def test_live_compact_counts_and_load_preserve_exact_readings(tmp_path):
+    with _factory_scene(tmp_path, 456, 686) as (page, expect):
+        page.evaluate("""() => {
+          meterCell("session-used", 10596910370n);
+          meterCell("session-base", 9999999n);
+          meterCell("session-saved", -10000000n, "more");
+          meterCell("lifetime-used", 9007199254740993n);
+          exactMeter();
+        }""")
+        used = page.locator("#session-used")
+        expect(used).to_have_text("10.6B")
+        expect(used).to_have_attribute("title", "10,596,910,370")
+        expect(page.locator("#session-base")).to_have_text("9,999,999")
+        expect(page.locator("#session-saved")).to_have_text("-10M")
+        expect(page.locator("#meter-exact")).to_contain_text("9,007,199,254,740,993")
+        page.set_viewport_size({"width": 1140, "height": 800})
+        page.evaluate('pilotNode("token-savings").style.width="690px"')
+        expect(used).to_have_text("10,596,910,370")
+        page.evaluate('pilotNode("token-savings").style.width="390px"')
+        expect(used).to_have_text("10.6B")
+        page.evaluate('meterCell("session-used",null)')
+        expect(used).to_have_text("—")
+        assert used.get_attribute("data-short") is None
+        assert (
+            page.evaluate("""() => ["cpu","ram"].map(key=>{
+          const pill=pilotNode(key+"-value").closest(".cpu-panel");
+          return [79,80,91,92,null].map(n=>{
+            drawLoad(key,n);
+            return [pill.dataset.pressure,pill.title.includes("High load"),
+              getComputedStyle(pill).backgroundImage.includes("linear-gradient")];
+          });
+        })""")
+            == [
+                [
+                    ["normal", False, False],
+                    ["busy", False, True],
+                    ["busy", False, True],
+                    ["high", True, True],
+                    ["unknown", False, False],
+                ]
+            ]
+            * 2
+        )
+
+
+def test_live_week_card_and_station_credit_keep_scope(tmp_path):
+    before = """window.copied = [];
+      Object.defineProperty(navigator, "clipboard", {value: {
+        writeText: async text => window.copied.push(text)
+      }});"""
+    with _factory_scene(tmp_path, 456, 786, before=before) as (page, expect):
+        page.evaluate("""() => {
+          window.week={...base.weekly,checks:5,passes:3,repairs:1};
+          window.pairs={pairs:2,with_factory_tokens:"12",without_factory_tokens:"10",saved_tokens:"-2"};
+          report(command("doctor","finished"),{weekly:week,token_savings:pairs});
+        }""")
+        expect(page.locator("#foundry-status-pill")).to_have_text("Doctor passed")
+        expect(page.locator("#foundry-now-cooking")).to_have_text("No code check yet.")
+        expect(page.locator("#foundry-floor")).to_have_attribute("data-sealed", "false")
+        assert page.locator("#profile-copy").get_attribute("data-next") is not None
+        page.locator("#foundry-stage-pills button").nth(2).hover()
+        expect(page.locator("#stage-tip")).to_contain_text("with First Proof")
+        page.evaluate('pilotNode("token-lab").open=true')
+        page.locator("#copy-week").click()
+        assert page.evaluate("copied") == [
+            "Code Factory · Last 7 UTC days · up to 128 retained checks\n"
+            "Checks 5 · Changes passed 3 · Repairs 1\n"
+            "Project comparisons · 2 extra tokens across 2 pairs"
+        ]
+        assert page.evaluate("""weeklyCard({weekly:week, token_savings:{
+          ...pairs,saved_tokens:"100"}}).endsWith("Comparison unavailable")""")
+        page.evaluate("""() => {
+          paint({...base, weekly:week, daily_check:{milestone:"checkpoint"}});
+          pilotNode("copy-week").click();
+        }""")
+        expect(page.locator("#copy-week")).to_be_hidden()
+        assert page.evaluate("copied.length") == 1
+        page.evaluate("""() => {
+          report({...command("scan","finished"),verdict:"PASS",receipt_sha256:"a".repeat(64),
+                  observations:0,completed_files:7});
+        }""")
+        expect(page.locator("#foundry-status-pill")).to_have_text("Scan passed")
+        page.evaluate("""() => {
+          const failed={...command("scan","finished"),verdict:"INCOMPLETE",exit_code:4};
+          report(failed,{weekly:week,latest_by_brick:{factory:failed},issue_history:[failed]});
+        }""")
+        expect(page.locator("#foundry-status-pill")).to_have_text("Needs attention")
+        expect(page.locator("#copy-week")).to_be_hidden()
+        assert page.locator("#profile-copy").get_attribute("data-next") is None
+
+
 def test_live_check_profiles_copy_only_and_preserve_staged_rechecks(tmp_path):
     before = """window.copied = [];
       Object.defineProperty(navigator, "clipboard", {value: {
@@ -15913,6 +16004,7 @@ def test_live_check_profiles_copy_only_and_preserve_staged_rechecks(tmp_path):
         expect(scope).to_contain_text("Offline")
         copy.click()
         expect(copy).to_have_text("Copied")
+        expect(scope).to_contain_text("Paste in terminal · Staged files")
         team.press("Space")
         expect(team).to_have_attribute("aria-pressed", "true")
         expect(solo).to_have_attribute("aria-pressed", "false")
@@ -15921,6 +16013,7 @@ def test_live_check_profiles_copy_only_and_preserve_staged_rechecks(tmp_path):
         expect(copy).to_have_text("Copy check")
         copy.click()
         expect(copy).to_have_text("Copied")
+        expect(scope).to_contain_text("Paste in terminal · Strict · origin/main")
         assert [s.split(" -- factory check ")[1] for s in page.evaluate("copied")] == [
             "--solo",
             "--team",

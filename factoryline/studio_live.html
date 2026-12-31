@@ -1937,8 +1937,13 @@
     .game-hud [hidden] {display:none}
     .game-hud button:focus-visible,[data-cf-mode="factory"] .foundry-stage-pills button:focus-visible {outline:3px solid var(--accent);outline-offset:-1px}
     .game-hud svg {width:15px;height:15px;flex:none;fill:currentColor}
-    #game-hud .cpu-panel {color:#c5fbe9;background:#112333;border-color:#486477;
-      font:700 max(12px,.75rem)/1.1 ui-monospace,monospace;gap:3px;padding:2px 5px;pointer-events:none;min-height:27px}
+    #game-hud .cpu-panel {color:var(--load-ink,#c5fbe9);background:var(--load-bg,#112333);border-color:var(--load-ink,#486477);
+      font:700 max(12px,.75rem)/1.1 ui-monospace,monospace;gap:3px;padding:2px 5px;pointer-events:auto;min-height:27px}
+    #game-hud .cpu-panel[data-pressure="busy"] {--load-ink:#ffcf77;--load-fill:#503c21}
+    #game-hud .cpu-panel[data-pressure="high"] {--load-ink:#ffaba1;--load-fill:#542a30}
+    #game-hud .cpu-panel:is([data-pressure="busy"],[data-pressure="high"]) {
+      --load-bg:linear-gradient(to right,var(--load-fill) var(--load),#112333 var(--load))}
+    #game-hud .cpu-panel:is([data-pressure="busy"],[data-pressure="high"]) polyline {stroke:var(--load-ink)}
     #game-hud .cpu-panel svg {width:clamp(34px,9vw,100px);height:18px;fill:none}
     .cpu-panel span {min-width:4ch;text-align:right}
     #game-hud .cpu-panel:first-of-type {margin-left:auto}
@@ -1995,7 +2000,7 @@
       }
     }
     [data-cf-mode="factory"] .foundry-stage-pills [data-lit="done"] {box-shadow:inset 0 3px 0 var(--accent);color:var(--accent)}
-    [data-cf-mode="factory"] .foundry-stage-pills button.level-up {animation:level-up .7s ease-out}
+    [data-cf-mode="factory"] :is(.foundry-stage-pills button,#hud-badges,#hud-streak,#resolved-count).level-up {animation:level-up .7s ease-out}
     @keyframes level-up {40%{background:color-mix(in srgb,var(--accent) 34%,var(--panel))}}
     [data-cf-mode="factory"] .stage-level {display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:1px 6px;font-size:.78rem;font-weight:600;color:var(--muted)}
     .stage-pips {display:inline-flex;gap:2px}
@@ -2197,7 +2202,7 @@
       #hud-streak svg {width:12px;height:12px}
       #hud-badges .hud-medals {gap:2px}
       #hud-badges .hud-medals i {width:10px;height:10px}
-      .game-hud .cpu-panel {background:#112333;color:#c5fbe9;border-color:#486477;box-shadow:inset 0 1px 3px #0008}
+      .game-hud .cpu-panel {background:var(--load-bg,#112333);color:var(--load-ink,#c5fbe9);border-color:var(--load-ink,#486477);box-shadow:inset 0 1px 3px #0008}
       #ram-panel {color:#cceaff}
       @media (max-width:475px) {
         #hud-badges .hud-medals {display:none}
@@ -2573,6 +2578,10 @@
     #check-profile [aria-pressed="true"] {box-shadow:inset 0 -3px 0 var(--accent)}
     #profile-scope {color:var(--muted);font-size:.82rem;line-height:1.5}
     #profile-scope strong {color:var(--text);margin-inline-end:.35em}
+    #check-profile #profile-copy[data-next] {border-color:var(--accent);box-shadow:inset 0 -2px var(--accent)}
+    #meter-exact {font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+    #meter-exact p {margin-block:.35rem}
+    #week-copy-status {white-space:pre-line}
     #check-profile #profile-copy {display:flex;align-items:center;justify-content:center;gap:6px;min-width:29px}
     #profile-copy .copy-symbol {
       width:9px;height:10px;border:1px solid currentColor;border-radius:2px;
@@ -3518,6 +3527,9 @@
         Saved keeps the last measured token total. Run <code>factory doctor</code> to check the offline token counter, then run a check to measure a new report.
       </div>
       <p id="meter-definition">Used shows measured host tokens. With CF and Without CF compare matched workspace runs. A negative saving means CF used more. A dash means no measurement.</p>
+      <div id="meter-exact" class="details" hidden><p></p><p></p></div>
+      <button type="button" id="copy-week" class="chip" hidden>Copy weekly proof card</button>
+      <span id="week-copy-status" class="details" role="status"></span>
       <p><strong id="tokens-saved">Listening…</strong> · <span id="token-usage">No usage reported yet</span></p>
       <p id="token-pairs" hidden></p>
       <p id="thread-usage" hidden></p>
@@ -4946,6 +4958,7 @@
       const timestamp=useNative ? native.reported_at*1000 : Date.parse(row?.updated_at);
       const cumulative=useNative ? native.source!=="claude" : source==="Host" || source==="History";
       paintMeterUpdate(source,amount,timestamp,current,cumulative,observed,tracked?totals.install:totals===undefined?undefined:null);
+      exactMeter();
       tokenPairs.textContent = label || (zero ? local.measured+" model-free stages" : row ? split(row) : "");
       tokenPairs.hidden = useNative || !row;
       tokenUsage.textContent = useNative ? source+" · "+label :
@@ -5030,15 +5043,46 @@
       if(!stale) tickBriefAge();
       el.title=byteOnly?"Only byte lengths were measured. Saved excludes this report. Check the offline tokenizer with factory doctor.":local?at+" · "+change+". This workspace report is separate from shared editor totals.":stale?"Last report at "+at+". Saved updates on distinct CF reports. Used stays live.":
         at+" · "+change+". "+(sample.repeated?"Already included in this session. Totals are unchanged.":"Full report minus CF brief. This does not estimate a bill.");
-      if(fresh && !document.hidden && !paused && !matchMedia("(prefers-reduced-motion: reduce)").matches)
-        el.animate([{opacity:.35},{opacity:1}],{duration:420});
+      if(fresh && !sample.repeated && !byteOnly && diff>0n && !document.hidden && !paused &&
+          !matchMedia("(prefers-reduced-motion: reduce)").matches && !still())
+        el.animate([{backgroundColor:"transparent"},{backgroundColor:"rgba(62,218,171,.22)",offset:.25},
+          {backgroundColor:"transparent"}],{duration:750});
     }
     function meterCell(id, number, tone="") {
       const cell=document.getElementById(id);
-      const text=number===null ? "—" : countFormat.format(number);
+      const exact=number===null ? "—" : countFormat.format(number);
+      if(cell.title!==exact) {
+        cell.title=exact;
+        cell.setAttribute("aria-label",exact);
+        if(number!==null && (number>=10000000n || number<=-10000000n)) cell.dataset.short=shortCount.format(number);
+        else delete cell.dataset.short;
+      }
+      const text=narrowMeter && cell.dataset.short || exact;
       if (cell.textContent!==text) cell.textContent=text;
       const state=number===null ? "missing" : tone;
       if(cell.dataset.tone!==state) cell.dataset.tone=state;
+    }
+    let narrowMeter=matchMedia("(max-width: 540px)").matches;
+    const shortCount=new Intl.NumberFormat("en-US",{notation:"compact",maximumFractionDigits:1});
+    function fitMeter(width) {
+      if(!width || narrowMeter===(width<=540)) return;
+      narrowMeter=width<=540;
+      for(const cell of document.querySelectorAll("#meter-table td[data-short]"))
+        cell.textContent=narrowMeter?cell.dataset.short:cell.title;
+    }
+    const meterPanel=document.getElementById("token-savings");
+    if(typeof ResizeObserver==="function")
+      new ResizeObserver(([entry])=>fitMeter(entry.contentRect.width)).observe(meterPanel);
+    else window.addEventListener("resize",()=>fitMeter(meterPanel.clientWidth));
+    function exactMeter() {
+      const details=document.getElementById("meter-exact");
+      details.hidden=!document.querySelector("#meter-table td[data-short]");
+      if(details.hidden) return;
+      const labels=Array.from(document.querySelectorAll("#meter-table thead th"),h=>h.textContent.trim());
+      [...document.querySelectorAll("#meter-table tbody tr")].forEach((row,i)=>{
+        const text=[...row.cells].map((cell,k)=>k?labels[k]+" "+cell.title:cell.textContent).join(" · ");
+        if(details.children[i].textContent!==text) details.children[i].textContent=text;
+      });
     }
     let meterReading;
     function paintMeterUpdate(source, amount, stamp, current, lifetime, observed, installed) {
@@ -5894,6 +5938,13 @@
       });
       field.setAttribute("aria-label","Copy this check into your project terminal");
       let profile, scopeTimer, generation=0;
+      function showScope(copied=false) {
+        clearTimeout(scopeTimer);
+        const title=scope.querySelector("strong");
+        title.textContent=(copied?"Paste in terminal · ":"")+(profile==="team"?"Strict · origin/main":"Staged files");
+        scope.setAttribute("data-visible","");
+        scopeTimer=setTimeout(()=>scope.removeAttribute("data-visible"),2600);
+      }
       function resetCopy() {
         field.hidden=true;
         field.value="";
@@ -5916,9 +5967,7 @@
         button.dataset.checkProfile=name.toLowerCase();
         button.addEventListener("click",()=>{
           select(button.dataset.checkProfile);
-          clearTimeout(scopeTimer);
-          scope.setAttribute("data-visible","");
-          scopeTimer=setTimeout(()=>scope.removeAttribute("data-visible"),2600);
+          showScope();
           displayChoice("checkProfile",profile);
         });
         group.append(button);
@@ -5933,6 +5982,7 @@
           if (current!==generation) return;
           copyLabel.textContent="Copied";
           copy.setAttribute("data-copied","");
+          showScope(true);
           announce("Check copied. Paste it in your project terminal.");
           setTimeout(()=>{
             if (current!==generation) return;
@@ -6011,6 +6061,41 @@
       pilotNode("retry-result").textContent=row?.after || "";
       pilotNode("retry-binding").textContent=row?.pinned_proposal?"Matched approved intent, patch and rehearsal":"Same command and snapshot";
     }
+    function weeklyCard(data) {
+      const w=data?.weekly, s=data?.token_savings;
+      if(!w || ![w.checks,w.passes,w.repairs].every(n=>Number.isSafeInteger(n) && n>=0 && n<=w.checks)
+          || !w.checks || w.checks>128) return "";
+      let comparison=!s || s.pairs===0?"No matched token runs":"Comparison unavailable";
+      if(Number.isSafeInteger(s?.pairs) && s.pairs>0 &&
+          [s.without_factory_tokens,s.with_factory_tokens].every(n=>typeof n==="string" && /^\d{1,40}$/.test(n))) {
+        const delta=BigInt(s.without_factory_tokens)-BigInt(s.with_factory_tokens);
+        if(String(delta)===s.saved_tokens)
+          comparison=(delta===0n?"No token difference":countFormat.format(delta<0n?-delta:delta)+(delta<0n?" extra tokens":" fewer tokens"))
+            +" across "+s.pairs+(s.pairs===1?" pair":" pairs");
+      }
+      return ["Code Factory · Last 7 UTC days · up to 128 retained checks",
+        "Checks "+w.checks+" · Changes passed "+w.passes+" · Repairs "+w.repairs,
+        "Project comparisons · "+comparison].join("\n");
+    }
+    const weekCopy=pilotNode("copy-week"), weekStatus=pilotNode("week-copy-status");
+    let lastCard="";
+    function copyableWeek() {
+      return !latestLive || paused || failures || document.hidden || workPending(latestLive) || keyJobs ||
+        Object.keys(latestLive.active_by_brick||{}).length || assemblyRoute(latestLive.assembly).current ||
+        Number(attentionCount.textContent)!==0 || latestLive.assembly?.status==="waiting_for_human" ||
+        latestLive.daily_check?.milestone==="checkpoint"
+        ? "" : weeklyCard(latestLive);
+    }
+    weekCopy.addEventListener("click",async()=>{
+      const card=copyableWeek();
+      if(!card) return;
+      try {
+        await navigator.clipboard.writeText(card);
+        weekStatus.textContent=card===copyableWeek()?"Weekly card copied.":"Earlier snapshot copied.";
+      } catch {
+        if(card===copyableWeek()) weekStatus.textContent="Clipboard unavailable. Select and copy this text.\n"+card;
+      }
+    });
     let weeklyKey, lastWins;
     function paintWeek(w, savings, proofs) {
       const plain = document.documentElement.dataset.cfMode==="senior";
@@ -6748,6 +6833,7 @@
           host:"terminal",preparing:true,queued,elapsed_ms:data.assistant.elapsed_ms};
         data={...data,active_by_brick:{...data.active_by_brick,factory}};
       }
+      const previous=latestLive;
       latestLive = data;
       paintAutoAudit(data.auto_audit);
       paintJourney(data);
@@ -6823,6 +6909,9 @@
       if (resolvedCount.textContent !== resolvedLabel) {
         resolvedCount.setAttribute("aria-label", resolvedLabel + (resolved === 1 ? " issue resolved" : " issues resolved"));
         setCount(resolvedCount, resolved, resolvedLabel);
+        if(!paused && !failures && !document.hidden && previous?.project===data.project &&
+            data.issue_history?.some(row=>row.resolved && row.id && previous?.issue_history?.some(
+              old=>old.id===row.id && openIssue(old)))) flash(resolvedCount,"level-up");
       }
       failureHistory.textContent = "Historical command failures · " + countFormat.format(data.failed_commands);
       stageFailureHistory.hidden = !live?.failed_stages;
@@ -7521,7 +7610,13 @@
         while (history.length>31 || now-history[0].stamp>=60000) history.shift();
       }
       loadTimes[metric]=valid?now:0;
-      pilotNode(metric+"-value").textContent=valid?n+"%":"—";
+      const value=pilotNode(metric+"-value"), panel=value.closest(".cpu-panel");
+      value.textContent=valid?n+"%":"—";
+      const pressure=!valid?"unknown":n>=92?"high":n>=80?"busy":"normal";
+      panel.dataset.pressure=pressure;
+      panel.style.setProperty("--load",(valid?n:0)+"%");
+      panel.title=(metric==="cpu"?"CPU":"Physical RAM")+" · "+(!valid?"No current reading":
+        n+"% in use · last minute"+(pressure==="high"?" · High load may limit parallel scans":pressure==="busy"?" · Elevated load":""));
       paintTrace(metric,history.map(s=>(90-(now-s.stamp)*.0015)+","+(22-s.value*.2)));
     }
     const cpuVisible=()=>!paused && !document.hidden && document.documentElement.dataset.cfMode==="factory";
@@ -7604,29 +7699,39 @@
         ["test catch","test catches","in First Proof records"],["receipt","receipts","in recent commands and issue history"]][index];
       const level=levelOf(count), next=LEVEL_STEPS[level];
       if (level===null) return "No level reading yet.";
-      return "Level "+level+" · "+count+" "+noun[count===1?0:1]+" "+noun[2]+"."+(next?" Level "+(level+1)+" at "+next+".":" Top level.");
+      const need=next-count;
+      const action=["Run "+need+" more "+(need===1?"check":"checks"),
+        "Pass "+need+" more "+(need===1?"change":"changes"),
+        "Catch "+need+" more deliberate "+(need===1?"break":"breaks")+" with First Proof",
+        "Record "+need+" more "+(need===1?"receipt":"receipts")][index];
+      return "Level "+level+" · "+count+" "+noun[count===1?0:1]+" "+noun[2]+"."+(next?" Level "+(level+1)+" at "+next+". "+action+".":" Top level.");
     }
     function paintGame(data) {
       const week=data.weekly, counts=[week?.checks,week?.passes,data.proof_outcomes?.caught,receiptTotal];
       const earned=awardNodes.map(node=>node.dataset.earned==="true"), run=Number.isSafeInteger(week?.streak)?week.streak:null;
-      const key=JSON.stringify([counts,earned,run]);
+      const key=JSON.stringify([counts,earned,run,data.project]);
       if (gameKey===key) return;
-      const first=gameKey===undefined, next=counts.map(levelOf);
+      const prior=gameKey && JSON.parse(gameKey), next=counts.map(levelOf);
+      const celebrate=prior && prior[3]===data.project && !paused && !failures && !document.hidden &&
+        document.documentElement.dataset.cfMode==="factory";
       gameKey=key;
       floor.querySelectorAll("[data-stage]").forEach((step,i)=>{
         const label=next[i]===null?"Level –":"Level "+next[i];
         step.querySelector(".stage-level>span").textContent=label;
         step.querySelectorAll(".stage-pips i").forEach((pip,k)=>{ pip.dataset.lit=String(k<(next[i] ?? 0)); });
         step.dataset.level=levelNote(counts[i],i);
+        step.setAttribute("aria-description",step.dataset.level);
         if (step.getAttribute("aria-expanded")==="true") pilotNode("stage-tip").querySelector(".stage-level").textContent=step.dataset.level;
         // Receipts leave the recent window, so that level can fall and rise without news.
-        if (!first && i<3 && levels[i]!==null && next[i]>levels[i] && document.documentElement.dataset.cfMode==="factory") {
+        if (celebrate && i<3 && levels[i]!==null && next[i]>levels[i]) {
           flash(step,"level-up");
           announce(step.firstChild.textContent+" station reached level "+next[i]+".");
         }
       });
       levels=next; streak=run ?? 0;
       const total=earned.filter(Boolean).length, flame=pilotNode("hud-streak"), badges=pilotNode("hud-badges");
+      if(celebrate && earned.some((yes,i)=>yes && !prior[1][i])) flash(badges,"level-up");
+      if(celebrate && prior[2]!==null && run>prior[2]) flash(flame,"level-up");
       flame.dataset.hot=String(streak>=3);
       pilotNode("hud-streak-text").textContent="Streak "+(run ?? "–");
       flame.setAttribute("aria-label","Build streak "+(run ?? "not reported")+". Distinct changes passed in a row, last 7 days. Open the week.");
@@ -7685,8 +7790,28 @@
     for (const step of steps) {
       step.setAttribute("aria-controls","stage-tip");
       step.setAttribute("aria-expanded","false");
+      const tip=pilotNode("stage-tip");
+      let preview;
+      step.onpointerenter=event=>{
+        if(event.pointerType!=="mouse") return;
+        preview=setTimeout(()=>{
+          if(!tip.hidden) return;
+          tip.textContent=step.dataset.level;
+          tip.dataset.preview=step.dataset.stage;
+          tip.hidden=false;
+        },350);
+      };
+      step.onpointerleave=()=>{
+        clearTimeout(preview);
+        if(tip.dataset.preview===step.dataset.stage) {
+          delete tip.dataset.preview;
+          tip.hidden=true;
+        }
+      };
       step.onclick=()=>{
-        const tip=pilotNode("stage-tip"), open=step.getAttribute("aria-expanded")!=="true";
+        clearTimeout(preview);
+        delete tip.dataset.preview;
+        const open=step.getAttribute("aria-expanded")!=="true";
         for (const other of steps) other.setAttribute("aria-expanded",String(open && other===step));
         tip.hidden=!open;
         tip.replaceChildren();
@@ -7823,6 +7948,17 @@
       const trouble=stopped || !issues ? [] : [...new Set(cards.filter(card=>card.dataset.openError==="true").map(card=>
         STAGE_KEYS.indexOf(stationFor({brick:card.dataset.brick,action:data.latest_by_brick?.[card.dataset.brick]?.action || ""}))))].filter(i=>i>=0);
       const alert=!stopped && issues>0;
+      const recent=data.operations?.[0];
+      const eligible=!check && !stopped && !busy && !alert && !waiting && recent?.brick==="factory" &&
+        !recent.history_only && !recent.not_run && !recent.observations && !recent.policy_gaps?.length;
+      const credit=!eligible?"":recent.action==="doctor" && completedRow(recent) &&
+        (!recent.verdict || recent.verdict==="PASS")?"Doctor passed":
+        recent.action==="scan" && finishedBatch(recent)?"Scan passed":"";
+      pilotNode("profile-copy")?.toggleAttribute("data-next",!!credit);
+      const card=stopped || alert || busy || waiting?"":weeklyCard(data);
+      weekCopy.hidden=!card;
+      if(lastCard!==card) weekStatus.textContent="";
+      lastCard=card;
       const jump=pilotNode("foundry-jump");
       jump.hidden=!!stopped && !paused;
       const repair=alert && (data.issue_history||[]).some(op=>op.brick==="factory" && op.action==="scan" && !op.resolved && !op.history_only && needsReview(op) && op.verdict!=="INCOMPLETE");
@@ -7833,7 +7969,7 @@
       noteFinishedWork(data,stopped);
       const files=completedBatch(data), batches=(data.operations||[]).filter(finishedBatch);
       const slots=batches.length?batches.reduce((n,row)=>n+(Number.isSafeInteger(row.completed_files)&&row.completed_files>0?row.completed_files:1),0):files;
-      const line=JSON.stringify([work.map(o=>[o.brick,o.action]),detail,busy,issues,attentionCount.dataset.summary,waiting,paused,failures>0,
+      const line=JSON.stringify([work.map(o=>[o.brick,o.action]),detail,credit,busy,issues,attentionCount.dataset.summary,waiting,paused,failures>0,
         transition?.started_at,pin,check?.receipt_sha256,scopeData?.state,trouble,glimpse,shelfProject,landing,slots,files]);
       if (line===lastLine) return paintScene();
       lastLine=line;
@@ -7845,12 +7981,12 @@
       Object.assign(floor.dataset,{paused:String(stopped),cooking:String(busy),alert:String(alert),
         pace:acting.length>1?"turbo":"normal",station,sealed:String(!!sealed),waiting:String(!stopped && waiting)});
       const label=paused?"Paused":failures?"Disconnected":document.hidden?"Away":busy?"Working":alert?"Needs attention":
-        waiting?"Review needed":sealed?"Check passed":check?"Last check":"Ready";
+        waiting?"Review needed":sealed?"Check passed":credit || (check?"Last check":"Ready");
       floor.dataset.empty=String(!stopped && !issues && !check && !busy && !waiting);
       const action=work.map(op=>(names[op.brick] || op.brick)+" · "+actionName(op));
       const advice=paused?"Snapshot only · meters off":stopped?"Live updates stopped.":alert?attentionCount.dataset.summary:
         waiting?"Waiting for a human decision.":sealed?"Receipt matches your change.":
-        !check?"Stage a file to start your first check.":check.verdict==="NO_CHANGES"?"No staged changes. No proof recorded.":
+        credit?"No code check yet.":!check?"Stage a file to start your first check.":check.verdict==="NO_CHANGES"?"No staged changes. No proof recorded.":
         currentCheck?"Review the results before continuing.":scopeData?.state==="changed"?"Files changed. Check them again.":"Run a check for current proof.";
       pilotNode("foundry-status-pill").textContent=label;
       pilotNode("foundry-now-cooking").textContent=busy && !(alert && attentionCount.dataset.hasGap==="true") ?
