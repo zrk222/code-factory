@@ -18,7 +18,7 @@ from .proof_reuse import (
     _db_stage_paths,
     _safe_input,
 )
-from .proof_delta import _new_evidence
+from .proof_delta import _compare_scan_evidence as _compare
 from .repo_coordination import (
     run_workspace_git,
     _janitor_blob,
@@ -418,58 +418,6 @@ def _input_changes(previous, current, timing):
     return result
 
 
-def _compare(previous, result):
-    static = result["static_security"]
-    lane = static.get("python_ast_security", static)
-    coverage = lane.get("audit_coverage", {})
-    if not coverage.get("complete") and lane.get("state") != "NO_SOURCES":
-        raise ValueError("Static source observations are incomplete.")
-    if result.get("divergent_index_paths"):
-        raise ValueError("The working snapshot differs from staged bytes.")
-    if result["assessment"]["files_truncated"]:
-        raise ValueError("The source inventory is truncated.")
-    findings = sorted(
-        ({"path": r["path"], "sha256": r["finding_id"]} for r in result["results"]),
-        key=lambda row: (row["path"], row["sha256"]),
-    )
-    old = (previous or {}).get("findings", [])
-    measured = {r["path"] for r in lane.get("sources", [])}
-    measured.update(r["path"] for r in findings)
-    measured.update(result.get("unavailable_paths", []))
-    if result.get("scope") == "full":
-        # An omitted directory cannot prove that its previously observed children disappeared.
-        inventory = {r["path"]: r for r in result["file_policy"]["files"]}
-        directories = {p for p, row in inventory.items() if row.get("directory")}
-        for row in old:
-            path = row["path"]
-            if path not in inventory and all(
-                p.as_posix() not in directories for p in Path(path).parents
-            ):
-                measured.add(path)
-    compared = [r for r in old if r["path"] in measured]
-    untouched = [r for r in old if r["path"] not in measured]
-    added = _new_evidence(compared, findings)
-    disappeared = _new_evidence(findings, compared)
-    added_ids = {r["sha256"] for r in added}
-    persistent = [r for r in findings if r["sha256"] not in added_ids]
-    groups = {
-        "new": added,
-        "still_present": persistent,
-        "no_longer_observed": disappeared,
-    }
-    delta = {
-        "state": "compared" if previous is not None else "first_observation",
-        "prior_receipt_sha256": (previous or {}).get("receipt_sha256"),
-        "scope": "static findings at measured paths",
-        "counts": {name: len(rows) for name, rows in groups.items()},
-        **{
-            name: [{"path": r["path"], "finding_id": r["sha256"]} for r in rows]
-            for name, rows in groups.items()
-        },
-    }
-    return delta, untouched + findings
-
-
 def _receipt(result, delta):
     receipt = {**result, "schema": "factory.repo-scan.v2", "delta": delta}
     receipt["observation_receipt_sha256"] = result["run_receipt_sha256"]
@@ -724,6 +672,59 @@ def _staged_language_proof(root, deadline, result, paths):
     )
 
 
+def _staged_javascript_inventory(result, packets):
+    """Admit a JS-only index to the pinned compiler, without claiming worker coverage."""
+
+    extensions = {Path(row["path"]).suffix.lower() for row in packets}
+    audit = result["static_security"]
+    (worker,) = result["worker_coverage"]
+    counts = (
+        result["worker_missing"]["javascript"],
+        worker["sources"],
+        worker["local_checked"],
+        worker["covered"],
+    )
+    return all(
+        (
+            result["schema"] == "factory.repo-scan.v1",
+            result["state"] == result["verdict"] == "INCOMPLETE",
+            result["deep_audit"] is None,
+            result["coverage_gaps"] == [],
+            not result.get("static_security_error"),
+            not result.get("source_partition"),
+            not result.get("supporting_inputs"),
+            result["file_policy"]["state"] == "OBSERVED",
+            "semantic_coverage" not in result["gate"],
+            set(audit) == {"state", "findings", "action_summary", "audit_coverage"},
+            audit["state"] == "NO_SOURCES",
+            audit["findings"] == [],
+            audit["audit_coverage"] == {"measurement_state": "not_applicable"},
+            extensions.issubset(first_lap._JS_SUFFIXES),
+            result["text_integrity"]["unsupported_extensions"] == sorted(extensions),
+            set(result["worker_missing"]) == {"javascript"},
+            all(type(n) is int for n in counts),
+            len(worker) == 6,
+            worker["language"] == "javascript",
+            counts == (len(packets), len(packets), len(packets), 0),
+            worker["state"] == "NOT_RUN",
+            worker["worker_reason"] == "STATIC_ONLY",
+        )
+    )
+
+
+def _staged_scope_valid(result, packets, live):
+    """Validate the staged local scope while preserving independent worker requirements."""
+    if result["static_security"]["state"] == "NO_SOURCES":
+        valid = _staged_javascript_inventory(result, packets)
+        return valid and live._static_receipt_current(result)
+    semantic = result["gate"]["semantic_coverage"]
+    return (
+        live._static_scope_clean(result)
+        and semantic["status"] == "complete"
+        and semantic["partial_lanes"] == []
+    )
+
+
 def _staged_live_checks(result, live):
     scope = result["staged_scope"]
     packets = scope["captured"]
@@ -740,7 +741,7 @@ def _staged_live_checks(result, live):
         return None
     if (
         not _staged_source_proof(result)
-        or not first_lap.staged_scope_valid(result, packets, live)
+        or not _staged_scope_valid(result, packets, live)
         or result.get("commit_scope") is not None
     ):
         return None

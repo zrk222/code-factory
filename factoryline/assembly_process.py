@@ -1352,64 +1352,6 @@ def _pinned_staged_node(root, *extra_paths, tool="NODE"):
     return node, pin
 
 
-_JS_SUFFIXES = (".js", ".mjs", ".cjs")
-
-
-def _isolated_js_source(name, data):
-    return (
-        Path(name).suffix.lower() in _JS_SUFFIXES
-        and 0 < len(data) <= 262144
-        and b"\0" not in data
-    )
-
-
-def _staged_node_configured(key):
-    if key == "typescript":
-        return os.getenv("FACTORY_STAGED_TS_LIB")
-    env = "FACTORY_STAGED_BASH" if key == "shell" else "FACTORY_STAGED_NODE"
-    return os.getenv(env) and os.getenv(env + "_SHA256")
-
-
-def staged_javascript_inventory(result, packets):
-    """Admit a JS-only index to the pinned compiler, without claiming worker coverage."""
-
-    extensions = {Path(row["path"]).suffix.lower() for row in packets}
-    audit = result["static_security"]
-    (worker,) = result["worker_coverage"]
-    counts = (
-        result["worker_missing"]["javascript"],
-        worker["sources"],
-        worker["local_checked"],
-        worker["covered"],
-    )
-    return all(
-        (
-            result["schema"] == "factory.repo-scan.v1",
-            result["state"] == result["verdict"] == "INCOMPLETE",
-            result["deep_audit"] is None,
-            result["coverage_gaps"] == [],
-            not result.get("static_security_error"),
-            not result.get("source_partition"),
-            not result.get("supporting_inputs"),
-            result["file_policy"]["state"] == "OBSERVED",
-            "semantic_coverage" not in result["gate"],
-            set(audit) == {"state", "findings", "action_summary", "audit_coverage"},
-            audit["state"] == "NO_SOURCES",
-            audit["findings"] == [],
-            audit["audit_coverage"] == {"measurement_state": "not_applicable"},
-            extensions.issubset(_JS_SUFFIXES),
-            result["text_integrity"]["unsupported_extensions"] == sorted(extensions),
-            set(result["worker_missing"]) == {"javascript"},
-            all(type(n) is int for n in counts),
-            len(worker) == 6,
-            worker["language"] == "javascript",
-            counts == (len(packets), len(packets), len(packets), 0),
-            worker["state"] == "NOT_RUN",
-            worker["worker_reason"] == "STATIC_ONLY",
-        )
-    )
-
-
 def staged_lane_matches(names, blobs, result):
     """Match a passing lane to every staged blob."""
     return (
