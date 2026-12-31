@@ -45,7 +45,7 @@ from .cli_scan_scope import (
     _native_static_paths as _native_static_paths,
 )
 from . import architecture_health as policy
-from . import compat_sha as _sha
+from . import ascii_compat_sha as _digest, compat_sha as _sha
 from .pytest_collection_audit import _UNAVAILABLE_COLLECTION_INPUTS
 from .pytest_collection_audit import advisory_collection_context
 from .security_configuration import file_role
@@ -56,11 +56,6 @@ import time
 
 
 SCHEMA = "factory.deep-repository-audit.v1"
-
-
-def _digest(value: Any) -> str:
-    encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return sha256(encoded).hexdigest()
 
 
 def _lane(
@@ -205,7 +200,8 @@ def _save_python_scan(path, key, scope, result):
         or result.get("state") == "INVALID"
     ):
         return
-    return _seal_python_scan(path, key, scope, json.dumps(result, sort_keys=True))
+    text = json.dumps(result, sort_keys=True, separators=(",", ":"))
+    return _seal_python_scan(path, key, scope, text)
 
 
 def _seal_python_scan(path, key, scope, text):
@@ -257,7 +253,7 @@ class _KeptScanRows:
         found = (os.stat(self.root / name) for name in self.sources)
         return [(row.st_size, row.st_mtime_ns, row.st_ino) for row in found]
 
-    def start(self, root, retained, snapshots):
+    def start(self, root, retained, snapshots, contexts=None):
         """Trust kept rows only while the captured bytes match the input key."""
         self.root = root
         try:
@@ -273,8 +269,10 @@ class _KeptScanRows:
                 self._resume()
                 shapes = advisor._return_shapes(root, retained, snapshots)
                 self.stats["_returns"] = shapes
+                digests = advisor._context_digests(root, contexts, self.sources)
+                self.stats["_ctx_digests"] = digests
                 if self.clean:
-                    self.clean = self.clean(shapes, snapshots)
+                    self.clean = self.clean(shapes, snapshots, digests)
             else:
                 self.clean = None
         except (OSError, ValueError, KeyError, TypeError):
@@ -396,18 +394,21 @@ def _cached_python_lane(scan, root, **options):
 def _match_python_scan(memo, stats, reused, matches_test, unchanged):
     saved = _read_python_scan(*memo)
     inputs = stats.get("_prescan")
+    shapes, digests = {}, {}
     if saved:
         shapes = saved.pop("_returns", {})
+        digests = saved.pop("_ctx_digests", {})
         exact = saved["sources"] == memo[2][1]
-        result = (
-            saved if exact else advisor._comment_observations(saved, inputs, shapes)
-        )
+        args = saved, inputs, shapes, digests
+        result = saved if exact else advisor._comment_observations(*args)
         if result and not unchanged():
             stats.pop("_prescan", None)
             raise ValueError("Python inputs changed during cache verification")
         if result:
             if not exact:
                 stats["_returns"] = shapes
+                # Unchanged peers must match freshly computed pins before reuse.
+                stats["_ctx_digests"] = digests
                 _store_python_scan(memo, result, stats)
             stats.update(
                 cache="reused",
@@ -415,7 +416,7 @@ def _match_python_scan(memo, stats, reused, matches_test, unchanged):
             )
             return result
     clean = saved and advisor._local_python_reuse(
-        saved, reused, matches_test, inputs, shapes
+        saved, reused, matches_test, inputs, shapes, old_ctx=digests
     )
     stats["reuse_rows"] = _KeptScanRows(memo, stats, reused, clean, unchanged).start
     return None
@@ -423,16 +424,17 @@ def _match_python_scan(memo, stats, reused, matches_test, unchanged):
 
 def _store_python_scan(memo, result, stats):
     """Store a complete result; its partial rows are then no longer needed."""
-    if shapes := stats.get("_returns"):
-        result = dict(result, _returns=shapes)
+    for name in ("_returns", "_ctx_digests"):
+        if stats.get(name):
+            result = {**result, name: stats[name]}
     if _save_python_scan(*memo, result):
         stats["cache"] = "stored"
         memo[0].with_name("observations-partial.bin").unlink(missing_ok=True)
 
 
 def _drop_scan_hooks(stats):
-    stats.pop("_returns", None)
-    for name in ("reuse_rows", "keep_row", "second_pass", "serial_rows", "_prescan"):
+    keys = ("reuse_rows", "keep_row", "second_pass", "serial_rows", "_prescan")
+    for name in (*keys, "_returns", "_ctx_digests"):
         stats.pop(name, None)
 
 

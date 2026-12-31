@@ -701,6 +701,21 @@ def test_cache_usage_rejects_reparse_ancestor_and_invalid_counter(
     assert _cache_hit_count(candidate, "a" * 64) is None
 
 
+def test_stale_contexts_invalidates_only_unverified_peers(tmp_path):
+    from factoryline.proof_reuse import _context_digests, stale_contexts
+
+    paths = [tmp_path / name for name in ("stable.py", "changed.py", "missing.py")]
+    old = _context_digests(tmp_path, {path: {"binding": "old"} for path in paths})
+    new = _context_digests(
+        tmp_path, {paths[0]: {"binding": "old"}, paths[1]: {"binding": "new"}}
+    )
+    old["invalid.py"] = new["invalid.py"] = "invalid"
+    peers = ["missing.py", "stable.py", "invalid.py", "changed.py"]
+    assert stale_contexts(peers, old, new) == ["missing.py", "invalid.py", "changed.py"]
+    assert stale_contexts(peers, None, new) == peers
+    assert stale_contexts(peers, old, None) == peers
+
+
 def test_source_drift_blocks_verification(tmp_path):
     (tmp_path / "README.md").write_text("before", encoding="utf-8")
     packet = build_context_packet(tmp_path, _request())
@@ -1148,6 +1163,43 @@ def test_oracle_source_input_facade_matches_bound_helper(tmp_path):
         16 * 1024 * 1024,
     )
     assert review_audits._oracle_source_inputs(tmp_path, [path]) == expected
+
+
+def test_worker_scrub_checks_every_layout_and_preserves_source_pins():
+    import copy
+
+    from factoryline import intent_quality as db
+
+    tree = copy.deepcopy(ast.parse("a = f(1)\nb = f(2)\n"))
+    nodes = list(ast.walk(tree))
+    for n, node in enumerate(nodes):
+        node._oracle_source_sha256 = "pinned"
+        node._oracle_source_lines = ["a", "b"]
+        node._unrelated = 42
+        setattr(
+            node,
+            ("_scan_x", "_db_y", "_oracle_z", "_security_p", "_implementation_q")[
+                n % 5
+            ],
+            n,
+        )
+    db._clear_analysis_sidecars(tree, enroll=True)
+    for node in nodes:
+        assert node._oracle_source_sha256 == "pinned"
+        assert node._oracle_source_lines == ["a", "b"]
+        assert node._unrelated == 42
+        assert not vars(node).keys() & {
+            "_scan_x",
+            "_db_y",
+            "_oracle_z",
+            "_security_p",
+            "_implementation_q",
+        }
+        assert hasattr(node, "_scan_bound_names") == isinstance(node, ast.stmt)
+    tree.body[1].value._security_new = 1
+    db._clear_analysis_sidecars(tree)
+    assert not hasattr(tree.body[1].value, "_security_new")
+    assert all(not hasattr(node, "_scan_bound_names") for node in nodes)
 
 
 def test_database_symbols_ignore_stale_sidecars_and_recheck_mutations():
@@ -6945,13 +6997,13 @@ def test_application_fixture_literal_demand_keeps_config_and_source_validation(
         for name, data in configs.items()
     ]
     indexes = []
-    original = roles.SourceSnapshotIndex
+    original = roles.SourceSnapshotIndex.__init__
 
     def counted(*args, **kwargs):
         indexes.append(1)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(roles, "SourceSnapshotIndex", counted)
+    monkeypatch.setattr(roles.SourceSnapshotIndex, "__init__", counted)
 
     def read_source(_root, name):
         return configs[name]
@@ -8882,9 +8934,9 @@ def _scan_with_workers(audit, root, monkeypatch, workers):
     return audit.security_scan(root)
 
 
-@pytest.mark.parametrize("workers", [2, 3])
+@pytest.mark.parametrize("workers, replica_cap", [(2, None), (3, None), (3, 1)])
 def test_spawned_scan_workers_match_serial_audit_digest_exactly(
-    tmp_path, monkeypatch, spawn_pool_state, workers
+    tmp_path, monkeypatch, spawn_pool_state, workers, replica_cap
 ):
     """The spawn pool must run and match the serial digest and findings exactly."""
     from factoryline import review_audits as audit
@@ -8908,10 +8960,17 @@ def test_spawned_scan_workers_match_serial_audit_digest_exactly(
     serial = _scan_with_workers(audit, tmp_path, monkeypatch, 1)
     assert serial["state"] == "BLOCKED"
     assert scan_pool.last_scan_dispatch()["mode"] in ("serial", "fork")
+    if replica_cap:
+        monkeypatch.setattr(scan_pool, "_spawn_replica_limit", lambda *_: replica_cap)
     pooled = _scan_with_workers(audit, tmp_path, monkeypatch, workers)
-    assert pooled.scan_dispatch == {
+    dispatch = pooled.scan_dispatch.copy()
+    parent_jobs = dispatch.pop("parent_jobs")
+    child_jobs = dispatch.pop("child_jobs")
+    assert parent_jobs > 0 and child_jobs > 0
+    assert parent_jobs + child_jobs == 68
+    assert dispatch == {
         "mode": "spawn",
-        "workers": workers,
+        "workers": replica_cap or workers,
         "fallback": None,
     }
     assert pooled["audit_sha256"] == serial["audit_sha256"]
@@ -8990,6 +9049,35 @@ def test_pressure_scan_uses_daily_deadline_without_progress(monkeypatch):
         budget._SCAN_STATS.reset(token)
     assert len(released) == 2 and saved == [2, 1]
     assert [path for path, row in rows] == [1, 2]
+
+
+def test_serial_supervisor_trims_by_bytes_and_count_without_disk_cache(monkeypatch):
+    import os
+
+    from factoryline import review_integrity, worker_budget as budget
+
+    sizes = [1024 * 1024, 1] + [2] * 32
+    jobs = [(i,) for i in range(len(sizes))]
+    releases, visited = [], []
+    monkeypatch.setattr(
+        budget, "_release_scan_chunk", lambda _: releases.append(len(visited))
+    )
+    token = budget._SCAN_STATS.set({"_scan_deadline": budget.monotonic() + 50})
+    progress = budget._SCAN_PROGRESS.set((os.getpid(), lambda _: None))
+    try:
+        rows = scan_pool._late_parent_rows(
+            jobs,
+            {i: b"x" * size for i, size in enumerate(sizes)},
+            lambda i: (visited.append(i), [], "audited"),
+            0,
+            review_integrity._scan_chunks,
+        )
+    finally:
+        budget._SCAN_PROGRESS.reset(progress)
+        budget._SCAN_STATS.reset(token)
+    assert visited == [*range(1, 34), 0]
+    assert releases == [32, 33, 34]
+    assert [i for i, _ in rows] == list(range(34))
 
 
 def test_scan_worker_memory_guidance_is_provisional():
@@ -10104,7 +10192,10 @@ def test_scan_dispatch_is_detached_and_serial_work_never_starts_pool(monkeypatch
         assert scan_pool._bind_scan_dispatch(plain, record) is plain and not plain
         return result.scan_dispatch
 
-    assert Context().run(observe) == {"mode": "serial"}
+    assert Context().run(observe) == {
+        "mode": "serial",
+        "fallback": "spawn admission below two slots",
+    }
 
 
 def test_supervised_prescan_retains_only_transferable_large_inputs(tmp_path):
@@ -11818,6 +11909,16 @@ def test_serial_checkpoint_schedules_small_rows_but_restores_canonical_order(
         sizes = [event for event in events if "slots" in event]
         expected_event = {"jobs": 4, "slots": 1, "retained_bytes": 10}
         assert sizes == ([] if interrupted else [expected_event])
+        assert any(e.get("checkpoint") == 1 for e in events)
+        calls.clear()
+        saved.clear()
+        events.clear()
+        stats.pop("keep_row")
+        assert dispatch() == expected
+        assert calls == [paths[2], paths[1], paths[3], paths[0]]
+        assert not saved
+        assert any(e.get("checkpoint") == e.get("replicas") == 0 for e in events)
+        assert [e["file"] for e in events if "file" in e] == list(map(str, calls))
         calls.clear()
         stats.pop("_scan_deadline")
         assert dispatch() == expected
@@ -11835,14 +11936,17 @@ def test_incomplete_scan_reports_dispatch_inputs_without_releasing_evidence():
         b'CF_SCAN {"jobs":347,"slots":3,"retained_bytes":29791710,"secret":"hidden"}'
     )
     assert progress.observe(
-        b'CF_SCAN {"jobs":true,"slots":-1,"retained_bytes":"stale"}'
+        b'CF_SCAN {"jobs":true,"slots":-1,"retained_bytes":"stale","replicas":1,"checkpoint":0}'
     )
+    assert progress.observe(b'CF_SCAN {"replicas":-1,"checkpoint":true}')
     result = progress.partial(90, True)
     assert result["state"] == "INCOMPLETE"
     assert result["deadline"]["dispatch"] == {
         "jobs": 347,
         "slots": 3,
         "retained_bytes": 29791710,
+        "replicas": 1,
+        "checkpoint": 0,
     }
     assert not result["static_security"]["audit_coverage"]["complete"]
 
@@ -13085,6 +13189,166 @@ def test_inventory_prefetch_before_pressure_drop(tmp_path, monkeypatch, slots):
         budget._SCAN_STATS.reset(token)
 
 
+def test_single_worker_early_window_keeps_every_pin_and_file():
+    head = ("root", "d" * 64, {}, True, {}, (), list(range(71)), {"f": "pin"})
+    chunks = [head, head[:6] + (list(range(71, 142)),) + head[7:]]
+    first, rest, next_chunk = scan_pool._first_scan_window(chunks, 1)
+    assert first[6] == list(range(0, 71, 3))
+    assert sorted(first[6] + rest[6]) == head[6]
+    assert first[:6] == rest[:6] == head[:6]
+    assert first[7:] == rest[7:] == head[7:]
+    assert next_chunk is chunks[1]
+    assert scan_pool._first_scan_window(chunks, 2) is chunks
+    assert scan_pool._first_scan_window([rest], 1) == [rest]
+    raw = [("root", {}, *head[2:])]
+    assert scan_pool._first_scan_window(raw, 1) is raw
+
+
+def test_scan_admits_one_model_before_capacity_falls(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+    from factoryline import review_integrity as ras
+    from factoryline import runtime_audit_stateful as state, worker_budget as budget
+
+    files = tuple(tmp_path / f"m{i}.py" for i in range(64))
+    retained = dict.fromkeys(files, b"x = 1\n" + b" " * 114)
+    future, sent = Future(), []
+    stats = {"_scan_deadline": 100, "_prescan": (tmp_path, files, (retained,))}
+    pool = _Namespace_refactor(_max_workers=1)
+
+    def allocate(count, **kwargs):
+        assert count == 1
+        budget._SPAWN_POOL = pool
+        return pool
+
+    def submit(fn, *args):
+        sent.append((fn, args))
+        return future
+
+    pool.submit = submit
+    monkeypatch.setattr(budget, "monotonic", lambda: 10)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", None)
+    monkeypatch.setattr(budget, "_SPAWN_POOL_FAILURE", None)
+    monkeypatch.setattr(budget, "persistent_spawn_pool", allocate)
+    monkeypatch.setattr(budget, "_scan_warmup_slots", lambda *_: 1)
+    monkeypatch.setattr(scan_pool, "scan_workers", lambda _: 1)
+    monkeypatch.setattr(
+        scan_pool,
+        "spawn_scan_workers",
+        lambda *_: 2 if budget.spawn_pool_running() else 4,
+    )
+    monkeypatch.setattr(scan_snapshot_provider, "_SPAWN_WIRE_BYTES", 2048)
+    token = budget._SCAN_STATS.set(stats)
+    try:
+        scan_pool.warm_scan_pool(stats, (tmp_path, files, ras.prefetch_worker_model))
+        assert len(sent) == 1 and sent[0][0] is ras._warm_worker_model
+        assert scan_snapshot_provider._restore_scan_sources(sent[0][1][1]) == retained
+        assert stats["worker_prefetch"] == "pending"
+        assert state.model_in_flight(stats, dict(retained))
+        assert not state.model_in_flight(stats, {**retained, files[0]: b"changed"})
+        assert ras.prefetch_worker_model(tmp_path, files, retained, stats) is None
+        assert ras.prefetch_python_database(tmp_path, files, retained, stats) is None
+        future.set_result(True)
+        assert state._resident_scan_wire(retained, 1) == stats["_resident_scan"][2]
+        assert len(sent) == 1
+        budget._SPAWN_POOL = None
+        assert not state.model_in_flight(stats, retained)
+    finally:
+        budget._SCAN_STATS.reset(token)
+
+
+def test_model_worker_warms_database_by_reference(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+    from factoryline import intent_quality as iq, review_integrity as ras
+    from factoryline import worker_budget as budget
+
+    path = tmp_path / "db.py"
+    raw = {path: b"import sqlite3\n"}
+    submitted = []
+
+    def submit(*args):
+        submitted.append(args)
+        return Future()
+
+    pool = _Namespace_refactor(_max_workers=1, submit=submit)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", pool)
+    monkeypatch.setattr(budget, "optimal_worker_count", lambda *a, **kw: 2)
+    monkeypatch.setattr(iq, "_database_prefetch_available", lambda: True)
+    wire = "a" * 64
+    stats = dict(
+        _resident_scan=(id(pool), ras._sources_cache_digest(raw), wire),
+        _scan_deadline=budget.monotonic() + 60,
+        worker_prefetch="pending",
+    )
+    assert ras.prefetch_python_database(tmp_path, [path], raw, stats)[0] is pool
+    assert submitted == [(scan_pool._prime_resident_database, tmp_path, wire)]
+    monkeypatch.setattr(budget, "optimal_worker_count", lambda *a, **kw: 1)
+    assert ras.prefetch_python_database(tmp_path, [path], raw, stats) is None
+    assert len(submitted) == 1
+
+
+def test_worker_database_uses_pinned_trees_and_parent_rechecks_sql(
+    tmp_path, monkeypatch
+):
+    from factoryline import context_efficiency as context, review_audits as audit
+    from factoryline import runtime_audit_stateful as state, intent_quality as iq
+
+    path = tmp_path / "db.py"
+    path.write_bytes(b"import sqlite3\n")
+    (tmp_path / "factory.database.json").write_text(
+        '{"schema":"factory.database-context-config.v1","dialect":"sqlite","migration_order":["schema.sql"]}'
+    )
+    sql = tmp_path / "schema.sql"
+    sql.write_text("CREATE TABLE reports (id INTEGER);")
+    raw = {path: path.read_bytes()}
+    trees, pins = state._spawn_snapshots(audit, raw, (path,))
+    wire = "b" * 64
+    monkeypatch.setattr(
+        state, "_WORKER_PARSE_CACHE", {(tmp_path, wire): (raw, trees, pins)}
+    )
+    monkeypatch.setattr(iq, "_DB_CACHE", {})
+    scan_pool._prime_resident_database(tmp_path, "c" * 64)
+    assert not iq._DB_CACHE
+    scan_pool._prime_resident_database(tmp_path, wire)
+    assert len(iq._DB_CACHE) == 1
+    sources, _, manifest, _ = audit._oracle_source_inputs(tmp_path, [path])
+    inventory = context.provider_source_inventory(tmp_path, sources, manifest)
+
+    def project():
+        return context._database_workspace_context(
+            tmp_path, sources, audit._security_source_bytes, inventory, trees
+        )
+
+    before = project()
+    assert len(iq._DB_CACHE) == 1 and before["status"] == "COMPLETE"
+    sql.write_text("CREATE TABLE reports (id INTEGER, tag TEXT);")
+    after = project()
+    assert len(iq._DB_CACHE) == 2
+    assert after["graph_digest"] != before["graph_digest"]
+    assert pins[path] == audit._oracle_tree_fingerprint(trees[path])
+
+
+def test_scan_early_model_requires_exact_inventory(tmp_path):
+    path = tmp_path / "module.py"
+    paths = (path,)
+    bundle = tmp_path, paths, ({path: bytes(31)},)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("must not submit unverified inputs")
+
+    for root, files in [
+        (tmp_path.parent, paths),
+        (tmp_path, ()),
+        (tmp_path, (path, path)),
+    ]:
+        assert not scan_pool._prime_scan_replica(
+            {}, bundle, (root, files, unexpected), 4, 8
+        )
+    request = tmp_path, paths, unexpected
+    assert not scan_pool._prime_scan_replica({}, bundle, request, 4, 31)
+    bundle[2][0][path] = None
+    assert not scan_pool._prime_scan_replica({}, bundle, request, 4, 8)
+
+
 def test_pending_single_replica_survives_tighter_dispatch(tmp_path, monkeypatch):
     from concurrent.futures import Future
     from factoryline import review_integrity as ras
@@ -13350,6 +13614,38 @@ def test_cached_oracle_prefetches_before_consumer_on_resume(tmp_path, monkeypatc
         tmp_path, files, security_snapshot_consumer=lambda *_: calls.append("consume")
     )
     assert calls == ["prefetch", "consume"]
+
+
+def test_large_single_replica_bounds_model_resets_without_losing_sources(
+    tmp_path, monkeypatch
+):
+    provider = scan_snapshot_provider
+    retained = {tmp_path / f"m{i}.py": b"x=1\n" * 128 for i in range(426)}
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    size = sum(map(len, retained.values()))
+    monkeypatch.setattr(provider, "_SPAWN_WIRE_BYTES", size - 1)
+    for wire in (None, "f" * 64):
+        chunks = provider._spawn_scan_chunks(
+            jobs,
+            4,
+            tmp_path,
+            retained,
+            (),
+            True,
+            {},
+            tuple(retained),
+            parent=True,
+            resident=wire,
+            replica_cap=1,
+        )
+        assert len(chunks) == 6
+        assert {len(c[6]) for c in chunks} == {71}
+        assert sorted(item[0] for c in chunks for item in c[6]) == sorted(retained)
+    assert provider._scan_bucket_cap(retained, None, 2, True) == 16
+    assert provider._scan_bucket_cap(retained, None, 1, False) == 16
+    monkeypatch.setattr(provider, "_SPAWN_WIRE_BYTES", size)
+    assert provider._scan_bucket_cap(retained, None, 1, True) == 16
+    assert provider._scan_bucket_cap(retained, "f" * 64, 1, True) == 32
 
 
 def test_resident_tail_checkpoints_are_bounded_and_ordered(tmp_path):

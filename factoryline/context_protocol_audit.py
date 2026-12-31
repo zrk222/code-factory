@@ -24,6 +24,14 @@ from typing import Any
 from . import canonical_ascii_json_compat_bytes, fast_ast_nodes
 from .repo_coordination import _static_scan_cache_dir
 from .worker_budget import _scan_auth_key
+from .proof_reuse import (
+    _merge_structural_maps as _merge_structural_maps,
+    _relative_binding_impl as _relative_binding_impl,
+    _reset_scan_tree_sidecars as _reset_scan_tree_sidecars,
+    _db_verified_trees as _db_verified_trees,
+    _enroll_stmt_bound_names as _enroll_stmt_bound_names,
+    _sqlite_tree_status as _sqlite_tree_status,
+)
 
 _PROTOCOL_EXTERNAL_BINDINGS = frozenset(
     "abc abc.ABC abc.ABCMeta contextlib contextlib.suppress typing typing.TYPE_CHECKING sys sys.version_info".split()
@@ -42,10 +50,7 @@ def protocol_call_context(
     eligible=None,
 ):
     """Describe captured repr dispatch; never grant an assertion or suppress a finding."""
-    from .context_efficiency import (
-        MAX_AST_NODES,
-    )
-
+    from .context_efficiency import MAX_AST_NODES
     from . import review_audits as audit
 
     limit = MAX_AST_NODES if max_nodes is None else max_nodes
@@ -86,34 +91,51 @@ def protocol_call_context(
     return result
 
 
+def _protocol_test_summaries(path, test, direct_calls, has_repr, state):
+    if not has_repr and not direct_calls:
+        return []
+    test_nodes = fast_ast_nodes(test)
+    state["active_test_nodes"] = (
+        test,
+        test_nodes,
+        any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in test_nodes),
+    )
+    direct_set = set(direct_calls)
+    out = []
+    for call in test_nodes if has_repr else direct_calls:
+        if not isinstance(call, ast.Call):
+            continue
+        if isinstance(call.func, ast.Name) and call.func.id == "repr":
+            summary = _protocol_call_summary(path, test, call, state)
+        elif call in direct_set:
+            summary = _protocol_demand_summary(path, test, call, state)
+        else:
+            continue
+        if summary is not None:
+            out.append(summary)
+    return out
+
+
 def _protocol_context_for_snapshot(path, state):
     try:
         record = _protocol_source_record(path, state)
     except ValueError as exc:
         return dict(schema="factory.protocol-context.v1", summaries=[], gaps=[str(exc)])
+    if not (tests := record["tests"]):
+        return None
+    has_repr = any(
+        isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "repr"
+        for n in record["nodes"]
+    )
     summaries = []
-    for test in record["nodes"]:
-        is_function = isinstance(test, (ast.FunctionDef, ast.AsyncFunctionDef))
-        if not is_function or not test.name.startswith("test_"):
-            continue
-        test_nodes = fast_ast_nodes(test)
-        state["active_test_nodes"] = (
-            test,
-            test_nodes,
-            any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in test_nodes),
-        )
+    for test in tests:
+        direct_calls = [
+            s.value
+            for s in test.body
+            if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+        ]
         summaries.extend(
-            summary
-            for call in test_nodes
-            if isinstance(call, ast.Call)
-            if (
-                summary := (
-                    _protocol_call_summary
-                    if isinstance(call.func, ast.Name) and call.func.id == "repr"
-                    else _protocol_demand_summary
-                )(path, test, call, state)
-            )
-            is not None
+            _protocol_test_summaries(path, test, direct_calls, has_repr, state)
         )
     if not summaries:
         return None
@@ -122,11 +144,7 @@ def _protocol_context_for_snapshot(path, state):
 
 def _protocol_source_record(path, state):
     """Reuse producer trees and the established import resolver without another parser."""
-    from .context_efficiency import (
-        _bounded_ast_nodes,
-        _is_sha256,
-        _require,
-    )
+    from .context_efficiency import _bounded_ast_nodes, _is_sha256, _require
 
     if path in state["records"]:
         return state["records"][path]
@@ -147,12 +165,21 @@ def _protocol_source_record(path, state):
         != source_sha
     ):
         raise ValueError("SOURCE_IDENTITY_DRIFT")
+    tests = [
+        n
+        for n in nodes
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and n.name.startswith("test_")
+    ]
     record = {
+        "tests": tests,
         "tree": tree,
         "nodes": nodes,
         "sha256": source_sha,
-        "imports": state["import_resolver"](
-            state["root"], path, tree, state["eligible"]
+        "imports": (
+            state["import_resolver"](state["root"], path, tree, state["eligible"])
+            if tests
+            else None
         ),
         "dependency_digests": {},
     }
@@ -354,6 +381,10 @@ def _protocol_class_name(name, path, scope, state, visited=()):
     resolved = _protocol_aliases(record, state).get(name)
     if resolved in _PROTOCOL_EXTERNAL_BINDINGS:
         return resolved
+    if record["imports"] is None:
+        record["imports"] = state["import_resolver"](
+            state["root"], path, record["tree"], state["eligible"]
+        )
     imported = record["imports"].get(name)
     _require(imported is not None, "IMPORT_SOURCE_UNAVAILABLE")
     source, symbol = imported
@@ -761,11 +792,7 @@ def _protocol_constructor_callee(call, path, scope, state):
 
 def protocol_call_helpers():
     """Bind the producer, deterministic local helper inventory, and inventory code."""
-    from .context_efficiency import (
-        _capability_reflection_names,
-        _require,
-    )
-
+    from .context_efficiency import _capability_reflection_names, _require
     from .review_integrity import source_binding_helpers
     from .context_efficiency import protocol_call_context
     from . import test_oracle_misuse as oracle

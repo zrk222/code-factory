@@ -2,8 +2,19 @@ name: Public seeded audit benchmark
 on:
   push:
     branches: [main]
-    tags: ['**']
+    # Match core releases only. A bare v* would also match vscode-v*.
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    paths: &benchmark-inputs
+      - '**/*.py'
+      - 'factoryline/**'
+      - 'deploy/cf-fast/**'
+      - 'scripts/scan_benchmark*.mjs'
+      - 'scripts/check_distribution*.mjs'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/audit-benchmark.yml'
   pull_request:
+    paths: *benchmark-inputs
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -23,7 +34,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '22'
-      - run: node --test scripts/scan_benchmark.test.mjs
+      - run: node --test scripts/scan_benchmark.test.mjs scripts/check_distribution.test.mjs
+      - name: Compare cold results before tagging
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        run: node scripts/scan_benchmark.mjs "$RUNNER_TEMP/smoke" "$RUNNER_TEMP/smoke.json" --generate 10 --workers 1 --runs 2
       - run: python -m pytest tests/test_benchmark_lab.py
       - run: python -m factoryline.benchmark_lab --launch > launch-regression-receipt.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

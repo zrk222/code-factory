@@ -47,6 +47,12 @@ def _source_member(name: str) -> bool:
     path = Path(name)
     if "__pycache__" in path.parts or path.suffix.lower() in {".pyc", ".pyo", ".pyd"}:
         return False
+    # Retain public summaries and receipts, but omit these archived raw inputs.
+    if path.parent == Path("docs/evidence") and path.name in {
+        "label-packet-exposed-20261125.json",
+        "recall-exposed-replay-index-20261126.json",
+    }:
+        return False
     return not (
         path.parts[:2] == ("docs", "evidence")
         and path.name.startswith("recall-evaluation-")

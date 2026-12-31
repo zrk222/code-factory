@@ -5,6 +5,7 @@ from __future__ import annotations
 from . import canonical_ascii_json_compat_bytes as _canonical
 
 from datetime import datetime, timezone
+import ast
 import hashlib
 import json
 import os
@@ -18,10 +19,19 @@ import time
 from typing import Any, Iterable
 
 from .service_boundaries import _db_adapter_owners, _db_adapter_sources
+from .contract import Receipt
+from .hybrid_retrieval import (
+    _body_literal_spans,
+    _mask_spans,
+    _print_is_shadowed as _print_is_shadowed,
+    _repo_mutates_print_builtin,
+    _tree_has_safe_edit_candidate,
+)
+from .ops_telemetry import _measure_phase
 from .run_metrics import _atomic_json
 from .savings import record_savings_pair
 from . import sha256_hex as _sha_bytes
-from . import CodedError, PrefixedCodedError
+from . import CodedError, PrefixedCodedError, fast_ast_nodes
 from .runtime_audit_common import (
     canonical_bytes,
     exact_keys,
@@ -981,8 +991,6 @@ def evaluate_proofs(
     auto_savings: bool = False,
 ) -> dict[str, Any]:
     """Evaluate without saving the plan; auto_savings may save a separate pair."""
-    from .ops_telemetry import _measure_phase
-
     with _measure_phase("proof_evaluation"):
         gates = _validated_gates(manifest)
         changed = _normalize_changed(changed_paths)
@@ -1204,8 +1212,6 @@ def ingest_harness_heal(
     root: Path, heal_path: Path, *, feature: str | None = None
 ) -> dict[str, Any]:
     """Import historical heal evidence. The supported schemas lack execution-time proof fingerprints."""
-    from .contract import Receipt
-
     root = Path(root).resolve()
     relative, receipt, digest = _load_heal_receipt(root, heal_path)
     name = feature if feature is not None else receipt.get("harness", "harness")
@@ -1596,3 +1602,386 @@ def plan_incremental(
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(canonical_bytes(result) + b"\n")
     return result
+
+
+_LOCAL_ARITHMETIC = (
+    ast.Assign,
+    ast.If,
+    ast.Name,
+    ast.Load,
+    ast.Store,
+    ast.Constant,
+    ast.BinOp,
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.Compare,
+    ast.Gt,
+    ast.Lt,
+    ast.GtE,
+    ast.LtE,
+)
+
+
+def _local_arithmetic(fn, result):
+    """Permit local arithmetic only, with no calls, external names or extra exits."""
+    args = {a.arg for a in fn.args.args}
+    assigned = set()
+    reads = set()
+    for stmt in fn.body[:-1]:
+        for node in fast_ast_nodes(stmt):
+            if not isinstance(node, _LOCAL_ARITHMETIC):
+                return False
+            if isinstance(node, ast.Constant) and type(node.value) is not int:
+                return False
+            if isinstance(node, ast.Name):
+                (assigned if isinstance(node.ctx, ast.Store) else reads).add(node.id)
+    return result in assigned - args and reads <= args | assigned
+
+
+def _arithmetic_body_digest(tree, data):
+    """Mask only a single local computation, preserving the exact signature and return."""
+    if len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef):
+        return None
+    fn = tree.body[0]
+    if fn.decorator_list or fn.name.startswith(("__", "test_", "pytest_")):
+        return None
+    if len(fn.body) < 2 or not isinstance(fn.body[-1], ast.Return):
+        return None
+    result = fn.body[-1].value
+    if not isinstance(result, ast.Name) or not _local_arithmetic(fn, result.id):
+        return None
+    first, last = fn.body[0].lineno, fn.body[-1].lineno
+    lines = data.split(b"\n")
+    if (
+        first <= fn.lineno
+        or first >= last
+        or any(b"#" in line or b";" in line for line in lines[first - 1 : last - 1])
+    ):
+        return None
+    return hashlib.sha256(
+        b"\n".join(lines[: first - 1] + lines[last - 1 :])
+    ).hexdigest()[:32]
+
+
+def _verified_edit_source(root, rel, tree, reader):
+    if reader is None or not _tree_has_safe_edit_candidate(tree):
+        return None
+    data = reader(root, rel)
+    expected = getattr(tree, "_oracle_source_sha256", None)
+    if (
+        isinstance(data, bytes)
+        and expected
+        and hashlib.sha256(data).hexdigest() == expected
+    ):
+        return data
+    return None
+
+
+def _edit_sources(root, retained, snapshots, reader):
+    if not snapshots:
+        return
+    items = retained.items() if retained else snapshots.items()
+    for path, item in items:
+        tree = snapshots.get(path) if retained else item
+        if tree is None or path.name == "__init__.py":
+            continue
+        rel = path.relative_to(root).as_posix()
+        data = item if retained else _verified_edit_source(root, rel, tree, reader)
+        if retained or data is not None:
+            yield rel, tree, data
+
+
+def safe_edit_shapes(root, retained, snapshots, reader=None):
+    """Bind return digits, unshadowed print strings or restricted local arithmetic."""
+    shapes = {}
+    allow_prt = None
+    for rel, tree, data in _edit_sources(root, retained, snapshots, reader):
+        spans = _body_literal_spans(tree, data)
+        body_h = _arithmetic_body_digest(tree, data)
+        ret_spans = [s for s in spans if s[3] == b"?"]
+        prt_spans = [s for s in spans if s[3] == b'""']
+        if prt_spans and allow_prt is None:
+            allow_prt = not _repo_mutates_print_builtin(snapshots)
+        if prt_spans and allow_prt and not _print_is_shadowed(tree):
+            prt_h = _mask_spans(data, prt_spans)
+        else:
+            prt_h = None
+        ret_h = _mask_spans(data, ret_spans) if ret_spans else None
+        if any((ret_h, prt_h, body_h)):
+            shapes[rel] = (ret_h, prt_h, body_h)
+    return shapes
+
+
+def _context_value(value, remaining, depth=0):
+    """Freeze supported evidence without losing types, source positions or nested data."""
+    remaining[0] -= 1
+    if remaining[0] < 0 or depth > 48:
+        raise ValueError("context exceeds reuse budget")
+
+    def visit(item):
+        return _context_value(item, remaining, depth + 1)
+
+    kind = type(value)
+    if value is None or kind in (str, int, bool, float):
+        return value
+    if isinstance(value, Path):
+        return ("path", value.as_posix())
+    if isinstance(value, ast.AST) and getattr(ast, kind.__name__, None) is kind:
+        names = (*value._fields, *value._attributes, "_oracle_source_sha256")
+        return (
+            "ast",
+            kind.__name__,
+            [(k, visit(getattr(value, k))) for k in names if hasattr(value, k)],
+        )
+    if kind is dict:
+        return (
+            "map",
+            sorted(((visit(k), visit(v)) for k, v in value.items()), key=repr),
+        )
+    if kind in (set, frozenset):
+        return (kind.__name__, sorted(map(visit, value), key=repr))
+    if kind in (list, tuple):
+        return (kind.__name__, list(map(visit, value)))
+    raise TypeError("unknown context value")
+
+
+def _inventory_pins(sources, contexts):
+    """Compute the shared inventory once, requiring identical provider capabilities."""
+    if not contexts or not sources:
+        return None
+    paths = next(iter(contexts.values())).get("mock_provider_capability_paths")
+    if (
+        type(paths) is not list
+        or paths != sorted(set(paths))
+        or not sources.keys() >= set(paths)
+    ):
+        return None
+    capable = set(paths)
+    rows = [
+        dict(
+            path=name,
+            state="read",
+            retained=True,
+            sha256=digest,
+            mock_provider_capability=name in capable,
+        )
+        for name, digest in sources.items()
+    ]
+    source_bytes = json.dumps(sorted(sources.items()), separators=(",", ":")).encode()
+    provider_bytes = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()
+    return (
+        paths,
+        hashlib.sha256(source_bytes).hexdigest(),
+        hashlib.sha256(provider_bytes).hexdigest(),
+    )
+
+
+def _verified_context(evidence, pins):
+    """Normalize only redundant inventory fields verified against captured bytes."""
+    paths, source_digest, provider_digest = pins
+    profile = evidence.get("fixed_program_workspace")
+    if type(profile) is not dict or profile.get("complete") is not True:
+        raise ValueError("incomplete workspace profile")
+    if profile.get("sources_sha256") != source_digest:
+        raise ValueError("workspace inventory mismatch")
+    count = profile.get("nodes_examined")
+    if type(count) is not int or not 0 < count <= 200_000:
+        raise ValueError("invalid node count")
+    if (
+        evidence.get("provider_source_inventory_complete") is not True
+        or evidence.get("mock_provider_capability_paths") != paths
+        or evidence.get("mock_provider_inventory_sha256") != provider_digest
+    ):
+        raise ValueError("provider inventory mismatch")
+    clean = dict(evidence)
+    del clean["mock_provider_inventory_sha256"]
+    clean["fixed_program_workspace"] = {
+        k: v
+        for k, v in profile.items()
+        if k not in ("sources_sha256", "nodes_examined")
+    }
+    return clean
+
+
+def _context_digests(root, contexts, sources=None):
+    """Leave a module unpinned if its evidence cannot be represented exactly."""
+    out = {}
+    if type(contexts) is not dict:
+        return out
+    if sources is not None:
+        try:
+            pins = _inventory_pins(sources, contexts)
+        except (AttributeError, TypeError, ValueError):
+            return out
+        if pins is None:
+            return out
+    for path, evidence in contexts.items():
+        if not isinstance(path, Path) or type(evidence) is not dict:
+            continue
+        try:
+            key = path.relative_to(root).as_posix()
+            if sources is not None:
+                evidence = _verified_context(evidence, pins)
+            frozen = _context_value(evidence, [65536])
+            blob = json.dumps(frozen, allow_nan=False, separators=(",", ":"))
+            out[key] = hashlib.sha256(blob.encode("ascii")).hexdigest()
+        except (AttributeError, TypeError, ValueError, RecursionError, OverflowError):
+            continue
+    return out
+
+
+def stale_contexts(peers, old, new):
+    """Invalidate peers lacking identical SHA-256 context pins in both inventories.
+
+    Preserve peer order and invalidate every peer when either inventory is unavailable.
+    """
+    if type(old) is not dict or type(new) is not dict:
+        return peers
+    return [
+        p
+        for p in peers
+        if type(old.get(p)) is not str
+        or old[p] != new.get(p)
+        or not re.fullmatch("[0-9a-f]{64}", old[p])
+    ]
+
+
+def _merge_structural_maps(maps, value_cls, join_fn):
+    missing = value_cls(unknown=True)
+    if len(maps) == 2:
+        m0, m1 = maps
+        out = {}
+        for name in m0.keys() | m1.keys():
+            a, b = m0.get(name, missing), m1.get(name, missing)
+            if (
+                (a is b or a == b)
+                and type(a) is type(b) is value_cls
+                and not a._exact_scalar
+                and len(a.trace) <= 64
+            ):
+                out[name] = a
+            else:
+                out[name] = join_fn([a, b])
+        return out
+    out = {}
+    for name in set().union(*maps):
+        vals = [m.get(name, missing) for m in maps]
+        first = vals[0]
+        if (
+            len(vals) <= 2
+            and type(first) is type(vals[-1]) is value_cls
+            and not first._exact_scalar
+            and len(first.trace) <= 64
+            and (first is vals[-1] or first == vals[-1])
+        ):
+            out[name] = first
+        else:
+            out[name] = join_fn(vals)
+    return out
+
+
+def _scope_has_relative_import(owner, head, body_fn):
+    cached = getattr(owner, "_security_rel_import_names", None)
+    if cached is None:
+        names = set()
+        for stmt in body_fn(owner):
+            if isinstance(stmt, ast.ImportFrom) and getattr(stmt, "level", 0):
+                for alias in stmt.names:
+                    names.add(alias.asname or alias.name.partition(".")[0])
+        cached = frozenset(names)
+        if isinstance(owner, ast.AST):
+            owner._security_rel_import_names = cached
+    return head in cached or "*" in cached
+
+
+def _relative_binding_impl(node, head, module_scope_fn, body_fn, bound_names_fn):
+    scope = getattr(node, "_security_lexical_scope", None)
+    module = module_scope_fn(scope)
+    if not any(
+        o is not None and _scope_has_relative_import(o, head, body_fn)
+        for o in (scope, module)
+    ):
+        return False
+    for owner in (scope, module):
+        relative = None
+        for statement in body_fn(owner):
+            if owner is scope and statement is getattr(
+                node, "_security_flow_statement", None
+            ):
+                break
+            if isinstance(
+                statement, (ast.Import, ast.ImportFrom)
+            ) and head in bound_names_fn(statement):
+                relative = bool(getattr(statement, "level", 0))
+        if relative is not None:
+            return relative
+    return False
+
+
+def _reset_scan_tree_sidecars(tree, nodes, sidecars):
+    """Reset transient state and retain security dispatch order, including shared nodes."""
+    tree._oracle_layout = None
+    tree.__dict__.pop("_security_rel_import_names", None)
+    stmt_cls, call_cls = ast.stmt, ast.Call
+    scope_cls = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    assign_cls, handler_cls = (ast.Assign, ast.AnnAssign), ast.ExceptHandler
+    targets = []
+    for node in nodes:
+        if isinstance(node, call_cls):
+            targets.append(node)
+            nd = node.__dict__
+            nd.pop("_security_supported_precondition", None)
+            nd.pop("_security_structural_values", None)
+        elif isinstance(node, stmt_cls):
+            if sidecars or "_scan_bound_names" in node.__dict__:
+                node._scan_bound_names = None
+            if isinstance(node, assign_cls):
+                targets.append(node)
+            elif isinstance(node, scope_cls):
+                node._oracle_layout = None
+                node._oracle_module = tree
+                node.__dict__.pop("_security_rel_import_names", None)
+        elif isinstance(node, handler_cls):
+            targets.append(node)
+    return targets
+
+
+def _db_verified_trees(
+    root, python_sources, oracle_snapshots, streamed_trees, released
+):
+    if oracle_snapshots is None and not released:
+        return None
+    return streamed_trees | {
+        p.relative_to(root).as_posix(): tree
+        for p, raw in python_sources.items()
+        if isinstance((tree := (oracle_snapshots or {}).get(p)), ast.Module)
+        and getattr(tree, "_oracle_source_sha256", None)
+        == hashlib.sha256(raw).hexdigest()
+    }
+
+
+def _enroll_stmt_bound_names(tree):
+    for node in fast_ast_nodes(tree):
+        if isinstance(node, ast.stmt):
+            node.__dict__["_scan_bound_names"] = None
+
+
+def _sqlite_tree_status(tree, drivers, safe_fn):
+    imports, calls = set(), []
+    for node in fast_ast_nodes(tree):
+        if isinstance(node, ast.alias):
+            imports.add(node.name)
+        elif isinstance(node, ast.ImportFrom):
+            imports.add(node.module)
+        elif isinstance(node, ast.Call):
+            calls.append(node)
+    if any(name and name.startswith(drivers) for name in imports):
+        return None
+    has_sqlite, has_exec = "sqlite3" in imports, False
+    for node in calls:
+        if not safe_fn(node, imports, drivers):
+            return None
+        if has_sqlite and getattr(node.func, "attr", "") == "execute":
+            has_exec = True
+    return has_exec

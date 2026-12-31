@@ -32,6 +32,7 @@ from . import (
     fast_ast_nodes,
     import_context,
 )
+from .type_intent_hollow import release_tree_sidecars
 from .import_context import (
     _STOCK_AST_PARSE,
     CapturedImportInventory,
@@ -892,17 +893,21 @@ def _dispatch_security_scan_jobs(
     workers = pool.scan_workers(len(jobs))
     pool.note_scan_dispatch(mode="fork" if workers > 1 else "serial", workers=workers)
     if workers == 1:
-        rows = pool._late_parent_rows(jobs, retained, scan_one, 0)
+        rows = pool._late_parent_rows(
+            jobs, retained, scan_one, 0, audit.integrity._scan_chunks
+        )
         if rows is not None:
             return rows
     return pool.map_scan_jobs(jobs, scan_one, *pool.scan_batch_bridge(source_model_out))
 
 
-def _snapshot_reuse(files, snapshots, workspace, retained):
+def _snapshot_reuse(files, snapshots, workspace, retained, contexts=None):
     """Only a complete parse can support reuse of previously finished rows."""
     start = (_SCAN_STATS.get() or {}).get("reuse_rows")
     complete = len(snapshots) == len(files)
-    return start(workspace, retained, snapshots) if start and complete else None
+    return (
+        start(workspace, retained, snapshots, contexts) if start and complete else None
+    )
 
 
 def _consume_security_snapshots(
@@ -925,9 +930,9 @@ def _consume_security_snapshots(
     audit = _review_backend()
 
     def scan_one(path, calls, bindings, context, tree):
-        fingerprint = fingerprints.get(path)
-        args = (test_file_patterns, retained.get(path), tree, fingerprint)
-        return scan_snapshot(workspace, path, calls, bindings, context, *args)
+        args = (test_file_patterns, retained.get(path), tree, fingerprints.get(path))
+        row = scan_snapshot(workspace, path, calls, bindings, context, *args)
+        return (release_tree_sidecars(tree), row)[1] if len(files) > 1 else row
 
     security_only = audit._SECURITY_ONLY_SCAN.get() is True
     provider_mutations, provider_batch_index = {}, {}
@@ -941,7 +946,7 @@ def _consume_security_snapshots(
             oracle.callback_batch(snapshots, fingerprints, security_only) as state,
         ):
             rows = {}
-            reuse = _snapshot_reuse(files, snapshots, workspace, retained)
+            reuse = _snapshot_reuse(files, snapshots, workspace, retained, contexts)
             model = source_model_out or {}
             jobs = []
             for path in files:
@@ -2579,26 +2584,19 @@ def _database_workspace_context(
             return _database_workspace_context(*original, **retry)
         result = iq._empty_database_projection()
     else:
+        trees = iq._db_verified_trees(
+            root, python_sources, oracle_snapshots, streamed.trees, released
+        )
         candidates = (
-            iq._sqlite_only_sources(selected)
+            iq._sqlite_only_sources(selected, trees=trees)
             if not (paths or released or config or gaps or config_binding)
             else set()
         )
         dialect = config.get("dialect", "sqlite" if candidates else "postgres")
         order = config.get("migration_order")
-        if oracle_snapshots is None and not released:
-            trees, result = (
-                None,
-                iq.database_structure(selected, dialect, migration_order=order),
-            )
+        if trees is None:
+            result = iq.database_structure(selected, dialect, migration_order=order)
         else:
-            trees = streamed.trees | {
-                p.relative_to(root).as_posix(): tree
-                for p, raw in python_sources.items()
-                if isinstance((tree := (oracle_snapshots or {}).get(p)), ast.Module)
-                and getattr(tree, "_oracle_source_sha256", None)
-                == hashlib.sha256(raw).hexdigest()
-            }
             result = iq._database_structure(
                 selected,
                 dialect,

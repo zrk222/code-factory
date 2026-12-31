@@ -8483,6 +8483,218 @@ def test_status_rejects_a_missing_folder(tmp_path, capsys):
     assert not missing.exists()
 
 
+def test_daily_aliases_share_retry_identity_but_keep_strict_coverage(
+    tmp_path, monkeypatch
+):
+    from factoryline import cli_bootstrap as boot, live_activity as live
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", "profile")
+
+    def target(options, allowed=True):
+        args = ["check", *options.split()]
+        assert boot._repeatable(args, set(args)) is allowed
+        return live.retry_target(tmp_path, "factory", "check", args)
+
+    solo = target("--solo --json --root . --budget-seconds=20")
+    team = target("--team --root=. --budget 240")
+    assert solo == target("") == target("--staged")
+    assert solo != target("--solo --strict") == target("--strict --staged")
+    assert team == target("--team --strict") == target("--since=origin/main --strict")
+    assert team != target("--since origin/main") != solo
+
+    def identity(flags):
+        return live._profiles._check_identity(None, "factory check " + flags)
+
+    assert identity("--team --root .") == identity("--strict --since origin/main")
+    assert identity("--team --root .") != identity("--team --root ..")
+    assert identity('--root "repo --strict"') != identity("--root repo --strict")
+    for flags in (
+        "--solo --team",
+        "--team --since origin/main",
+        "--solo --staged",
+        "--team --budget 241",
+        "--team --diff",
+        "--solo --budget -1",
+        "--team --root . --root ..",
+        "--since --staged",
+    ):
+        assert target(flags, False) not in (team, solo)
+
+
+def test_team_repeat_guard_pins_the_remote_and_unstaged_inputs(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_agent, cli_bootstrap as boot, failure_guidance as guide
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _, git, _ = _daily_fixture(repo, monkeypatch)
+    identity = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"]
+    git(*identity, "commit", "-qm", "base")
+    ref = "refs/remotes/origin/main"
+    git("update-ref", ref, "HEAD")
+    git(*identity, "commit", "--allow-empty", "-qm", "tip")
+    monkeypatch.setattr(guide.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(cli_agent, "_open_failure", lambda *_: None)
+    runs = []
+    monkeypatch.setattr(boot, "_start_command", lambda v: runs.append(v) or 0)
+    monkeypatch.setenv("CODEX_THREAD_ID", "profile")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.chdir(repo)
+
+    def run(*args):
+        assert boot._run_command(["check", *args, "--json"]) == 0
+        return len(runs)
+
+    def pin(flag):
+        event = {"cwd": str(repo), "tool_input": {"command": "factory check " + flag}}
+        _, _, state = guide._run_identity(event)
+        return guide.repair_input_pin(repo, ["check", flag], state)
+
+    assert run("--solo") == run("--staged") == run() == 1
+    assert run("--team") == run("--since", "origin/main", "--strict") == 2
+    assert "UNCHANGED" in capsys.readouterr().out
+    assert run("--since", "origin/main") == 3
+    solo, team = pin("--solo"), pin("--team")
+    quoted = {"cwd": str(repo), "tool_input": {"command": 'factory check "--team"'}}
+    unquoted = dict(quoted, tool_input={"command": "factory check --team"})
+    prior = guide._run_identity(quoted)
+    assert prior == guide._run_identity(unquoted)
+    git("update-ref", ref, "HEAD")
+    assert guide._run_identity(quoted) != prior
+    assert run("--team") == 4
+    moved = pin("--team")
+    assert team != moved
+    (repo / "value.py").write_text("value = 2\n", encoding="utf8")
+    assert pin("--team") != moved and pin("--solo") == solo
+
+
+def test_team_recheck_requires_the_same_strict_scope_and_a_pinned_retry(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+    from factoryline import (
+        cli_bootstrap as boot,
+        live_activity as live,
+        cli_first_lap as lap,
+    )
+
+    base = "a" * 40
+    scan = dict(
+        lane="scan",
+        state="BLOCK",
+        complete=True,
+        scan_scope="workspace",
+        audited=8,
+        omitted=0,
+        static_findings=1,
+    )
+    clean = dict(
+        scan,
+        state="PASS",
+        static_findings=0,
+        leads=0,
+        pattern_files=0,
+        pattern_matches=0,
+        pattern_state="OK",
+        review_index={"total": 0},
+    )
+
+    def receipt(head, lane):
+        report = dict(
+            scope="pr",
+            policy="block",
+            verdict=lane["state"],
+            lanes=[lane],
+            snapshot=dict(head=head * 40, base=base),
+        )
+        report["receipt_sha256"] = live.compat_sha(report)
+        live.write_live_record(tmp_path / head, report)
+        return report
+
+    old, new = receipt("b", scan), receipt("c", clean)
+    plan = tmp_path / "plan"
+    live.write_live_record(
+        plan, {"argv": ["check", "--team"], "original": str(tmp_path / "b")}
+    )
+
+    def target(*args):
+        return live.compat_sha(
+            live.retry_target(tmp_path, "factory", "check", ["check", *args])
+        )
+
+    def event(report, seq, key):
+        when = f"2026-01-01T00:00:0{seq}Z"
+        return dict(
+            action="check",
+            target_sha256=key,
+            receipt_sha256=report["receipt_sha256"],
+            verdict=report["verdict"],
+            started_at=when,
+            heartbeat_at=when,
+            exit_code=2 if seq == 1 else 0,
+            clean_commit=seq == 2,
+        )
+
+    rows = [
+        event(old, 1, target("--team")),
+        event(new, 2, target("--since", "origin/main")),
+    ]
+    monkeypatch.setattr(boot, "_recheck_operations", lambda *_: iter(rows))
+    monkeypatch.setattr(boot, "_retry_graph", lambda *_: "d" * 40)
+    monkeypatch.setattr(lap, "_check_snapshot", lambda *_: new["snapshot"])
+
+    def verify(ref):
+        opts = SimpleNamespace(
+            host="codex", recheck_receipt=[tmp_path / "b", tmp_path / "c", ref]
+        )
+        return boot._recheck_input(tmp_path, tmp_path, opts, 100)
+
+    with pytest.raises(ValueError):
+        verify("origin/main")
+    rows[-1]["target_sha256"] = target("--since", "origin/main", "--strict")
+    assert verify("origin/main")[2] == rows[0]
+    moved = f"moved:{plan}"
+    with pytest.raises(ValueError):
+        verify(moved)
+    rows[-1]["target_sha256"] = target("--since", base, "--strict")
+    assert verify(moved)[3]["target"] == rows[-1]["target_sha256"]
+
+    def legacy(ref):
+        return live.compat_sha(
+            (
+                str(tmp_path.resolve()),
+                ("check", "--root", ".", "--since", ref, "--strict"),
+            )
+        )
+
+    rows[0]["target_sha256"] = legacy("origin/main")
+    rows[-1]["target_sha256"] = legacy(base)
+    assert verify(moved)[3]["target"] == legacy(base)
+    rows.append(dict(rows[-1], target_sha256=target("--since", base, "--strict")))
+    with pytest.raises(ValueError, match="unique"):
+        verify(moved)
+    rows.pop()
+    with pytest.raises(ValueError):
+        boot._moved_reports(
+            old, old, dict(new, verdict="WARN"), trusted=False, strict=True
+        )
+    with pytest.raises(ValueError):
+        boot._moved_reports(
+            old,
+            old,
+            dict(new, lanes=[dict(clean, scan_scope="committed_changes")]),
+            trusted=False,
+            strict=True,
+        )
+    live.write_live_record(
+        plan, {"argv": ["check", "--team", "--solo"], "original": str(tmp_path / "b")}
+    )
+    with pytest.raises(ValueError):
+        verify(moved)
+
+
 def test_moved_ref_recheck_binds_both_targets_scope_and_proof(tmp_path, monkeypatch):
     from factoryline import (
         cli_bootstrap as boot,

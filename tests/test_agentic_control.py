@@ -4485,6 +4485,60 @@ def test_strict_stop_response_blocks_first_and_warns_on_a_repeated_stop() -> Non
     }
 
 
+def test_p0_live_profile_commands_bind_root_app_and_coverage(tmp_path):
+    from factoryline.guardrails import _p0_shell
+
+    def allowed(command):
+        return _p0_shell(command, "ref", True, tmp_path, "codex", "codex", tmp_path)
+
+    for command in (
+        "factory live --root . -- factory check --solo",
+        "factory live --root . --app codex -- factory check --team",
+        "factory-live --root . --host codex -- factory check --since origin/main --strict",
+    ):
+        assert _verification_name(command) == "factory check"
+        assert allowed(command)
+    prefix = "factory live --root . --app codex -- factory check "
+    for flags in (
+        "--solo --team",
+        "--solo --diff",
+        "--team --budget 241",
+        "--team --root ..",
+        "--team --since origin/main",
+    ):
+        assert not allowed(prefix + flags)
+    assert not allowed(prefix.replace("codex", "cursor") + "--team")
+    assert not allowed(prefix.replace("--root .", "--root ..") + "--solo")
+    assert not allowed("factory live --root . -- git push")
+    assert not allowed("factory-live --root . --host cursor -- factory check --solo")
+    assert not allowed("factory-live --root . --host cursor -- factory check --team")
+    assert not allowed(
+        "factory-live --root . --host cursor --app codex -- factory check --solo"
+    )
+
+
+def test_hook_identity_preserves_whitespace_in_quoted_roots(tmp_path, monkeypatch):
+    from factoryline import failure_guidance as guide
+
+    roots = []
+
+    def state(paths):
+        roots.append(paths[-1])
+        return "same"
+
+    monkeypatch.setattr(guide, "_code_state", state)
+    monkeypatch.setattr(guide, "_git_bytes", lambda *_: b"same")
+
+    def key(name):
+        command = f'factory check --team --root "{name}"'
+        return guide._run_identity(
+            {"cwd": str(tmp_path), "tool_input": {"command": command}}
+        )[1]
+
+    assert key("repo one") != key("repo  one")
+    assert roots == [tmp_path / "repo one", tmp_path / "repo  one"]
+
+
 def test_verification_name_sees_through_timeout_and_factory_live() -> None:
     wrapped = "timeout 100 factory-live --root . --host claude -- factory check --json"
     assert _verification_name(wrapped) == "factory check"
@@ -7774,6 +7828,68 @@ def test_client_app_session_scope_and_overrides(monkeypatch, host, variable):
     with live.app_scope("local"):
         assert live.client_app(host, "s2") == "local"
     assert live.client_app(host, "s2") == "explicit"
+
+
+def test_p0_repairs_the_selected_failed_worktree_without_unlocking_delivery(
+    captured, monkeypatch
+):
+    from factoryline import ide_playbook
+
+    monkeypatch.setenv(
+        "FACTORY_LIVE_APP", "claude-" + hashlib.sha256(b"s1").hexdigest()[:12]
+    )
+    captured.record(exit_code=4, action="scan")
+
+    def guard(cwd, command):
+        event = dict(
+            session_id="s1",
+            tool_name="exec_command",
+            tool_input=dict(workdir=str(cwd), cmd=command),
+        )
+        return ide_playbook._p0_decision(event, "codex", captured.repo)
+
+    retry = "factory-live --root . --host codex -- factory scan --root . --static-only --time-budget 240 --json"
+    assert "deny" in str(guard(captured.other, retry))
+    captured.record(exit_code=5, root=captured.other, action="scan")
+    assert not guard(captured.other, "factory scan --full")
+    warm = "factory check --staged --watch --json"
+    assert not guard(captured.other, warm)
+    assert not guard(captured.other, warm + " --budget-seconds 240")
+    for flag in (" --since main", " --budget=0", " --root ..", " --trust-tests"):
+        assert "deny" in str(guard(captured.other, warm + flag))
+    assert not guard(captured.other, "factory scan . --static-only")
+    assert not guard(captured.other, "factory scan --root=. --static-only")
+    assert not guard(captured.other, "factory scan . --worktree --time-budget=240")
+    assert not guard(captured.other, f'factory scan "{captured.other}" --full')
+    assert not guard(captured.other, retry)
+    assert not guard(captured.repo, retry)
+    nested = captured.other / "src"
+    nested.mkdir()
+    assert "deny" in str(guard(nested, retry))
+    assert "deny" in str(guard(nested, "factory scan --static-only"))
+    assert not guard(nested, retry.replace("--root . --host", "--root .. --host"))
+    assert not guard(nested, "factory scan --root=.. --static-only")
+    assert not guard(nested, "factory scan .. --worktree")
+    assert "deny" in str(guard(nested, "factory scan --root . --static-only"))
+    for cmd in (
+        "git commit -m fix",
+        "git push",
+        "gh pr merge 996",
+        "factory scan --root .. --static-only",
+        "factory scan .. --static-only",
+        "factory scan ../repo --full",
+        "FACTORY scan ../repo --full",
+        "factory scan --static-only ../repo",
+        "factory scan --static-only --root ../repo",
+        "factory scan --root=../repo --static-only",
+        "factory scan --root= --worktree",
+        "factory scan --worktree --time-budget=0",
+        "factory scan --static-only --output out.json",
+        "factory scan --static-only && git push",
+        "factory check --static-only",
+    ):
+        assert "deny" in str(guard(captured.other, cmd))
+    assert "deny" in str(guard(captured.repo.parent, retry))
 
 
 def test_p0_parent_session_sees_its_registered_checkout(captured, monkeypatch):

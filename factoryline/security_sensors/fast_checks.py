@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from functools import lru_cache, partial
 from html.parser import HTMLParser
 from io import StringIO
@@ -33,7 +34,7 @@ import time
 import tomllib
 from typing import Any
 
-from .. import runtime_audit_common as _runtime_audit_common
+from .. import file_role, runtime_audit_common as _runtime_audit_common
 from ..protocol import POLYGLOT_SUFFIXES, _scan_auth_key, polyglot_language
 from ..runtime_audit_process import git_inventory_names, source_language
 from .library_breaches import format_dependency_checks as format_dependency_checks
@@ -462,7 +463,7 @@ def run_fast_checks(
     if len(enabled_sections) > 1:
         with ThreadPoolExecutor(max_workers=len(enabled_sections)) as pool:
             futures = [
-                (key, pool.submit(_run_section_safe, section, root))
+                (key, pool.submit(copy_context().run, _run_section_safe, section, root))
                 for key, section in enabled_sections
             ]
             for key, future in futures:
@@ -522,8 +523,6 @@ def _display_level(row):
     ):
         return "INFO"
     if row.get("source") == "pattern":
-        from .. import file_role
-
         if file_role(row["path"]) in {"test", "fixture"} and row["severity"] == "error":
             return "MEDIUM"
         return {"error": "HIGH", "warning": "MEDIUM", "note": "LOW"}.get(

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from . import canonical_sha
+from .factory_core.contracts import _check_identity, _hook_command
 from .the_janitor_core import _git_bytes, _code_state, repair_input_pin
 
 
@@ -829,21 +830,26 @@ _PLAIN_FLAGS = frozenset("-q -qq -v -vv -x -s -p no:cacheprovider --tb=short".sp
 def _run_identity(event: dict[str, Any]) -> tuple[Path, str, str] | None:
     """Return this session's run ledger, the command's key and the code state."""
     folder = Path(str(event.get("cwd") or ".")).resolve()
-    command = " ".join(str(event["tool_input"]["command"]).split())
+    command = str(event["tool_input"]["command"]).strip()
+    if "argv" not in event:
+        command = _hook_command(command)
     roots = [] if "argv" in event else _RUN_ROOT.findall(command)
     named = [folder / m.strip('"\x27') for m in roots]
     state = _code_state(list(dict.fromkeys([folder, *(p.resolve() for p in named)])))
     # A base such as origin/main can move while the command stays the same.
+    refs = _RUN_SINCE.findall(command)
+    if "--team" in event.get("argv", command.split()):
+        refs.append("origin/main")
     bases = [
         _git_bytes(
             (named or [folder])[0], "rev-parse", "--verify", f"{base}^{{commit}}"
         )
-        for base in _RUN_SINCE.findall(command)
+        for base in refs
     ]
     if state is None or None in bases:
         return None
     state = hashlib.sha256(b"\0".join([state.encode(), *bases])).hexdigest()
-    identity = json.dumps(event["argv"]) if "argv" in event else command
+    identity = _check_identity(event.get("argv"), command)
     key = hashlib.sha256(f"{folder}\0{identity}".encode()).hexdigest()[:24]
     return _ledger("claude-runs", str(event.get("session_id") or folder)), key, state
 

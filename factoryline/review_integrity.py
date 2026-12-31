@@ -4623,7 +4623,9 @@ def pressure_scan_rows(jobs, retained, scan):
     return _scan_chunks(jobs, scan, sizes, limit, budget)
 
 
-def _scan_chunks(jobs, scan, sizes, limit, budget):
+def _scan_chunks(
+    jobs, scan, sizes, limit, budget, *, phase="Python low-memory analysis"
+):
     epoch = import_context._FINGERPRINT_EPOCH.get()
     rows = [None] * len(jobs)
     used = count = 0
@@ -4632,8 +4634,7 @@ def _scan_chunks(jobs, scan, sizes, limit, budget):
             budget._release_scan_chunk(epoch)
             used = count = 0
         if not count:
-            phase = f"Python low-memory analysis ({done}/{len(jobs)} files)"
-            budget.scan_progress(phase=phase)
+            budget.scan_progress(phase=f"{phase} ({done}/{len(jobs)} files)")
         job = jobs[index]
         rows[index] = job[0], budget.scan_file_progress(job[0], scan(*job))
         used += sizes[index]
@@ -4642,24 +4643,25 @@ def _scan_chunks(jobs, scan, sizes, limit, budget):
     return rows
 
 
-def _prefetch_allowed(stats, count, scan_workers):
+def _prefetch_allowed(stats, count, retained):
     deadline = (stats or {}).get("_scan_deadline")
     return (
         deadline
         and count >= 64
         and worker_state.budget.spawn_pool_failure() is None
-        and scan_workers(count) <= 1
+        and audit_action_refs.scan_workers(count) <= 1
         and deadline - worker_state.budget.monotonic() >= 25
+        and not worker_state.model_in_flight(stats, retained)
     )
 
 
-def prefetch_worker_model(root, files, retained, stats, *, busy=False):
+def prefetch_worker_model(root, files, retained, stats, *, busy=False, admitted=None):
     """Warm one spawn worker's ASTs in parallel with parent prep within replica limits."""
-    if not _prefetch_allowed(stats, len(files), audit_action_refs.scan_workers):
+    if not _prefetch_allowed(stats, len(files), retained):
         return None
     try:
         work = sum(map(len, retained.values()))
-        workers = audit_action_refs.spawn_scan_workers(len(files), work)
+        workers = admitted or audit_action_refs.spawn_scan_workers(len(files), work)
         if workers < 2:
             return None
         provider = _provider_mod()
@@ -4678,8 +4680,7 @@ def prefetch_worker_model(root, files, retained, stats, *, busy=False):
             return None
 
         ready = Event()
-        stats["worker_prefetch"] = "pending"
-        stats["_resident_scan"] = None
+        stats.update(worker_prefetch="pending", _resident_scan=None)
         if getattr(pool, "_max_workers", 0) == 1 and isinstance(packed, tuple):
             digest = _sources_cache_digest
             stats["_resident_scan"] = id(pool), digest(retained), digest(packed)
@@ -4746,6 +4747,8 @@ def prefetch_python_database(root, files, retained, stats):
     ):
         return None
     try:
+        if worker_state.model_in_flight(stats, retained):
+            return audit_action_refs.queue_resident_database(root, retained, stats)
         dialect = _prefetch_database_inputs(root, files, retained)
         if not dialect:
             return None
@@ -4754,9 +4757,8 @@ def prefetch_python_database(root, files, retained, stats):
         )
         if workers < 2:
             return None
-        replicas, packed = _provider_mod()._spawn_sources(
-            retained, workers, parent=True
-        )
+        provider = _provider_mod()
+        replicas, packed = provider._spawn_sources(retained, workers, parent=True)
         if packed is not None:
             pool = worker_state.budget.persistent_spawn_pool(replicas)
             writer = pool.submit(_prepare_python_database, root, packed, dialect)
@@ -4813,6 +4815,8 @@ def foreign_import_absent(module, sources, root, reader, resolver):
 
 def _silent_import(module, path, data, digest, root):
     """Even if a sibling mentions this name, only imports can bind a provider."""
+    if type(root) is not str or not root or "." in root:
+        return False
     epoch, silent = _provider_lookup(module)
     if silent(module, path, data, digest, root):
         return True

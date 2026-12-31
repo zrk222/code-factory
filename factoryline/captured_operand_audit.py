@@ -6,6 +6,7 @@ import ast
 from dataclasses import dataclass, field
 from functools import cached_property
 from hashlib import sha256
+from . import canonical_json_bytes as canonical_bytes
 from pathlib import Path
 import re
 from string import Formatter
@@ -3790,3 +3791,132 @@ def findings_from_opengrep(report: dict, prefix: str = "") -> list[dict]:
             }
         )
     return rows
+
+
+def _stage_operand_proof(relative, node, row, prove, max_snapshots):
+    from .captured_security_audit import _native_span
+    from .pytest_collection_audit import _captured_pytest_inputs
+    from .semantic_credential_sensor import _security_helper_source_context
+
+    module, index, path = _security_helper_source_context(node, None)
+    span = _native_span(node)
+    if path is None or span is None or index.relative(path) != relative:
+        return row
+    point = (row["code"], relative, *span, row["severity"])
+    evidence = _bound_operand_refutation(
+        index, path, node, point, prove, max_snapshots=max_snapshots
+    )
+    if evidence is None:
+        match row["code"]:
+            case "SECURITY_OS_COMMAND":
+                _attach_installer_prerequisite(index, path, node, point, row)
+            case "SECURITY_HARDCODED_SECRET":
+                _attach_validation_marker_context(index, path, node, point, row)
+        return row
+    row["facts"]["captured_operand_role"] = evidence
+    stage = getattr(_captured_pytest_inputs(module)[1], "provisional_exclusions", None)
+    if type(stage) is set:
+        stage.add((*point, evidence["source_authority_sha256"]))
+    return row
+
+
+def _attach_installer_prerequisite(index, path, node, point, row):
+    """Record a conditional manifest guard while preserving the shell finding."""
+    from .pytest_collection_audit import captured_pytest_documents
+
+    evidence = _bound_operand_refutation(
+        index, path, node, point, captured_installer_prerequisite
+    )
+    if evidence is None:
+        return
+    manifest = evidence["manifest"]
+    documents = captured_pytest_documents(index.snapshots[path]) or {}
+    raw = documents.get(manifest["path"])
+    if not isinstance(raw, bytes) or sha256(raw).hexdigest() != manifest["sha256"]:
+        return
+    row["facts"]["captured_installer_prerequisite"] = evidence
+    row["message"] = (
+        "The script raises before this shell call when the working directory selects "
+        "the captured root manifest. The actual invocation directory remains unresolved."
+    )
+
+
+def _attach_validation_marker_context(index, path, node, point, row):
+    """Record the local test use while keeping the unresolved credential review."""
+    from .pytest_collection_audit import captured_validation_marker_context
+
+    evidence = _bound_operand_refutation(
+        index, path, node, point, captured_validation_marker_context
+    )
+    if evidence is None:
+        return
+    row["facts"]["captured_validation_marker_context"] = evidence
+    row["message"] = (
+        "The captured in-process test uses this literal as a validation marker. "
+        "The declared classifier engine reads a shared registry. "
+        "Actual consumer selection remains unresolved."
+    )
+
+
+def _bound_operand_refutation(index, path, node, point, prove, *, max_snapshots=128):
+    from .credential_role_constructor_provider import SourceSnapshotIndex
+
+    if (
+        not index.bounded
+        or len(index.snapshots) > max_snapshots
+        or not index.validate(path)
+    ):
+        return None
+    try:
+        proof = prove(index, path, node)
+        if proof is None:
+            return None
+        # A successful proof must survive a fresh byte-to-AST check and freshly
+        # built parent maps before even its first-pass evidence is attached.
+        source = SourceSnapshotIndex(
+            index.root,
+            dict(index.snapshots),
+            dict(index.source_bytes),
+            dict(index.inventory),
+        )
+        if not all(source.validate(peer) for peer in source.snapshots):
+            return None
+        if prove(source, path, node) != proof:
+            return None
+        manifest = sorted(
+            (source.relative(peer), source.inventory[peer]) for peer in source.snapshots
+        )
+        authority = sha256(
+            canonical_bytes(["captured-operand-refutation-v1", point, manifest, proof])
+        ).hexdigest()
+    except (SyntaxError, TypeError, ValueError, RecursionError, MemoryError):
+        return None
+    return {**proof, "source_authority_sha256": authority}
+
+
+def _provisional_witnesses(points):
+    witnesses = {}
+    for point in points:
+        if len(point) not in (7, 8):
+            raise ValueError("invalid source role point")
+        identity = tuple((type(value), value) for value in point[:7])
+        authority = point[7] if len(point) == 8 else None
+        if identity in witnesses or (
+            len(point) == 8
+            and not (
+                type(authority) is str and re.fullmatch(r"[0-9a-f]{64}", authority)
+            )
+        ):
+            raise ValueError("ambiguous or invalid source role point")
+        witnesses[identity] = authority
+    return witnesses
+
+
+def _declaration_source_stage(node):
+    """Return the source index, path and provisional exclusions bound to a node."""
+    from .pytest_collection_audit import _captured_pytest_inputs
+    from .semantic_credential_sensor import _security_helper_source_context
+
+    module, index, path = _security_helper_source_context(node, None)
+    staged = getattr(_captured_pytest_inputs(module)[1], "provisional_exclusions", None)
+    return index, path, staged

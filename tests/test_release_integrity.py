@@ -1174,9 +1174,16 @@ def test_egg_info_find_sources_preserves_optional_exclusions(tmp_path, monkeypat
     monkeypatch.setattr(setuptools, "setup", lambda **kwargs: None)
     hooks = runpy.run_path(str(Path(__file__).resolve().parents[1] / "setup.py"))
     monkeypatch.chdir(tmp_path)
-    keep = ("docs/evidence/summary.json", "plugins/example/hook.py")
+    keep = (
+        "docs/evidence/summary.json",
+        "docs/evidence/labels-codex-exposed-20261125-receipt.json",
+        "docs/evidence/label-packet-exposed-20261125-summary.json",
+        "plugins/example/hook.py",
+    )
     drop = (
         "docs/evidence/recall-evaluation-raw.json",
+        "docs/evidence/label-packet-exposed-20261125.json",
+        "docs/evidence/recall-exposed-replay-index-20261126.json",
         "plugins/example/__pycache__/hook.cpython-311.pyc",
         "plugins/example/old.pyo",
         "plugins/example/old.pyd",

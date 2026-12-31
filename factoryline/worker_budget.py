@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ast
+import stat
 import gc
-import math
 import json
+import math
 import zlib
 from tempfile import TemporaryDirectory
 from contextlib import nullcontext
@@ -12,7 +14,9 @@ import re
 import os
 import shutil
 import sys
-import stat
+import atexit
+import multiprocessing
+from concurrent import futures
 from collections import deque
 from pathlib import Path
 from threading import Condition, Lock, local
@@ -23,6 +27,18 @@ from itertools import islice
 import hashlib
 import importlib
 from contextvars import ContextVar
+from . import (
+    _ORIG_AST_WALK,
+    _ORIG_ITER_CHILD_NODES,
+    _ORIG_ITER_FIELDS,
+    walk_with_parents as walk_with_parents,
+)
+
+from .factory_core.contracts import (
+    ScanProgress,
+    _provisional_polyglot,
+    seal_deadline as seal_deadline,
+)
 
 if os.name == "nt" or sys.platform == "darwin":
     import ctypes as c
@@ -82,7 +98,7 @@ def _valid_retry_budget(raw, check):
 def strip_retry_budget(args, action):
     """Match retries across time changes only, keeping every coverage option."""
     check = action == "check"
-    daily = r"--budget(?:=(?:[1-9][0-9]?|[12][0-9]{2}|300))?"
+    daily = r"--budget(?:-seconds)?(?:=(?:[1-9][0-9]?|[12][0-9]{2}|300))?"
     option = daily if check else r"--time-budget(?:=.*)?"
     for i, value in enumerate(args):
         if value == "--" and not check:
@@ -128,121 +144,43 @@ def scan_file_progress(path, row):
     return row
 
 
+def _trim_scan_epoch(epoch):
+    """Keep the syntax index, but evict oversized rebuildable query tables."""
+    epoch._trim_count = getattr(epoch, "_trim_count", 0) + 1
+    for name in (
+        "provider_walks",
+        "provider_parents",
+        "provider_inputs",
+        "terminal_events",
+        "registry_candidates",
+    ):
+        table = getattr(epoch, name, None)
+        if isinstance(table, dict) and len(table) > 64:
+            table.clear()
+    facts = getattr(epoch, "query_facts", None)
+    for name in ("bindings", "bound_names", "valid_roots"):
+        table = getattr(facts, name, None)
+        if isinstance(table, dict) and len(table) > 8192:
+            table.clear()
+
+
 def _release_scan_chunk(epoch):
-    # Derived queries rebuild lazily. Keep the owned snapshot and its verification ledger.
+    """Trim oversized derived caches without wiping cross-file query_facts."""
     if epoch is not None and epoch.active:
-        epoch.query_facts = None
+        _trim_scan_epoch(epoch)
     if _freeze_full_collection_survivors in gc.callbacks:
-        gc.unfreeze()
-        gc.collect()
+        count = getattr(epoch, "_trim_count", 0) if epoch is not None else 0
+        if count % 8 == 0:
+            gc.unfreeze()
+            gc.collect()
+        else:
+            gc.collect(0)
 
 
-def _provisional_polyglot(event, validate_rows):
-    """Only bounded local observations survive an interrupted scan."""
-    raw = event["polyglot"]
-    rows = validate_rows(raw)
-    digest, leads = event.get("policy_digest"), event.get("policy_leads")
-    if not rows or len(rows) != len(raw):
-        return None
-    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
-        return None
-    if type(leads) is not int or not 0 <= leads <= 256:
-        return None
-    fields = ("language", "sources", "local_checked")
-    return {
-        "state": "INCOMPLETE",
-        "policy_sha256": digest,
-        "local_leads": leads,
-        "languages": [{k: v for k, v in row.items() if k in fields} for row in rows],
-    }
-
-
-class _ScanProgress:
-    """Retain only completed observations. No partial batch is proof of clean code."""
-
-    def __init__(self, stats, validate_rows=None):
-        self.stats, self.validate_rows = stats, validate_rows
-        self.total = self.finished = None
-        self.files = {}
-        self.pending_bytes = 0
-        self.dispatch = {}
-        self.polyglot = None
-
-    def observe(self, line):
-        if not line.startswith(b"CF_SCAN "):
-            return False
-        event = json.loads(line[8:])
-        if "polyglot" in event and self.validate_rows:
-            self.polyglot = _provisional_polyglot(event, self.validate_rows)
-        known = ("phase", "kept", "python_files_reused", "checkpoint_gain")
-        self.stats.update((k, event[k]) for k in known if k in event)
-        for key in ("jobs", "slots", "retained_bytes"):
-            if type(event.get(key)) is int and event[key] >= 0:
-                self.dispatch[key] = event[key]
-        if self.finished is not None:
-            return True
-        self.total = event.get("total", self.total)
-        if "file" in event:
-            self.pending_bytes += len(line)
-            if self.pending_bytes > 16 * 1024 * 1024:
-                raise ValueError(
-                    "Pending file observations exceeded the capture limit."
-                )
-            self.files[event["file"]] = event
-            self.stats["visited"] = len(self.files), self.total
-        if "coverage" in event:
-            self.finished = event
-            self.stats.pop("visited", None)
-            self.files.clear()
-            self.stats["python_files_reused"] = event.get("reused", 0)
-        return True
-
-    def partial(self, budget, cleanup):
-        completed = self.finished or {}
-        coverage = completed.get("coverage", {})
-        total = coverage.get("files_discovered", self.total)
-        audited = coverage.get(
-            "files_audited", sum(row["audited"] for row in self.files.values())
-        )
-        rows = completed.get("findings")
-        if rows is None:
-            rows = [item for row in self.files.values() for item in row["findings"]]
-        remaining = None if total is None else max(0, total - audited)
-        return {
-            "schema": "factory.repo-scan.error.v1",
-            "state": "INCOMPLETE",
-            "verdict": "INCOMPLETE",
-            **({"polyglot_progress": self.polyglot} if self.polyglot else {}),
-            "deadline": {
-                "seconds": budget,
-                "phase": self.stats["phase"],
-                "cleanup_confirmed": cleanup,
-                **({"dispatch": self.dispatch.copy()} if self.dispatch else {}),
-            },
-            "static_security": {
-                "state": "INCOMPLETE",
-                "findings": rows,
-                "audit_coverage": {
-                    "reason": "DEADLINE",
-                    "complete": False,
-                    "files_audited": audited,
-                    "files_discovered": total,
-                    "files_remaining": remaining,
-                },
-            },
-        }
-
-    def worker_exit(self, budget, child):
-        """Keep partial evidence and identify the failed worker exit."""
-        cleaned = child["cleanup_confirmed"]
-        result = self.partial(budget, cleaned)
-        cause = "WORKER_EXIT" if cleaned else "CLEANUP_UNCONFIRMED"
-        result["static_security"]["audit_coverage"]["reason"] = cause
-        result["state"] = "INVALID"
-        failure = result.pop("deadline")
-        failure.update(exit_code=child["exit_code"], reason=child["reason"] or cause)
-        result["worker_failure"] = failure
-        return result
+class _ScanProgress(ScanProgress):
+    @staticmethod
+    def _polyglot(event, validate_rows):
+        return _provisional_polyglot(event, validate_rows)
 
 
 def _analysis_options(args):
@@ -298,49 +236,6 @@ def supervised_scan(args, stats, local, process, validate_rows=None):
         raise ValueError(payload["error"])
     stats.update(payload["stats"])
     return payload["result"]
-
-
-def seal_deadline(result, stats, digest):
-    """A partial result has a separate schema and cannot authorize a baseline or a pass."""
-    failure = result.get("worker_failure")
-    deadline = failure or result["deadline"]
-    coverage = result["static_security"]["audit_coverage"]
-    audited, total = coverage["files_audited"], coverage["files_discovered"]
-    remainder = (
-        "inventory unfinished, remaining count unknown"
-        if total is None
-        else f"{audited} of {total} Python files audited, {coverage['files_remaining']} remaining"
-    )
-    if failure:
-        stop = f"Scan worker stopped unexpectedly (exit {failure['exit_code']})"
-        action = "Free memory and retry with FACTORY_SCAN_WORKERS=1 or scan a smaller folder."
-        if failure["exit_code"] in (-9, 137):
-            action = "The system may have run out of memory. " + action
-    else:
-        stop = f"BUDGET · stopped at {deadline['seconds']:g}s"
-        again = "on a subfolder"
-        if kept := stats.get("kept"):
-            again = f"unchanged to continue after {kept} finished file(s),"
-        action = f"Rerun {again} or set --time-budget SECONDS."
-    if progress := result.get("polyglot_progress"):
-        rows = progress["languages"]
-        seen = sum(row.get("local_checked", 0) for row in rows)
-        count = sum(row["sources"] for row in rows)
-        remainder += (
-            f". Polyglot local checks {seen}/{count}, worker coverage unverified"
-        )
-    result["message"] = f"{stop} during {deadline['phase']}. {remainder}. {action}"
-    if not deadline["cleanup_confirmed"]:
-        result["message"] += " Worker cleanup could not be confirmed."
-    result["timing"] = {
-        "elapsed_ms": stats["elapsed_ms"],
-        "python_files_scanned": audited,
-        "python_files_reused": stats["python_files_reused"],
-    }
-    result.pop("run_receipt_sha256", None)
-    result.pop("scan_sha256", None)
-    result["run_receipt_sha256"] = digest(result)
-    return result
 
 
 def _which_signature(name: str, path: str, hit: str) -> tuple:
@@ -787,10 +682,8 @@ def _ordered_pool(run, items, workers: int, kind):
 
 
 def _worker_results(run, items, workers, kind):
-    from concurrent.futures import ThreadPoolExecutor
-
     source = iter(items)
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="cf-work") as pool:
+    with futures.ThreadPoolExecutor(workers, thread_name_prefix="cf-work") as pool:
         pending = deque()
         while True:
             with _pool_slots:
@@ -829,10 +722,6 @@ def spawn_pool_running() -> bool:
 
 def persistent_spawn_pool(workers: int, replica_bytes: int | None = None):
     """Reuse one spawn pool. Non-fork pools start processes only as work arrives."""
-    import atexit
-    import multiprocessing
-    from concurrent.futures import ProcessPoolExecutor
-
     global _SPAWN_POOL
     with _SPAWN_POOL_LOCK:
         if _SPAWN_POOL is not None:
@@ -845,7 +734,7 @@ def persistent_spawn_pool(workers: int, replica_bytes: int | None = None):
             replica_bytes = sum(map(len, prescan[2][0].values())) if prescan else 0
         size = int(replica_bytes)
         context = multiprocessing.get_context("spawn")
-        pool = ProcessPoolExecutor(
+        pool = futures.ProcessPoolExecutor(
             limit, mp_context=context, initializer=_init_scan_replica, initargs=(size,)
         )
         _SPAWN_POOL = pool
@@ -868,6 +757,7 @@ def retire_spawn_pool(reason: str | None = None, *, expected=...) -> None:
 
 
 _NATIVE_ACCEL_FAILED: str | None = None
+_AST_MODULE = object()
 
 
 def _note_native_failure(exc):
@@ -883,16 +773,53 @@ def _native_mod():
             return None
     try:
         mod = sys.modules.get("_cf_fast") or importlib.import_module("_cf_fast")
-        if not all(
-            callable(getattr(mod, n, None))
-            for n in ("python_file_stats_parallel", "sha256_files_parallel")
-        ):
+        methods = ("python_file_stats_parallel", "sha256_files_parallel")
+        if not all(callable(getattr(mod, method, None)) for method in methods):
             raise AttributeError("Incomplete native API")
         return mod
     except Exception as exc:
         if not isinstance(exc, ModuleNotFoundError) or exc.name != "_cf_fast":
             _note_native_failure(exc)
     return None
+
+
+def _ast_accelerator():
+    """Probe once per module identity, including when the extension is absent."""
+    global _AST_MODULE
+    if _NATIVE_ACCEL_FAILED is not None:
+        return None
+    if sys.modules.get("_cf_fast") is not _AST_MODULE:
+        _AST_MODULE = _native_mod()
+    return _AST_MODULE
+
+
+def native_clear_sidecars(tree, enroll):
+    """Only a preflight refusal can safely retry cleanup in Python."""
+    return _clear_native_sidecars(tree, enroll, _ast_accelerator)
+
+
+def native_ast_result(operation, tree, *args):
+    """A missing method, unsupported tree or failed acceleration uses Python."""
+    fn = getattr(_ast_accelerator(), operation, None)
+    if fn is None:
+        return None
+    try:
+        result = fn(tree, *args)
+        if result is None:
+            return None
+        if operation == "structural_ast_fingerprint":
+            return _batch_value(result, False)
+        return _checked_walk(operation, tree, result, args)
+    except (MemoryError, RecursionError):
+        raise
+    except ValueError as exc:
+        if str(exc).startswith("cyclic"):
+            raise
+        _note_native_failure(exc)
+        return None
+    except Exception as exc:
+        _note_native_failure(exc)
+        return None
 
 
 def native_accelerator_status() -> dict[str, Any]:
@@ -917,6 +844,41 @@ def native_accelerator_status() -> dict[str, Any]:
     }
 
 
+def fast_sha256_files(paths) -> dict[str, str]:
+    """Hash files via optional Rust Rayon `_cf_fast` with fail-closed pure-Python fallback."""
+    return _file_batch(paths, _native_mod, _note_native_failure, stats=False)
+
+
+def fast_python_file_stats(paths) -> dict[str, tuple[int, str]]:
+    """Compute (line_count, sha256) via optional Rust Rayon `_cf_fast` with Python fallback."""
+    return _file_batch(paths, _native_mod, _note_native_failure, stats=True)
+
+
+def _checked_walk(operation, tree, result, args):
+    if operation == "fast_ast_nodes":
+        ok, nodes = result
+        if ok is False or nodes is None:
+            return None
+        limit = args[0]
+        if (
+            ok is True
+            and type(nodes) is list
+            and (limit is None or len(nodes) <= limit)
+        ):
+            if nodes and nodes[0] is tree:
+                return nodes
+    else:
+        nodes, parents = result
+        if (
+            type(nodes) is tuple
+            and nodes
+            and nodes[0] is tree
+            and type(parents) is dict
+        ):
+            return nodes, parents
+    raise ValueError("Invalid native AST result")
+
+
 def _batch_value(value, stats):
     if stats:
         if type(value) is not tuple or len(value) != 2:
@@ -931,12 +893,12 @@ def _batch_value(value, stats):
     return value
 
 
-def _file_batch(paths, *, stats):
+def _file_batch(paths, native_mod, note_failure, *, stats):
     """Require one ordered result per input. Recompute the entire batch on failure."""
 
     names = list(dict.fromkeys(str(Path(p)) for p in paths))
     method = "python_file_stats_parallel" if stats else "sha256_files_parallel"
-    fn = getattr(_native_mod(), method, None) if len(names) >= 8 else None
+    fn = getattr(native_mod(), method, None) if len(names) >= 8 else None
     if callable(fn):
         try:
             result = {}
@@ -946,7 +908,7 @@ def _file_batch(paths, *, stats):
                 result[path] = _batch_value(value, stats)
             return result
         except Exception as exc:
-            _note_native_failure(exc)
+            note_failure(exc)
     result = {}
     for name in names:
         try:
@@ -960,16 +922,6 @@ def _file_batch(paths, *, stats):
             else digest
         )
     return result
-
-
-def fast_sha256_files(paths) -> dict[str, str]:
-    """Hash files via optional Rust Rayon `_cf_fast` with fail-closed pure-Python fallback."""
-    return _file_batch(paths, stats=False)
-
-
-def fast_python_file_stats(paths) -> dict[str, tuple[int, str]]:
-    """Compute (line_count, sha256) via optional Rust Rayon `_cf_fast` with Python fallback."""
-    return _file_batch(paths, stats=True)
 
 
 def _scan_auth_key(workspace):
@@ -998,3 +950,20 @@ def _scan_auth_key(workspace):
         return None
     key = path.read_bytes() if meta.st_size == 32 else b""
     return key if len(key) == 32 else None
+
+
+def _clear_native_sidecars(tree, enroll, accelerator):
+    """Only a preflight refusal can safely retry cleanup in Python."""
+    if (
+        ast.walk is not _ORIG_AST_WALK
+        or ast.iter_child_nodes is not _ORIG_ITER_CHILD_NODES
+        or ast.iter_fields is not _ORIG_ITER_FIELDS
+    ):
+        return False
+    clear = getattr(accelerator(), "clear_ast_sidecars", None)
+    if clear is None:
+        return False
+    result = clear(tree, enroll)
+    if type(result) is not bool:
+        raise ValueError("Invalid native sidecar cleanup result")
+    return result
