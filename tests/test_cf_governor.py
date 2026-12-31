@@ -126,7 +126,31 @@ roles = ["claude_worker"]
         ).fetchone()
         assert eff_theta == 0.95 and hitl == 1
 
-    with _read_ontology(receipt.db_path) as conn:
+    # Measure first-use queries on fresh connections, including statement preparation.
+    # Keep every result assertion and include even a single outlier in the mean.
+    samples = [_measure_governor_lookups(receipt.db_path) for _ in range(20)]
+    for name, timings in zip(("path", "skill"), zip(*samples), strict=True):
+        _assert_lookup_budget(name, timings)
+
+
+def _assert_lookup_budget(name: str, timings: tuple[float, ...]) -> None:
+    p95 = sorted(timings)[int(0.95 * len(timings)) - 1]
+    mean = sum(timings) / len(timings)
+    assert p95 < 10.0 and mean < 10.0, (
+        f"{name} lookup exceeded 10 ms budget: p95={p95:.3f}, "
+        f"mean={mean:.3f}, max={max(timings):.3f} ms"
+    )
+
+
+def test_governor_lookup_budget_counts_spikes_and_rejects_sustained_delays():
+    _assert_lookup_budget("skill", (0.2,) * 19 + (18.1,))
+    for samples in ((10.0,) * 2 + (0.2,) * 18, (0.2,) * 19 + (200.0,)):
+        with pytest.raises(AssertionError, match="exceeded 10 ms budget"):
+            _assert_lookup_budget("skill", samples)
+
+
+def _measure_governor_lookups(db_path: Path) -> tuple[float, float]:
+    with _read_ontology(db_path) as conn:
         # Catch-all *.py at bottom of CODEOWNERS must NOT suppress higher-risk directory rules.
         pa.lookup_paths_max_rule(conn, ["README.md"])
         t0 = time.perf_counter()
@@ -157,7 +181,7 @@ roles = ["claude_worker"]
         assert [s["skill_id"] for s in skills] == ["strict_gate"]
         assert skills[0]["beta_requires_hitl"] is True
         assert skills[0]["max_req_theta"] == 0.95
-        assert path_ms < 10.0 and skill_ms < 10.0
+        return path_ms, skill_ms
 
 
 def test_ontology_tamper_detection_and_path_traversal_defenses(tmp_path: Path) -> None:
