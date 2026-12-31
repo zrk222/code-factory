@@ -1,19 +1,33 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { corpusDigest, summarize, scanCosts } from './scan_benchmark.mjs';
-import { evaluateTrial } from '../evals/scan_workers.mjs';
+import { evaluateTrial as evaluateInCheckout } from '../evals/scan_workers.mjs';
+
+const workerScript = join(process.cwd(), 'evals/scan_workers.mjs');
+const evaluateTrial = dir => evaluateInCheckout(dir, join(dir, 'project'));
 
 function trial(t, workers = 4, wall = 20) {
   const dir = mkdtempSync(join(tmpdir(), 'cf-workers-'));
   t.after(() => rmSync(dir, {recursive:true, force:true}));
   const write = (name, data) => writeFileSync(join(dir, name), data);
-  const state = {head:'a'.repeat(40), index_tree:'b'.repeat(40), wall_s:wall, exit_code:0,
+  const cwd = join(dir, 'project');
+  mkdirSync(cwd);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
+  const git = (...args) => execFileSync('git', args, {cwd,env,encoding:'utf8'}).trim();
+  git('init','--quiet','--template=');
+  git('config','core.autocrlf','false');
+  write('project/example.txt','original\n');
+  git('add','example.txt');
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+    '-c','commit.gpgsign=false','commit','-qm','Trial baseline');
+  const state = {head:git('rev-parse','HEAD'), index_tree:git('rev-parse','HEAD^{tree}'),
+    command:['factory','scan','--json'], wall_s:wall, exit_code:0,
     user_limit:270, unchanged:true, files:427, cache:'new empty directory'};
   const report = {state:'PASS', verdict:'PASS', gate:{decision:'PASS'}, file_policy:{gaps:0},
     static_security:{audit_coverage:{complete:true, inventory_complete:true, files_audited:427, files_discovered:427}},
@@ -33,9 +47,53 @@ function trial(t, workers = 4, wall = 20) {
     write('memory.jsonl', memory.map(m => JSON.stringify(m)).join('\n')+'\n');
     return dir;
   };
-  const cli = flag => spawnSync(process.execPath, ['evals/scan_workers.mjs', flag, dir], {encoding:'utf8'});
-  return {dir, marks, memory, state, report, save, write, cli};
+  const cli = flag => spawnSync(process.execPath, [workerScript, flag, dir], {cwd,env,encoding:'utf8'});
+  return {dir, cwd, env, git, marks, memory, state, report, save, write, cli};
 }
+
+test('worker speed refuses stale receipts for changed HEAD, index, working files and untracked files', t => {
+  const f = trial(t);
+  for (const key of ['head','index_tree']) {
+    const saved = f.state[key];
+    f.state[key] = 'a'.repeat(40);
+    assert.deepEqual(evaluateTrial(f.save()).failed,['current_checkout']);
+    assert.equal(f.cli('--watch-run').status,1);
+    f.state[key] = saved;
+  }
+  f.save();
+  f.write('project/extra.txt','untracked');
+  assert.equal(f.cli('--eval-run').status,1);
+  rmSync(join(f.cwd,'extra.txt'));
+  f.write('project/example.txt','edited');
+  assert.deepEqual(evaluateTrial(f.dir).failed,['current_checkout']);
+  f.git('add','example.txt');
+  assert.deepEqual(evaluateTrial(f.dir).failed,['current_checkout']);
+  assert.equal(f.cli('--eval-run').status,1);
+});
+
+test('worker speed distinguishes static-only timing from complete verification even on exit zero', t => {
+  const f = trial(t);
+  f.state.command.push('--static-only');
+  assert.deepEqual(evaluateTrial(f.save()).failed,['full_scope']);
+  assert.equal(f.cli('--watch-run').status,1);
+  delete f.state.command;
+  assert.deepEqual(evaluateTrial(f.save()).failed,['full_scope']);
+});
+
+test('worker speed watch refuses the wrong scope before waiting for samples', t => {
+  const f = trial(t);
+  for (const [change, check] of [
+    [{head:'0'.repeat(40)},'current_checkout'],
+    [{command:['factory','scan','--static-only','private-test-marker']},'full_scope']
+  ]) {
+    f.write('timing.json',JSON.stringify({...f.state, ...change}));
+    const out = f.cli('--watch-run');
+    assert.equal(out.status,1);
+    assert.equal(JSON.parse(out.stderr).checks[check],false);
+    assert.doesNotMatch(out.stderr, /private-test-marker/);
+    assert.equal(out.stdout,'');
+  }
+});
 
 test('worker speed accepts 4 and 8 active children and exactly 270 seconds', t => {
   for (const n of [4,8]) {
@@ -71,7 +129,7 @@ test('worker speed waits for children and handles a partial sample during startu
   const root = f.dir;
   f.write('timing.json','{}');
   f.write('memory.jsonl','[2,3000,[[1,0,50,1]]]\n[4,3000,[[1,0,50,2]]]\n[6,');
-  const child = spawn(process.execPath, ['evals/scan_workers.mjs','--watch-run',root]);
+  const child = spawn(process.execPath, [workerScript,'--watch-run',root], {cwd:f.cwd,env:f.env});
   t.after(() => child.kill());
   const finished = once(child, 'close');
   const [waiting] = await once(child.stderr, 'data');

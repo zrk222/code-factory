@@ -4,6 +4,7 @@
 // Exit 0 for measured targets and full PASS, 1 for misses, 2 for unusable evidence.
 // This diagnostic never starts a scan, changes worker settings or approves delivery.
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { closeSync, fstatSync, openSync, readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -118,8 +119,32 @@ function completeFiles(stamp, raw) {
     coverage.inventory_complete === true && raw.file_policy?.gaps === 0;
 }
 
-function trialChecks(stamp, raw, progress, cross) {
+// Never take the checkout path from a saved command. A historical trial can
+// still be inspected, but cannot pass for a different commit or dirty checkout.
+function currentCheckout(stamp, cwd) {
+  const git = (...args) => execFileSync('git', ['--no-optional-locks', ...args], {
+    cwd, encoding:'utf8', timeout:5000, stdio:['ignore','pipe','pipe']
+  }).trim();
+  try {
+    const [head, tree] = git('rev-parse','HEAD','HEAD^{tree}').split(/\r?\n/);
+    return stamp.head === head && stamp.index_tree === tree &&
+      !git('status','--porcelain=v1','--untracked-files=normal','--ignore-submodules=none');
+  } catch {
+    return false;
+  }
+}
+
+function evidenceScope(stamp, cwd) {
   return {
+    current_checkout: currentCheckout(stamp, cwd),
+    full_scope: Array.isArray(stamp.command) && stamp.command.includes('scan') &&
+      !stamp.command.includes('--static-only')
+  };
+}
+
+function trialChecks(stamp, raw, progress, cross, cwd) {
+  return {
+    ...evidenceScope(stamp, cwd),
     cold: stamp.cache === 'new empty directory' && raw.timing?.python_files_reused === 0,
     unchanged: stamp.unchanged === true,
     files: completeFiles(stamp, raw),
@@ -130,7 +155,7 @@ function trialChecks(stamp, raw, progress, cross) {
   };
 }
 
-export function evaluateTrial(dir) {
+export function evaluateTrial(dir, cwd = process.cwd()) {
   const {raw, stamp, rows, samples, marks, evidence_sha256} = readTrial(dir);
   const wall = stamp.wall_s;
   const start = marks.find(r => /^Python (spawn|fork|serial) analysis/.test(r.phase))?.time;
@@ -138,7 +163,7 @@ export function evaluateTrial(dir) {
   const end = marks.find(r => r.phase === 'checking coverage')?.time ?? fast;
   const cross = phaseStats(rows, start, end);
   const coverage = raw.static_security?.audit_coverage, timing = raw.timing;
-  const checks = trialChecks(stamp, raw, validProgress(marks, start, end, fast, wall), cross);
+  const checks = trialChecks(stamp, raw, validProgress(marks, start, end, fast, wall), cross, cwd);
   return { schema:'factory.worker-speed.v1', head:stamp.head, tree:stamp.index_tree,
     evidence_sha256, release_authority:false,
     checks, failed:Object.keys(checks).filter(k => !checks[k]), wall_s:wall, within_target_220s:wall <= 220,
@@ -179,10 +204,19 @@ async function watch(dir) {
   const samples = join(dir, 'memory.jsonl');
   let invalidReads = 0;
   let initialized = false;
+  let checkedScope = false;
   for (const began = Date.now(); Date.now() - began < 280000; await delay(1500)) {
     try {
       const stamp = JSON.parse(readFileSync(join(dir, 'timing.json'), 'utf8'));
       if (stamp.result_sha256) return replay(dir);
+      if (!checkedScope && stamp.command) {
+        const scope = evidenceScope(stamp, process.cwd());
+        if (!scope.current_checkout || !scope.full_scope) {
+          console.error(JSON.stringify({checks:scope, release_authority:false}));
+          return 1;
+        }
+        checkedScope = true;
+      }
       const data = liveSamples(samples);
       const mark = milestones(readFileSync(join(dir, 'progress.txt'), 'utf8')).at(-1);
       initialized = true;
