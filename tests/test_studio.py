@@ -15413,11 +15413,18 @@ def test_live_check_profiles_copy_only_and_preserve_staged_rechecks(tmp_path):
         expect(page.locator("#profile-command")).to_be_hidden()
         team.click()
         page.evaluate("""() => {
+            navigator.clipboard.writeText=async command=>window.copied.push(command);
+        }""")
+        copy.click()
+        expect(copy).to_have_text("Copied")
+        page.evaluate("""() => {
             navigator.clipboard.writeText=async()=>{throw Error('denied')};
         }""")
         copy.click()
         field = page.locator("#profile-command")
         expect(field).to_be_focused()
+        expect(copy).to_have_text("Copy check")
+        assert copy.get_attribute("data-copied") is None
         assert field.input_value().endswith(" -- factory check --team")
         solo.press("Enter")
         expect(field).to_be_hidden()
