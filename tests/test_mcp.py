@@ -6436,6 +6436,7 @@ async function runLive(mode) {{
     assert.strictEqual(detail.open, false);
     assert.deepStrictEqual(detail.children.map(el => el.textContent),
       [pack.name, 'Example status · '+pack.status, 'Next action · '+pack.next]);
+    if (index === 0) console.log(detail.children[1].textContent);
     assert.deepStrictEqual(Object.keys(pack), ['name','status','next']);
   }}
   choices[0].click();
@@ -6511,9 +6512,18 @@ async function runLive(mode) {{
 }})().catch((err) => {{ console.error(err); process.exit(1); }});
 """
     done = subprocess.run(
-        [node], input=script, capture_output=True, text=True, timeout=30, check=True
+        [node],
+        input=script,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+        check=True,
     )
-    assert "WEBMCP_NAVIGATOR_OK" in done.stdout
+    # Check both directions across the Node pipe, even on non-UTF-8 Windows.
+    labels = done.stdout.splitlines()
+    assert labels[-1] == "WEBMCP_NAVIGATOR_OK"
+    assert len(labels) == 3 and labels[0] == labels[1]
+    assert labels[0].startswith("Example status · ")
 
 
 def test_project_share_rejects_stale_file_and_unrelated_receipt(tmp_path, monkeypatch):
