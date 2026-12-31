@@ -776,6 +776,7 @@ def attach_batch_rows(chunks):
 
 
 def run_batch_rows(run, chunk):
+    """Expose file-local projections only while their owning batch runs."""
     if len(chunk) != 9:
         return run(chunk)
     rows, version = chunk[-1]
