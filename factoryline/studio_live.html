@@ -5894,6 +5894,12 @@
       });
       field.setAttribute("aria-label","Copy this check into your project terminal");
       let profile, scopeTimer, generation=0;
+      function resetCopy() {
+        field.hidden=true;
+        field.value="";
+        copyLabel.textContent="Copy check";
+        copy.removeAttribute("data-copied");
+      }
       function select(value) {
         const team = value==="team";
         profile = team ? "team" : "solo";
@@ -5902,11 +5908,8 @@
         title.textContent = team ? "Strict · origin/main" : "Staged files";
         scope.replaceChildren(title, team ? " Clean branch · 240s limit" : " Offline · 10s limit");
         generation++;
-        field.hidden=true;
-        field.value="";
+        resetCopy();
         copy.title="Copy factory check --"+profile+" · "+scope.textContent;
-        copyLabel.textContent="Copy check";
-        copy.removeAttribute("data-copied");
       }
       for (const [name,title] of [["Solo","Check staged changes offline"],["Team","Strict check against origin/main on a clean branch"]]) {
         const button = Object.assign(document.createElement("button"),{type:"button",textContent:name,title});
@@ -5923,18 +5926,17 @@
       select(displayChoice("checkProfile"));
       copy.addEventListener("click",async()=>{
         const current=++generation;
+        resetCopy();
         const command=starterCommand(latestLive?.workflow_label,null,profile);
         try {
           await navigator.clipboard.writeText(command);
           if (current!==generation) return;
-          field.hidden=true;
           copyLabel.textContent="Copied";
           copy.setAttribute("data-copied","");
           announce("Check copied. Paste it in your project terminal.");
           setTimeout(()=>{
             if (current!==generation) return;
-            copyLabel.textContent="Copy check";
-            copy.removeAttribute("data-copied");
+            resetCopy();
           },1600);
         } catch {
           if (current!==generation) return;

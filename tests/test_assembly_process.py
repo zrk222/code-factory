@@ -509,8 +509,12 @@ def test_cleanup_requires_positive_descendant_snapshot(
     assert list(pending) == []
 
 
-@pytest.mark.parametrize("group_status", [False, None])
-def test_cleanup_rejects_live_or_unknown_bound_group(monkeypatch, group_status):
+@pytest.mark.parametrize(
+    "group_status,expected", [(False, False), (None, False), (True, True)]
+)
+def test_cleanup_rejects_live_or_unknown_bound_group(
+    monkeypatch, group_status, expected
+):
     class Child:
         pid = 100
 
@@ -530,7 +534,7 @@ def test_cleanup_rejects_live_or_unknown_bound_group(monkeypatch, group_status):
     )
     monkeypatch.setattr(assembly_process.time, "sleep", lambda _: None)
 
-    assert assembly_process._await_cleanup(Child(), unit, terminate=False) is False
+    assert assembly_process._await_cleanup(Child(), unit, terminate=False) is expected
 
 
 def test_unbound_windows_cleanup_uses_bounded_tree_fallback(monkeypatch):
