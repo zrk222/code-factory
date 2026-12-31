@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from functools import lru_cache, partial
 from html.parser import HTMLParser
 from io import StringIO
@@ -457,7 +458,7 @@ def run_fast_checks(
     if len(enabled_sections) > 1:
         with ThreadPoolExecutor(max_workers=len(enabled_sections)) as pool:
             futures = [
-                (key, pool.submit(_run_section_safe, section, root))
+                (key, pool.submit(copy_context().run, _run_section_safe, section, root))
                 for key, section in enabled_sections
             ]
             for key, future in futures:

@@ -872,7 +872,7 @@ def generate_scan_corpus(root: Path, count: int) -> None:
 
 
 def _cold_output_digest(report: dict[str, Any]) -> str:
-    """Validate the timed receipt, then compare all non-clock output across trials."""
+    """Validate the receipt before excluding clock and pool counts from parity."""
     core = dict(report)
     receipt = core.pop("run_receipt_sha256", None)
     timing = core.get("timing")
@@ -885,7 +885,14 @@ def _cold_output_digest(report: dict[str, Any]) -> str:
     core["timing"] = {
         k: v
         for k, v in timing.items()
-        if k not in ("elapsed_ms", "python_ms", "other_ms")
+        if k
+        not in (
+            "elapsed_ms",
+            "python_ms",
+            "other_ms",
+            "pattern_slots",
+            "pattern_processes",
+        )
     }
     return compat_sha(core)
 

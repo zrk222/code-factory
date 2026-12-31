@@ -1,5 +1,6 @@
 """Rule behaviour: known false positives stay silent, known detections fire."""
 
+from contextlib import contextmanager
 import inspect
 import json
 import os
@@ -1106,6 +1107,120 @@ def test_sensor_command_fails_closed_on_lost_input(tmp_path, capsys, sarif):
         assert not report["runs"][0]["invocations"][0]["executionSuccessful"]
         report = report["runs"][0]["properties"]
     assert report["omitted"] == [{"path": "main.cts", "reason_code": "encoding"}]
+
+
+@pytest.mark.parametrize(
+    "cap,free,expected", [(8, 4096, 8), (4, 4096, 4), (8, 2200, 0), (1, 8192, 0)]
+)
+def test_pattern_workers_respect_budget(monkeypatch, cap, free, expected):
+    from factoryline import worker_budget as budget
+    from factoryline.security_sensors import core
+
+    profile = dict(effective_cpus=16, worker_budget_mib=free, reserved_mib=2048)
+    monkeypatch.setattr(budget, "cpu_kernel_profile", lambda: profile)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", None)
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", str(cap))
+    assert core._pattern_workers(426) == 0
+    with _pattern_phase(budget):
+        assert core._pattern_workers(426) == expected
+        assert core._pattern_workers(31) == 0
+        profile["busy_percent"] = 100
+        assert core._pattern_workers(426) == 0
+
+
+def test_pattern_workers_reserve_active_model_slots_only(monkeypatch):
+    from types import SimpleNamespace
+    from factoryline import worker_budget as budget
+    from factoryline.security_sensors import core
+
+    profile = dict(effective_cpus=16, worker_budget_mib=4096, reserved_mib=2048)
+    pool = SimpleNamespace(_max_workers=4, _pending_work_items={})
+    monkeypatch.setattr(budget, "cpu_kernel_profile", lambda: profile)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", pool)
+    monkeypatch.setattr(budget, "_SPAWN_POOL_FAILURE", None)
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "4")
+    with _pattern_phase(budget):
+        assert core._pattern_workers(160) == 4
+        pool._pending_work_items[1] = True
+        assert core._pattern_workers(160) == 3
+        del pool._pending_work_items
+        assert core._pattern_workers(160) == 0
+        monkeypatch.setattr(budget, "_SPAWN_POOL_FAILURE", "startup failed")
+        assert core._pattern_workers(160) == 0
+
+
+@contextmanager
+def _pattern_phase(budget):
+    stats = {"phase": "fast checks", "_scan_deadline": budget.monotonic() + 60}
+    token = budget._SCAN_STATS.set(stats)
+    try:
+        yield stats
+    finally:
+        budget._SCAN_STATS.reset(token)
+
+
+def test_process_patterns_keep_all_observations_and_reject_drift(tmp_path, monkeypatch):
+    from factoryline import worker_budget as budget
+    from factoryline.security_sensors import core
+    from factoryline.security_sensors.fast_checks import run_fast_checks
+
+    files = [tmp_path / f"source{i}.py" for i in range(132)]
+    for path in files:
+        path.write_bytes(b"#" + b"p" * 8192 + b"\nprint('ok')\n")
+    (tmp_path / "sample.rb").write_bytes(b'open("| #{cmd}")\n')
+    files[-1].write_bytes(b"\0")
+    expected = run_fast_checks(tmp_path)
+    assert expected["findings"] and expected["patterns"]["omitted"]
+    assert core._pattern_batch(tmp_path, [(files[0], None)], "mismatch") is None
+    monkeypatch.setattr(core, "_pattern_workers", lambda n: 4)
+    with _pattern_phase(budget) as stats:
+        assert run_fast_checks(tmp_path) == expected
+        assert stats["pattern_processes"] >= 1
+        assert stats["pattern_slots"] == 4
+    monkeypatch.setattr(core, "_scanner_digest", lambda backend: "different")
+    with _pattern_phase(budget) as stats:
+        assert run_fast_checks(tmp_path) == expected
+        assert stats["pattern_fallback"] is True
+
+
+def test_pattern_worker_loss_keeps_order_and_replays_only_suffix(tmp_path, monkeypatch):
+    from factoryline import worker_budget as budget
+    from factoryline.security_sensors import core
+
+    files = [tmp_path / str(i) for i in range(9)]
+    seen = []
+
+    def interrupted(*args):
+        yield from files[:4]
+        raise RuntimeError("worker stopped")
+
+    def local(path):
+        seen.append(path)
+        return path
+
+    monkeypatch.setattr(core, "_pattern_windows", interrupted)
+    monkeypatch.setattr(core, "_pattern_capacity", lambda *_: 4)
+    with _pattern_phase(budget) as stats:
+        assert list(core._pattern_rows(tmp_path, files, None, local, None)) == files
+        assert seen == files[4:] and stats["pattern_fallback"]
+
+
+def test_pattern_worker_rejects_short_or_reordered_batches():
+    from concurrent.futures import Future
+    from factoryline.security_sensors import core
+
+    for actual in (["one"], ["two", "one"], ["two", "two"]):
+        future = Future()
+        future.set_result((42, [(name,) for name in actual]))
+        with pytest.raises(RuntimeError, match="coverage mismatch"):
+            core._pattern_results((future, ["one", "two"]), set(), {})
+
+
+def test_pattern_mask_preserves_multiline_locations_and_crlf():
+    from factoryline.security_sensors.core import _mask_python_noncode
+
+    text = "v = '''a\r\nb'''  # comment\r\nx = 2\r\n"
+    assert _mask_python_noncode(text) == ["v =      ", "      " + " " * 9, "x = 2"]
 
 
 def test_scan_streams_each_file_once_and_preserves_cache(tmp_path, monkeypatch):

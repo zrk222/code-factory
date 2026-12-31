@@ -473,7 +473,7 @@ def _python_hits(text, hits, rules, cached):
 
 def _mask_python_noncode(text: str) -> list[str]:
     """Mask Python comments and strings while preserving line numbers."""
-    chars = list(text)
+    parts, cursor = [], 0
     starts = [0]
     for line in text.splitlines(keepends=True):
         starts.append(starts[-1] + len(line))
@@ -483,12 +483,13 @@ def _mask_python_noncode(text: str) -> list[str]:
                 continue
             start = starts[token.start[0] - 1] + token.start[1]
             end = starts[token.end[0] - 1] + token.end[1]
-            for index in range(start, end):
-                if chars[index] != "\n":
-                    chars[index] = " "
+            parts.append(text[cursor:start])
+            parts.append("\n".join(" " * len(s) for s in text[start:end].split("\n")))
+            cursor = end
     except (IndentationError, tokenize.TokenError):
         return text.splitlines()
-    return "".join(chars).splitlines()
+    parts.append(text[cursor:])
+    return "".join(parts).splitlines()
 
 
 def _ruby_match_is_code(line: str, position: int) -> bool:
@@ -700,18 +701,133 @@ def _scan_work(fn, items, size, threshold, cap):
     return ordered_work(fn, items, workers)
 
 
+def _pattern_workers(count):
+    """File-local work needs no copy of the project's Python syntax model."""
+    import multiprocessing
+
+    from .. import worker_budget as budget
+
+    stats = budget._SCAN_STATS.get() or {}
+    if (
+        count < 128
+        or stats.get("phase") != "fast checks"
+        or multiprocessing.current_process().daemon
+        or budget.spawn_pool_failure()
+    ):
+        return 0
+    deadline = stats.get("_scan_deadline")
+    if deadline is None and budget._SCAN_PROGRESS.get() is None:
+        return 0
+    if deadline is not None and deadline - budget.monotonic() < 5:
+        return 0
+    from ..capability_evidence import _sensor_slots
+
+    cap = budget._positive_env_int("FACTORY_SCAN_WORKERS") or 8
+    # Idle model processes already count against available memory. Only
+    # outstanding work competes for CPUs once the Python phase has returned.
+    pool = budget._SPAWN_POOL
+    models = getattr(pool, "_max_workers", 0)
+    pending = getattr(pool, "_pending_work_items", None)
+    if pending is not None:
+        models = min(models, len(pending))
+    slots = _sensor_slots(budget.cpu_kernel_profile(), count, 0, cap, models)
+    return slots if slots >= 2 else 0
+
+
+def _pattern_batch(root, entries, identity):
+    if identity != (_scanner_digest("python"), _ruleset_fingerprint()):
+        return None
+    return os.getpid(), [_scan_one_cached(path, root, hit) for path, hit in entries]
+
+
+def _pattern_windows(root, files, cache, slots, stats):
+    """Bound in-flight work and return verified batches in original input order."""
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    identity = _scanner_digest("python"), _ruleset_fingerprint()
+    processes = set()
+    with ProcessPoolExecutor(
+        max_workers=slots, mp_context=multiprocessing.get_context("spawn")
+    ) as executor:
+        pending = []
+        for start in range(0, len(files), 4):
+            entries = []
+            for path in files[start : start + 4]:
+                rel = path.relative_to(root).as_posix()
+                hit = {rel: cache[rel]} if cache and rel in cache else None
+                entries.append((path, hit))
+            expected = [path.relative_to(root).as_posix() for path, _ in entries]
+            task = executor.submit(_pattern_batch, root, entries, identity)
+            pending.append((task, expected))
+            if len(pending) >= 2 * slots:
+                yield from _pattern_results(pending.pop(0), processes, stats)
+        for task in pending:
+            yield from _pattern_results(task, processes, stats)
+
+
+def _pattern_results(batch, processes, stats):
+    task, expected = batch
+    result = task.result()
+    if result is None or [row[0] for row in result[1]] != expected:
+        raise RuntimeError("Pattern worker or file coverage mismatch")
+    pid, rows = result
+    processes.add(pid)
+    stats["pattern_processes"] = len(processes)
+    return rows
+
+
+def _pattern_capacity(files, filters):
+    if (
+        filters
+        or not isinstance(files, list)
+        or not (slots := _pattern_workers(len(files)))
+    ):
+        return 0
+    # Avoid spawn overhead on small projects. This is only a scheduling hint.
+    size = 0
+    for path in files:
+        try:
+            size += path.lstat().st_size
+        except OSError:
+            continue
+        if size >= 1024 * 1024:
+            return slots
+    return 0
+
+
+def _pattern_rows(root, files, cache, scan, filters):
+    from ..worker_budget import _SCAN_STATS
+
+    stats = _SCAN_STATS.get()
+    slots = _pattern_capacity(files, filters)
+    if stats is not None and isinstance(files, list) and len(files) >= 128:
+        stats.update(pattern_slots=slots, pattern_processes=0)
+    if slots and stats is not None:
+        consumed = 0
+        try:
+            for row in _pattern_windows(root, files, cache, slots, stats):
+                consumed += 1
+                yield row
+            return
+        except (OSError, RuntimeError):
+            # Drain before replaying only the unreported suffix in the parent.
+            stats["pattern_fallback"] = True
+            files = files[consumed:]
+    source = iter(files)
+    first = list(islice(source, 32))
+    yield from _scan_work(scan, chain(first, source), len(first), 32, 16)
+
+
 def _scan_files_python(
     root: Path, files: Iterable[Path], cache: dict | None, filters=None
 ) -> tuple[list[Finding], dict, int, list[dict], list[dict]]:
-    source = iter(files)
-    first = list(islice(source, 32))
-
     def scan(path):
         if filters:
             return _scan_one_cached(path, root, cache, filters)
         return _scan_one_cached(path, root, cache)
 
-    scanned = _scan_work(scan, chain(first, source), len(first), 32, 16)
+    scanned = _pattern_rows(root, files, cache, scan, filters)
     findings: list[Finding] = []
     observed = []
     cached_files: dict = {}

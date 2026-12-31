@@ -2938,6 +2938,9 @@ def _record_scan_timing(result, stats, staged):
         python_files_scanned=files,
         python_files_reused=stats["python_files_reused"],
     )
+    for key in ("pattern_slots", "pattern_processes", "pattern_fallback"):
+        if key in stats:
+            result["timing"][key] = stats[key]
     result["run_receipt_sha256"] = compat_sha({**core, "timing": result["timing"]})
 
 
