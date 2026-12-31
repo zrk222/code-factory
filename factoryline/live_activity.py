@@ -16,11 +16,16 @@ import os
 import re
 from . import _editor_host, _shell_host, worker_budget
 from .ops_telemetry import LIVE_IGNORE
-from .proof_delta_telemetry import (
+from .factory_core import contracts as _profiles
+from .factory_core.contracts import (
+    _jev_counts,
+    _jev_stamp,
     _daily_milestone,
+    _last_gates,
+)
+from .proof_delta_telemetry import (
     _failure_to_keep,
     _failure_fields,
-    _last_gates,
     _parse_time,
     _snapshot_key,
     _challenge_alias,
@@ -592,19 +597,24 @@ def _distinct_fields(pairs):
     return row
 
 
-def live_record(path: Path) -> dict[str, Any]:
-    """Read a bounded local telemetry record and ignore missing or invalid data."""
+def live_record(path: Path, *, receipt=False) -> dict[str, Any]:
+    """Use the receipt contract only for explicitly supplied recheck artifacts."""
+    limit = 65536
+    if receipt:
+        from .contract import MAX_RECEIPT_BYTES
+
+        limit = MAX_RECEIPT_BYTES
     try:
         info = path.lstat()
         if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
             return {}
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             return {}
         with path.open("rb") as stream:
-            raw = stream.read(65537)
+            raw = stream.read(limit + 1)
             value = (
                 json.loads(raw, object_pairs_hook=_distinct_fields)
-                if len(raw) <= 65536
+                if len(raw) <= limit
                 else None
             )
     except (OSError, ValueError, RecursionError):
@@ -842,10 +852,10 @@ def retry_target(root, brick, action, arguments):
         return (str(root.resolve()), _worker_scope(arguments))
     if action not in _SCOPED_ACTIONS and tuple(arguments[:1]) != ("audit",):
         return None
-    args = list(arguments)
-    if action in ("check", "scan"):
-        worker_budget.strip_retry_budget(args, action)
-    return (str(root.resolve()), tuple(arg for arg in args if arg != "--json"))
+    scope = _profiles._retry_arguments(
+        action, arguments, worker_budget.strip_retry_budget
+    )
+    return str(root.resolve()), scope
 
 
 def _worker_scope(arguments):
@@ -888,9 +898,7 @@ def _successful_retry(row):
     )
 
 
-_SUPERSEDE_FLAGS = (
-    "no_findings clean_commit clean_rerun timeout_snapshot clean_snapshot".split()
-)
+_SUPERSEDE_FLAGS = "no_findings clean_commit clean_rerun timeout_snapshot clean_snapshot watch_timeout watch_pass".split()
 
 
 def _staged_attempt(row, daily):
@@ -928,7 +936,7 @@ def _retire_operation(old, row):
     if row.get("action") == "check" and (summary := _daily_summary(old, row)):
         _bind_display_check(row, summary)
     marker = old.with_name("attention-" + compat_sha(_retry_key(row)) + ".json")
-    if row.get("clean_commit"):
+    if row.get("clean_commit") or row.get("watch_pass"):
         _drop_superseded(old.parent, row)
     if not _answered(old.parent, row):
         _rotate_attention(old, row, marker)
@@ -949,9 +957,17 @@ def _answered(directory, row):
         rerun = live_record(path)
         if rerun.get("action") != "check" or rerun.get("status") != "finished":
             continue
-        clean = {**rerun, **(_daily_summary(path, rerun) or {})}
+        summary = _daily_summary(path, rerun) or {}
+        clean = {**rerun, **summary}
         start = _parse_time(rerun.get("started_at"))
-        if _snapshot_key(clean, "clean_snapshot") == pin and start and start >= ended:
+        watched = row.get("watch_timeout") and row["watch_timeout"] == summary.get(
+            "watch_pass"
+        )
+        if (
+            (watched or _snapshot_key(clean, "clean_snapshot") == pin)
+            and start
+            and start >= ended
+        ):
             return True
     return False
 
@@ -961,14 +977,34 @@ def _drop_superseded(directory, clean):
     start = _parse_time(clean.get("started_at"))
     for marker in directory.glob("attention-*.json"):
         prior = live_record(marker)
+        if not clean.get("clean_commit") and prior.get("watch_timeout") != clean.get(
+            "watch_pass"
+        ):
+            continue
         ended = _parse_time(prior.get("heartbeat_at"))
         if prior.get("no_findings") is True and start and ended and start >= ended:
             marker.unlink(missing_ok=True)
 
 
+def _merged_timeouts(prior, row):
+    """One command marker covering different snapshots cannot accept a single watch pass."""
+    if (
+        prior.get("no_findings") is True
+        and row.get("no_findings") is True
+        and prior.get("watch_timeout") != row.get("watch_timeout")
+    ):
+        latest = max((prior, row), key=lambda r: str(r.get("heartbeat_at", "")))
+        return {k: v for k, v in latest.items() if k != "watch_timeout"}
+    return None
+
+
 def _rotate_attention(old, row, marker):
     if row.get("status") == "finished" and _needs_review(row):
-        existing = _failure_to_keep(live_record(marker), row)
+        prior_row = live_record(marker)
+        if merged := _merged_timeouts(prior_row, row):
+            write_live_record(marker, merged)
+            return
+        existing = _failure_to_keep(prior_row, row)
         if existing is None:
             return
         if (
@@ -2402,6 +2438,38 @@ def _valid_daily_record(data):
     )
 
 
+def _watch_recovery(path, row, view, data):
+    """A completed staged watch check can answer a timeout on the exact same snapshot."""
+    if (
+        view["scope"] != "staged"
+        or not view.get("receipt_bound")
+        or not row.get("host")
+    ):
+        return
+    root = str(path.parent.parent.parent)
+    target = row.get("target_sha256")
+    key = compat_sha(
+        ("staged-watch", root, row["host"], view["binding"]["snapshot_sha256"])
+    )
+    if (
+        view.get("timeout_snapshot")
+        and data.get("no_findings") is True
+        and view["review"].get("repair") == "staged_latency"
+        and target == compat_sha((root, ("check", "--staged")))
+    ):
+        view["watch_timeout"] = key
+    elif (
+        view.get("clean_snapshot")
+        and view["verdict"] == "PASS"
+        and target
+        in (
+            compat_sha((root, ("check", "--staged", "--watch"))),
+            compat_sha((root, ("check", "--watch", "--staged"))),
+        )
+    ):
+        view["watch_pass"] = key
+
+
 def _daily_summary(path: Path, row: dict, *, details=False) -> dict | None:
     """Project bounded enums and counts only. This is history, never a current pass."""
     if row["status"] != "finished":
@@ -2426,6 +2494,7 @@ def _daily_summary(path: Path, row: dict, *, details=False) -> dict | None:
     _expand_policy_gaps(view)
     _daily_binding(view, data, row)
     _supersede_summary(view, data)
+    _watch_recovery(path, row, view, data)
     if details and view.get("receipt_bound") and data.get("review_index"):
         from .security_sensors.fast_checks import _POLICY_REASONS
         from .webmcp import read_review
@@ -3140,66 +3209,6 @@ def operations_panel(root: Path, *, local=False) -> dict:
     }
 
 
-def _jev_counts(report):
-    if (
-        report["schema"] != "factory.jev-experimental-trial.v1"
-        or report["model"] != "typesafe-ai/jev"
-    ):
-        raise ValueError
-    flags = report["authority"]
-    if any(
-        flags[key] is not False for key in ("release", "approval", "scanner_override")
-    ):
-        raise ValueError
-    if report["mode"] not in ("live", "dry_run") or not isinstance(
-        report["results"], list
-    ):
-        raise ValueError
-    counts = {"actionable": 0, "other": 0, "unresolved": 0}
-    for row in report["results"]:
-        label, key = _jev_label(row["prediction"])
-        if row["advisory_label"] != label:
-            raise ValueError
-        counts[key] += 1
-    return _jev_summary(report, counts)
-
-
-def _jev_label(prediction):
-    if prediction is True:
-        return "ACTIONABLE", "actionable"
-    if prediction is False:
-        return "NOT_ACTIONABLE", "other"
-    if prediction is None:
-        return "INSUFFICIENT_EVIDENCE", "unresolved"
-    raise ValueError
-
-
-def _jev_summary(report, counts):
-    metrics, state = report["metrics"], report["state"]
-    total, unresolved = sum(counts.values()), counts["unresolved"]
-    expected = dict(total=total, unresolved=unresolved, decided=total - unresolved)
-    if not total or any(
-        type(metrics[k]) is not int or metrics[k] != v for k, v in expected.items()
-    ):
-        raise ValueError
-    if report["mode"] == "dry_run":
-        if (
-            state != "NOT_RUN"
-            or unresolved != total
-            or any(
-                row["status"] != "not_run" or row["admission"] != "not_run"
-                for row in report["results"]
-            )
-        ):
-            raise ValueError
-        return {"state": "NOT_RUN"}
-    if state not in ("INCOMPLETE", "MEASURED_TRIAL", "ADVISORY_REVIEW") or (
-        unresolved and state != "INCOMPLETE"
-    ):
-        raise ValueError
-    return {"state": state, **counts}
-
-
 @lru_cache(maxsize=16)
 def _jev_file(path, stamp):
     with path.open("rb") as stream:
@@ -3214,17 +3223,6 @@ def _jev_file(path, stamp):
         return {"state": "UNAVAILABLE"}
 
 
-def _jev_stamp(info):
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_nlink != 1
-        or getattr(info, "st_file_attributes", 0) & 0x400
-        or info.st_size > 1048576
-    ):
-        raise ValueError
-    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
-
-
 def jev_report_name():
     """Keep each Live app and T3 thread separate without exposing their names."""
     return f"actionability-report{_scope()[0]}.json"
@@ -3233,10 +3231,8 @@ def jev_report_name():
 def _jev_advisory(root):
     """Expose only counts from the last local trial, never a judgement of current bytes."""
     try:
-        path = (
-            _local_directory(_local_directory(root / ".factory") / "jev")
-            / jev_report_name()
-        )
+        state = _local_directory(root / ".factory")
+        path = _local_directory(state / "jev") / jev_report_name()
         stamp = _jev_stamp(path.lstat())
         if os.name == "nt":
             # On 3.12 Windows lstat reports creation time as ctime, fstat
@@ -3438,6 +3434,8 @@ def _remember_retry(row, successes, superseding):
     if row.get("clean_commit"):
         superseding.setdefault("clean_commit", started)
     if pin := _snapshot_key(row, "clean_snapshot"):
+        superseding.setdefault(pin, started)
+    if pin := row.get("watch_pass"):
         superseding.setdefault(pin, started)
     if row.get("staged_attempt") == "review":
         superseding.setdefault(_status_key(row), started)

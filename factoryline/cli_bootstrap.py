@@ -9,7 +9,6 @@ nothing. Quick paths (--help / --version / live) return before dispatch.
 from __future__ import annotations
 
 import json
-import re
 import sys
 import time
 from pathlib import Path
@@ -155,7 +154,7 @@ _AGENT_ENV = (
 
 # Any other option may read evidence that Git does not track.
 _PLAIN_CHECK = frozenset(
-    "--root --since --staged --json --trust-tests --python --budget --budget-seconds".split()
+    "--root --since --staged --solo --team --strict --json --trust-tests --python --budget --budget-seconds".split()
 )
 _PLAIN_SCAN = frozenset(
     "--root --staged --worktree --json --max-files --time-budget --static-only --full".split()
@@ -164,12 +163,19 @@ _PLAIN_SCAN = frozenset(
 
 def _repeatable(values, flags):
     """Only direct agent checks and scans with local, reproducible inputs."""
+    if "PYTEST_CURRENT_TEST" in os.environ or not any(map(os.environ.get, _AGENT_ENV)):
+        return False
+    if values[:1] == ["check"] and (
+        not flags.intersection({"--python", "--trust-tests"})
+        or flags.intersection({"--solo", "--team", "--strict"})
+    ):
+        from . import live_activity
+
+        return live_activity._profiles._plain_check(values) is not None
     options = _PLAIN_SCAN if values[:1] == ["scan"] else _PLAIN_CHECK
     return (
         values[:1] in (["check"], ["scan"])
         and {f.partition("=")[0] for f in flags if f[:2] == "--"} <= options
-        and "PYTEST_CURRENT_TEST" not in os.environ
-        and any(map(os.environ.get, _AGENT_ENV))
     )
 
 
@@ -318,15 +324,6 @@ def _assembly_only(report, actions):
     )
 
 
-def _captured(scope):
-    if scope["kind"] != "git_index" or any(
-        scope[k]
-        for k in ("excluded", "excluded_factory_paths", "deleted_or_nonregular")
-    ):
-        raise ValueError("Incomplete staged inventory. Run a full check.")
-    return scope["captured"]
-
-
 def _staged_rechecked(result, packets):
     text = result["text_integrity"]
     scope = result["staged_scope"]
@@ -370,7 +367,7 @@ def _rescan_paths(root, deadline, head, report):
     lap, live = _recheck_modules()
     from .cli_ops import _janitor_capture
 
-    paths = [r["path"] for r in _captured(report["staged_scope"])]
+    paths = [r["path"] for r in lap._captured(report["staged_scope"])]
     raw = lap._check_git(
         root, deadline, "--literal-pathspecs", "ls-tree", "-r", "-z", head, "--", *paths
     )
@@ -386,45 +383,47 @@ def _rescan_paths(root, deadline, head, report):
         packets, excluded = _janitor_capture(root, Path(stage), sorted(rows))
         if excluded or len(packets) != len(paths):
             raise ValueError("Incomplete capture at HEAD.")
+        pins, baseline = lap._recheck_support(root, Path(stage), head, packets)
         scan = lap._check_child(Path(stage), deadline, "scan", "--staged")
+    if (
+        scan.get("supporting_inputs", {}) != pins
+        or scan.get("supporting_head") != baseline
+    ):
+        raise ValueError("Database context changed during recheck.")
     if not _staged_rechecked(scan, packets) or not live._static_scope_clean(scan):
         raise ValueError(
             "Staged source recheck found issues or incomplete coverage. "
             + _recheck_diagnostic(scan, packets)
         )
-    return {
+    evidence = {
         "scan": scan["run_receipt_sha256"],
         "files": len(packets),
+        "supporting_inputs": len(pins),
         "full_scan": scan["state"],
         "unsupported_text": scan["text_integrity"]["unsupported_extensions"],
     }
+    if report.get("gate", {}).get("decision") == "BLOCKED":
+        _verify_repaired_inventory(report, packets, scan)
+        evidence["captured"] = live.compat_sha(packets)
+    return evidence
+
+
+def _verify_repaired_inventory(prior, packets, scan):
+    return _recheck_modules()[0]._verify_repaired_inventory(prior, packets, scan)
+
+
+def _retry_graph(root, deadline, old, new):
+    return _recheck_modules()[0]._retry_graph(root, deadline, old, new)
+
+
+def _staged_recheck_kind(prior, row, live):
+    return _recheck_modules()[0]._staged_recheck_kind(prior, row, live)
 
 
 def _recheck_prerequisite(root, deadline, base, report, scope):
-    lap, _ = _recheck_modules()
-    snapshot = lap._check_snapshot(root, deadline, base, False)
-    evidence = dict(snapshot=snapshot, lanes=[], actions=[])
-    if scope == "assembly":
-        if snapshot["base"] != report["snapshot"]["base"]:
-            raise ValueError("Assembly base has changed.")
-        rules = lap._check_policy(root, deadline, snapshot)
-        # The original UI or spec may no longer differ from base. Keep its gates.
-        paths = sorted(set(snapshot["paths"]).union(report["snapshot"]["paths"]))
-        evidence["snapshot"] = dict(snapshot, paths=paths)
-        missions = lap._daily_routes(paths, rules, report["missions"][0])
-        args = SimpleNamespace(
-            since=base,
-            physical_matrix=None,
-            billing_policy_sha256=None,
-            run_bricks=False,
-            task=None,
-            agent=False,
-        )
-        if missions != report["missions"] or lap._daily_bricks(
-            args, root, deadline, evidence, missions
-        ):
-            raise ValueError("Assembly prerequisites still blocked or changed.")
-    return evidence
+    return _recheck_modules()[0]._recheck_prerequisite(
+        root, deadline, base, report, scope
+    )
 
 
 def _recheck_operations(directory, host):
@@ -444,7 +443,7 @@ def _recheck_operations(directory, host):
         yield row
 
 
-def _active_recheck(directory, host, targets, pin, current):
+def _active_recheck(directory, host, targets, pin, current, strict=None):
     failed, finished = [], []
     for row in _recheck_operations(directory, host):
         if row.get("target_sha256") in targets and row.get("receipt_sha256") == pin:
@@ -454,8 +453,14 @@ def _active_recheck(directory, host, targets, pin, current):
             and row.get("clean_commit")
             and row.get("exit_code") == 0
         ):
-            finished.append(row["started_at"])
-    if len(failed) != 1 or not finished or max(finished) < failed[0]["heartbeat_at"]:
+            finished.append(row)
+    if strict and any(r.get("target_sha256") in strict for r in failed):
+        finished = [r for r in finished if r.get("target_sha256") in strict]
+    if (
+        len(failed) != 1
+        or not finished
+        or max(r["started_at"] for r in finished) < failed[0]["heartbeat_at"]
+    ):
         raise ValueError(
             "Need the original failure and a newer, complete committed check in this workspace and host."
         )
@@ -465,41 +470,7 @@ def _active_recheck(directory, host, targets, pin, current):
 _MOVED_BASE_ERROR = "Use a trusted ancestor of HEAD as --since BASE. Check the Git history and time budget."
 
 
-def _retry_graph(root, deadline, old, new):
-    """Prove the saved base is still the sole fork, with no lost or deleted paths."""
-    lap, _ = _recheck_modules()
-
-    base, before, head = old["base"], old["head"], new["head"]
-    if not all(
-        re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}", v) for v in (base, before, head)
-    ):
-        raise ValueError("Need full commit IDs.")
-
-    def git(*args):
-        return lap._check_git(root, deadline, *args)
-
-    remote = (
-        git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
-        .decode()
-        .strip()
-    )
-    fork = git("merge-base", "--all", remote, head).decode().split()
-    if fork != [base] or remote == base or new["base"] != base:
-        raise ValueError("No unique matching historical fork.")
-    git("merge-base", "--is-ancestor", base, before)
-    git("merge-base", "--is-ancestor", before, head)
-    for snapshot in (old, new):
-        raw = git(*lap._commit_diff(base, snapshot["head"]))
-        rows = []
-        actual = lap._snapshot_data(snapshot["head"], base, raw, rows)
-        if actual != snapshot or not rows or len(rows) != len(snapshot["paths"]):
-            raise ValueError("Missing, deleted or changed scope.")
-    if old["paths"] != new["paths"]:
-        raise ValueError("Need the original path set.")
-    return remote
-
-
-def _repaired_scan(old, new):
+def _repaired_scan(old, new, strict=False):
     """A changed commit must cover the entire original scan without a finding."""
     _, live = _recheck_modules()
 
@@ -520,12 +491,14 @@ def _repaired_scan(old, new):
         and before["omitted"] == 0
         and before["static_findings"] > 0
         and before["audited"] == after["audited"]
-        and before["scan_scope"] == after["scan_scope"] == "committed_changes"
+        and before["scan_scope"]
+        == after["scan_scope"]
+        == ("workspace" if strict else "committed_changes")
         and after["state"] in ("PASS", "REVIEW")
     )
 
 
-def _moved_reports(original, prior, current, *, trusted):
+def _moved_reports(original, prior, current, *, trusted, strict=False):
     if any(
         r["scope"] != "pr"
         or r.get("task")
@@ -535,7 +508,9 @@ def _moved_reports(original, prior, current, *, trusted):
     ):
         raise ValueError("Need ordinary PR checks.")
     if not trusted:
-        if prior != original or not _repaired_scan(original, current):
+        if strict and not _recheck_modules()[1]._profiles._strict_workspace(current):
+            raise ValueError("Need a passing strict workspace check.")
+        if prior != original or not _repaired_scan(original, current, strict):
             raise ValueError("Need a repaired scan over the original committed scope.")
         return
     if (
@@ -571,7 +546,7 @@ def _retry_events(rows, targets, reports):
             r
             for r in rows
             if r["action"] == "check"
-            and r.get("target_sha256") == target
+            and r.get("target_sha256") in target
             and r.get("receipt_sha256") == report["receipt_sha256"]
             and r.get("verdict") == report["verdict"]
         ]
@@ -593,7 +568,7 @@ def _retry_events(rows, targets, reports):
         or timeline[3] >= timeline[4]
     ):
         raise ValueError("Need ordered attempts and a newer clean check.")
-    return failed
+    return failed, success["target_sha256"]
 
 
 def _moved_retry(root, directory, host, plan, prior, current, deadline):
@@ -601,42 +576,29 @@ def _moved_retry(root, directory, host, plan, prior, current, deadline):
     lap, live = _recheck_modules()
 
     request = live.live_record(Path(plan))
-    argv = request["argv"]
-    valid = [
-        ["check", "--since", "origin/main"],
-        ["check", "--root", ".", "--since", "origin/main"],
-    ]
-    trusted = argv not in valid
-    if trusted and (
-        not isinstance(argv, list)
-        or argv[:-3] not in valid
-        or argv[-3:-1] != ["--trust-tests", "--python"]
-        or not isinstance(argv[-1], str)
-        or not argv[-1]
-        or argv[-1].startswith("-")
-    ):
-        raise ValueError("Need the original plain trusted PR check arguments.")
-    original = live.live_record(Path(request["original"]))
+    argv, trusted, strict = live._profiles._retry_plan(request["argv"])
+    original = live.live_record(Path(request["original"]), receipt=True)
     lap._check_digest(original, "receipt_sha256")
-    _moved_reports(original, prior, current, trusted=trusted)
+    _moved_reports(original, prior, current, trusted=trusted, strict=strict)
     snapshot = current["snapshot"]
     remote = _retry_graph(root, deadline, original["snapshot"], snapshot)
     pinned = argv.copy()
     pinned[argv.index("--since") + 1] = snapshot["base"]
 
-    def target(args):
-        return live.compat_sha(live.retry_target(root, "factory", "check", args))
+    def targets(args):
+        return live._profiles._live_targets(root, args, live.compat_sha)
 
-    row = _retry_events(
+    attempted = targets(argv)
+    row, success_target = _retry_events(
         list(_recheck_operations(directory, host)),
-        [target(argv), target(argv), target(pinned)],
+        [attempted, attempted, targets(pinned)],
         [original, prior, current],
     )
     return row, dict(
         remote=remote,
         base=snapshot["base"],
         original=original["receipt_sha256"],
-        target=target(pinned),
+        target=success_target,
     )
 
 
@@ -644,7 +606,7 @@ def _recheck_input(root, directory, options, deadline):
     lap, live = _recheck_modules()
 
     old, new, base = options.recheck_receipt
-    prior, current = (live.live_record(Path(p)) for p in (old, new))
+    prior, current = (live.live_record(Path(p), receipt=True) for p in (old, new))
     lap._check_digest(current, "receipt_sha256")
     if current["scope"] != "pr" or not live._supersede_flags(current).get(
         "clean_commit"
@@ -661,26 +623,60 @@ def _recheck_input(root, directory, options, deadline):
             root, directory, options.host, base[6:], prior, current, deadline
         )
         return prior, current, row, evidence
-    action = "scan" if staged else "check"
-    # Preserve the actual receipt and retry key. Only the default root and
-    # ordering of the same flags are equivalent here.
-    args = ["--staged"] if staged else ["--since", base]
-    forms = (args, ["--root", ".", *args], [*args, "--root", "."])
-    targets = tuple(
-        live.compat_sha(live.retry_target(root, "factory", action, [action, *flags]))
-        for flags in forms
-    )
+    args = ["scan", "--staged"] if staged else ["check", "--since", base]
+    targets = live._profiles._live_targets(root, args, live.compat_sha)
+    strict = set()
+    if base == "origin/main":
+        strict = live._profiles._live_targets(
+            root, ["check", "--team"], live.compat_sha
+        )
     row = _active_recheck(
-        directory, options.host, targets, prior[field], current["receipt_sha256"]
+        directory,
+        options.host,
+        targets | strict,
+        prior[field],
+        current["receipt_sha256"],
+        strict,
     )
+    if row.get("target_sha256") in strict and not live._profiles._strict_workspace(
+        current
+    ):
+        raise ValueError("Need a passing strict workspace check.")
     return prior, current, row, None
+
+
+def _staged_recheck_deadline(start, current):
+    """Reuse the verified check's budget for a cold capture, including setup time."""
+    seconds = current.get("budget_seconds")
+    if type(seconds) is not int or seconds <= 90:
+        return start + 90
+    return start + min(seconds, 240)
+
+
+def _replay_staged(root, deadline, prior, current, row, live):
+    scope = _staged_recheck_kind(prior, row, live)
+    head = current["snapshot"]["head"]
+    evidence = _rescan_paths(root, deadline, head, prior)
+    if scope == "staged-files":
+        return scope, evidence
+    return scope, dict(
+        reason=prior["gate"]["reasons"][0],
+        prior=prior["run_receipt_sha256"],
+        target=row["target_sha256"],
+        scan=evidence["scan"],
+        captured=evidence["captured"],
+        files=evidence["files"],
+        head=head,
+        current=current["receipt_sha256"],
+    )
 
 
 def recheck_receipt(root, directory, options):
     """Revisit only the failed prerequisite or exact staged files. Never grant a full check."""
     lap, live = _recheck_modules()
 
-    deadline = time.monotonic() + 90
+    start = time.monotonic()
+    deadline = start + 90
     try:
         prior, current, row, evidence = _recheck_input(
             root, directory, options, deadline
@@ -690,8 +686,8 @@ def recheck_receipt(root, directory, options):
         if evidence:
             scope = "pinned-pr"
         elif base == "staged":
-            scope = "staged-files"
-            evidence = _rescan_paths(root, deadline, snapshot["head"], prior)
+            deadline = _staged_recheck_deadline(start, current)
+            scope, evidence = _replay_staged(root, deadline, prior, current, row, live)
         elif scope := _failed_prerequisite(prior):
             evidence = _recheck_prerequisite(root, deadline, base, prior, scope)
         else:
@@ -718,7 +714,7 @@ def recheck_receipt(root, directory, options):
             evidence=live.compat_sha(evidence),
             release_approval=False,
         )
-        if scope == "pinned-pr":
+        if scope in ("pinned-pr", "staged-coverage"):
             result["pins"] = evidence
         result["receipt_sha256"] = live.compat_sha(result)
         if not live._rechecked_scope(row, lambda _: result):

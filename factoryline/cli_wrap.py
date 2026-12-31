@@ -507,7 +507,7 @@ def _verification_name(command: str) -> str | None:
         return None
     head = re.sub(
         r"^(?:timeout\s+\d+\s+)?(?:rtk\s+(?:proxy\s+)?)?"
-        r'(?:(?:"[^"]*[\\/]|[^\s"]*[\\/])?factory-live(?:\.cmd|\.exe)?"?(?=\s)'
+        r'(?:(?:"[^"]*[\\/]|[^\s"]*[\\/])?factory(?:-|\s+)live(?:\.cmd|\.exe)?"?(?=\s)'
         r"[^|]*?\s--\s+)?",
         "",
         command.strip(),

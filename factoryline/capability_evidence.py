@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+import ast
+import inspect
+from weakref import WeakKeyDictionary
 import multiprocessing
 import tokenize
 import os
@@ -575,6 +578,52 @@ def _finish_sensors(window, thread, token, stats):
         _LOCAL_SENSORS.reset(token)
 
 
+def _pattern_workers(count, budget):
+    """File-local work needs no copy of the project's Python syntax model."""
+    stats = budget._SCAN_STATS.get() or {}
+    if (
+        count < 128
+        or stats.get("phase") != "fast checks"
+        or multiprocessing.current_process().daemon
+        or budget.spawn_pool_failure()
+    ):
+        return 0
+    deadline = stats.get("_scan_deadline")
+    if deadline is None and budget._SCAN_PROGRESS.get() is None:
+        return 0
+    if deadline is not None and deadline - budget.monotonic() < 5:
+        return 0
+    cap = budget._positive_env_int("FACTORY_SCAN_WORKERS") or 8
+    # Idle model processes already count against available memory. Only
+    # outstanding work competes for CPUs once the Python phase has returned.
+    pool = budget._SPAWN_POOL
+    models = getattr(pool, "_max_workers", 0)
+    pending = getattr(pool, "_pending_work_items", None)
+    if pending is not None:
+        models = min(models, len(pending))
+    slots = _sensor_slots(budget.cpu_kernel_profile(), count, 0, cap, models)
+    return slots if slots >= 2 else 0
+
+
+def _pattern_capacity(files, filters, worker_count):
+    if (
+        filters
+        or not isinstance(files, list)
+        or not (slots := worker_count(len(files)))
+    ):
+        return 0
+    # Avoid spawn overhead on small projects. This is only a scheduling hint.
+    size = 0
+    for path in files:
+        try:
+            size += path.lstat().st_size
+        except OSError:
+            continue
+        if size >= 1024 * 1024:
+            return slots
+    return 0
+
+
 def _local_sensor_slots(files, stats, budget):
     if len(files) < 64 or not all(type(raw) is bytes for raw in files.values()):
         return 0
@@ -657,3 +706,271 @@ def local_sensor_findings(path, relative, tree, text, sensors):
         if rows is not None:
             return sensors._enterprise_rows(relative, rows)
     return sensors.enterprise_security_findings(path, relative, tree, text)
+
+
+_CODE_OBJ_TYPE = type((lambda: None).__code__)
+_STOCK_INSPECT_GETSOURCE = inspect.getsource
+
+
+def _stable_const_repr(val):
+    vt = type(val)
+    if vt in (str, int, float, complex, bool, bytes, bytearray, type(None)):
+        return repr((vt.__name__, val))
+    if vt in (tuple, list):
+        items = [_stable_const_repr(x) for x in val]
+        return None if any(x is None for x in items) else f"{vt.__name__}({items!r})"
+    if vt in (frozenset, set):
+        items = [_stable_const_repr(x) for x in val]
+        return (
+            None
+            if any(x is None for x in items)
+            else f"{vt.__name__}({sorted(items)!r})"
+        )
+    if vt is dict:
+        pairs = [(_stable_const_repr(k), _stable_const_repr(v)) for k, v in val.items()]
+        return (
+            None
+            if any(k is None or v is None for k, v in pairs)
+            else f"dict({sorted(pairs)!r})"
+        )
+    code = getattr(val, "__code__", None)
+    if type(code) is _CODE_OBJ_TYPE:
+        sub = []
+        return "|".join(sub) if _code_fingerprint(code, sub) else None
+    return None
+
+
+def _code_fingerprint(code, parts):
+    parts.append(
+        repr(
+            (
+                code.co_name,
+                code.co_argcount,
+                code.co_posonlyargcount,
+                code.co_kwonlyargcount,
+                code.co_flags,
+                code.co_code,
+                code.co_names,
+                code.co_varnames,
+                code.co_freevars,
+                code.co_cellvars,
+            )
+        )
+    )
+    for const in code.co_consts:
+        if type(const) is _CODE_OBJ_TYPE:
+            if not _code_fingerprint(const, parts):
+                return False
+        else:
+            enc = _stable_const_repr(const)
+            if enc is None:
+                return False
+            parts.append(enc)
+    return True
+
+
+def _fn_fast_identity(fn, files):
+    code = getattr(fn, "__code__", None)
+    if type(code) is not _CODE_OBJ_TYPE:
+        return None
+    sub = [str(getattr(fn, "__module__", "")), str(getattr(fn, "__qualname__", ""))]
+    d1 = _stable_const_repr(getattr(fn, "__defaults__", None))
+    d2 = _stable_const_repr(getattr(fn, "__kwdefaults__", None))
+    if d1 is None or d2 is None or not _code_fingerprint(code, sub):
+        return None
+    sub.extend((d1, d2))
+    fname = code.co_filename
+    if fname and fname not in files:
+        try:
+            files[fname] = hashlib.sha256(Path(fname).read_bytes()).hexdigest()
+        except OSError:
+            return None
+    return "\x1f".join(sub)
+
+
+def fast_code_identity(functions, extra, inspect_mod, digest_fn):
+    """Hash compiled bytecode + defining file digests without 376x inspect.getsource()."""
+    stock_inspect = getattr(inspect_mod, "getsource", None) is _STOCK_INSPECT_GETSOURCE
+    parts, files = ["v3"], {}
+    for fn in functions:
+        fast = _fn_fast_identity(fn, files) if stock_inspect else None
+        parts.append(fast if fast is not None else inspect_mod.getsource(fn))
+    parts.extend(sorted(files.values()))
+    parts.append(extra)
+    return digest_fn("\0".join(parts).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+_STOCK_AST_PARSE = ast.parse
+
+
+def _scope_has_import_or_global(scope: ast.AST, memo: dict[str, Any]) -> bool:
+    flags = memo.setdefault("scope_imp", {})
+    if scope in flags:
+        return flags[scope]
+    skip = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+    hit, pending = False, list(getattr(scope, "body", ()))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, skip):
+            continue
+        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal)):
+            hit = True
+            break
+        pending.extend(ast.iter_child_nodes(node))
+    flags[scope] = hit
+    return hit
+
+
+# Private, tree-lifetime evidence from the stock parser, never AST sidecars.
+def _database_utf8(data):
+    """The DB worker parses decoded text. Keep BOMs and source codecs local."""
+    try:
+        return tokenize.detect_encoding(io.BytesIO(data).readline)[0] == "utf-8"
+    except (SyntaxError, UnicodeError):
+        return False
+
+
+_PROVIDER_ROOTS = WeakKeyDictionary()
+
+
+def remember_import_roots(tree, raw, digest):
+    """Overestimate import roots reachable by the stock alias reader."""
+    if (
+        ast.parse is not _STOCK_AST_PARSE
+        or type(tree) is not ast.Module
+        or type(raw) is not bytes
+        or not _database_utf8(raw)
+    ):
+        return
+    roots, stack = set(), [tree]
+    while stack:
+        node = stack.pop()
+        if type(node) in (ast.Import, ast.ImportFrom):
+            module = getattr(node, "module", None)
+            roots.update((module or item.name).partition(".")[0] for item in node.names)
+        else:
+            for field in ("body", "orelse", "handlers", "finalbody", "cases"):
+                suite = getattr(node, field, None)
+                if type(suite) is list:
+                    stack.extend(suite)
+    _PROVIDER_ROOTS[tree] = digest, frozenset(roots)
+
+
+def _owned_import_roots(epoch, sources):
+    model = epoch.index
+    if not model.bounded or sources.keys() != model.snapshots.keys():
+        return None
+    if any(type(raw) is not bytes for raw in sources.values()):
+        return None
+    bindings = tuple(sources.items()), tuple(model.snapshots.items())
+    cached = getattr(epoch, "_all_provider_roots", None)
+    if cached and cached[0] == bindings:
+        return cached[1]
+    roots = set()
+    for path, raw in bindings[0]:
+        tree = model.snapshots[path]
+        digest, names = _PROVIDER_ROOTS.get(tree, (None, None))
+        if not digest or epoch.provider_digests.get(raw) != digest:
+            return None
+        roots.update(names)
+    epoch._all_provider_roots = bindings, frozenset(roots)
+    return epoch._all_provider_roots[1]
+
+
+def ast_disk_entries(path, max_bytes):
+    """Read bounded structural fingerprints for the current cache format."""
+    if path.is_symlink() or not path.is_file():
+        return {}
+    with path.open("rb") as stream:
+        raw = stream.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        return {}
+    doc = json.loads(raw.decode("utf-8"))
+    if not isinstance(doc, dict) or doc.get("v") != 3:
+        return {}
+    entries = doc.get("entries")
+    return entries if isinstance(entries, dict) else {}
+
+
+def write_ast_disk_entries(path, snapshot, max_bytes, replace):
+    """Publish the bounded fingerprint snapshot by atomic replacement."""
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        raw = json.dumps({"v": 3, "entries": snapshot}, separators=(",", ":")).encode(
+            "utf-8"
+        )
+        if len(raw) > max_bytes:
+            return
+        tmp = path.parent / f".astfp-{os.urandom(12).hex()}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp, flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+            replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    except OSError:
+        return
+
+
+def _sources_cache_digest(payload):
+    if isinstance(payload, dict):
+        if any(
+            not isinstance(p, Path) or type(raw) is not bytes
+            for p, raw in payload.items()
+        ):
+            return None
+        parts = sorted(
+            (str(p), hashlib.sha256(raw).hexdigest()) for p, raw in payload.items()
+        )
+        return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
+    if (
+        isinstance(payload, tuple)
+        and len(payload) == 2
+        and isinstance(payload[0], dict)
+        and isinstance(payload[1], dict)
+        and payload[0].keys() == payload[1].keys()
+    ):
+        return _packed_sources_digest(payload[0], payload[1])
+    return None
+
+
+def _packed_sources_digest(bindings, packed):
+    parts = []
+    for p in sorted(bindings, key=str):
+        entry, raw = bindings[p], packed[p]
+        if (
+            not isinstance(p, Path)
+            or not isinstance(entry, tuple)
+            or len(entry) != 2
+            or type(entry[0]) is not int
+            or type(entry[1]) is not bytes
+            or type(raw) is not bytes
+        ):
+            return None
+        parts.append(
+            (str(p), entry[0], entry[1].hex(), hashlib.sha256(raw).hexdigest())
+        )
+    return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
+
+
+def _precomputed_cache_digest(precomputed):
+    if precomputed is None:
+        return ("none",)
+    if not isinstance(precomputed, dict):
+        return None
+    parts = []
+    for k, fp in precomputed.items():
+        if (
+            not isinstance(k, tuple)
+            or len(k) != 2
+            or not isinstance(k[0], Path)
+            or type(k[1]) is not str
+            or type(fp) is not str
+        ):
+            return None
+        parts.append((str(k[0]), k[1], fp))
+    parts.sort()
+    return ("dict", hashlib.sha256(repr(parts).encode("utf-8")).hexdigest())

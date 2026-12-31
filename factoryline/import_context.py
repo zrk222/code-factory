@@ -16,7 +16,10 @@ from .atomic_review_audit import (
     cached_utf8_ascii_flags,
     foreign_root_absent_ascii,
 )
-from . import _replace_with_retry, security_effect_audit as _effects
+from . import (
+    _replace_with_retry,
+    security_effect_audit as _effects,
+)
 from .test_callback_closure import (
     _db_plain_sqlite_table,
     _db_sqlite_borrowed,
@@ -111,7 +114,21 @@ from .database_context_audit import (
     _db_python_write_names,
 )
 from itertools import islice
-from .runtime_audit_stateful import ast_disk_entries, write_ast_disk_entries
+from .runtime_audit_stateful import (
+    ast_disk_entries,
+    write_ast_disk_entries,
+    _BoundedParents,
+    _FP_EMPTY_EMITTERS,
+    _fp_ctx_str,
+    _fp_emit_constant,
+    _fp_emit_name,
+    _fp_loc_tail,
+    fingerprint_helpers,
+    fingerprint_helpers_current,
+    native_fingerprint,
+    loop_can_exhaust,
+    mark_computed_fp,
+)
 from .runtime_audit_stateful import remember_import_roots as remember_import_roots
 import os
 import stat
@@ -335,12 +352,7 @@ def _stock_fingerprint_helpers(audit, code):
         is _STOCK_STRUCTURAL_AST_FINGERPRINT
         and structural_ast_fingerprint is _STOCK_STRUCTURAL_AST_FINGERPRINT
         and _uncached_structural_ast_fingerprint is _STOCK_UNCACHED_FP
-        and _bounded_dump_digest is _STOCK_BOUNDED_DUMP_DIGEST
-        and _subtree_ast_sizes is _STOCK_SUBTREE_AST_SIZES
-        and _fast_subtree_ast_sizes is _STOCK_FAST_SIZES
-        and _measure_ast_branch is _STOCK_MEASURE_BRANCH
-        and _fp_is_plain_leaf is _STOCK_PLAIN_LEAF
-        and ast.dump is _effects._AST_DUMP
+        and fingerprint_helpers_current(sys.modules[__name__], _effects)
     )
 
 
@@ -497,7 +509,8 @@ def _fingerprint_epoch_helpers():
             mod,
             "fingerprint_epoch bind_fingerprint_epoch _fingerprint_epoch_helpers "
             "structural_ast_fingerprint _provider_source_digest _is_plain_const "
-            "_uncached_structural_ast_fingerprint _structural_ast_leaf_digest "
+            "_uncached_structural_ast_fingerprint _py_structural_ast_fingerprint "
+            "_structural_ast_leaf_digest native_fingerprint fingerprint_helpers_current "
             "_bounded_dump_digest _fp_loc_tail _fp_ctx_str _push_ast_children "
             "_stock_ast_fields _subtree_ast_sizes _node_subtree_total "
             "_fast_subtree_ast_sizes _measure_ast_branch _fp_is_plain_leaf "
@@ -824,7 +837,6 @@ _FP_MISSING = object()
 _FP_FAST_META: dict[
     type, tuple[str, str, tuple[tuple[str, str, bool], ...], bool, bool]
 ] = {}
-_FP_EMPTY_EMITTERS = {ast.Load: "Load()", ast.Store: "Store()", ast.Del: "Del()"}
 
 
 def _fp_is_plain_leaf(
@@ -857,19 +869,18 @@ def _measure_ast_branch(node, sizes, depth):
     if depth >= 128:
         raise RecursionError("deep AST")
     sizes[key] = 0
-    total = 1
+    total, ndict, missing = 1, node.__dict__, _FP_MISSING
+    ast_cls, list_cls, plain = ast.AST, list, _fp_is_plain_leaf
     for field in node._fields:
-        child = getattr(node, field, None)
-        if isinstance(child, ast.AST):
-            total += _fp_is_plain_leaf(child) or _measure_ast_branch(
-                child, sizes, depth + 1
-            )
-        elif isinstance(child, list):
+        child = ndict.get(field, missing)
+        if child is missing:
+            child = getattr(node, field, None)
+        if type(child) is list_cls or isinstance(child, list_cls):
             for item in child:
-                if isinstance(item, ast.AST):
-                    total += _fp_is_plain_leaf(item) or _measure_ast_branch(
-                        item, sizes, depth + 1
-                    )
+                if isinstance(item, ast_cls):
+                    total += plain(item) or _measure_ast_branch(item, sizes, depth + 1)
+        elif isinstance(child, ast_cls):
+            total += plain(child) or _measure_ast_branch(child, sizes, depth + 1)
     # Visit later siblings even at saturation so cycles cannot hide behind a wide prefix.
     sizes[key] = total if total < 129 else 129
     return sizes[key]
@@ -887,11 +898,6 @@ def _fast_subtree_ast_sizes(root) -> dict[int, int]:
     return sizes
 
 
-_STOCK_FAST_SIZES = _fast_subtree_ast_sizes
-_STOCK_MEASURE_BRANCH = _measure_ast_branch
-_STOCK_PLAIN_LEAF = _fp_is_plain_leaf
-
-
 def _fp_class_meta(t):
     meta = _FP_FAST_META.get(t)
     if meta is None and t.__module__ in _effects._STDLIB_AST_MODS:
@@ -907,43 +913,6 @@ def _fp_class_meta(t):
         )
         _FP_FAST_META[t] = meta
     return meta
-
-
-def _fp_loc_tail(ndict):
-    eln = ndict.get("end_lineno")
-    eco = ndict.get("end_col_offset")
-    if eln is None or eco is None or "lineno" not in ndict or "col_offset" not in ndict:
-        return None
-    ln, co = ndict["lineno"], ndict["col_offset"]
-    return f", lineno={ln!r}, col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
-
-
-def _fp_ctx_str(ndict):
-    ctx_v = ndict.get("ctx")
-    if ctx_v is None:
-        return None
-    ctx_d = ctx_v.__dict__
-    if "_fields" in ctx_d or "_attributes" in ctx_d:
-        return None
-    return _FP_EMPTY_EMITTERS.get(type(ctx_v))
-
-
-def _fp_emit_name(ndict, emit) -> bool:
-    tail, ctx_s = _fp_loc_tail(ndict), _fp_ctx_str(ndict)
-    if tail is None or ctx_s is None or type(ndict.get("id")) is not str:
-        return False
-    emit(f"Name(id={ndict['id']!r}, ctx={ctx_s}{tail}")
-    return True
-
-
-def _fp_emit_constant(ndict, emit) -> bool:
-    tail, val = _fp_loc_tail(ndict), ndict.get("value", _FP_MISSING)
-    if tail is None or val is _FP_MISSING or isinstance(val, (ast.AST, list)):
-        return False
-    kind = ndict.get("kind")
-    extra = "" if kind is None and not _effects._SHOW_NONE else f", kind={kind!r}"
-    emit(f"Constant(value={val!r}{extra}{tail}")
-    return True
 
 
 def _fp_emit_attribute(ndict, emit) -> bool:
@@ -1083,6 +1052,12 @@ def _bounded_dump_digest(value):
 
 def _uncached_structural_ast_fingerprint(tree):
     """Hash declared syntax with bounded per-call reuse, excluding sidecars."""
+    return native_fingerprint(
+        tree, sys.modules[__name__], _effects
+    ) or _py_structural_ast_fingerprint(tree)
+
+
+def _py_structural_ast_fingerprint(tree):
     memo, active = {}, set()
     sizes = (
         _fast_subtree_ast_sizes(tree)
@@ -1149,11 +1124,13 @@ def _uncached_structural_ast_fingerprint(tree):
                 + b":"
                 + encoded
             )
-    return result.hex()
+    out = result.hex()
+    mark_computed_fp(tree, out)
+    return out
 
 
 _STOCK_UNCACHED_FP = _uncached_structural_ast_fingerprint
-_STOCK_BOUNDED_DUMP_DIGEST = _bounded_dump_digest
+_FP_STOCK = fingerprint_helpers(sys.modules[__name__])
 
 
 def _structural_ast_leaf_digest(value):
@@ -1971,6 +1948,14 @@ def _bind_import_parent_mapping(epoch, source, path):
 
         def parents():
             mapping = source.parents.get(path)
+            if isinstance(mapping, _BoundedParents):
+                return (
+                    source.parents,
+                    mapping,
+                    mapping.tree,
+                    mapping.cache,
+                    mapping._lock,
+                )
             return source.parents, mapping, *mapping, *mapping.values()
 
         epoch.state.helper_epoch[key] = (parents, _helper_snapshot(parents))
@@ -1982,7 +1967,7 @@ def _captured_import_candidates(source, path, tree, name):
     if (
         type(name) is not str
         or type(parents) is not dict
-        or type(parents.get(path)) is not dict
+        or not isinstance(parents.get(path), (dict, _BoundedParents))
     ):
         return _raw_import_candidates(source, path, tree, name)
     epoch = _FINGERPRINT_EPOCH.get()
@@ -3452,29 +3437,45 @@ def bind_security_call_scopes(tree: ast.AST, nodes=None) -> None:
         tree._security_scopes_bound_sha256 = source_sha
 
 
+def _push_scope_children(cur, scope, fstmt, append):
+    if not (fields := cur._fields):
+        return
+    is_scope, ndict = cur is scope, cur.__dict__
+    ast_cls, list_cls = ast.AST, list
+    for f in reversed(fields):
+        val = ndict.get(f)
+        if type(val) is list_cls:
+            for c in reversed(val):
+                if isinstance(c, ast_cls):
+                    append((c, c if is_scope else fstmt))
+        elif isinstance(val, ast_cls):
+            append((val, val if is_scope else fstmt))
+
+
 def _bind_security_scope_node(node, scope, shadowed, tree, flow_statement=None):
     scope_expr = (ast.Assign, ast.AnnAssign, ast.expr)
     func_types = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+    const_cls = ast.Constant
     stack = [(node, flow_statement)]
+    pop, append = stack.pop, stack.append
     while stack:
-        cur, fstmt = stack.pop()
+        cur, fstmt = pop()
         kind = type(cur)
         if kind in func_types:
             _bind_security_function(cur, scope, shadowed, tree, fstmt)
-        elif kind is ast.ClassDef:
+            continue
+        if kind is ast.ClassDef:
             _bind_security_class(cur, scope, shadowed, tree, fstmt)
-        else:
-            if kind is ast.Call:
-                _record_security_scope_call(cur, scope, shadowed, fstmt)
-            if isinstance(cur, scope_expr):
-                cur._security_lexical_scope = scope
+            continue
+        if kind is ast.Call:
+            _record_security_scope_call(cur, scope, shadowed, fstmt)
+        if isinstance(cur, scope_expr):
+            cur._security_lexical_scope = scope
             if kind is ast.Attribute:
-                cur._security_lexical_scope, cur._security_flow_statement = scope, fstmt
-            is_scope, ndict = cur is scope, cur.__dict__
-            for val in (ndict.get(f) for f in reversed(cur._fields)):
-                for c in reversed(val) if type(val) is list else (val,):
-                    if isinstance(c, ast.AST):
-                        stack.append((c, c if is_scope else fstmt))
+                cur._security_flow_statement = fstmt
+            elif kind is const_cls and _is_plain_const(cur):
+                continue
+        _push_scope_children(cur, scope, fstmt, append)
 
 
 def _bind_security_function(node, scope, shadowed, tree, flow_statement):
@@ -3959,6 +3960,17 @@ _SECURITY_OBSERVED_LEAVES = SQL_EXEC_METHODS | frozenset(
 )
 
 
+def _observable_loop_scope(node, observable):
+    scope = getattr(
+        getattr(node, "iter", None) or node.test, "_security_lexical_scope", None
+    )
+    if scope is None:
+        return False
+    if id(scope) not in observable and loop_can_exhaust(node, scope):
+        observable.add(id(scope))
+    return True
+
+
 def _security_observable_scopes(nodes, aliases):
     """Ids of scopes whose flow walk can emit a finding or bind evidence; None walks all.
 
@@ -3983,14 +3995,8 @@ def _security_observable_scopes(nodes, aliases):
                     return None
                 observable.add(id(scope))
         elif isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
-            scope = getattr(
-                getattr(node, "iter", None) or node.test,
-                "_security_lexical_scope",
-                None,
-            )
-            if scope is None:
+            if not _observable_loop_scope(node, observable):
                 return None
-            observable.add(id(scope))
     return observable
 
 

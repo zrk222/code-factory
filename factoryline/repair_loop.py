@@ -1594,3 +1594,228 @@ def show_launch_recheck(before, after):
     print(
         f"Launch Check · {cleared} of {sum(old.values())} previous findings cleared · {sum(current.values())} currently reported. Local files only."
     )
+
+
+def _review_lane(name, row):
+    """Separate limited scope from a failed check and never score unobserved work."""
+    if name == "correctness":
+        return "checked" if row.get("state") == "TEST_CAUGHT_BREAK" else "attention"
+    if name == "ux":
+        return "checked" if row["stages"]["prestige"] == "passed" else "attention"
+    if row.get("state") != "PASS":
+        return "attention"
+    if row["lane"] == "scan" and (
+        row.get("complete") is not True or row.get("full_scan_state") != "PASS"
+    ):
+        return "limited"
+    return "checked"
+
+
+def _time_signal(report):
+    if report.get("timed_out_lane") and report.get("verdict") in (
+        "BLOCK",
+        "INCOMPLETE",
+    ):
+        return "attention"
+    if report["elapsed_ms"] > report["budget_seconds"] * 1000:
+        return "attention"
+    if report.get("scope") == "staged" and report["elapsed_ms"] > 10_000:
+        return "limited"
+    return "checked"
+
+
+def _review_evidence(report, name, lanes):
+    indices = [
+        i
+        for i, row in enumerate(report["lanes"])
+        if row.get("lane") in lanes
+        and (name != "ux" or "prestige" in row.get("stages", {}))
+    ]
+    states = [_review_lane(name, report["lanes"][i]) for i in indices]
+    if name == "performance":
+        states.append(_time_signal(report))
+    return dict(
+        state=next(
+            (s for s in ("attention", "limited", "checked") if s in states),
+            "unmeasured",
+        ),
+        lane_indices=indices,
+    )
+
+
+def _assembly_repair(row):
+    build = row.get("build", {})
+    if build.get("reason") == "spec":
+        return "specline"
+    if build.get("paused_at") == "decision_goldens":
+        return "hsf"
+    gaps = {name.partition(":")[0] for name in row.get("missing", [])}
+    gaps.update(
+        name for name, status in row.get("stages", {}).items() if status != "passed"
+    )
+    gaps.update(
+        stage.get("module")
+        for stage in build.get("stages", [])
+        if stage.get("status") not in ("ok", "skipped")
+    )
+    return next(
+        (name for name in ("specline", "forgeline", "hsf", "prestige") if name in gaps),
+        "assembly",
+    )
+
+
+def _static_repair(scan, pattern_status):
+    if scan.get("database_dialect_required"):
+        return "database_dialect"
+    if scan.get("worker_coverage") and scan.get("static_state") in (
+        "CLEAN",
+        "NO_SOURCES",
+    ):
+        return "polyglot"
+    static_ok = scan.get("static_state") == "CLEAN" or scan.get("database_note")
+    if static_ok and scan.get("complete") is True:
+        policy = scan.get("file_policy", {})
+        if policy.get("leads") or policy.get("gaps"):
+            return "file_policy"
+        if scan.get("leads") or pattern_status(scan) == "incomplete":
+            return "patterns"
+        if not scan.get("omitted") and set(policy.get("counts", {})) - {"python_lane"}:
+            return "mixed_scope"
+    return "static"
+
+
+def _security_repair(report, blocked, pattern_status):
+    if "red_team" in blocked:
+        return "red_team"
+    gaps = report.get("security_controls", {}).get("missing_required", [])
+    # The PR stops at this prerequisite. Other required lanes haven't run yet.
+    if "red_team" in gaps:
+        return "red_team_missing"
+    workers = blocked.get("scan", {}).get("workers")
+    if workers:
+        return "worker_review" if workers == "review_required" else "workers"
+    if blocked.get("dependencies", {}).get("uncovered_manifests"):
+        return "dependency_scope"
+    if gaps:
+        return gaps[0]
+    if "dependencies" in blocked:
+        return "dependencies"
+    return _static_repair(blocked.get("scan", {}), pattern_status)
+
+
+def _review_repair(report, priority, pattern_status):
+    """Select a fixed hint without relaying lane details to Live."""
+    # Later missions blocked behind a checkpoint have no diagnosis of their own.
+    blocked = {
+        r["lane"]: r for r in reversed(report["lanes"]) if r.get("state") != "PASS"
+    }
+    if priority == "security":
+        return _security_repair(report, blocked, pattern_status)
+    if (
+        priority == "performance"
+        and report.get("scope") == "staged"
+        and report.get("timed_out_lane") == "scan"
+    ):
+        return "staged_latency"
+    if priority == "ux":
+        return "prestige"
+    if priority == "reliability":
+        for key in ("agent_policy", "janitor", "journey", "appforge"):
+            if key in blocked:
+                return key
+        return _assembly_repair(blocked.get("assembly", {}))
+    return None
+
+
+def _review_check(report, live_activity, pattern_status):
+    """Read existing lane results once per dimension without changing admission."""
+    lenses = {
+        name: _review_evidence(report, name, lanes)
+        for name, lanes in (
+            ("security", ("scan", "dependencies", "red_team")),
+            ("correctness", ("first-proof",)),
+            ("ux", ("assembly",)),
+            (
+                "reliability",
+                ("agent_policy", "janitor", "journey", "assembly", "appforge"),
+            ),
+            ("performance", ()),
+        )
+    }
+    priority = next((k for k, v in lenses.items() if v["state"] == "attention"), None)
+    if report.get("security_controls", {}).get("missing_required"):
+        priority = "security"
+        lenses["security"]["state"] = "attention"
+    if not priority:
+        priority = "inspect" if report["verdict"] != "PASS" else "continue"
+    repair = (
+        "snapshot_changed"
+        if report.get("snapshot_changed")
+        else _review_repair(report, priority, pattern_status)
+    )
+    return dict(
+        schema="factory.polymath.v1",
+        lenses=lenses,
+        priority=priority,
+        repair=repair,
+        next_action=live_activity.REPAIR_ACTIONS.get(
+            repair, live_activity.REVIEW_ACTIONS[priority]
+        ),
+        advisory=True,
+    )
+
+
+def _staged_recheck_kind(prior, row, live, captured):
+    if row.get("exit_code") == 0:
+        return "staged-files"
+    profile = {
+        ("INCOMPLETE", 4): ("semantic_coverage", "INCOMPLETE", "INCOMPLETE"),
+        ("BLOCK", 2): ("audit_invalid", "BLOCKED", "INVALID"),
+    }.get((row.get("verdict"), row.get("exit_code")))
+    if not profile or not _coverage_failure(prior, profile, live, captured):
+        raise ValueError("Need an isolated staged measurement failure.")
+    return "staged-coverage"
+
+
+def _coverage_failure(prior, profile, live, captured):
+    reason, state, audit_state = profile
+    gate, audit = prior["gate"], prior["static_security"]
+    if (
+        prior["schema"] != "factory.repo-scan.v1"
+        or prior["scope"] != "staged"
+        or prior["state"] != state
+        or prior["verdict"] != state
+        or audit["state"] != audit_state
+        or gate["decision"] != "BLOCKED"
+        or gate["reasons"] != [reason]
+        or not live._static_receipt_current(prior)
+    ):
+        return False
+    return _isolated_measurement(prior, captured)
+
+
+def _isolated_measurement(prior, captured):
+    gate, audit, text = prior["gate"], prior["static_security"], prior["text_integrity"]
+    packets = captured(prior["staged_scope"])
+    original = {p["path"]: p["sha256"] for p in packets}
+    if not original or len(original) != len(packets):
+        return False
+    if any(
+        (
+            gate["failing"],
+            gate["accepted"],
+            gate["baseline"],
+            gate["block"],
+            audit["findings"],
+            audit.get("regressions"),
+            text["omitted_count"],
+            text["findings"],
+            prior["deep_audit"],
+            prior.get("source_partition"),
+        )
+    ):
+        return False
+    return all(
+        original.get(lead["path"]) == lead["sha256"]
+        for lead in prior["file_policy"]["leads"]
+    )

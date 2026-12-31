@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Iterable, Iterator
 if TYPE_CHECKING:
     import numpy as np
 
-from . import CodedRuntimeError
+from . import CodedRuntimeError, fast_ast_nodes
 
 INDEX_SCHEMA = "factory.hybrid-index.v1"
 RRF_K = 60
@@ -181,6 +181,160 @@ def chunk_text(rel_path: str, source: str, *, window: int = 60) -> list[Chunk]:
         )
         for start in range(1, len(lines) + 1, window)
     ]
+
+
+_SAFE_BODY_LIT_RE = re.compile(
+    rb"(?i)(?:select|insert|update|delete|create|alter|drop|table|pragma|sqlite|postgres|http://|https://|secret|token|password|api[_-]?key|begin\s+private|\{|\})"
+)
+
+
+def _print_literal(stmt):
+    if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
+        return None
+    call = stmt.value
+    if not (
+        isinstance(call.func, ast.Name)
+        and call.func.id == "print"
+        and not call.keywords
+        and len(call.args) == 1
+        and isinstance(call.args[0], ast.Constant)
+        and type(call.args[0].value) is str
+    ):
+        return None
+    return call.args[0]
+
+
+def _safe_print_arg(stmt, lines):
+    arg = _print_literal(stmt)
+    if arg is None:
+        return None
+    if arg.lineno != arg.end_lineno:
+        return None
+    seg = lines[arg.lineno - 1][arg.col_offset : arg.end_col_offset]
+    val_bytes = arg.value.encode("utf-8", "replace")
+    return (
+        None
+        if _SAFE_BODY_LIT_RE.search(seg) or _SAFE_BODY_LIT_RE.search(val_bytes)
+        else (arg.lineno, arg.col_offset, arg.end_col_offset, b'""')
+    )
+
+
+def _fn_body_stmts(fn):
+    stack = list(fn.body)
+    skip = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    while stack:
+        stmt = stack.pop()
+        if isinstance(stmt, skip):
+            continue
+        yield stmt
+        for attr in ("body", "orelse", "finalbody"):
+            sub = getattr(stmt, attr, None)
+            if isinstance(sub, list):
+                stack.extend(sub)
+        for handler in getattr(stmt, "handlers", ()) or ():
+            stack.extend(handler.body)
+
+
+def _body_literal_spans(tree, data):
+    """Locate integer returns and screened print literals in undecorated functions."""
+    if (
+        b"coding:" in data
+        or b"coding=" in data
+        or b"\r" in data.replace(b"\r\n", b"")
+        or data.startswith(b"\xef\xbb\xbf")
+    ):
+        return []
+    lines, spans = data.split(b"\n"), []
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef) or fn.decorator_list:
+            continue
+        for stmt in _fn_body_stmts(fn):
+            if isinstance(stmt, ast.Return) and stmt in fn.body:
+                vals = (
+                    ast.iter_child_nodes(stmt.value)
+                    if isinstance(stmt.value, ast.BinOp)
+                    else (stmt.value,)
+                )
+                for node in vals:
+                    if isinstance(node, ast.Constant) and type(node.value) is int:
+                        spans.append(
+                            (node.lineno, node.col_offset, node.end_col_offset, b"?")
+                        )
+            elif hit := _safe_print_arg(stmt, lines):
+                spans.append(hit)
+    return spans
+
+
+def _node_shadows_print(node):
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name == "print"
+    if isinstance(node, ast.arg):
+        return node.arg == "print"
+    if isinstance(node, ast.Name):
+        return (
+            node.id == "print" and isinstance(node.ctx, (ast.Store, ast.Del))
+        ) or node.id in {"builtins", "__builtins__"}
+    if isinstance(node, ast.Attribute):
+        return node.attr == "print" and isinstance(node.ctx, (ast.Store, ast.Del))
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        if (getattr(node, "module", None) or "").partition(".")[0] == "builtins":
+            return True
+        return any(
+            (a.asname or a.name.partition(".")[0]) in {"print", "builtins", "*"}
+            or a.name.partition(".")[0] == "builtins"
+            for a in node.names
+        )
+    if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+        return node.name == "print"
+    return isinstance(node, ast.MatchMapping) and node.rest == "print"
+
+
+def _print_is_shadowed(tree):
+    return any(_node_shadows_print(node) for node in fast_ast_nodes(tree))
+
+
+def _repo_mutates_print_builtin(snapshots):
+    for tree in snapshots.values():
+        if not isinstance(tree, ast.Module):
+            continue
+        for node in fast_ast_nodes(tree):
+            if isinstance(node, ast.Attribute) and node.attr == "print":
+                if isinstance(node.ctx, (ast.Store, ast.Del)):
+                    return True
+            elif isinstance(node, ast.Name) and node.id in {"builtins", "__builtins__"}:
+                return True
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                if (getattr(node, "module", None) or "").partition(".")[
+                    0
+                ] == "builtins" or any(
+                    a.name.partition(".")[0] == "builtins" for a in node.names
+                ):
+                    return True
+    return False
+
+
+def _mask_spans(data, spans):
+    lines = data.split(b"\n")
+    changed = False
+    for line, start, end, repl in sorted(spans, reverse=True):
+        raw = lines[line - 1]
+        if repl == b"?" and not raw[start:end].isdigit():
+            continue
+        lines[line - 1] = raw[:start] + repl + raw[end:]
+        changed = True
+    return hashlib.sha256(b"\n".join(lines)).hexdigest() if changed else None
+
+
+def _tree_has_safe_edit_candidate(tree):
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef) or fn.decorator_list:
+            continue
+        for stmt in _fn_body_stmts(fn):
+            if isinstance(stmt, ast.Return) and stmt in fn.body:
+                return True
+            if _print_literal(stmt) is not None:
+                return True
+    return False
 
 
 def identifier_tokens(text: str) -> list[str]:

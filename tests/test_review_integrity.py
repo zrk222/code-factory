@@ -6852,15 +6852,32 @@ def test_database_python_sqlite_with(case_0):
     assert result["queries"][0]["tables"] == ["actual_users"]
 
 
+def _assert_fresh_bound_name_cache(tree):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.stmt):
+            assert node._scan_bound_names is None
+        else:
+            assert not hasattr(node, "_scan_bound_names")
+
+
 def test_prefetched_tree_clears_and_enrolls_nodes_in_one_pass(monkeypatch, tmp_path):
     from factoryline import atomic_review_audit as prefetch, intent_quality as oracle
-    from factoryline import review_audits as audit
+    from factoryline import review_audits as audit, worker_budget
 
     path = tmp_path / "test_demo.py"
     raw = b"def test_demo():\n    total = 42\n    assert total\n"
     tree = ast.parse(raw)
     tree.body[0].body[0]._scan_bound_names = {"stale"}
     tree.body[0].body[1]._security_helper_table = {"old": True}
+    native_results = []
+    native_clear = worker_budget.native_clear_sidecars
+
+    def record_cleanup(node, enroll):
+        result = native_clear(node, enroll)
+        native_results.append(result)
+        return result
+
+    monkeypatch.setattr(worker_budget, "native_clear_sidecars", record_cleanup)
     walks = []
     original = oracle.fast_ast_nodes
 
@@ -6875,9 +6892,10 @@ def test_prefetched_tree_clears_and_enrolls_nodes_in_one_pass(monkeypatch, tmp_p
         )
         out = audit._oracle_snapshots(tmp_path, [path], {path: raw})[path]
     assert out is tree
-    assert all(node._scan_bound_names is None for node in ast.walk(out))
+    _assert_fresh_bound_name_cache(out)
     assert not hasattr(out.body[0].body[1], "_security_helper_table")
-    assert not walks
+    assert len(native_results) == 1
+    assert walks == ([] if native_results[0] else [tree])
 
 
 def test_oracle_snapshot_enables_fresh_bound_name_cache(monkeypatch, tmp_path):
@@ -6888,7 +6906,7 @@ def test_oracle_snapshot_enables_fresh_bound_name_cache(monkeypatch, tmp_path):
     first_tree = module._oracle_snapshots(
         tmp_path, [path], {path: b"values = [x for x in source]"}
     )[path]
-    assert all(node._scan_bound_names is None for node in ast.walk(first_tree))
+    _assert_fresh_bound_name_cache(first_tree)
     from factoryline import import_context as bindings
 
     original_walk = bindings._iter_ast_nodes
@@ -8714,14 +8732,19 @@ def test_taint_walk_skips_only_scopes_that_cannot_report(tmp_path, monkeypatch):
         def looped(values):
             while values:
                 values = values[1:]
+        def nested(groups):
+            for values in groups:
+                while values:
+                    values = values[1:]
         def writes(path):
             return open(path)
         def checks(user):
             return user["password"]
         """,
     )
-    assert "quiet" not in walked
-    assert {"looped", "writes", "checks"} <= set(walked)
+    # A bounded one-variable loop converges. Nested loops still need the walk.
+    assert {"quiet", "looped"}.isdisjoint(walked)
+    assert {"nested", "writes", "checks"} <= set(walked)
 
 
 @pytest.mark.parametrize(

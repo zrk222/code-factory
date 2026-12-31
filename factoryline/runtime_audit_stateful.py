@@ -3,13 +3,39 @@
 from __future__ import annotations
 
 import ast
-from weakref import WeakKeyDictionary
 import hashlib
-import json
-import os
 from contextlib import ExitStack
 from pathlib import Path
 from . import worker_budget as budget
+from .type_intent_hollow import (
+    _FP_HELPERS as _FP_HELPERS,
+    fingerprint_helpers,
+    _clear_worker_snapshot_sidecars,
+    _worker_chunk_paths,
+    _verify_worker_chunk_paths,
+    _spawn_precomputed_fingerprints as _spawn_precomputed_fingerprints,
+    record_fresh_ast,
+    release_tree_sidecars,
+    _BoundedParents as _BoundedParents,
+    _FP_EMPTY_EMITTERS as _FP_EMPTY_EMITTERS,
+    _fp_ctx_str as _fp_ctx_str,
+    _fp_emit_constant as _fp_emit_constant,
+    _fp_emit_name as _fp_emit_name,
+    _fp_loc_tail as _fp_loc_tail,
+    loop_can_exhaust as loop_can_exhaust,
+    mark_computed_fp as mark_computed_fp,
+)
+from .capability_evidence import (
+    ast_disk_entries as ast_disk_entries,
+    write_ast_disk_entries as write_ast_disk_entries,
+    _database_utf8 as _database_utf8,
+    _PROVIDER_ROOTS as _PROVIDER_ROOTS,
+    _owned_import_roots as _owned_import_roots,
+    remember_import_roots as remember_import_roots,
+    _scope_has_import_or_global as _scope_has_import_or_global,
+    _sources_cache_digest,
+    _precomputed_cache_digest,
+)
 from .runtime_audit_recovery import (
     PinnedLocation as PinnedLocation,
     pin_causal_span as pin_causal_span,
@@ -52,6 +78,32 @@ _ARTIFACT_KEYS = {
     "replay_stable",
     "examples_isolated",
 }
+
+
+def fingerprint_helpers_current(mod, effects):
+    """Check that AST traversal and fingerprint helpers match their original bindings."""
+    return (
+        ast.dump is effects._AST_DUMP
+        and ast.iter_child_nodes is effects._ORIG_ITER_CHILD_NODES
+        and ast.iter_fields is effects._ORIG_ITER_FIELDS
+        and all(
+            a is b for a, b in zip(fingerprint_helpers(mod), mod._FP_STOCK, strict=True)
+        )
+    )
+
+
+def native_fingerprint(tree, mod, effects):
+    """Record a native digest only when the Python fingerprint contract is intact."""
+    if budget._ast_accelerator() is None or not fingerprint_helpers_current(
+        mod, effects
+    ):
+        return None
+    result = budget.native_ast_result(
+        "structural_ast_fingerprint", tree, effects._SHOW_NONE
+    )
+    if result is not None:
+        mark_computed_fp(tree, result)
+    return result
 
 
 def _identity_result(
@@ -338,6 +390,19 @@ def evaluate_stateful(
 _STOCK_AST_PARSE = ast.parse
 _WORKER_MODEL_CACHE: dict[tuple, tuple] = {}
 _WORKER_PARSE_CACHE: dict[tuple, tuple] = {}
+_WORKER_BATCH_INDEX: dict[tuple, dict] = {}
+
+
+def model_in_flight(stats, retained):
+    """Avoid a second upload to the same single worker during preparation."""
+    identity = stats.get("_resident_scan")
+    return bool(
+        identity
+        and stats.get("worker_prefetch") in ("pending", "ready")
+        and identity[0] == id(budget._SPAWN_POOL)
+        and identity[1]
+        and identity[1] == _sources_cache_digest(retained)
+    )
 
 
 def _resident_scan_wire(retained, replicas):
@@ -360,44 +425,6 @@ def _resident_scan_wire(retained, replicas):
     return None
 
 
-def ast_disk_entries(path, max_bytes):
-    """Read bounded structural fingerprints for the current cache format."""
-    if path.is_symlink() or not path.is_file():
-        return {}
-    with path.open("rb") as stream:
-        raw = stream.read(max_bytes + 1)
-    if len(raw) > max_bytes:
-        return {}
-    doc = json.loads(raw.decode("utf-8"))
-    if not isinstance(doc, dict) or doc.get("v") != 3:
-        return {}
-    entries = doc.get("entries")
-    return entries if isinstance(entries, dict) else {}
-
-
-def write_ast_disk_entries(path, snapshot, max_bytes, replace):
-    """Publish the bounded fingerprint snapshot by atomic replacement."""
-    try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        raw = json.dumps({"v": 3, "entries": snapshot}, separators=(",", ":")).encode(
-            "utf-8"
-        )
-        if len(raw) > max_bytes:
-            return
-        tmp = path.parent / f".astfp-{os.urandom(12).hex()}.tmp"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-        fd = os.open(tmp, flags, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(raw)
-            replace(tmp, path)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-    except OSError:
-        return
-
-
 def _stock_worker_helpers(audit, own_fn):
     return (
         ast.parse is _STOCK_AST_PARSE
@@ -406,67 +433,6 @@ def _stock_worker_helpers(audit, own_fn):
         and getattr(audit._oracle_tree_fingerprint, "__module__", None)
         == "factoryline.review_audits"
     )
-
-
-def _sources_cache_digest(payload):
-    if isinstance(payload, dict):
-        if any(
-            not isinstance(p, Path) or type(raw) is not bytes
-            for p, raw in payload.items()
-        ):
-            return None
-        parts = sorted(
-            (str(p), hashlib.sha256(raw).hexdigest()) for p, raw in payload.items()
-        )
-        return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
-    if (
-        isinstance(payload, tuple)
-        and len(payload) == 2
-        and isinstance(payload[0], dict)
-        and isinstance(payload[1], dict)
-        and payload[0].keys() == payload[1].keys()
-    ):
-        return _packed_sources_digest(payload[0], payload[1])
-    return None
-
-
-def _packed_sources_digest(bindings, packed):
-    parts = []
-    for p in sorted(bindings, key=str):
-        entry, raw = bindings[p], packed[p]
-        if (
-            not isinstance(p, Path)
-            or not isinstance(entry, tuple)
-            or len(entry) != 2
-            or type(entry[0]) is not int
-            or type(entry[1]) is not bytes
-            or type(raw) is not bytes
-        ):
-            return None
-        parts.append(
-            (str(p), entry[0], entry[1].hex(), hashlib.sha256(raw).hexdigest())
-        )
-    return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
-
-
-def _precomputed_cache_digest(precomputed):
-    if precomputed is None:
-        return ("none",)
-    if not isinstance(precomputed, dict):
-        return None
-    parts = []
-    for k, fp in precomputed.items():
-        if (
-            not isinstance(k, tuple)
-            or len(k) != 2
-            or not isinstance(k[0], Path)
-            or type(k[1]) is not str
-            or type(fp) is not str
-        ):
-            return None
-        parts.append((str(k[0]), k[1], fp))
-    parts.sort()
-    return ("dict", hashlib.sha256(repr(parts).encode("utf-8")).hexdigest())
 
 
 def _worker_cache_key(audit, workspace, raw_retained, model_paths, precomputed, own_fn):
@@ -495,36 +461,6 @@ def _worker_cache_key(audit, workspace, raw_retained, model_paths, precomputed, 
     )
 
 
-def _clear_worker_snapshot_sidecars(audit, snapshots):
-    clear = getattr(getattr(audit, "contracts", None), "_clear_analysis_sidecars", None)
-    for tree in snapshots.values():
-        if clear is not None:
-            clear(tree)
-        for attr in ("_security_provider_events", "_security_helper_table"):
-            if hasattr(tree, attr):
-                delattr(tree, attr)
-
-
-def _worker_chunk_paths(items):
-    check_paths = {item[0] for item in items}
-    for _, _, _, ctx in items:
-        for name in ctx.get("_spawn_callback_pins", ()):
-            check_paths.add(Path(name))
-    return check_paths
-
-
-def _verify_worker_chunk_paths(audit, snapshots, fingerprints, items):
-    """Verify exact tree fingerprints for every item and callback pin in this chunk."""
-    check_paths = _worker_chunk_paths(items)
-    for path in check_paths:
-        tree = snapshots.get(path)
-        if tree is None or audit._oracle_tree_fingerprint(tree) != fingerprints.get(
-            path
-        ):
-            return None
-    return check_paths
-
-
 def _worker_cached_inputs(audit, key, items, workspace, own_fn):
     cached = _WORKER_MODEL_CACHE.get(key)
     if cached is None:
@@ -532,72 +468,15 @@ def _worker_cached_inputs(audit, key, items, workspace, own_fn):
     retained, snapshots, fingerprints, selected = cached
     if _verify_worker_chunk_paths(audit, snapshots, fingerprints, items) is None:
         _WORKER_MODEL_CACHE.pop(key, None)
+        _WORKER_BATCH_INDEX.pop(key, None)
         return None
     _clear_worker_snapshot_sidecars(audit, snapshots)
     model = own_fn(workspace, snapshots, selected, fingerprints)
     if model is None:
         _WORKER_MODEL_CACHE.pop(key, None)
+        _WORKER_BATCH_INDEX.pop(key, None)
         return None
     return retained, snapshots, fingerprints, selected, model
-
-
-# Private, tree-lifetime evidence from the stock parser, never AST sidecars.
-def _database_utf8(data):
-    """The DB worker parses decoded text. Keep BOMs and source codecs local."""
-    import io
-    import tokenize
-
-    try:
-        return tokenize.detect_encoding(io.BytesIO(data).readline)[0] == "utf-8"
-    except (SyntaxError, UnicodeError):
-        return False
-
-
-_PROVIDER_ROOTS = WeakKeyDictionary()
-
-
-def remember_import_roots(tree, raw, digest):
-    """Overestimate import roots reachable by the stock alias reader."""
-    if (
-        ast.parse is not _STOCK_AST_PARSE
-        or type(tree) is not ast.Module
-        or type(raw) is not bytes
-        or not _database_utf8(raw)
-    ):
-        return
-    roots, stack = set(), [tree]
-    while stack:
-        node = stack.pop()
-        if type(node) in (ast.Import, ast.ImportFrom):
-            module = getattr(node, "module", None)
-            roots.update((module or item.name).partition(".")[0] for item in node.names)
-        else:
-            for field in ("body", "orelse", "handlers", "finalbody", "cases"):
-                suite = getattr(node, field, None)
-                if type(suite) is list:
-                    stack.extend(suite)
-    _PROVIDER_ROOTS[tree] = digest, frozenset(roots)
-
-
-def _owned_import_roots(epoch, sources):
-    model = epoch.index
-    if not model.bounded or sources.keys() != model.snapshots.keys():
-        return None
-    if any(type(raw) is not bytes for raw in sources.values()):
-        return None
-    bindings = tuple(sources.items()), tuple(model.snapshots.items())
-    cached = getattr(epoch, "_all_provider_roots", None)
-    if cached and cached[0] == bindings:
-        return cached[1]
-    roots = set()
-    for path, raw in bindings[0]:
-        tree = model.snapshots[path]
-        digest, names = _PROVIDER_ROOTS.get(tree, (None, None))
-        if not digest or epoch.provider_digests.get(raw) != digest:
-            return None
-        roots.update(names)
-    epoch._all_provider_roots = bindings, frozenset(roots)
-    return epoch._all_provider_roots[1]
 
 
 def _spawn_snapshots(audit, retained, model_paths, precomputed=None):
@@ -619,6 +498,8 @@ def _spawn_snapshots(audit, retained, model_paths, precomputed=None):
         fingerprints[path] = (
             fp if fp is not None else audit._oracle_tree_fingerprint(tree)
         )
+        if ast.parse is _STOCK_AST_PARSE and fp is None:
+            record_fresh_ast(tree, sha, fingerprints[path])
     return snapshots, fingerprints
 
 
@@ -629,8 +510,8 @@ def _spawn_replica_limit(retained, workers, _SPAWN_WIRE_BYTES):
     return max(1, min(workers, workers * _SPAWN_WIRE_BYTES // size))
 
 
-def _late_parent_rows(jobs, retained, scan, replicas):
-    """Checkpoint short jobs first for serial runs or a small unsplittable tail."""
+def _late_parent_rows(jobs, retained, scan, replicas, chunker=None):
+    """Stream short jobs first, even when a supervised serial scan cannot persist."""
 
     stats = budget._SCAN_STATS.get() or {}
     deadline = stats.get("_scan_deadline")
@@ -638,7 +519,10 @@ def _late_parent_rows(jobs, retained, scan, replicas):
         replicas > 1
         or scan is None
         or deadline is None
-        or not stats.get("keep_row")
+        or (
+            not stats.get("keep_row")
+            and (replicas or budget._SCAN_PROGRESS.get() is None)
+        )
         or (replicas == 1 and (len(jobs) >= 64 or deadline - budget.monotonic() >= 30))
     ):
         return None
@@ -646,7 +530,15 @@ def _late_parent_rows(jobs, retained, scan, replicas):
     # against the already verified parent model, retaining canonical row order.
     reason = stats.get("_resident_miss") or stats.get("worker_prefetch", "absent")
     why = stats.get("_spawn_miss", "no spawn")
-    budget.scan_progress(phase=f"Python parent analysis ({why}, prefetch: {reason})")
+    phase = f"Python parent analysis ({why}, prefetch: {reason})"
+    budget.scan_progress(
+        phase=phase,
+        replicas=0,
+        checkpoint=int(bool(stats.get("keep_row"))),
+    )
+    if chunker and len(jobs) >= 32:
+        sizes = [len(retained.get(job[0]) or b"") for job in jobs]
+        return chunker(jobs, scan, sizes, 1024 * 1024, budget, phase=phase)
     rows = [None] * len(jobs)
     for index in sorted(
         range(len(jobs)), key=lambda i: len(retained.get(jobs[i][0]) or b"")
@@ -654,17 +546,6 @@ def _late_parent_rows(jobs, retained, scan, replicas):
         job = jobs[index]
         rows[index] = job[0], budget.scan_file_progress(job[0], scan(*job))
     return rows
-
-
-def _spawn_precomputed_fingerprints(source):
-    """Extract structural AST fingerprints indexed by path and SHA-256."""
-    fps = getattr(source, "producer_fingerprints", None)
-    if not fps:
-        return None
-    inv = getattr(source, "inventory", {})
-    return {
-        (p, inv[p]): fp for p, fp in fps.items() if p in inv and isinstance(fp, str)
-    }
 
 
 def _take_preparsed_snapshot(workspace, key, parse_snapshots, own_fn):
@@ -715,6 +596,7 @@ def _resolve_worker_model(
     # Evict before expanding another model, including on invalid packed input.
     _WORKER_MODEL_CACHE.clear()
     _WORKER_PARSE_CACHE.clear()
+    _WORKER_BATCH_INDEX.clear()
     if type(raw_retained) is str:
         # A missed reference carries no bytes. Return to the verified parent.
         return None
@@ -746,14 +628,11 @@ def _scan_worker_items(
         if tree is None or not rebind(context, snapshots, fingerprints):
             return None
         args = patterns, retained.get(path), tree, fingerprints.get(path)
-        rows.append(
-            (
-                path,
-                audit._security_scan_file_snapshot(
-                    workspace, path, calls, bindings, context, *args
-                ),
-            )
+        row = audit._security_scan_file_snapshot(
+            workspace, path, calls, bindings, context, *args
         )
+        release_tree_sidecars(tree)
+        rows.append((path, row))
     return rows
 
 
@@ -812,10 +691,19 @@ def _worker_owner_skip(
 
 
 def _store_worker_model_cache(
-    cache_key, model, selected, raw_retained, retained, snapshots, fingerprints, wire
+    cache_key,
+    model,
+    selected,
+    raw_retained,
+    retained,
+    snapshots,
+    fingerprints,
+    wire,
+    batch_index,
 ):
     if cache_key is not None and model is not None and selected is not None:
         _WORKER_MODEL_CACHE.clear()
+        _WORKER_BATCH_INDEX.clear()
         if _cacheable_replica(raw_retained, retained, wire):
             _WORKER_MODEL_CACHE[cache_key] = (
                 retained,
@@ -823,6 +711,44 @@ def _store_worker_model_cache(
                 fingerprints,
                 selected,
             )
+            _WORKER_BATCH_INDEX[cache_key] = batch_index
+
+
+def _run_checkpoint_batch(
+    audit,
+    workspace,
+    model,
+    model_out,
+    retained,
+    snapshots,
+    fingerprints,
+    patterns,
+    items,
+    shared,
+    rebind,
+    skip_owner,
+    cache_hit,
+    precomputed,
+    verified_paths,
+    prepare_batch,
+    settle_batch,
+    seed_epoch,
+):
+    inputs = snapshots, fingerprints, retained
+    with ExitStack() as stack:
+        if skip_owner:
+            stack.enter_context(audit._security_snapshot_analysis_batch(model_out))
+            if not cache_hit or precomputed is not None:
+                seed_epoch(audit, model, snapshots, fingerprints, verified_paths)
+        else:
+            stack.enter_context(prepare_batch(audit, workspace, model_out, inputs))
+            if model_out["source"] is not model:
+                return None
+        scan_args = audit, workspace, retained, snapshots, fingerprints
+        rows = _scan_worker_items(*scan_args, patterns, items, shared, rebind)
+        if rows is None:
+            return None
+        return rows, settle_batch(model_out)
 
 
 def _checkpoint_chunk(
@@ -858,12 +784,13 @@ def _checkpoint_chunk(
     if resolved is None:
         return None
     retained, snapshots, fingerprints, selected, model, cache_key, cache_hit = resolved
+    batch_index = (_WORKER_BATCH_INDEX.get(cache_key) if cache_hit else None) or {}
     model_out = {"source": model, "configuration_bytes": configs}
     shared = {
         "_security_source_context": (workspace, retained),
         "_security_launch_configs": configs,
         "_security_provider_mutation_cache": {},
-        "_security_provider_batch_index": {},
+        "_security_provider_batch_index": batch_index,
         "_security_source_model": model,
     }
     skip_owner, verified_paths, rejected = _worker_owner_skip(
@@ -879,24 +806,33 @@ def _checkpoint_chunk(
         _own_security_snapshot,
     )
     if rejected:
+        _WORKER_BATCH_INDEX.pop(cache_key, None)
         return None
     token = audit._SECURITY_ONLY_SCAN.set(bool(security_only))
+    committed = False
     try:
-        inputs = snapshots, fingerprints, retained
-        with ExitStack() as stack:
-            if skip_owner:
-                stack.enter_context(audit._security_snapshot_analysis_batch(model_out))
-                if not cache_hit or precomputed is not None:
-                    seed_epoch(audit, model, snapshots, fingerprints, verified_paths)
-            else:
-                stack.enter_context(prepare_batch(audit, workspace, model_out, inputs))
-                if model_out["source"] is not model:
-                    return None
-            scan_args = audit, workspace, retained, snapshots, fingerprints
-            rows = _scan_worker_items(*scan_args, patterns, items, shared, rebind)
-            if rows is None:
-                return None
-            settle = settle_batch(model_out)
+        outcome = _run_checkpoint_batch(
+            audit,
+            workspace,
+            model,
+            model_out,
+            retained,
+            snapshots,
+            fingerprints,
+            patterns,
+            items,
+            shared,
+            rebind,
+            skip_owner,
+            cache_hit,
+            precomputed,
+            verified_paths,
+            prepare_batch,
+            settle_batch,
+            seed_epoch,
+        )
+        if outcome is None:
+            return None
         _store_worker_model_cache(
             cache_key,
             model,
@@ -906,32 +842,97 @@ def _checkpoint_chunk(
             snapshots,
             fingerprints,
             wire_bytes,
+            batch_index,
         )
-        return rows, settle
+        committed = True
+        return outcome
     except (audit.RuntimeAuditError, audit.ReviewAuditError):
-        if cache_key is not None:
-            _WORKER_MODEL_CACHE.pop(cache_key, None)
+        _WORKER_MODEL_CACHE.pop(cache_key, None)
         return None
     finally:
+        if not committed:
+            _WORKER_BATCH_INDEX.pop(cache_key, None)
         audit._SECURITY_ONLY_SCAN.reset(token)
 
 
-def _scope_has_import_or_global(scope: ast.AST, memo: dict[str, Any]) -> bool:
-    flags = memo.setdefault("scope_imp", {})
-    if scope in flags:
-        return flags[scope]
-    skip = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-    hit, pending = False, list(getattr(scope, "body", ()))
-    while pending:
-        node = pending.pop()
-        if isinstance(node, skip):
-            continue
-        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal)):
-            hit = True
-            break
-        pending.extend(ast.iter_child_nodes(node))
-    flags[scope] = hit
-    return hit
+def _refill_scan_pool(pool, run_chunk, chunks, remaining, pending, target):
+    while remaining and len(pending) < target:
+        cidx = remaining.pop(0)
+        pending[pool.submit(run_chunk, chunks[cidx])] = cidx
+
+
+def _run_parent_bucket(
+    chunk, job_map, scan_one, retained, progress, pending, drain, refill
+):
+    rows = []
+    jobs = sorted(
+        (job_map[i[0]] for i in chunk[6]),
+        key=lambda j: len(retained[j[0]]),
+    )
+    for job in jobs:
+        row = scan_one(*job)
+        progress(job[0], row)
+        rows.append((job[0], row))
+        if (done := [f for f in pending if f.done()]) and drain(done):
+            return None
+        refill()
+    return rows
+
+
+def _collect_scan_batches_impl(
+    pool, chunks, local, run_chunk, progress, settle, as_completed
+):
+    chunks = list(chunks)
+    pending, parts = {}, [None] * len(chunks)
+    use_parent = bool(
+        local
+        and local[1] is not None
+        and len(chunks) >= 2
+        and len(local[0]) >= 2 * len(chunks)
+    )
+
+    def drain(ready):
+        return _drain_ready_futures(pending, ready, parts, progress, stop_on_error=True)
+
+    try:
+        if not use_parent:
+            for index, chunk in enumerate(chunks):
+                pending[pool.submit(run_chunk, chunk)] = index
+            drain(as_completed(pending))
+            return parts
+        job_map, scan_one, retained = {j[0]: j for j in local[0]}, local[1], local[2]
+        slot = max(range(len(chunks)), key=lambda i: len(chunks[i][6]))
+        remaining = [i for i in range(len(chunks)) if i != slot]
+        max_w = getattr(pool, "_max_workers", None)
+        dynamic = len(chunks) > 4 and isinstance(max_w, int) and max_w > 0
+        target = min(len(remaining), max_w) if dynamic else len(remaining)
+
+        def refill():
+            _refill_scan_pool(pool, run_chunk, chunks, remaining, pending, target)
+
+        refill()
+        parent_queue = [slot]
+        while parent_queue:
+            idx = parent_queue.pop(0)
+            rows = _run_parent_bucket(
+                chunks[idx],
+                job_map,
+                scan_one,
+                retained,
+                progress,
+                pending,
+                drain,
+                refill,
+            )
+            if rows is None:
+                return parts
+            parts[idx] = (rows, None)
+            if dynamic and remaining:
+                parent_queue.append(remaining.pop())
+        drain(as_completed(pending))
+    finally:
+        settle(pending)
+    return parts
 
 
 def _eligible_pin(item, path):

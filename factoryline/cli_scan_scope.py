@@ -11,6 +11,7 @@ import json
 import sqlite3
 import time
 from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from . import runtime_audit_compatibility as prep
 from pathlib import Path
@@ -66,19 +67,30 @@ def _checked_language_paths(row, scan):
     return checked
 
 
-def _scan_merge_base(git):
+def _scan_merge_base(git, tips, head, explicit):
+    if explicit:
+        if explicit.startswith("-") or "\x00" in explicit:
+            raise ValueError("Invalid comparison ref")
+        return git("merge-base", explicit, head.decode()).strip().decode("ascii")
     ref = "refs/remotes/origin/HEAD"
-    default_ref = git("symbolic-ref", "--quiet", ref, optional=True).strip()
-    if not default_ref:
-        default_ref = git(
-            "rev-parse", "--verify", ref + "^{commit}", optional=True
-        ).strip()
-    fallback_refs = ("origin/main", "origin/master", "main", "master")
-    for ref in (default_ref.decode("utf-8"),) if default_ref else fallback_refs:
-        merge = git("merge-base", ref, "HEAD", optional=True).strip()
+    default = git("symbolic-ref", "--quiet", ref, optional=True).strip()
+    # Resolve the available branches together, keeping a known default exclusive.
+    default = default or tips.get(ref.encode())
+    order = b"refs/remotes/origin/main refs/remotes/origin/master refs/heads/main refs/heads/master"
+    for tip in [default] if default else [tips[k] for k in order.split() if k in tips]:
+        if tip == head:
+            return head.decode()
+        merge = git("merge-base", tip.decode(), head.decode(), optional=True).strip()
         if merge:
             return merge.decode("ascii")
     return None
+
+
+def _branch_paths(git, base, head):
+    if not base or base == head:
+        return ()
+    flags = "diff --no-ext-diff --no-textconv --no-renames --name-only -z"
+    return filter(None, git(*flags.split(), base, head, "--").decode().split("\0"))
 
 
 def changed_scan_paths(root: Path, *, base_ref=None):
@@ -99,33 +111,23 @@ def changed_scan_paths(root: Path, *, base_ref=None):
                 return b""
             raise
 
-    head = git("rev-parse", "--verify", "HEAD", optional=True).strip()
+    refs = git("show-ref", "--head", "HEAD", "main", "master", optional=True)
+    tips = {name: oid for oid, name in (line.split() for line in refs.splitlines())}
+    head = tips.get(b"HEAD", b"")
+    status = "--no-optional-locks status --porcelain=v1 -z --untracked-files=all --no-renames"
     base = None
-    if head:
-        base = _explicit_base(git, base_ref) if base_ref else _scan_merge_base(git)
-        if base is None:
-            # A checkout without an identifiable default branch needs full coverage.
-            return None, [], []
-    diff = (
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-renames",
-        "--name-only",
-        "-z",
-    )
-
-    def names(raw):
-        return {name.decode("utf-8") for name in raw.split(b"\0") if name}
-
-    unstaged = names(git(*diff, "--"))
-    staged = names(git(*diff, "--cached", "--"))
-    paths = staged | unstaged
-    if base:
-        paths.update(names(git(*diff, base, "HEAD", "--")))
-    others = git("ls-files", "--others", "--exclude-standard", "-z")
-    paths.update(name for name in names(others) if not name.startswith(".factory/"))
-    return base, sorted(paths), sorted(staged & unstaged)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        work = pool.submit(git, *status.split())
+        if head:
+            base = _scan_merge_base(git, tips, head, base_ref)
+            if base is None:
+                return None, [], []
+        branch = _branch_paths(git, base, head.decode("ascii"))
+        paths, divergent = _worktree_paths(work.result())
+        paths.update(branch)
+    if git("rev-parse", "--verify", "HEAD", optional=True).strip() != head:
+        return None, [], []
+    return base, sorted(paths), sorted(divergent)
 
 
 ChangedScope = namedtuple("ChangedScope", "mode paths base_ref merge_base")
@@ -135,10 +137,16 @@ LaneScanOutcome = namedtuple(
 )
 
 
-def _explicit_base(git, ref):
-    if ref.startswith("-") or "\x00" in ref:
-        raise ValueError("Invalid comparison ref")
-    return git("merge-base", ref, "HEAD").strip().decode("ascii")
+def _worktree_paths(raw):
+    paths, divergent = set(), set()
+    for row in filter(None, raw.decode().split("\0")):
+        xy, name = row[:2], row[3:]
+        if xy == "??" and name.startswith(".factory/"):
+            continue
+        paths.add(name)
+        if xy != "??" and " " not in xy:
+            divergent.add(name)
+    return paths, divergent
 
 
 def collect_changed_scan_paths(repo_root, *, base_ref=None, suffixes=(".py",)):
@@ -334,15 +342,8 @@ def run_diff_first_scan(
 
 def _capture_scan_configuration(root, target, bindings, omitted):
     config = {}
-    for name in (
-        "factory.toml",
-        "pyproject.toml",
-        "pytest.ini",
-        "setup.cfg",
-        "tox.ini",
-        "mypy.ini",
-        "pyrightconfig.json",
-    ):
+    files = "factory.toml pyproject.toml pytest.ini setup.cfg tox.ini mypy.ini pyrightconfig.json"
+    for name in files.split():
         if name in bindings:
             config[name] = bindings[name]
         elif name not in omitted and (

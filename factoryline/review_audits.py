@@ -17,12 +17,14 @@ from .atomic_review_audit import (
 )
 from . import review_policy_path
 from .import_context import (
+    _FINGERPRINT_EPOCH,
     _FUNCTION_NODES,
     _iter_ast_nodes as _iter_ast_nodes,
     _binding_name as _binding_name,
     _bound_names as _bound_names,
     provider_imports,
 )
+from .context_protocol_audit import _reset_scan_tree_sidecars
 from collections import Counter, OrderedDict
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
@@ -274,10 +276,10 @@ def _body_nodes(node: ast.AST):
     while stack:
         current = pop()
         yield current
-        if isinstance(current, skip):
+        if isinstance(current, skip) or not (fields := current._fields):
             continue
         ndict = current.__dict__
-        for field in reversed(current._fields):
+        for field in reversed(fields):
             val = ndict.get(field)
             if type(val) is list_cls:
                 for child in reversed(val):
@@ -885,21 +887,21 @@ def _oracle_parent_paths(body, scope, skip_nested) -> dict[int, tuple]:
         pop, push = pending.pop, pending.append
         while pending:
             parent, ancestors = pop()
-            if skip_nested and isinstance(parent, _BODY_SKIP):
+            if (skip_nested and isinstance(parent, _BODY_SKIP)) or not (
+                fields := parent._fields
+            ):
                 continue
             values = parent.__dict__
-            for field in parent._fields:
+            for field in fields:
                 value = values.get(field)
                 if isinstance(value, ast_cls):
-                    children = (value,)
-                elif isinstance(value, list_cls):
-                    children = value
-                else:
-                    continue
-                for child in children:
-                    if isinstance(child, ast_cls):
-                        lineage = parents[id(child)] = (*ancestors, (parent, child))
-                        push((child, lineage))
+                    lineage = parents[id(value)] = (*ancestors, (parent, value))
+                    push((value, lineage))
+                elif type(value) is list_cls or isinstance(value, list_cls):
+                    for child in value:
+                        if isinstance(child, ast_cls):
+                            lineage = parents[id(child)] = (*ancestors, (parent, child))
+                            push((child, lineage))
     return parents
 
 
@@ -3988,6 +3990,20 @@ def _project_oracle_context(
             source_bindings,
             model_out=producer_source_model_out,
         )
+        ty_identity = config_identity["typecheck"].get("ty", {})
+        ty_sources = {root / item for item in ty_identity.get("selected", [])}
+        import_views = contracts.new_import_views(len(files))
+        collection_known = pytest_collection_authoritative(collection_identity)
+        scan_progress(phase="Python import context")
+        contexts, edges = _build_oracle_context(
+            root,
+            files,
+            snapshots,
+            typecheck_sources,
+            ty_sources,
+            import_views,
+            collection_known=collection_known,
+        )
     finally:
         integrity.finish_database_prefetch(prefetch, stats)
     source_hashes = {root / row["path"]: row["sha256"] for row in source_bindings}
@@ -4001,20 +4017,6 @@ def _project_oracle_context(
         _security_source_bytes,
         python_inventory,
         snapshots,
-    )
-    ty_identity = config_identity["typecheck"].get("ty", {})
-    ty_sources = {root / item for item in ty_identity.get("selected", [])}
-    import_views = contracts.new_import_views(len(files))
-    collection_known = pytest_collection_authoritative(collection_identity)
-    scan_progress(phase="Python import context")
-    contexts, edges = _build_oracle_context(
-        root,
-        files,
-        snapshots,
-        typecheck_sources,
-        ty_sources,
-        import_views,
-        collection_known=collection_known,
     )
     scan_progress(phase="Python fixture context")
     type_intent_hollow.bind_negative_checker_context(
@@ -5443,14 +5445,7 @@ def _security_scan_tree(
 
     nodes = fast_ast_nodes(tree)
     aliases = _security_aliases(nodes)
-    for node in nodes:
-        if isinstance(node, ast.Call):
-            node._security_supported_precondition = None
-            node._security_structural_values = None
-        node._scan_bound_names = None
-        node._oracle_layout = None
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            node._oracle_module = tree
+    targets = _reset_scan_tree_sidecars(tree, nodes, _FINGERPRINT_EPOCH.get() is None)
     source_sink_findings = integrity.security_source_sink_findings(
         relative, tree, nodes, aliases
     )
@@ -5497,7 +5492,7 @@ def _security_scan_tree(
             )
         )
     roundtrip_aliases = _unmodified_serialization_aliases(nodes, aliases)
-    for node in nodes:
+    for node in targets:
         findings.extend(
             _security_node_findings(relative, node, aliases, roundtrip_aliases)
         )
@@ -5703,6 +5698,12 @@ def _scan_security_sources_inner(
     findings: list[dict[str, Any]] = []
     bindings: list[dict[str, Any]] = []
     outcomes = {"syntax_error": 0, "unreadable": 0, "too_large": 0, "audited": 0}
+    stats = _SCAN_STATS.get()
+    if stats and stats.get("_scan_deadline") is not None:
+        from .audit_action_refs import warm_scan_pool
+
+        request = (workspace, tuple(files), integrity.prefetch_worker_model)
+        warm_scan_pool(stats, request if cache_enabled else None)
     if test_file_patterns is None:
         test_file_patterns, collection_identity = _pytest_collection_config(
             workspace, files, allow_unknown=_SECURITY_ONLY_SCAN.get() is True
@@ -5716,11 +5717,6 @@ def _scan_security_sources_inner(
     python_inventory, database_projection, snapshot_rows = [], {}, {}
 
     scan_progress(phase="Python context", total=len(files))
-    stats = _SCAN_STATS.get()
-    if stats and stats.get("_scan_deadline") is not None:
-        from .audit_action_refs import warm_scan_pool
-
-        warm_scan_pool(stats)
 
     def consume_security_snapshots(snapshots, fingerprints, contexts, retained):
         """Publish staged rows only after the owned producer batch is accepted."""

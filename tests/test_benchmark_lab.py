@@ -891,6 +891,15 @@ def test_generated_scan_corpus_and_incomplete_measurement(tmp_path, monkeypatch)
     del report["run_receipt_sha256"]
     report["run_receipt_sha256"] = compat_sha(report)
     assert lab._cold_scan(root, 1)["digest"] == run["digest"]
+    report["timing"].update(pattern_slots=4, pattern_processes=3)
+    with pytest.raises(ValueError, match="receipt"):
+        lab._cold_scan(root, 1)
+    del report["run_receipt_sha256"]
+    report["run_receipt_sha256"] = compat_sha(report)
+    assert lab._cold_scan(root, 1)["digest"] == run["digest"]
+    report["fast_checks"] = {"findings": [{"line": 12}]}
+    assert lab._cold_scan(root, 1)["digest"] != run["digest"]
+    del report["fast_checks"]
     report["gate"] = {"state": "BLOCK"}
     assert lab._cold_scan(root, 1)["digest"] != run["digest"]
     report["fast_checks"] = {"patterns": {"cache_hits": 1}}

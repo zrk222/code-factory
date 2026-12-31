@@ -519,6 +519,10 @@ def _failure_fields(row):
         fields["staged_attempt"] = "scan_timeout"
     if row.get("no_findings") is True:
         fields["no_findings"] = True
+        if row.get("verdict") == "INCOMPLETE" and _DIGEST.fullmatch(
+            str(row.get("watch_timeout"))
+        ):
+            fields["watch_timeout"] = row["watch_timeout"]
     return fields
 
 
@@ -697,6 +701,8 @@ def _rechecked_scope(row, load, *, root=None, load_operation=None):
         return {}
     scopes = {
         ("scan", "INCOMPLETE", 0): ("staged-files",),
+        ("scan", "INCOMPLETE", 4): ("staged-coverage",),
+        ("scan", "BLOCK", 2): ("staged-coverage",),
         ("check", "BLOCK", 2): ("snapshot", "assembly", "pinned-pr"),
         ("check", "INCOMPLETE", 2): ("pinned-pr",),
     }
@@ -715,18 +721,46 @@ def _rechecked_scope(row, load, *, root=None, load_operation=None):
         and payload.get("original") == key
         and payload.get("scope") in allowed
         and payload.get("release_approval") is False
-        and _valid_recheck_pins(payload)
+        and _valid_recheck_pins(payload, row)
         and pin == _sha(payload)
     ):
         return dict(rechecked_scope=payload["scope"], recheck_sha256=pin)
     return {}
 
 
-def _valid_recheck_pins(payload):
+def _valid_recheck_pins(payload, row=None):
+    if payload.get("scope") == "staged-coverage" and not _coverage_pins(payload, row):
+        return False
     if payload.get("scope") == "pinned-pr" and not _valid_retry_chain(payload):
         return False
     return re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", str(payload.get("head"))) and all(
         _DIGEST.fullmatch(str(payload.get(k))) for k in ("current_check", "evidence")
+    )
+
+
+def _coverage_pins(payload, row):
+    pins = payload.get("pins")
+    if not row or not isinstance(pins, dict) or payload.get("evidence") != _sha(pins):
+        return False
+    reason = {4: "semantic_coverage", 2: "audit_invalid"}.get(row["exit_code"])
+    return (
+        pins.get("reason") == reason
+        and pins.get("head") == payload.get("head")
+        and pins.get("current") == payload.get("current_check")
+        and pins.get("prior") == row["receipt_sha256"]
+        and pins.get("target") == row.get("target_sha256")
+        and _measured_paths(pins)
+    )
+
+
+def _measured_paths(pins):
+    return (
+        type(pins.get("files")) is int
+        and pins["files"] > 0
+        and pins.get("scan") != pins["prior"]
+        and all(
+            _DIGEST.fullmatch(str(pins.get(k))) for k in ("scan", "target", "captured")
+        )
     )
 
 
@@ -748,9 +782,12 @@ def _valid_retry_chain(payload):
 def _superseded_by_commit(row, clean):
     """History, never a pass: this failure found nothing and later work came back clean."""
     ended = _parse_time(row["heartbeat_at"])
-    newer = clean.get("clean_commit") if row.get("no_findings") else None
-    newer = newer or clean.get(_snapshot_key(row, "timeout_snapshot"))
-    if not (newer and ended and newer >= ended):
+    candidates = (
+        clean.get("clean_commit") if row.get("no_findings") else None,
+        clean.get(_snapshot_key(row, "timeout_snapshot")),
+        clean.get(row["watch_timeout"]) if row.get("watch_timeout") else None,
+    )
+    if not ended or not any(start and start >= ended for start in candidates):
         return False
     row.update(history_only=True, superseded=True, resolved=False)
     return True
@@ -766,45 +803,6 @@ def _failure_to_keep(existing, row):
     if known and str(existing.get("heartbeat_at")) < str(row.get("heartbeat_at")):
         return {}  # The later run may have outlasted a clean check.
     return existing
-
-
-def _daily_milestone(report):
-    """Keep only a bounded result from the local check, never incident details."""
-    if report["verdict"] == "BLOCK":
-        if any(
-            row.get("lane") == "assembly"
-            and (row.get("build") or {}).get("status") == "waiting_for_human"
-            for row in report["lanes"]
-        ):
-            return "checkpoint"
-        return "blocked"
-    if report["verdict"] != "PASS":
-        return "review"
-    proof = report.get("regression") or {}
-    pins = ("patch_sha256", "proof_sha256", "rehearsal_sha256", "contract_sha256")
-    if proof.get("state") == "VERIFIED" and all(
-        _DIGEST.fullmatch(str(proof.get(key))) for key in pins
-    ):
-        return "repair"
-    return "passed"
-
-
-_GATE_ACTIONS = frozenset(
-    "architecture audit check scan verify-workers qa strict challenge verify gate".split()
-)
-
-
-def _last_gates(operations):
-    """Do not let an older failure take over after the recent list rolls over."""
-    gates = {}
-    for row in operations:
-        if row.get("verdict") == "NO_CHANGES" or row.get("not_run") == "usage":
-            continue
-        if row["action"] in _GATE_ACTIONS and row["status"] == "finished":
-            prior = gates.get(row["brick"])
-            if not prior or row["heartbeat_at"] > prior["heartbeat_at"]:
-                gates[row["brick"]] = row
-    return gates
 
 
 def _find_enclosing_symbol(

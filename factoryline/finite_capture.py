@@ -3,10 +3,12 @@
 from itertools import islice
 import ast
 import sys
+from .context_protocol_audit import _merge_structural_maps
 from .import_context import (
     security_literal_branch_blocks as security_literal_branch_blocks,
 )
 from . import _fresh_tree_index, fast_ast_nodes, import_context
+from .type_intent_hollow import provider_event_nodes
 from .import_context import _SecurityFlowState as _SecurityFlowState
 from .import_context import _security_structural_bounded
 import copy
@@ -320,19 +322,7 @@ def _security_merge_structural_states(target, branches):
         *(getattr(branch, "bound", set()) for branch in branches)
     )
     maps = [getattr(branch, "values", {}) for branch in branches]
-    missing = _Value(unknown=True)
-
-    def join(name):
-        values = [m.get(name, missing) for m in maps]
-        first = values[0]
-        # Reuse frozen facts only when trace and scalar repair are unnecessary.
-        if len(values) <= 2 and type(first) is type(values[-1]) is _Value:
-            if not first._exact_scalar and len(first.trace) <= 64:
-                if first is values[-1] or first == values[-1]:
-                    return first
-        return security_structural_join(values)
-
-    target.values = {name: join(name) for name in set().union(*maps)}
+    target.values = _merge_structural_maps(maps, _Value, security_structural_join)
 
 
 def _security_structural_expression(node, requests, aliases):
@@ -4350,24 +4340,23 @@ _PROVIDER_EVENT_TYPES = (
 
 def _provider_events(nodes, parents):
     """The nodes _provider_mutation_for_node can record from, in order; the rest are inert."""
-    return tuple(
-        node
-        for node in nodes
-        if isinstance(node, _PROVIDER_EVENT_TYPES)
-        or isinstance(node, (ast.Attribute, ast.Subscript))
-        and isinstance(node.ctx, (ast.Store, ast.Del))
-        or isinstance(node, (ast.Name, ast.Attribute))
-        and _provider_call_argument(node, parents)
+    return provider_event_nodes(
+        nodes,
+        parents,
+        _PROVIDER_EVENT_TYPES,
+        _provider_call_argument,
+        _STOCK_PROVIDER_CALL_ARGUMENT,
     )
 
 
-def _local_provider_events(nodes, parents, aliases, audit, capture=None, argument=None):
-    """Alias-reachable events and the bindings for one node tuple (see provider_reachable_events)."""
+def _local_provider_events(
+    nodes, parents, aliases, audit, capture=None, argument=None, *, pure_capture=False
+):
+    """Alias-reachable events and bindings (see provider_reachable_events)."""
     from .audit_action_refs import provider_reachable_events
 
-    return provider_reachable_events(
-        nodes, parents, aliases, audit, capture is not None, argument is not None
-    )
+    args = (nodes, parents, aliases, audit, capture is not None, argument is not None)
+    return provider_reachable_events(*args, pure_capture=pure_capture)
 
 
 def _foreign_provider_batch_aggregate(
@@ -4654,7 +4643,9 @@ def _foreign_provider_inputs(module, data, source_hash, aliases):
         nodes, parents = _fresh_tree_index(tree)
         bindings = _provider_alias_bindings(nodes)
     # Keep source order and reevaluate every predicate; only inert nodes are omitted.
-    events = _provider_events(nodes, parents)
+    from .audit_action_refs import _provider_event_index
+
+    events, bindings = _provider_event_index(nodes, parents)[:2]
     result = (events, aliases(nodes), parents, bindings)
     if isinstance(cache, dict) and len(cache) < 4096:
         cache[key] = result
@@ -4810,6 +4801,11 @@ def _provider_call_argument(node, parents):
             )
         )
     )
+
+
+_STOCK_PROVIDER_CALL_ARGUMENT = _provider_call_argument
+_STOCK_PROVIDER_PATHS = _provider_paths
+_STOCK_PROVIDER_ESCAPES = _provider_argument_escapes
 
 
 def _reflective_provider_write(call, aliases, audit, bindings, facts):

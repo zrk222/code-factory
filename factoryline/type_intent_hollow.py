@@ -1,8 +1,20 @@
-"""Narrow source proofs for hollow type-intent tests."""
+"""Bounded AST evidence for provider analysis and hollow type-intent tests."""
 
 from __future__ import annotations
 
 import ast
+import tokenize
+import threading as _threading
+from collections.abc import Mapping
+from types import MappingProxyType
+from weakref import WeakKeyDictionary
+
+from . import (
+    _ORIG_AST_WALK,
+    _ORIG_ITER_CHILD_NODES,
+    _ORIG_ITER_FIELDS,
+    _fresh_tree_index,
+)
 from hashlib import sha256
 from pathlib import Path
 
@@ -488,8 +500,6 @@ def bind_negative_checker_context(root, contexts, identity):
 
 
 def _negative_type_ignore_comment(statement, lines):
-    import tokenize
-
     try:
         comments = [
             token
@@ -534,3 +544,439 @@ CACHE_HELPERS = tuple(
     and getattr(helper, "__module__", None) == __name__
     and hasattr(helper, "__code__")
 )
+
+
+class _BoundedParents(Mapping):
+    """Thread-safe immutable LRU parent view for a verified tree in large scans."""
+
+    def __init__(self, tree, cache, lock):
+        self.tree, self.cache, self._lock = tree, cache, lock
+
+    def _parents(self):
+        with self._lock:
+            cached = self.cache.get(self.tree)
+            if cached is not None:
+                self.cache[self.tree] = self.cache.pop(self.tree)
+                return cached
+            if len(self.cache) >= 24:
+                del self.cache[next(iter(self.cache))]
+            cached = MappingProxyType(_fresh_tree_index(self.tree)[1])
+            self.cache[self.tree] = cached
+            return cached
+
+    def copy(self):
+        return dict(self._parents())
+
+    def __getitem__(self, key):
+        return self._parents()[key]
+
+    def __contains__(self, key):
+        return key in self._parents()
+
+    def get(self, key, default=None):
+        return self._parents().get(key, default)
+
+    def keys(self):
+        return self._parents().keys()
+
+    def values(self):
+        return self._parents().values()
+
+    def items(self):
+        return self._parents().items()
+
+    def __iter__(self):
+        return iter(self._parents())
+
+    def __len__(self):
+        return len(self._parents())
+
+
+def _index_source_tree(index, path, tree, epoch):
+    """Index parent pointers without pinning all 400+ parent maps in RAM at once."""
+    owned_large = (
+        epoch is not None
+        and epoch.active
+        and epoch.index is index
+        and tree in epoch.owned
+        and len(index.snapshots) > 16
+    )
+    if owned_large:
+        ivars = vars(index)
+        cache = ivars.setdefault("_parent_cache", {})
+        lock = ivars.setdefault("_parent_lock", _threading.Lock())
+        with lock:
+            cache.pop(tree, None)
+        index.parents[path] = _BoundedParents(tree, cache, lock)
+        return
+    nodes, parents = _fresh_tree_index(tree)
+    index.parents[path] = parents
+    if epoch and epoch.active and epoch.index is index:
+        if ast.walk is _ORIG_AST_WALK and tree in epoch.owned:
+            if len(epoch.provider_walks) < 12:
+                if epoch.provider_walks.setdefault(tree, nodes) is nodes:
+                    epoch.provider_parents[tree] = parents.copy()
+
+
+_SCOPE_SIDECARS = (
+    "_security_flow_cache",
+    "_security_flow_fast",
+    "_security_flow_final",
+    "_security_tree_index",
+    "_security_sanitizer_provider_cache",
+)
+
+
+def release_tree_sidecars(tree):
+    """Drop heavy scope-level caches after a file finishes scanning (O(scopes), not O(nodes))."""
+    if not isinstance(tree, ast.Module):
+        return
+    scope_cls = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        ndict = node.__dict__
+        for key in _SCOPE_SIDECARS:
+            ndict.pop(key, None)
+        body = ndict.get("body")
+        if type(body) is list:
+            for stmt in body:
+                if isinstance(stmt, scope_cls):
+                    stack.append(stmt)
+
+
+_FRESH_AST_PROVENANCE: WeakKeyDictionary = WeakKeyDictionary()
+_COMPUTED_FP_TREES: WeakKeyDictionary = WeakKeyDictionary()
+
+
+def mark_computed_fp(tree, fingerprint):
+    """Record that _uncached_structural_ast_fingerprint computed fingerprint on tree."""
+    if type(tree) is ast.Module and isinstance(fingerprint, str):
+        _COMPUTED_FP_TREES[tree] = fingerprint
+
+
+def record_fresh_ast(tree, digest, fingerprint):
+    """Bind a stock-parsed AST only when its structural fingerprint was computed in-process."""
+    if (
+        type(tree) is ast.Module
+        and isinstance(digest, str)
+        and isinstance(fingerprint, str)
+        and _COMPUTED_FP_TREES.get(tree) == fingerprint
+    ):
+        _FRESH_AST_PROVENANCE[tree] = (digest, fingerprint)
+
+
+def fresh_ast_matches(tree, digest, index, epoch, uncached_fp_fn):
+    """Recompute structural digest live so in-place AST mutations always fail closed."""
+    if uncached_fp_fn is None or type(tree) is not ast.Module:
+        return False
+    entry = _FRESH_AST_PROVENANCE.get(tree)
+    if entry is None or entry[0] != digest:
+        return False
+    return uncached_fp_fn(tree) == entry[1]
+
+
+def _push_call_arg_children(cur, recv, refl, stack, ast_cls, list_cls):
+    ndict = cur.__dict__
+    if "_fields" in ndict or ast.iter_child_nodes is not _ORIG_ITER_CHILD_NODES:
+        for child in ast.iter_child_nodes(cur):
+            stack.append((child, recv, refl))
+        return
+    for field in cur._fields:
+        val = ndict.get(field)
+        if isinstance(val, ast_cls):
+            stack.append((val, recv, refl))
+        elif type(val) is list_cls:
+            for item in val:
+                if isinstance(item, ast_cls):
+                    stack.append((item, recv, refl))
+
+
+def _push_receiver(cur, refl, stack):
+    val = cur.value
+    if isinstance(val, ast.AST):
+        is_refl = refl or (isinstance(cur.attr, str) and cur.attr.startswith("__"))
+        stack.append((val, True, is_refl))
+
+
+def fast_provider_call_args(nodes):
+    """Top-down O(calls) equivalent of _provider_call_argument over ast.Name/Attribute."""
+    out = set()
+    ast_cls, list_cls = ast.AST, list
+    call_cls, name_attr = ast.Call, (ast.Name, ast.Attribute)
+    attr_cls = ast.Attribute
+    for node in nodes:
+        if not isinstance(node, call_cls):
+            continue
+        stack = [(arg, False, False) for arg in node.args]
+        stack.extend((kw.value, False, False) for kw in node.keywords)
+        while stack:
+            cur, recv, refl = stack.pop()
+            if isinstance(cur, call_cls):
+                continue
+            if isinstance(cur, name_attr) and (not recv or refl):
+                out.add(id(cur))
+            if isinstance(cur, attr_cls) and "_fields" not in cur.__dict__:
+                _push_receiver(cur, refl, stack)
+            else:
+                _push_call_arg_children(cur, recv, refl, stack, ast_cls, list_cls)
+    return out
+
+
+def _provider_write(node):
+    return isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(
+        node.ctx, (ast.Store, ast.Del)
+    )
+
+
+def provider_event_nodes(nodes, parents, event_types, call_arg_fn, stock_call_arg):
+    """Exact event filter using top-down O(calls) arg discovery when unpatched."""
+    can_fast = (
+        call_arg_fn is stock_call_arg
+        and ast.iter_child_nodes is _ORIG_ITER_CHILD_NODES
+        and ast.iter_fields is _ORIG_ITER_FIELDS
+        and (not nodes or id(nodes[0]) not in parents)
+    )
+    call_args = fast_provider_call_args(nodes) if can_fast else None
+    return tuple(
+        node
+        for node in nodes
+        if isinstance(node, event_types)
+        or _provider_write(node)
+        or (
+            isinstance(node, (ast.Name, ast.Attribute))
+            and (
+                id(node) in call_args
+                if call_args is not None
+                else call_arg_fn(node, parents)
+            )
+        )
+    )
+
+
+def _snapshot_source_matches(index, path, tree, raw, digest):
+    return (
+        index.bounded
+        and isinstance(tree, ast.Module)
+        and isinstance(raw, bytes)
+        and len(raw) <= 1_000_000
+        and index.inventory.get(path) == digest
+        and getattr(tree, "_oracle_source_sha256", None) == digest
+    )
+
+
+def snapshot_tree_matches(
+    index, path, tree, raw, digest, stock_parse, match_fn, stock_match, fp_mod, stock_fp
+):
+    """Verify snapshot bytes/AST using proven-fresh digest before falling back to re-parse."""
+    if not _snapshot_source_matches(index, path, tree, raw, digest):
+        return False
+    if (
+        ast.parse is stock_parse
+        and match_fn is stock_match
+        and fp_mod.structural_ast_fingerprint is stock_fp
+        and fresh_ast_matches(
+            tree,
+            digest,
+            index,
+            fp_mod._FINGERPRINT_EPOCH.get(),
+            fp_mod._uncached_structural_ast_fingerprint,
+        )
+    ):
+        return True
+    return match_fn(raw, tree)
+
+
+def _loop_for_sets(loop):
+    if not isinstance(loop, (ast.For, ast.AsyncFor)):
+        return set(), set()
+    reads = {
+        n.id
+        for n in ast.walk(loop.iter)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+    }
+    targets = {
+        n.id
+        for n in ast.walk(loop.target)
+        if isinstance(n, ast.Name)
+        and isinstance(n.ctx, ast.Store)
+        and n.id not in reads
+    }
+    return reads, targets
+
+
+def _loop_node_step(n, written, targets, reads, stack):
+    if isinstance(n, (ast.For, ast.AsyncFor)):
+        targets.update(
+            t.id
+            for t in ast.walk(n.target)
+            if isinstance(t, ast.Name) and isinstance(t.ctx, ast.Store)
+        )
+    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        written.add(n.name)
+        return 0
+    if isinstance(n, ast.Name):
+        (written if isinstance(n.ctx, (ast.Store, ast.Del)) else reads).add(n.id)
+    elif isinstance(n, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and n.name:
+        written.add(n.name)
+    elif isinstance(n, ast.MatchMapping) and n.rest:
+        written.add(n.rest)
+    stack.extend(ast.iter_child_nodes(n))
+    return int(isinstance(n, (ast.Call, ast.Subscript, ast.Attribute)))
+
+
+def _loop_subtree_stats(loop):
+    reads, targets = _loop_for_sets(loop)
+    written, rhs, nested = set(), 0, False
+    stack = [*loop.body, *([loop.test] if isinstance(loop, ast.While) else ())]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, (ast.Global, ast.Nonlocal)):
+            return None
+        nested = nested or isinstance(n, (ast.For, ast.AsyncFor, ast.While))
+        rhs += _loop_node_step(n, written, targets, reads, stack)
+    return written, targets, reads, rhs, nested
+
+
+def loop_can_exhaust(loop, scope):
+    """Return False only when _security_fixpoint_loop_findings provably converges in < 64 passes."""
+    if ast.iter_child_nodes is not _ORIG_ITER_CHILD_NODES:
+        return True
+    stats = _loop_subtree_stats(loop)
+    if stats is None:
+        return True
+    written, for_targets, reads, rhs, nested = stats
+    if nested:
+        return True
+    carried = (written - for_targets) & reads
+    if not carried:
+        return False
+    params = len(getattr(scope, "_security_parameter_names", ()))
+    return (6 + len(carried) * (6 + params + rhs)) >= 64
+
+
+_FP_EMPTY_EMITTERS = {ast.Load: "Load()", ast.Store: "Store()", ast.Del: "Del()"}
+_FP_DUMP_OPTS = dict.fromkeys(
+    {"show_empty"} & (ast.dump.__kwdefaults__ or {}).keys(), True
+)
+_FP_SHOW_NONE = "kind=None" in ast.dump(
+    ast.Constant(value=0, kind=None), **_FP_DUMP_OPTS
+)
+
+
+def _fp_loc_tail(ndict):
+    try:
+        eln, eco = ndict["end_lineno"], ndict["end_col_offset"]
+        if eln is None or eco is None:
+            return None
+        return f", lineno={ndict['lineno']!r}, col_offset={ndict['col_offset']!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
+    except KeyError:
+        return None
+
+
+def _fp_ctx_str(ndict):
+    ctx_v = ndict.get("ctx")
+    ctx_s = None if ctx_v is None else _FP_EMPTY_EMITTERS.get(type(ctx_v))
+    if ctx_s is None:
+        return None
+    ctx_d = ctx_v.__dict__
+    return None if ("_fields" in ctx_d or "_attributes" in ctx_d) else ctx_s
+
+
+def _fp_emit_name(ndict, emit) -> bool:
+    try:
+        eln, eco, name_id, ctx_v = (
+            ndict["end_lineno"],
+            ndict["end_col_offset"],
+            ndict["id"],
+            ndict["ctx"],
+        )
+        ctx_s = _FP_EMPTY_EMITTERS.get(type(ctx_v))
+        if (
+            eln is None
+            or eco is None
+            or type(name_id) is not str
+            or ctx_s is None
+            or "_fields" in ctx_v.__dict__
+            or "_attributes" in ctx_v.__dict__
+        ):
+            return False
+        emit(
+            f"Name(id={name_id!r}, ctx={ctx_s}, lineno={ndict['lineno']!r}, "
+            f"col_offset={ndict['col_offset']!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
+        )
+        return True
+    except KeyError:
+        return False
+
+
+def _fp_emit_constant(ndict, emit) -> bool:
+    try:
+        eln, eco, val = ndict["end_lineno"], ndict["end_col_offset"], ndict["value"]
+        if eln is None or eco is None or isinstance(val, (ast.AST, list)):
+            return False
+        kind = ndict.get("kind")
+        extra = "" if kind is None and not _FP_SHOW_NONE else f", kind={kind!r}"
+        emit(
+            f"Constant(value={val!r}{extra}, lineno={ndict['lineno']!r}, "
+            f"col_offset={ndict['col_offset']!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
+        )
+        return True
+    except KeyError:
+        return False
+
+
+def _clear_worker_snapshot_sidecars(audit, snapshots):
+    clear = getattr(getattr(audit, "contracts", None), "_clear_analysis_sidecars", None)
+    for tree in snapshots.values():
+        if clear is not None:
+            clear(tree)
+        for attr in ("_security_provider_events", "_security_helper_table"):
+            if hasattr(tree, attr):
+                delattr(tree, attr)
+
+
+def _worker_chunk_paths(items):
+    check_paths = {item[0] for item in items}
+    for _, _, _, ctx in items:
+        for name in ctx.get("_spawn_callback_pins", ()):
+            check_paths.add(Path(name))
+    return check_paths
+
+
+def _verify_worker_chunk_paths(audit, snapshots, fingerprints, items):
+    """Verify exact tree fingerprints for every item and callback pin in this chunk."""
+    check_paths = _worker_chunk_paths(items)
+    for path in check_paths:
+        tree = snapshots.get(path)
+        if tree is None or audit._oracle_tree_fingerprint(tree) != fingerprints.get(
+            path
+        ):
+            return None
+    return check_paths
+
+
+def _spawn_precomputed_fingerprints(source):
+    """Extract structural AST fingerprints indexed by path and SHA-256."""
+    fps = getattr(source, "producer_fingerprints", None)
+    if not fps:
+        return None
+    inv = getattr(source, "inventory", {})
+    return {
+        (p, inv[p]): fp for p, fp in fps.items() if p in inv and isinstance(fp, str)
+    }
+
+
+_FP_HELPERS = (
+    "_bounded_dump_digest",
+    "_subtree_ast_sizes",
+    "_fast_subtree_ast_sizes",
+    "_measure_ast_branch",
+    "_fp_is_plain_leaf",
+    "_py_structural_ast_fingerprint",
+)
+
+
+def fingerprint_helpers(mod):
+    """Capture the helper identities and hash function used by the Python fingerprint."""
+    return (*(getattr(mod, name, None) for name in _FP_HELPERS), mod.hashlib.sha256)
