@@ -1731,7 +1731,7 @@ def test_candidate_quality_gate_keeps_attribution_floor_and_python_cap() -> None
 
 @pytest.mark.parametrize(
     ("os", "versions", "count"),
-    [("windows", ["3.11", "3.12"], 4), ("ubuntu", ["3.12"], 2)],
+    [("windows", ["3.11", "3.12"], 4), ("ubuntu", ["3.12"], 4)],
 )
 def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) -> None:
     import yaml
@@ -1796,7 +1796,7 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
         (4, "99"),
         (4, "113"),
         (4, "237"),
-        (2, "166"),
+        (4, "166"),
         (4, "64"),
     ],
 )
