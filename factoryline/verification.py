@@ -16,6 +16,7 @@ import stat
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+from .repo_coordination import _check_git, _commit_diff, _index_changes
 from .attribution import rollup_attributions
 from . import contract as stage_contract
 from .contract import (
@@ -86,6 +87,97 @@ def _declares_evidence(
         any(row["module"] == "specline" and row["stage"] == "evidence" for row in rows)
         or "specline:evidence" in declared
     )
+
+
+def metadata_only_review(args, report, snapshot):
+    """A Team review of policy-checked metadata has no changed code to test."""
+    if (
+        report.get("profile") != "team"
+        or args.agent
+        or args.task
+        or args.feature
+        or getattr(args, "require_complete", False)
+        or report["missions"]
+        or report["required_security"]
+    ):
+        return False
+    return any(
+        lane.get("lane") == "scan"
+        and lane.get("state") == "PASS"
+        and lane.get("metadata_checks", {}).get("files", {}).keys()
+        == set(snapshot["paths"])
+        for lane in report["lanes"]
+    )
+
+
+def _checked_metadata_files(policy, names, kinds):
+    if (
+        not names
+        or not names <= kinds.keys()
+        or policy.get("state") != "OBSERVED"
+        or policy.get("gaps") != 0
+        or policy.get("leads") != []
+    ):
+        return None
+    files = [f for f in policy.get("files", []) if f["path"] in names]
+    if len(files) != len(names) or {f["path"] for f in files} != names:
+        return None
+    if any(
+        f.get("handling") != kinds[f["path"]]
+        or f.get("language") != "data"
+        or type(f.get("rules_checked")) is not int
+        or f["rules_checked"] < 1
+        for f in files
+    ):
+        return None
+    return files
+
+
+def _metadata_blob_pin(root, deadline, path, oid, expected, kind):
+    from .security_sensors.fast_checks import (
+        _POLICY_MAX,
+        _policy_format,
+        _staged_text_problem,
+    )
+
+    if int(_check_git(root, deadline, "cat-file", "-s", oid)) > _POLICY_MAX:
+        return None
+    data = _check_git(root, deadline, "cat-file", "blob", oid)
+    if _staged_text_problem(data, "plain", None, path):
+        return None
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != expected:
+        # Windows checkouts can expand LF. Recheck the actual committed bytes.
+        expanded = hashlib.sha256(data.replace(b"\n", b"\r\n")).hexdigest()
+        if expanded != expected or _policy_format(data, path, {}) != (kind, []):
+            return None
+    return digest
+
+
+def bind_repository_metadata(root, deadline, snapshot, row):
+    """Bind reviewed metadata to regular blobs in the exact committed diff."""
+    base, head = snapshot.get("base"), snapshot.get("head")
+    if not base or not head or base == head:
+        return
+    kinds = {".gitignore": "gitignore", "LICENSE": "license_text"}
+    names = {p for p in snapshot["paths"] if not Path(p).suffix}
+    files = _checked_metadata_files(row.get("file_policy", {}), names, kinds)
+    if not files:
+        return
+    raw = _check_git(root, deadline, *_commit_diff(base, head))
+    if hashlib.sha256(raw).hexdigest() != snapshot["change_sha256"]:
+        return
+    blobs = [(p, oid) for p, oid in _index_changes(raw)[1] if p in names]
+    if {p for p, _ in blobs} != names:
+        return
+    expected = {f["path"]: f.get("sha256") for f in files}
+    pins = {}
+    for path, oid in blobs:
+        pin = _metadata_blob_pin(root, deadline, path, oid, expected[path], kinds[path])
+        if pin is None:
+            return
+        pins[path] = pin
+    row["metadata_checks"] = {"files": pins}
 
 
 def _required_stages(

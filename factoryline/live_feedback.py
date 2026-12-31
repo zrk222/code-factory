@@ -9,7 +9,7 @@ approves, publishes, deploys, signs, or uses credentials.
 from __future__ import annotations
 
 import os
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from threading import Event
 from hashlib import sha256
@@ -968,7 +968,6 @@ def viewer_prewarm(root, directory, background, policy, claim):
 
 
 def _watch_prewarm(root, directory, policy, claim, pool, stop):
-    from concurrent.futures import wait
     from . import cli_ops as ops
 
     state = ops._audit_directory(root)

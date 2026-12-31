@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from . import cli_scan_delta, cli_scan_scope
-from .launch_check_audit import bind_repository_metadata, metadata_only_review
+from . import verification
 from .cli_scan_scope import (
     _scan_partition,
     unverified_suffixes,
@@ -1270,10 +1270,8 @@ def _mission_modules(root, feature, ui, run_id, result):
 
 def _mission_check(root, feature, report, ui, run_id=None):
     """Reuse the strict verifier, including SpecLine, ForgeLine and conditional bricks."""
-    from .verification import verify_feature
-
     selected = {"sequence_run_id": run_id} if run_id else {}
-    result = verify_feature(root, feature, strict_release=True, **selected)
+    result = verification.verify_feature(root, feature, strict_release=True, **selected)
     modules, missing = _mission_modules(root, feature, ui, run_id, result)
     ok = result["release_ready"] is True and not missing and not result["blockers"]
     report["lanes"].append(
@@ -1997,7 +1995,7 @@ def _daily_coverage(args, root, deadline, report, snapshot):
     from .cli_review_surfaces import _proposals
     from .webmcp import scan_index
 
-    bind_repository_metadata(root, deadline, snapshot, row)
+    verification.bind_repository_metadata(root, deadline, snapshot, row)
     row["review_index"] = scan_index(scan, root, _proposals)
     compiler = None if args.since else (root, deadline)
     scan_actions = _check_scan_actions(
@@ -2118,7 +2116,9 @@ def _daily_proof(args, root, deadline, report, snapshot, blocked):
         return True
     if args.trust_tests:
         return _check_proof(root, deadline, snapshot["base"], report, args)
-    if (args.since or args.agent) and not metadata_only_review(args, report, snapshot):
+    if (args.since or args.agent) and not verification.metadata_only_review(
+        args, report, snapshot
+    ):
         report["actions"].append(
             "First Proof skipped. Review project tests before enabling --trust-tests."
         )

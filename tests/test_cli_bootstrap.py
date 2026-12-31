@@ -2994,11 +2994,12 @@ def _daily_fixture(repo, monkeypatch):
     return daily, git, report
 
 
-def _daily_verdict(repo, capsys, *flags):
+def _daily_verdict(repo, capsys, *flags, default_budget=False):
     from factoryline.cli_bootstrap import main
     from factoryline import compat_sha
 
-    code = main(["check", "--root", str(repo), "--budget", "10", "--json", *flags])
+    budget = [] if default_budget else ["--budget", "10"]
+    code = main(["check", "--root", str(repo), *budget, "--json", *flags])
     result = json.loads(capsys.readouterr().out)
     assert code == (2 if result["verdict"] in {"INCOMPLETE", "BLOCK"} else 0)
     assert result.pop("receipt_sha256") == compat_sha(result)
@@ -3119,20 +3120,23 @@ def test_team_profile_tracks_repository_metadata_without_waiving_other_paths(
     ignore.write_text("generated/\nbuild/\n", encoding="utf8")
     (tmp_path / "LICENSE").write_text("MIT License\n", encoding="utf8")
     _commit(tmp_path, "repository metadata")
-    team = _daily_verdict(tmp_path, capsys, "--team")
+    team = _daily_verdict(tmp_path, capsys, "--team", default_budget=True)
     assert team["verdict"] == "PASS", (team["actions"], team["lanes"])
     assert set(team["snapshot"]["paths"]) == {".gitignore", "LICENSE"}
     scan = next(lane for lane in team["lanes"] if lane["lane"] == "scan")
     assert set(scan["metadata_checks"]["files"]) == {".gitignore", "LICENSE"}
     (tmp_path / "value.py").write_text("value = 2\n", encoding="utf8")
     _commit(tmp_path, "mixed source and metadata")
-    mixed = _daily_verdict(tmp_path, capsys, "--team")
+    mixed = _daily_verdict(tmp_path, capsys, "--team", default_budget=True)
     assert mixed["verdict"] == "BLOCK"
-    assert any("First Proof skipped" in action for action in mixed["actions"])
+    assert any("First Proof skipped" in action for action in mixed["actions"]), mixed[
+        "actions"
+    ]
     (tmp_path / "value.py").write_text("value = 1\n", encoding="utf8")
     (tmp_path / "unknown").write_text("unknown\n", encoding="utf8")
     _commit(tmp_path, "unsupported sibling")
-    assert _daily_verdict(tmp_path, capsys, "--team")["verdict"] == "BLOCK"
+    unknown = _daily_verdict(tmp_path, capsys, "--team", default_budget=True)
+    assert unknown["verdict"] == "BLOCK"
 
 
 def test_team_profile_uses_full_budget_and_solo_preserves_blocks(

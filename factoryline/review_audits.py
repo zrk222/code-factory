@@ -102,7 +102,7 @@ from . import (
 from .review_integrity import security_call_name as security_call_name
 from . import fast_ast_nodes
 from .audit_action_refs import blocked_security_scan_report
-from .audit_action_refs import seal_security_scan
+from .audit_action_refs import seal_security_scan, warm_scan_pool
 from .audit_action_refs import static_scan_cache_clear
 from .import_context import import_source_symbol, structural_ast_fingerprint
 from .intent_quality import _mock_scope_binding
@@ -5672,8 +5672,6 @@ def _scan_security_sources(workspace, files, *args, **kwargs):
     with _scan_gc_budget(len(files)), scan_prefetched_trees(), model_warmup_scope():
         stats = _SCAN_STATS.get()
         if stats and stats.get("_scan_deadline") is not None:
-            from .audit_action_refs import warm_scan_pool
-
             request = (workspace, tuple(files), integrity.prefetch_worker_model)
             enabled = kwargs.get("cache_enabled", True)
             warm_scan_pool(stats, request if enabled else None)
@@ -5724,14 +5722,14 @@ def _scan_security_sources_inner(
 
     scan_progress(phase="Python context", total=len(files))
 
+    from . import context_efficiency as context
+
     def consume_security_snapshots(snapshots, fingerprints, contexts, retained):
         """Publish staged rows only after the owned producer batch is accepted."""
-        from .context_efficiency import _consume_security_snapshots
-
         scan_progress(phase="Python file analysis")
         if window := _local._LOCAL_SENSORS.get():
             window.analysis.set()
-        rows = _consume_security_snapshots(
+        rows = context._consume_security_snapshots(
             workspace,
             files,
             snapshots,
@@ -5757,8 +5755,6 @@ def _scan_security_sources_inner(
         security_snapshot_consumer=consume_security_snapshots,
         producer_source_model_out=producer_source_model_out,
     )
-    from . import context_efficiency as context
-
     database = _security_scan_database_context(
         workspace, source_bytes, python_inventory, database_projection
     )

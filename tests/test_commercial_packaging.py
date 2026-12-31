@@ -3905,10 +3905,12 @@ def test_post_launch_watch_snapshot_reports_health_regression_and_rejects_bad_sc
 
 def test_source_manifest_keeps_docs_but_excludes_raster_previews(tmp_path, monkeypatch):
     from setuptools._distutils.filelist import FileList
+    from setuptools._distutils.text_file import TextFile
 
     names = [
         "docs/START_HERE.md",
         "docs/coverage.json",
+        "docs/evidence/label-key-exposed-20261125.json",
         "docs/assets/diagram.svg",
         "docs/assets/preview.png",
         "docs/assets/demo.gif",
@@ -3921,14 +3923,25 @@ def test_source_manifest_keeps_docs_but_excludes_raster_previews(tmp_path, monke
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("fixture", encoding="utf-8")
-    manifest = (Path(__file__).parents[1] / "MANIFEST.in").read_text(encoding="utf-8")
+    manifest = Path(__file__).parents[1] / "MANIFEST.in"
     monkeypatch.chdir(tmp_path)
     files = FileList()
     files.findall()
-    for line in manifest.splitlines():
-        files.process_template_line(line)
+    # Match sdist's preprocessing before handing directives to FileList.
+    template = TextFile(
+        str(manifest), join_lines=True, lstrip_ws=True, collapse_join=True
+    )
+    try:
+        for line in template.readlines():
+            files.process_template_line(line)
+    finally:
+        template.close()
     selected = {Path(name).as_posix() for name in files.files}
-    assert selected == set(names) - {"docs/assets/preview.png", "docs/assets/demo.gif"}
+    assert selected == set(names) - {
+        "docs/assets/preview.png",
+        "docs/assets/demo.gif",
+        "docs/evidence/label-key-exposed-20261125.json",
+    }
 
 
 def _dist(tmp_path: Path, *, sdist_extra=(), wheel_extra=(), drop=()) -> Path:

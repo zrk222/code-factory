@@ -685,8 +685,7 @@ def _ordered_pool(run, items, workers: int, kind):
             if workers > 1:
                 _reserved_threads += workers
                 break
-        # Under pressure, run one item in order, then look at capacity again so
-        # a long queue grows back instead of staying serial to the end.
+        # Under pressure, recheck capacity after each serial item.
         item = next(source, done)
         if item is done:
             return
@@ -737,6 +736,22 @@ def spawn_pool_running() -> bool:
     return _SPAWN_POOL is not None
 
 
+def _new_scan_pool(workers, replica_bytes, owner):
+    stats = _SCAN_STATS.get() or {}
+    bounded = "_scan_deadline" in stats
+    limit = min(workers, 8, os.cpu_count() or 2) if bounded else 8
+    prescan = stats.get("_prescan") if bounded else None
+    if replica_bytes is None:
+        replica_bytes = sum(map(len, prescan[2][0].values())) if prescan else 0
+    ctx, size = multiprocessing.get_context("spawn"), int(replica_bytes)
+    pool = futures.ProcessPoolExecutor(
+        limit, mp_context=ctx, initializer=_init_scan_replica, initargs=(size,)
+    )
+    if bounded and owner:
+        pool._scan_owner = owner, current_thread()
+    return pool
+
+
 def persistent_spawn_pool(workers: int, replica_bytes: int | None = None):
     """Borrow the pool. Zero workers permits lookup without creating a pool."""
     global _SPAWN_POOL
@@ -747,44 +762,29 @@ def persistent_spawn_pool(workers: int, replica_bytes: int | None = None):
             if key and (key[0] is not owner or key[1] is not current_thread()):
                 pool._scan_owner = None
             return pool
-        stats = _SCAN_STATS.get() or {}
-        bounded = "_scan_deadline" in stats
-        limit = min(workers, 8, os.cpu_count() or 2) if bounded else 8
-        prescan = stats.get("_prescan") if bounded else None
-        if replica_bytes is None:
-            replica_bytes = sum(map(len, prescan[2][0].values())) if prescan else 0
-        size = int(replica_bytes)
-        context = multiprocessing.get_context("spawn")
-        pool = futures.ProcessPoolExecutor(
-            limit, mp_context=context, initializer=_init_scan_replica, initargs=(size,)
-        )
-        if bounded and owner:
-            pool._scan_owner = owner, current_thread()
-        _SPAWN_POOL = pool
+        _SPAWN_POOL = pool = _new_scan_pool(workers, replica_bytes, owner)
         atexit.unregister(retire_spawn_pool)
         atexit.register(retire_spawn_pool)
     return pool
 
 
-def retire_spawn_pool(reason: str | None = None, *, expected=..., drain=None) -> None:
+def retire_spawn_pool(reason: str | None = None, *, expected=..., idle=False) -> None:
     """Retire a scan's own idle pool, or disable spawn on a reported failure."""
     global _SPAWN_POOL, _SPAWN_POOL_FAILURE
     with _SPAWN_POOL_LOCK:
-        if expected is not ... and _SPAWN_POOL is not expected:
+        current = _SPAWN_POOL
+        if expected is not ... and current is not expected:
             return
-        if drain:
-            key = getattr(_SPAWN_POOL, "_scan_owner", None)
-            if not key or key != (_SCAN_PROGRESS.get(), current_thread()):
+        if idle:
+            owner = _SCAN_PROGRESS.get(), current_thread()
+            pending = getattr(current, "_pending_work_items", True)
+            if pending or getattr(current, "_scan_owner", None) != owner:
                 return
-            if getattr(_SPAWN_POOL, "_pending_work_items", True):
-                return
-        current, _SPAWN_POOL = _SPAWN_POOL, None
+        _SPAWN_POOL = None
         if reason is not None:
             _SPAWN_POOL_FAILURE = reason
     if current is not None:
-        if drain:
-            drain(current)
-        current.shutdown(wait=bool(drain), cancel_futures=True)
+        current.shutdown(wait=idle, cancel_futures=True)
 
 
 _NATIVE_ACCEL_FAILED: str | None = None

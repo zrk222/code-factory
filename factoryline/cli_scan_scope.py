@@ -455,9 +455,7 @@ def analyze(args, stats, workspace_scan, attach_fast_checks):
                 return result
         scope = {"scope": "full"}
     result = workspace_scan(args, scan_scope=scope) if scope else workspace_scan(args)
-    from .runtime_audit_recovery import _ScanDrainTimeout
-
-    retire_spawn_pool(drain=_ScanDrainTimeout().stop_workers)
+    retire_spawn_pool(idle=True)
     stats["phase"] = "fast checks"
     scan_progress(phase=stats["phase"])
     attach_fast_checks(result, args)

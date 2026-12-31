@@ -13239,7 +13239,10 @@ def test_scan_admits_one_model_before_capacity_falls(tmp_path, monkeypatch):
     pool = _Namespace_refactor(_max_workers=1)
 
     def allocate(count, **kwargs):
+        if count == 0:
+            return budget._SPAWN_POOL
         assert count == 1
+        assert budget._SPAWN_POOL is None or budget._SPAWN_POOL is pool
         budget._SPAWN_POOL = pool
         return pool
 
@@ -13990,7 +13993,7 @@ def test_retire_only_exclusive_pool_during_concurrent_borrow(monkeypatch):
     try:
         assert budget.persistent_spawn_pool(1) is pool
         budget._SCAN_PROGRESS.set(owner)
-        budget.retire_spawn_pool(drain=pytest.fail)
+        budget.retire_spawn_pool(idle=True)
         assert budget._SPAWN_POOL is pool and pool._scan_owner is None
     finally:
         budget._SCAN_PROGRESS.reset(token)
@@ -14030,7 +14033,7 @@ def test_retire_only_after_concurrent_submission(tmp_path, monkeypatch, resident
         try:
             task = threads.submit(copy_context().run, borrow)
             assert acquired.wait(5)
-            budget.retire_spawn_pool(drain=pytest.fail)
+            budget.retire_spawn_pool(idle=True)
             assert budget._SPAWN_POOL is pool
         finally:
             resume.set()
@@ -14052,18 +14055,18 @@ def test_retire_only_idle_owned_model_before_fast_checks(monkeypatch):
     monkeypatch.setattr(budget, "_SPAWN_POOL_FAILURE", None)
     token = budget._SCAN_PROGRESS.set((123, object()))
     try:
-        budget.retire_spawn_pool(drain=pytest.fail)
+        budget.retire_spawn_pool(idle=True)
         pool._pending_work_items.clear()
-        budget.retire_spawn_pool(drain=pytest.fail)
+        budget.retire_spawn_pool(idle=True)
         assert budget._SPAWN_POOL is pool
         pool._scan_owner = budget._SCAN_PROGRESS.get(), current_thread()
         pool._pending_work_items[1] = True
-        budget.retire_spawn_pool(drain=pytest.fail)
+        budget.retire_spawn_pool(idle=True)
         assert budget._SPAWN_POOL is pool
         pool._pending_work_items.clear()
-        budget.retire_spawn_pool(drain=stopped.append)
+        budget.retire_spawn_pool(idle=True)
         assert budget._SPAWN_POOL is None and not budget.spawn_pool_failure()
-        assert stopped == [pool, {"wait": True, "cancel_futures": True}]
+        assert stopped == [{"wait": True, "cancel_futures": True}]
     finally:
         budget._SCAN_PROGRESS.reset(token)
 
