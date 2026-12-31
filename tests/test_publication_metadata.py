@@ -629,7 +629,8 @@ def test_native_and_video_dependency_locks_match_patched_declarations():
     assert [p["version"] for p in locked["package"] if p["name"] == "pyo3"] == [pyo3]
 
     video = ROOT / "videos/code-factory-proof-of-survival/remotion"
-    declared = json.loads((video / "package.json").read_bytes())["dependencies"]
+    video_manifest = json.loads((video / "package.json").read_bytes())
+    declared = video_manifest["dependencies"]
     packages = json.loads((video / "package-lock.json").read_bytes())["packages"]
     assert packages[""]["dependencies"] == declared
     for name in ("remotion", "@remotion/cli", "@remotion/renderer"):
@@ -639,9 +640,14 @@ def test_native_and_video_dependency_locks_match_patched_declarations():
             == declared["remotion"]
         )
     ws = packages["node_modules/ws"]["version"]
-    assert packages["node_modules/@remotion/renderer"]["dependencies"]["ws"] == ws
+    # npm preserves the renderer's original dependency even when its scoped
+    # override selects a patched version. Check both sides of that resolution.
+    renderer = f"@remotion/renderer@{declared['@remotion/renderer']}"
+    requested = packages["node_modules/@remotion/renderer"]["dependencies"]["ws"]
+    assert requested == "8.23.0"
+    assert video_manifest["overrides"][renderer]["ws"] == ws == "8.23.4"
     assert all(
-        Version(row["version"]) >= Version("8.23.0")
+        Version(row["version"]) >= Version("8.23.4")
         for path, row in packages.items()
         if path.endswith("/node_modules/ws") or path == "node_modules/ws"
     )
