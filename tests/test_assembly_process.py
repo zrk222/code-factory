@@ -36,11 +36,13 @@ def test_staged_worker_closes_all_pipes_after_shutdown(monkeypatch):
 )
 def test_started_observer_matches_native_child_output_once(tmp_path):
     observed = []
+    # A Windows venv launcher spawns another process with a different PID.
+    native = getattr(sys, "_base_executable", None) or sys.executable
     payload = b"stdin-sentinel-939:\x00\xff\n"
     stdin_seen = []
     with pytest.raises(TypeError, match="stdin_bytes must be bytes"):
         run_cli_detailed(
-            sys.executable,
+            native,
             ["-c", "pass"],
             tmp_path,
             stdin_bytes="text",
@@ -49,7 +51,7 @@ def test_started_observer_matches_native_child_output_once(tmp_path):
         )
     assert not observed
     result = run_cli_detailed(
-        sys.executable,
+        native,
         [
             "-c",
             "import os, sys, time; print(os.getpid(), flush=True); "
