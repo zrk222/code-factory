@@ -650,7 +650,7 @@ def _staged_recheck_deadline(start, current):
     seconds = current.get("budget_seconds")
     if type(seconds) is not int or seconds <= 90:
         return start + 90
-    return start + min(seconds, 240)
+    return start + min(seconds, _worker_budget()._FULL_SCAN_SECONDS)
 
 
 def _replay_staged(root, deadline, prior, current, row, live):

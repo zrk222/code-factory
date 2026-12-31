@@ -2469,7 +2469,7 @@ def test_local_cli_audit_does_not_touch_commercial_services(
 
     monkeypatch.setattr(assembly_process, "run_cli_detailed", offline_scan)
     assert cli_bootstrap.main(["scan", str(tmp_path), "--json", *flags]) == 0
-    assert calls == [150 if "--deep" in flags else 90]
+    assert calls == [270 if "--deep" in flags else 90]
     assert json.loads(capsys.readouterr().out)["verdict"] == "PASS"
     assert not (tmp_path / "billing").exists()
 

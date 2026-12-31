@@ -329,41 +329,23 @@ def _resume_windows_process(child: subprocess.Popen) -> tuple[bool, str | None]:
     return True, None
 
 
-def _proc_group_member(entry: Path, pgid: int) -> tuple[int | None, bool]:
-    if not entry.name.isdigit():
-        return None, True
-    try:
-        text = (entry / "stat").read_text(encoding="ascii")
-        close = text.rfind(")")
-        if close < 0:
-            return None, False
-        fields = text[close + 2 :].split()
-        # After the comm field: state, ppid, pgrp, session, ...
-        if len(fields) < 3:
-            return None, False
-        if int(fields[2]) != pgid or fields[0] == "Z":
-            return None, True
-        return int(entry.name), True
-    except (OSError, UnicodeDecodeError, ValueError, IndexError):
-        return None, False
-
-
 def _posix_group_members(pgid: int) -> set[int] | None:
-    """Return live PIDs in *pgid*, or ``None`` when enumeration is unavailable."""
-    proc = Path("/proc")
-    if not proc.is_dir():
-        return None
+    """Return live group members only after a complete /proc walk."""
+    members = set()
     try:
-        entries = list(proc.iterdir())
-    except OSError:
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            stat = (entry / "stat").read_text(encoding="ascii")
+            _, separator, tail = stat.rpartition(")")
+            # /proc stat fields after comm start with state, parent, group.
+            fields = tail.split()
+            if not separator or len(fields) < 3:
+                return None
+            if int(fields[2]) == pgid and fields[0] != "Z":
+                members.add(int(entry.name))
+    except (OSError, ValueError):
         return None
-    members: set[int] = set()
-    for entry in entries:
-        pid, complete = _proc_group_member(entry, pgid)
-        if not complete:
-            return None
-        if pid is not None:
-            members.add(pid)
     return members
 
 
@@ -379,7 +361,13 @@ def _posix_group_status(pgid: int) -> bool | None:
         return None
     except OSError as error:
         return True if error.errno == errno.ESRCH else None
-    return False
+    if sys.platform != "darwin":
+        return False
+    # Darwin killpg also sees unreaped zombies. Require a positive snapshot.
+    group = [
+        p.identity for p in (_posix_processes("stat") or {}).values() if p.pgid == pgid
+    ]
+    return all(s.startswith("Z") for s in group) if group else None
 
 
 def _parse_posix_processes(output: str) -> dict[int, _PosixProcess] | None:
@@ -390,8 +378,8 @@ def _parse_posix_processes(output: str) -> dict[int, _PosixProcess] | None:
             if len(fields) != 4:
                 return None
             pid, ppid, pgid = (int(value) for value in fields[:3])
-            # Keep Linux pgid=0 rows (e.g. container PID 1) for lineage tracing.
-            if pid <= 0 or ppid < 0 or pgid < 0 or not fields[3]:
+            # Retain group zero for lineage.
+            if pid <= 0 or ppid < 0 or pgid < 0 or pid in observed:
                 return None
             observed[pid] = _PosixProcess(pid, ppid, pgid, fields[3])
     except ValueError:
@@ -399,12 +387,12 @@ def _parse_posix_processes(output: str) -> dict[int, _PosixProcess] | None:
     return observed
 
 
-def _posix_processes() -> dict[int, _PosixProcess] | None:
+def _posix_processes(field="lstart") -> dict[int, _PosixProcess] | None:
     if os.name == "nt":
         return None
     try:
         result = subprocess.run(
-            ["ps", "-axo", "pid=,ppid=,pgid=,lstart="],
+            ["ps", "-axo", f"pid=,ppid=,pgid=,{field}="],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

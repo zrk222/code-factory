@@ -968,7 +968,8 @@ def viewer_prewarm(root, directory, background, policy, claim):
 
 
 def _watch_prewarm(root, directory, policy, claim, pool, stop):
-    from . import cli_ops as ops, live_activity as live
+    from concurrent.futures import wait
+    from . import cli_ops as ops
 
     state = ops._audit_directory(root)
     while not stop.is_set():
@@ -978,20 +979,21 @@ def _watch_prewarm(root, directory, policy, claim, pool, stop):
                 continue
             watcher = ops.AutoAudit(root, directory, None, pool, None, policy=policy)
             watcher.stop = stop
-            watcher.prewarm = True
             previous = None
-            for names in ops._audit_events(root):
-                if stop.is_set():
-                    break
-                mode, watcher.paused = policy(root)
-                watcher.manual = mode != "auto_resolve_safe"
-                latest = live._operation_paths(directory)[:4]
-                stamp = (
-                    ops._audit_revision(*watcher.git),
-                    [ops._audit_stamp(p) for p in latest],
-                )
-                if names or stamp != previous:
-                    previous = stamp
-                    watcher._rearm_prewarm()
-                watcher._maybe_prewarm()
+            try:
+                for names in ops._audit_events(root):
+                    if stop.is_set():
+                        break
+                    mode, watcher.paused = policy(root)
+                    watcher.manual = mode != "auto_resolve_safe"
+                    stamp = ops._audit_revision(*watcher.git)
+                    if names or stamp != previous:
+                        previous = stamp
+                        watcher._rearm_prewarm()
+                    watcher._maybe_prewarm()
+            finally:
+                stop.set()
+                task = watcher.prewarm_task
+                if task and not task.cancel():
+                    wait([task])
             return

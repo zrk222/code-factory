@@ -781,6 +781,37 @@ def test_observed_posix_descendant_outside_cleanup_group_blocks_receipt(monkeypa
     assert assembly_process._escaped_descendant_status(unit) is False
 
 
+@pytest.mark.parametrize(
+    "output,expected",
+    [
+        ("1 0 0 Ss\n101 1 100 Z+\n102 1 100 Z\n", True),
+        ("101 1 100 Z\n102 1 100 S+\n", False),
+        ("101 1 100 Z\ninvalid\n", None),
+        ("101 1 100 R\n101 1 100 Z\n", None),
+        ("101 1 101 S\n", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_darwin_group_requires_positive_zombie_only_snapshot(
+    monkeypatch, output, expected
+):
+    monkeypatch.setattr(assembly_process.sys, "platform", "darwin")
+    monkeypatch.setattr(assembly_process, "_posix_group_members", lambda pgid: None)
+    monkeypatch.setattr(
+        assembly_process,
+        "os",
+        SimpleNamespace(name="posix", killpg=lambda pgid, sig: None),
+    )
+
+    def snapshot(command, **kwargs):
+        assert command == ["ps", "-axo", "pid=,ppid=,pgid=,stat="]
+        return SimpleNamespace(returncode=int(output is None), stdout=output)
+
+    monkeypatch.setattr(assembly_process.subprocess, "run", snapshot)
+    assert assembly_process._posix_group_status(100) is expected
+
+
 def test_posix_snapshot_accepts_host_owned_zero_process_group(monkeypatch):
     class _Result:
         returncode = 0

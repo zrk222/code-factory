@@ -19,7 +19,7 @@ import multiprocessing
 from concurrent import futures
 from collections import deque
 from pathlib import Path
-from threading import Condition, Lock, local
+from threading import Condition, Lock, current_thread, local
 from time import monotonic
 from typing import Any
 from functools import partial
@@ -36,6 +36,7 @@ from . import (
 
 from .factory_core.contracts import (
     ScanProgress,
+    WORKSPACE_SECONDS as _FULL_SCAN_SECONDS,
     _provisional_polyglot,
     seal_deadline as seal_deadline,
 )
@@ -46,7 +47,7 @@ if os.name == "nt" or sys.platform == "darwin":
 # Embedded callers (including the daily check worker) own their outer deadlines.
 _CONSOLE_BUDGET = ContextVar("console_scan_budget", default=None)
 _SCAN_SECONDS = 90
-_FULL_SCAN_SECONDS = 150
+_PREWARM_SECONDS = 150
 
 
 def _freeze_full_collection_survivors(phase, info):
@@ -526,6 +527,18 @@ def machine_guidance(root="."):
     return dict(p, disk_free_mib=free, state="CONSTRAINED" if issues else "READY")
 
 
+def prepare_file_cache(root, locate, prepare):
+    """Populate a missing local cache only. The foreground still checks every file."""
+    path = locate(root)
+    if path is None or path.exists():
+        return
+    token = _SCAN_STATS.set({"cache_task": True})
+    try:
+        prepare(root)
+    finally:
+        _SCAN_STATS.reset(token)
+
+
 def optimal_worker_count(
     kind: str = "io_bound",
     *,
@@ -536,6 +549,10 @@ def optimal_worker_count(
     """Compute bounded worker count from kernel CPU affinity and workload class."""
     if items is not None and items <= 1:
         return max(0, items)
+    # The idle child already owns a complete syntax model. Never replicate it.
+    stats = _SCAN_STATS.get() or {}
+    if stats.get("cache_task") or (kind == "process_pool" and stats.get("prewarm")):
+        return 1
     if cap <= 1:
         return 1
     profile = cpu_kernel_profile()
@@ -721,11 +738,15 @@ def spawn_pool_running() -> bool:
 
 
 def persistent_spawn_pool(workers: int, replica_bytes: int | None = None):
-    """Reuse one spawn pool. Non-fork pools start processes only as work arrives."""
+    """Borrow the pool. Zero workers permits lookup without creating a pool."""
     global _SPAWN_POOL
     with _SPAWN_POOL_LOCK:
-        if _SPAWN_POOL is not None:
-            return _SPAWN_POOL
+        owner = _SCAN_PROGRESS.get()
+        if (pool := _SPAWN_POOL) is not None or not workers:
+            key = getattr(pool, "_scan_owner", None)
+            if key and (key[0] is not owner or key[1] is not current_thread()):
+                pool._scan_owner = None
+            return pool
         stats = _SCAN_STATS.get() or {}
         bounded = "_scan_deadline" in stats
         limit = min(workers, 8, os.cpu_count() or 2) if bounded else 8
@@ -737,23 +758,33 @@ def persistent_spawn_pool(workers: int, replica_bytes: int | None = None):
         pool = futures.ProcessPoolExecutor(
             limit, mp_context=context, initializer=_init_scan_replica, initargs=(size,)
         )
+        if bounded and owner:
+            pool._scan_owner = owner, current_thread()
         _SPAWN_POOL = pool
         atexit.unregister(retire_spawn_pool)
         atexit.register(retire_spawn_pool)
     return pool
 
 
-def retire_spawn_pool(reason: str | None = None, *, expected=...) -> None:
-    """Stop the pool. A reason keeps spawn pools off for the rest of the process."""
+def retire_spawn_pool(reason: str | None = None, *, expected=..., drain=None) -> None:
+    """Retire a scan's own idle pool, or disable spawn on a reported failure."""
     global _SPAWN_POOL, _SPAWN_POOL_FAILURE
     with _SPAWN_POOL_LOCK:
         if expected is not ... and _SPAWN_POOL is not expected:
             return
+        if drain:
+            key = getattr(_SPAWN_POOL, "_scan_owner", None)
+            if not key or key != (_SCAN_PROGRESS.get(), current_thread()):
+                return
+            if getattr(_SPAWN_POOL, "_pending_work_items", True):
+                return
         current, _SPAWN_POOL = _SPAWN_POOL, None
         if reason is not None:
             _SPAWN_POOL_FAILURE = reason
     if current is not None:
-        current.shutdown(wait=False, cancel_futures=True)
+        if drain:
+            drain(current)
+        current.shutdown(wait=bool(drain), cancel_futures=True)
 
 
 _NATIVE_ACCEL_FAILED: str | None = None

@@ -13204,6 +13204,29 @@ def test_single_worker_early_window_keeps_every_pin_and_file():
     assert scan_pool._first_scan_window(raw, 1) is raw
 
 
+def test_resident_middle_windows_preserve_pins_paths_and_outer_batches():
+    chunks = [
+        (
+            "root",
+            "d" * 64,
+            {},
+            True,
+            {},
+            (),
+            list(range(i * 71, i * 71 + 71)),
+            {"pin": i},
+        )
+        for i in range(6)
+    ]
+    windows = scan_pool._first_scan_window(chunks, 1)
+    assert [len(w[6]) for w in windows] == [24, 47, 71, 36, 35, 36, 35, 71, 71]
+    for i, source in enumerate(chunks):
+        matching = [w for w in windows if w[7] is source[7]]
+        assert all(w[:6] == source[:6] for w in matching)
+        assert sorted(v for w in matching for v in w[6]) == source[6]
+    assert scan_pool._first_scan_window(chunks, 2) is chunks
+
+
 def test_scan_admits_one_model_before_capacity_falls(tmp_path, monkeypatch):
     from concurrent.futures import Future
     from factoryline import review_integrity as ras
@@ -13864,6 +13887,187 @@ def test_scan_local_sensor_result_parity_and_drift(tmp_path):
         lane._LOCAL_SENSORS.reset(token)
 
 
+def test_cache_prep_is_optional_single_slot_and_restores_state(tmp_path):
+    from factoryline import worker_budget as budget
+
+    cache = tmp_path / "cache"
+    previous = budget._SCAN_STATS.get()
+    seen = []
+
+    def prepare(root):
+        seen.append((root, budget.optimal_worker_count("io_bound", items=70)))
+        raise OSError("cache unavailable")
+
+    with pytest.raises(OSError, match="cache unavailable"):
+        budget.prepare_file_cache(tmp_path, lambda _: cache, prepare)
+    assert budget._SCAN_STATS.get() is previous
+    cache.touch()
+    budget.prepare_file_cache(tmp_path, lambda _: cache, prepare)
+    budget.prepare_file_cache(tmp_path, lambda _: None, prepare)
+    assert seen == [(tmp_path, 1)]
+
+
+@pytest.mark.parametrize(
+    "flag", [None, "changed_default", "partition", "sarif", "no_fast_checks"]
+)
+def test_cache_prep_scoped_to_foreground_workspace(flag, monkeypatch):
+    from argparse import Namespace
+    from factoryline import cli_first_lap as cli
+
+    def analyze(args, stats, *_):
+        assert ("_cache_prep" in stats) == (flag is None)
+        raise ValueError("stop after scheduling")
+
+    monkeypatch.setattr(cli.cli_scan_scope, "analyze", analyze)
+    stats = {"_scan_deadline": 15}
+    with pytest.raises(ValueError, match="stop after scheduling"):
+        cli._local_analysis(Namespace(**({flag: True} if flag else {})), stats)
+    assert stats == {"_scan_deadline": 15}
+
+
+@pytest.mark.parametrize("ready_first", [True, False])
+def test_cache_prep_waits_for_analysis_and_drained_local_workers(
+    tmp_path, monkeypatch, ready_first
+):
+    from concurrent.futures import Future
+    from factoryline import capability_evidence as lane, worker_budget as budget
+
+    calls = []
+
+    def submit(fn, *args):
+        calls.append(fn)
+        future = Future()
+        future.set_result((321, "tag", []))
+        return future
+
+    pool = _Namespace_refactor(submit=submit, shutdown=lambda **k: None)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", _Namespace_refactor(_max_workers=1))
+    monkeypatch.setattr(
+        budget, "cpu_kernel_profile", lambda: {"io_bound": 8, "process_pool": 6}
+    )
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "8")
+    path = tmp_path / "cache"
+    cache = (budget, tmp_path, lambda _: path, object())
+    state = lane._SensorWindow(pool, 4, lane.time.monotonic() + 60, None)
+    if ready_first:
+        state.analysis.set()
+
+    def ready(timeout):
+        assert calls == [lane._local_sensor_batch] * 5
+        return True
+
+    if not ready_first:
+        monkeypatch.setattr(state.analysis, "wait", ready)
+    state.run(iter(range(1, 6)), (), cache)
+    assert calls == [lane._local_sensor_batch] * 5 + [budget.prepare_file_cache]
+    calls.clear()
+    state = lane._SensorWindow(pool, 4, lane.time.monotonic() + 60, None)
+    state.analysis.set()
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "2")
+    state.prime(cache, set())
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "8")
+    path.touch()
+    state.prime(cache, set())
+    path.unlink()
+    state.deadline = lane.time.monotonic() + 29
+    state.prime(cache, set())
+    state.deadline += 60
+    state.cancel.set()
+    state.prime(cache, set())
+    assert not calls
+
+
+def test_retire_only_exclusive_pool_during_concurrent_borrow(monkeypatch):
+    from threading import current_thread
+    from factoryline import worker_budget as budget
+
+    owner = (123, object())
+    pool = _Namespace_refactor(
+        _pending_work_items={}, _scan_owner=(owner, current_thread())
+    )
+    monkeypatch.setattr(budget, "_SPAWN_POOL", pool)
+    token = budget._SCAN_PROGRESS.set(tuple(list(owner)))
+    try:
+        assert budget.persistent_spawn_pool(1) is pool
+        budget._SCAN_PROGRESS.set(owner)
+        budget.retire_spawn_pool(drain=pytest.fail)
+        assert budget._SPAWN_POOL is pool and pool._scan_owner is None
+    finally:
+        budget._SCAN_PROGRESS.reset(token)
+
+
+@pytest.mark.parametrize("resident", [False, True])
+def test_retire_only_after_concurrent_submission(tmp_path, monkeypatch, resident):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+    from threading import current_thread, Event
+    from factoryline import intent_quality, worker_budget as budget
+
+    acquired, resume = Event(), Event()
+    owner = (123, object())
+    pool = _Namespace_refactor(
+        _pending_work_items={}, _max_workers=1, _scan_owner=(owner, current_thread())
+    )
+    monkeypatch.setattr(budget, "_SPAWN_POOL", pool)
+    monkeypatch.setattr(budget, "optimal_worker_count", lambda *a, **kw: 2)
+    monkeypatch.setattr(intent_quality, "_database_prefetch_available", lambda: True)
+
+    def submit(*args):
+        acquired.set()
+        assert resume.wait(5)
+        return True
+
+    def borrow():
+        if not resident:
+            return budget.persistent_spawn_pool(1).submit()
+        stats = {"_resident_scan": (id(pool), None, "a" * 64)}
+        retained = {tmp_path / "model.py": b"import sqlite3"}
+        return scan_pool.queue_resident_database(tmp_path, retained, stats)[1]
+
+    pool.submit = submit
+    with ThreadPoolExecutor(1) as threads:
+        token = budget._SCAN_PROGRESS.set(owner)
+        try:
+            task = threads.submit(copy_context().run, borrow)
+            assert acquired.wait(5)
+            budget.retire_spawn_pool(drain=pytest.fail)
+            assert budget._SPAWN_POOL is pool
+        finally:
+            resume.set()
+            budget._SCAN_PROGRESS.reset(token)
+        assert task.result()
+
+
+def test_retire_only_idle_owned_model_before_fast_checks(monkeypatch):
+    from threading import current_thread
+    from factoryline import worker_budget as budget
+
+    stopped = []
+    pool = _Namespace_refactor(
+        _pending_work_items={1: True},
+        _scan_owner=object(),
+        shutdown=lambda **kw: stopped.append(kw),
+    )
+    monkeypatch.setattr(budget, "_SPAWN_POOL", pool)
+    monkeypatch.setattr(budget, "_SPAWN_POOL_FAILURE", None)
+    token = budget._SCAN_PROGRESS.set((123, object()))
+    try:
+        budget.retire_spawn_pool(drain=pytest.fail)
+        pool._pending_work_items.clear()
+        budget.retire_spawn_pool(drain=pytest.fail)
+        assert budget._SPAWN_POOL is pool
+        pool._scan_owner = budget._SCAN_PROGRESS.get(), current_thread()
+        pool._pending_work_items[1] = True
+        budget.retire_spawn_pool(drain=pytest.fail)
+        assert budget._SPAWN_POOL is pool
+        pool._pending_work_items.clear()
+        budget.retire_spawn_pool(drain=stopped.append)
+        assert budget._SPAWN_POOL is None and not budget.spawn_pool_failure()
+        assert stopped == [pool, {"wait": True, "cancel_futures": True}]
+    finally:
+        budget._SCAN_PROGRESS.reset(token)
+
+
 def test_scan_sensor_batches_bounded(tmp_path):
     from factoryline import capability_evidence as lane
 
@@ -13980,6 +14184,13 @@ def test_local_sensor_budget_shared_with_model_workers(tmp_path, monkeypatch):
     monkeypatch.setattr(budget, "_SPAWN_POOL", _Namespace_refactor(_max_workers=2))
     monkeypatch.setenv("FACTORY_SCAN_WORKERS", "8")
     assert lane._local_sensor_slots(files, {}, budget) == 5
+    profile["effective_cpus"] = 16
+    monkeypatch.setattr(budget, "_SPAWN_POOL", _Namespace_refactor(_max_workers=1))
+    for cap in (4, 8):
+        monkeypatch.setenv("FACTORY_SCAN_WORKERS", str(cap))
+        assert lane._local_sensor_slots(files, {}, budget) == cap - 1
+    profile["effective_cpus"] = 8
+    monkeypatch.setattr(budget, "_SPAWN_POOL", _Namespace_refactor(_max_workers=2))
     profile["override"] = 4
     assert lane._local_sensor_slots(files, {}, budget) == 2
     profile["busy_percent"] = 75

@@ -10,7 +10,7 @@ import subprocess
 import shutil
 import os
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import time
 from pathlib import Path
 
@@ -1904,7 +1904,13 @@ def _factoryd_session(root, options):
     with _claim_staged_check(directory) as owner:
         if not owner:
             raise ValueError("Already watching this workspace. Use factoryd --status.")
+        lease = (
+            _claim_staged_check(directory, "prewarm.lock")
+            if options.prewarm
+            else nullcontext(False)
+        )
         with (
+            lease as warm,
             staged_session(
                 root, auto_audit=True, trust_tests=options.trust_tests
             ) as request,
@@ -1915,7 +1921,7 @@ def _factoryd_session(root, options):
             watcher = AutoAudit(
                 root, directory, request, pool, options.assemble, policy=policy
             )
-            watcher.prewarm = watcher.warm_on_change = options.prewarm
+            watcher.prewarm = watcher.warm_on_change = warm
             try:
                 if options.panel:
                     return _audit_panel(watcher, options)

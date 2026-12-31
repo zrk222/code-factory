@@ -5670,6 +5670,19 @@ def _scan_security_sources(workspace, files, *args, **kwargs):
     from .review_integrity import model_warmup_scope
 
     with _scan_gc_budget(len(files)), scan_prefetched_trees(), model_warmup_scope():
+        stats = _SCAN_STATS.get()
+        if stats and stats.get("_scan_deadline") is not None:
+            from .audit_action_refs import warm_scan_pool
+
+            request = (workspace, tuple(files), integrity.prefetch_worker_model)
+            enabled = kwargs.get("cache_enabled", True)
+            warm_scan_pool(stats, request if enabled else None)
+            # Admit file-local work before the reserved model expands into memory.
+            bundle = stats.get("_prescan")
+            if bundle and bundle[:2] == request[:2] and stats.get("_resident_scan"):
+                _local.prepare_local_sensors(
+                    workspace, bundle[2][0], stats, integrity, _sensors
+                )
         return _scan_security_sources_inner(workspace, files, *args, **kwargs)
 
 
@@ -5695,15 +5708,8 @@ def _scan_security_sources_inner(
     list[dict[str, Any]],
     list[dict[str, Any]],
 ]:
-    findings: list[dict[str, Any]] = []
-    bindings: list[dict[str, Any]] = []
+    findings, bindings = [], []
     outcomes = {"syntax_error": 0, "unreadable": 0, "too_large": 0, "audited": 0}
-    stats = _SCAN_STATS.get()
-    if stats and stats.get("_scan_deadline") is not None:
-        from .audit_action_refs import warm_scan_pool
-
-        request = (workspace, tuple(files), integrity.prefetch_worker_model)
-        warm_scan_pool(stats, request if cache_enabled else None)
     if test_file_patterns is None:
         test_file_patterns, collection_identity = _pytest_collection_config(
             workspace, files, allow_unknown=_SECURITY_ONLY_SCAN.get() is True
@@ -5723,6 +5729,8 @@ def _scan_security_sources_inner(
         from .context_efficiency import _consume_security_snapshots
 
         scan_progress(phase="Python file analysis")
+        if window := _local._LOCAL_SENSORS.get():
+            window.analysis.set()
         rows = _consume_security_snapshots(
             workspace,
             files,
@@ -5749,10 +5757,7 @@ def _scan_security_sources_inner(
         security_snapshot_consumer=consume_security_snapshots,
         producer_source_model_out=producer_source_model_out,
     )
-    from .context_efficiency import (
-        _scan_missing_security_snapshot,
-        verify_database_context,
-    )
+    from . import context_efficiency as context
 
     database = _security_scan_database_context(
         workspace, source_bytes, python_inventory, database_projection
@@ -5761,7 +5766,7 @@ def _scan_security_sources_inner(
     if database_context is not None:
         database_context.update(database)
     for path in files:
-        scanned = _scan_missing_security_snapshot(
+        scanned = context._scan_missing_security_snapshot(
             snapshot_rows.pop(path, None),
             workspace,
             path,
@@ -5780,7 +5785,7 @@ def _scan_security_sources_inner(
         if outcome in outcomes:
             outcomes[outcome] += 1
     _verify_security_bindings(workspace, context_bindings + bindings)
-    verify_database_context(workspace, database, ReviewAuditError)
+    context.verify_database_context(workspace, database, ReviewAuditError)
     findings.sort(
         key=lambda item: (item["path"], item["line"], item["code"], item["column"])
     )

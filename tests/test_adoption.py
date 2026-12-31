@@ -9244,7 +9244,7 @@ def test_supervised_full_scan_budget_and_explicit_override():
         return wb.console_scan(lambda _: wb._scan_limit(Namespace(**options)), [])
 
     assert wb._scan_limit(Namespace(full=True)) is None
-    assert limit(full=True) == 150
+    assert limit(full=True) == 270
     assert limit(full=True, time_budget=42) == 42
     assert limit(staged=True) == limit(changed_default=True) == 90
     assert limit(full=False) == 90
@@ -9335,7 +9335,7 @@ def test_idle_prewarm_keeps_outer_deadline_and_restores_scan_state(
     )
 
     def launch(executable, argv, cwd, **kwargs):
-        assert kwargs["timeout"] == worker_budget._FULL_SCAN_SECONDS == 150
+        assert kwargs["timeout"] == worker_budget._PREWARM_SECONDS == 150
         assert float(argv[-1]) == 100.25 + kwargs["timeout"]
         lanes._prewarm_observations(argv[-2], float(argv[-1]))
         return {"ok": True, "stdout": b"stored"}
@@ -9347,9 +9347,7 @@ def test_idle_prewarm_keeps_outer_deadline_and_restores_scan_state(
     assert worker_budget._SCAN_STATS.get() is prior
     assert len(observed) == 1 and observed[0]["prewarm"]
     if sys.platform == "win32":
-        assert (
-            observed[0]["_scan_deadline"] == 100.25 + worker_budget._FULL_SCAN_SECONDS
-        )
+        assert observed[0]["_scan_deadline"] == 100.25 + worker_budget._PREWARM_SECONDS
     else:
         assert "_scan_deadline" not in observed[0]
 

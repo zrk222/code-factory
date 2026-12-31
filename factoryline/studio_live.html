@@ -561,6 +561,14 @@
     #agent-handoff label, #agent-draft strong {display:block;margin:6px 0}
     #agent-reads, #agent-draft {overflow-wrap:anywhere}
     #agent-handoff button {margin:8px 4px 12px 0}
+    #agent-preview {border-top:1px solid var(--border);margin-top:10px}
+    #agent-preview ul {padding:0;margin:0;list-style:none}
+    #agent-preview li {display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--border)}
+    #agent-preview li details {flex:1 1 16rem;min-width:0}
+    #agent-preview li p {margin:4px 0}
+    #agent-preview button[aria-pressed="true"] {border-color:var(--accent);color:var(--accent)}
+    #agent-preview button[aria-pressed="true"]::before {content:"✓ ";font-weight:700}
+    #agent-preview button {min-height:40px;margin:0 4px 0 0}
 
     /* Host-friendly chrome: sticky frosted header, texture, reconnect */
     body::before {
@@ -5957,7 +5965,7 @@
         for (const b of group.children) b.setAttribute("aria-pressed",String(b.dataset.checkProfile===profile));
         const title = document.createElement("strong");
         title.textContent = team ? "Strict · origin/main" : "Staged files";
-        scope.replaceChildren(title, team ? " Clean branch · 240s limit" : " Offline · 10s limit");
+        scope.replaceChildren(title, team ? " Clean branch · 270s limit" : " Offline · 10s limit");
         generation++;
         resetCopy();
         copy.title="Copy factory check --"+profile+" · "+scope.textContent;
@@ -8542,6 +8550,7 @@
     function agentView(since) {
       const now=performance.now();
       if (!agentFrameAt || paused || failures || document.hidden || !latestLive || now-agentFrameAt>5000) {
+        if (previewConsent) stopPreview();
         agentBody="";
         revokeDetails();
         return {state:"UNAVAILABLE",authority:"none",evidence_class:"deterministic"};
@@ -8570,6 +8579,7 @@
         next_action:evidenceAction(next,check_sha256),
         jev,jev_scope:"workspace_history",evidence_class:"deterministic",authority:"none"};
       const key=JSON.stringify([body,check?.receipt_sha256,check?.evidence_revision,scopeData?.snapshot,receiptPins()]);
+      if (previewConsent && !previewAllowed(body)) stopPreview();
       if (key!==agentBody) {
         revokeDetails();
         agentBody=key;
@@ -8678,6 +8688,80 @@
       bindRead(record);
       return {...result,read_receipt:readJournal.at(-1)};
     }
+    const samplePacks=[
+      {name:"Team evidence pack",status:"Checkout tests passed. A reviewer flagged a missing refund case.",
+        next:"Add the refund test and attach the new check receipt."},
+      {name:"AppForge release pack",status:"Build 42 passed on iPhone. The tablet layout still needs review.",
+        next:"Capture the tablet checkout screen and add it to the release notes."},
+      {name:"Agency workspace",status:"The client approved the homepage. The contact form awaits sign-off.",
+        next:"Send the client the form test results for review."}
+    ];
+    let previewConsent=null;
+    const previewAllowed=frame=>frame.next==="REVIEW_PROOF" && pinOK(frame.check_sha256);
+    function stopPreview() {
+      previewConsent=null;
+      const status=document.getElementById?.("preview-status");
+      if (status) status.textContent="Sharing off";
+    }
+    function installPreview() {
+      const panel=pilotNode("agent-handoff");
+      if (pilotNode("agent-preview")) return;
+      const preview=document.createElement("details");
+      preview.id="agent-preview";
+      const add=(tag,text,id)=>{
+        const node=document.createElement(tag);
+        if (id) node.id=id;
+        if (tag==="button") node.type="button";
+        node.textContent=text;
+        preview.append(node);
+        return node;
+      };
+      add("summary","Sample product packs");
+      add("p","Expand a pack for an example handoff. Interest stays in this tab. No purchases or billing. Sharing adds only the examples to factory.capabilities.").className="details";
+      const list=add("ul","","preview-packs");
+      const status=add("p","Sharing off","preview-status");
+      status.setAttribute("role","status");
+      const share=add("button","Share samples with agent","preview-share");
+      const reset=add("button","Reset interest and sharing","preview-reset");
+      const choices=samplePacks.map(pack=>{
+        const row=document.createElement("li"),copy=document.createElement("details");
+        const title=document.createElement("summary"),button=document.createElement("button");
+        const example=document.createElement("p"),next=document.createElement("p");
+        title.textContent=pack.name;
+        example.textContent="Example status · "+pack.status;
+        next.textContent="Next action · "+pack.next;
+        copy.append(title,example,next);
+        button.type="button";
+        button.textContent="Interested";
+        button.setAttribute("aria-label","Interested in "+pack.name);
+        button.setAttribute("aria-pressed","false");
+        button.addEventListener("click",()=>{
+          button.setAttribute("aria-pressed",String(button.getAttribute("aria-pressed")!=="true"));
+        });
+        row.append(copy,button);
+        list.append(row);
+        return button;
+      });
+      const close=()=>{if (!panel.open || !preview.open) stopPreview();};
+      panel.addEventListener("toggle",close);
+      preview.addEventListener("toggle",close);
+      reset.addEventListener("click",()=>{
+        for (const choice of choices) choice.setAttribute("aria-pressed","false");
+        stopPreview();
+      });
+      share.addEventListener("click",()=>{
+        const frame=agentView();
+        if (!previewAllowed(frame) || !readScope() ||
+            !enabledReads.has("factory.capabilities") || !liveAgentContext) {
+          stopPreview();
+          status.textContent="Sharing requires a current passing check and browser permission.";
+          return;
+        }
+        previewConsent={panel,preview};
+        status.textContent="Sharing samples until you close this panel, pause Live or reset.";
+      });
+      pilotNode("agent-options").before(preview);
+    }
     async function queryEvidence(name,input,frame) {
       if (name==="factory.live_status") return frame;
       if (name==="factory.capabilities") {
@@ -8706,14 +8790,19 @@
       if (tool.epoch!==permissionEpoch || !enabledReads.has(name) || !readScope()) return base;
       if (allowance<=0) return {state:"LIMIT",authority:"none",evidence_class:"deterministic"};
       const frame=agentView(name==="factory.live_status"?input.since:null);
+      const consent=tool.consent;
       const data=frame.state==="READY"?await queryEvidence(name,input,frame):frame;
+      if (name==="factory.capabilities" && consent===previewConsent && consent?.panel.open && consent.preview.open && previewAllowed(frame)) {
+        data.product_preview={illustrative:true,samples:samplePacks.map(pack=>({...pack}))};
+      }
       if (data.rows || data.events) data.details_sha256=await hashRead(data.rows||data.events);
       const result={...base,state:"READY",revision:frame.revision,check_sha256:frame.check_sha256,
         checkpoint_sha256:frame.checkpoint_sha256,...data,
         ...(frame.attention?.length?{required_next:"FIX_OPEN_FAILURE"}:{})};
       const receipt=await prepareReadReceipt(name,result);
       if (signal?.aborted) {revokeDetails();throw signal.reason;}
-      if (tool.epoch!==permissionEpoch || !readScope() || !enabledReads.has(name) || (frame.revision && agentView().revision!==frame.revision)) {
+      if (tool.epoch!==permissionEpoch || !readScope() || !enabledReads.has(name) || (frame.revision && agentView().revision!==frame.revision) ||
+          (result.product_preview && (consent!==previewConsent || !consent?.panel.open || !consent.preview.open))) {
         revokeDetails();
         return base;
       }
@@ -8738,6 +8827,7 @@
         box.type="checkbox";box.checked=true;
         box.addEventListener("change",()=>{
           permissionEpoch++;
+          if (name==="factory.capabilities") stopPreview();
           if (box.checked) enabledReads.add(name);else enabledReads.delete(name);
           revokeDetails();
         });
@@ -8763,8 +8853,8 @@
             if (signal?.aborted) throw signal.reason;
             if (!readArgs(info.inputSchema,input)) throw new TypeError("Invalid read parameters");
             if (allowance<=0) return {state:"LIMIT",authority:"none",evidence_class:"deterministic"};
-            const epoch=permissionEpoch;
-            const run=readChain.then(()=>performRead({name,epoch},input,signal));
+            const request={name,epoch:permissionEpoch,consent:previewConsent};
+            const run=readChain.then(()=>performRead(request,input,signal));
             readChain=run.catch(()=>{});
             return run;
           };
@@ -8780,6 +8870,7 @@
       } catch { agentStatus.textContent="WebMCP unavailable"; }
     }
     function paintAgent() {
+      if (previewConsent && (paused || !agentFrameAt)) stopPreview();
       if (!agentFrameAt) {agentBody="";revokeDetails();}
       if (draftRevision) agentView();
       if (!agentPanel.open) return;
@@ -8812,7 +8903,11 @@
       if (target.tabIndex<0) target.tabIndex=-1;
       target.focus();
     });
-    agentPanel.addEventListener("toggle",paintAgent);
+    agentPanel.addEventListener("toggle",()=>{
+      if (agentPanel.open) installPreview();
+      paintAgent();
+    });
+    if (agentPanel.open) installPreview();
     agentCopy.addEventListener("click",async()=>{
       const frame=agentView();
       if (frame.state!=="READY") return paintAgent();

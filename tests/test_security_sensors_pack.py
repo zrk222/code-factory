@@ -2572,12 +2572,16 @@ def test_dependency_policy_distinguishes_parsed_inputs_from_unsupported_syntax(
         assert rows[name]["reason_code"]
 
 
-def test_gitleaks_digest_requires_current_ruleset_and_exact_reproduction(tmp_path):
+@pytest.mark.parametrize("padding", ["", "# metadata\n" * 60], ids=["small", "large"])
+def test_gitleaks_digest_requires_current_ruleset_and_exact_reproduction(
+    tmp_path, padding
+):
     from hashlib import sha256
+    from factoryline.adoption import _finish_file_policy, _inventory_policy
     from factoryline.repo_scan_lanes import _bind_file_policy
 
     first = '[[rules]]\nid = "private-key"\n'
-    rest = '[[rules]]\nid = "other"\n'
+    rest = '[[rules]]\nid = "other"\n' + padding
     config = first + rest
     digest = sha256(rest.encode()).hexdigest()
     lane = dict(
@@ -2592,7 +2596,7 @@ def test_gitleaks_digest_requires_current_ruleset_and_exact_reproduction(tmp_pat
     )
     plan = dict(schema="factory.deep-execution.v2", lanes=[lane])
 
-    def scan():
+    def scan(limit=1, finish=_finish_file_policy):
         rows = _policy_rows_from_files(
             tmp_path, {"rules.toml": config, "plan.json": json.dumps(plan)}
         )
@@ -2601,10 +2605,16 @@ def test_gitleaks_digest_requires_current_ruleset_and_exact_reproduction(tmp_pat
             "assessment": {"files_truncated": False},
             "static_security": {},
         }
-        _bind_file_policy(tmp_path, result, rows, 10, None)
+        _bind_file_policy(
+            tmp_path, result, rows, limit, None, finish, _inventory_policy
+        )
         return result["file_policy"]
 
     clean = scan()
+    assert clean == scan(10, None)
+    limited = scan(1, None)
+    assert limited["gaps"] == 1
+    assert not any(r.get("verified_rule_config_sha256") for r in limited["files"])
     assert not clean["leads"]
     assert any(
         row.get("verified_rule_config_sha256") == lane["ruleset_sha256"]
@@ -2621,6 +2631,18 @@ def test_gitleaks_digest_requires_current_ruleset_and_exact_reproduction(tmp_pat
     lane["mutation_config_sha256"]["private-key"] = digest
     plan["private-key"] = digest
     assert len(scan()["leads"]) == 1
+
+
+def test_default_policy_pages_share_byte_budget(tmp_path, monkeypatch):
+    from factoryline.security_sensors import fast_checks as checks
+
+    rows = _policy_rows_from_files(
+        tmp_path, dict.fromkeys(("a.json", "b.json", "c.json"), "{}")
+    )
+    monkeypatch.setattr(checks, "_POLICY_TOTAL", 4)
+    policy = checks.check_file_policy(tmp_path, rows, 1, paged=True)
+    assert [r["handling"] for r in policy["files"]] == ["json", "json", "byte_budget"]
+    assert policy["gaps"] == 1
 
 
 def test_policy_report_formats_validate_every_record(tmp_path):

@@ -6252,6 +6252,182 @@ def test_context_brief_prioritizes_failures_and_bounds_visible_manifests(
     assert "--staged" not in blocked["next_action"]
 
 
+def _staged_brief_fixture(tmp_path, monkeypatch, *, panel=True):
+    import time
+    from factoryline import ide_playbook, live_activity as live, repo_coordination
+
+    root = _agy_workspace(tmp_path, "work.py", "n = 1\n")
+    (root / ".git/info/exclude").write_text(".factory/\n", encoding="utf-8")
+    if panel:
+        _agy_edit(root, "work.py", "n = 2\n")
+    else:
+        (root / "work.py").write_text("n = 2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "work.py"], cwd=root, check=True)
+    snapshot = repo_coordination._check_snapshot(
+        root, time.monotonic() + 10, None, False
+    )
+    check = dict(
+        verdict="PASS",
+        scope="staged",
+        receipt_bound=True,
+        receipt_sha256="a" * 64,
+        binding=dict(
+            view_sha256=live._workspace_hash(root),
+            snapshot_sha256=live.compat_sha(snapshot),
+        ),
+    )
+    operations = []
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: None)
+    monkeypatch.setattr(
+        live, "_workspace_operations", lambda *a, **kw: (operations, check)
+    )
+    return root, check, operations
+
+
+def _ide_brief(root, *, antigravity=False):
+    from factoryline import mcp
+
+    params = {"name": "factory.context_brief", "arguments": {}}
+    if antigravity:
+        params["name"] = "factory_context_brief"
+        result = _agy_call(root, "tools/call", **params)["result"]
+    else:
+        result = mcp._tools_call(root, params)
+    (only,) = result["content"]
+    assert len(only["text"].encode()) < 2048
+    assert "work.py" not in only["text"]
+    return json.loads(only["text"])
+
+
+@pytest.mark.parametrize("panel", [True, False])
+def test_context_brief_reuses_only_the_same_staged_snapshot(
+    tmp_path, monkeypatch, panel
+):
+    root, check, _ = _staged_brief_fixture(tmp_path, monkeypatch, panel=panel)
+    brief = _ide_brief(root)
+    assert brief == _ide_brief(root, antigravity=True)
+    assert brief["staged_receipt"] == {
+        "receipt_sha256": check["receipt_sha256"],
+        "files": 1,
+    }
+    assert "Reuse" in brief["next_action"] and not any(brief["authority"].values())
+    (root / "work.py").write_text("n = 3\n", encoding="utf-8")
+    assert "staged_receipt" not in _ide_brief(root)
+    subprocess.run(["git", "add", "work.py"], cwd=root, check=True)
+    assert "staged_receipt" not in _ide_brief(root)
+
+
+def test_context_brief_rejects_other_scopes_gaps_and_active_runs(tmp_path, monkeypatch):
+    from factoryline import ide_playbook
+
+    root, check, rows = _staged_brief_fixture(tmp_path, monkeypatch)
+    original = check.copy()
+    for change in (
+        dict(verdict="WARN"),
+        dict(scope="pr"),
+        dict(receipt_bound=False),
+        dict(receipt_sha256="short"),
+        dict(thread_state="unverified"),
+        dict(external=True),
+        dict(file_limits=[{"count": 1}]),
+        dict(binding={}),
+        dict(dependency_check="BLOCK"),
+    ):
+        check.clear()
+        check.update(original | change)
+        assert "staged_receipt" not in _ide_brief(root), change
+    check.update(original | {"dependency_check": "PASS"})
+    rows.append({"status": "running"})
+    assert "staged_receipt" not in _ide_brief(root)
+    rows.clear()
+    assert "staged_receipt" in _ide_brief(root)
+    monkeypatch.setattr(
+        ide_playbook, "_open_failure", lambda *_: ("id", "check failed")
+    )
+    assert _ide_brief(root, antigravity=True)["marker"] == "OPEN_FAILURE_FIRST"
+
+
+def test_staged_brief_receipt_preserves_worker_review_and_rejects_partial_coverage(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+
+    root, check, _ = _staged_brief_fixture(tmp_path, monkeypatch)
+    operation = tmp_path / "operation-1.json"
+    binding = check["binding"]
+    head = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=root, text=True
+    ).strip()
+    row = dict(status="finished", exit_code=0)
+    worker = dict(language="go", state="REVIEW_REQUIRED", sources=1, covered=1)
+    for coverage in (worker, worker | dict(state="INCOMPLETE", covered=0)):
+        daily = dict(
+            **binding,
+            scope="staged",
+            task=None,
+            verdict="PASS",
+            weekly={},
+            receipt_sha256="b" * 64,
+            base_commit=head,
+            elapsed_ms=20,
+            lanes=1,
+            worker_coverage=[coverage],
+        )
+        daily["summary_sha256"] = live.compat_sha(daily)
+        live.write_live_record(operation.with_suffix(".daily"), daily)
+        check.clear()
+        check.update(live._daily_summary(operation, row))
+        brief = _ide_brief(root)
+        if coverage == worker:
+            assert brief["staged_receipt"]["worker_review_required"] is True
+        else:
+            assert "staged_receipt" not in brief
+
+
+def test_context_brief_rejects_head_change_and_new_untracked_file(
+    tmp_path, monkeypatch
+):
+    root, _, _ = _staged_brief_fixture(tmp_path, monkeypatch, panel=False)
+    new_file = root / "untracked.py"
+    new_file.write_text("a = 2\n", encoding="utf-8")
+    assert "staged_receipt" not in _ide_brief(root)
+    subprocess.run(["git", "add", new_file.name], cwd=root, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-qm",
+            "new base",
+            "--only",
+            new_file.name,
+        ],
+        cwd=root,
+        check=True,
+    )
+    assert "staged_receipt" not in _ide_brief(root)
+
+
+def test_antigravity_brief_puts_blockers_before_panel_overflow(tmp_path, monkeypatch):
+    from factoryline import agui
+
+    warning = dict(
+        new=True, severity="warning", line=1, lane="local", rule="W", message="review"
+    )
+    rows = [("first.py", warning)] * agui._AGY_MAX_LINES
+    rows.append(("last.py", warning | dict(severity="error")))
+    monkeypatch.setattr(agui, "_agy_take_fresh", lambda *_: rows)
+    message = agui._agy_pre_invocation(_agy_payload(_agy_workspace(tmp_path)))[
+        "injectSteps"
+    ][0]["systemMessage"]
+    listing = message["systemMessage"]
+    assert listing.index("last.py") < listing.index("first.py")
+    assert "1 more in factory_live_panel" in listing
+
+
 def test_mcp_puts_an_open_failure_before_every_answer(tmp_path, monkeypatch):
     from factoryline import ide_playbook, mcp
 
@@ -6339,6 +6515,20 @@ const crypto = require('crypto');
 
 async function runLive(mode) {{
   const registered = [];
+  const element = () => ({{
+    open: false, children: [], attributes: {{}},
+    setAttribute(key, value) {{ this.attributes[key] = value; }},
+    getAttribute(key) {{ return this.attributes[key]; }},
+    append(...children) {{ this.children.push(...children); }},
+    addEventListener(event, listener) {{ this[event] = listener; }}
+  }});
+  const nodes = {{'agent-handoff':element(), 'agent-options':element()}};
+  let mounted = 0;
+  nodes['agent-options'].before = preview => {{
+    mounted++;
+    assert.strictEqual(preview.id, 'agent-preview');
+    for (const item of [preview,...preview.children]) if (item.id) nodes[item.id]=item;
+  }};
   const statusEl = {{ textContent: '' }};
   const navModelContext = mode === 'register'
     ? {{ registerTool: async (t) => registered.push(t) }}
@@ -6349,7 +6539,7 @@ async function runLive(mode) {{
   const ctx = {{
     window: win,
     navigator: {{ modelContext: navModelContext }},
-    document: {{ hidden: false, getElementById: () => null }},
+    document: {{ hidden: false, createElement: element, getElementById: id => nodes[id] }},
     location: {{ hostname: '127.0.0.1', protocol: 'http:' }},
     performance: {{ now: () => 1000 }},
     crypto: crypto.webcrypto,
@@ -6370,11 +6560,12 @@ async function runLive(mode) {{
     agentBody: '',
     agentRevision: '',
     agentStatus: statusEl,
-    pilotNode: () => ({{ value: '', textContent: '' }}),
+    pilotNode: id => nodes[id],
   }};
   ctx.globalThis = ctx;
   const code = {json.dumps(snippet)} + '\\n(async () => {{ await registerLiveAgent(); await registerLiveAgent(); return {{ status: agentStatus.textContent, tools: registered }}; }})();';
-  const result = await vm.runInNewContext(code, {{ ...ctx, registered }});
+  ctx.registered = registered;
+  const result = await vm.runInNewContext(code, ctx);
   assert.strictEqual(result.status, 'WebMCP ready');
   assert.strictEqual(result.tools.length, 8);
   const statusTool = result.tools.find((t) => t.name === 'factory.live_status');
@@ -6385,6 +6576,104 @@ async function runLive(mode) {{
   const caps = await capsTool.execute({{}});
   assert.strictEqual(caps.tools.length, 8);
   assert(typeof caps.ticket === 'string' && caps.ticket.length > 0);
+  assert(!('product_preview' in caps));
+  vm.runInContext('installPreview(); installPreview()', ctx);
+  assert.strictEqual(mounted, 1);
+  assert.strictEqual(nodes['preview-status'].getAttribute('role'), 'status');
+  assert.strictEqual(nodes['preview-status'].textContent, 'Sharing off');
+  nodes['agent-handoff'].open = nodes['agent-preview'].open = true;
+  const share = nodes['preview-share'].click;
+  const rows = nodes['preview-packs'].children;
+  const choices = rows.map(row => row.children[1]);
+  assert.strictEqual(choices.length, 3);
+  for (const choice of choices) {{
+    assert.strictEqual(choice.textContent, 'Interested');
+    assert.strictEqual(choice.getAttribute('aria-pressed'), 'false');
+    choice.click();
+    assert.strictEqual(choice.getAttribute('aria-pressed'), 'true');
+  }}
+  choices[0].click();
+  assert.strictEqual(choices[0].getAttribute('aria-pressed'), 'false');
+  assert.strictEqual(choices[1].getAttribute('aria-pressed'), 'true');
+  share();
+  assert(!('product_preview' in await capsTool.execute({{}})));
+  ctx.latestLive.daily_check = {{ verdict: 'PASS', receipt_sha256: 'a'.repeat(64) }};
+  ctx.currentScope = () => true;
+  assert(!('product_preview' in await capsTool.execute({{}})));
+  const beforeConsent = capsTool.execute({{}});
+  share();
+  assert(!('product_preview' in await beforeConsent));
+  const preview = (await capsTool.execute({{}})).product_preview;
+  assert.strictEqual(preview.illustrative, true);
+  assert.deepStrictEqual(Array.from(preview.samples, pack => pack.name),
+    ['Team evidence pack','AppForge release pack','Agency workspace']);
+  for (const [index, pack] of preview.samples.entries()) {{
+    const detail = rows[index].children[0];
+    assert.strictEqual(detail.open, false);
+    assert.deepStrictEqual(detail.children.map(el => el.textContent),
+      [pack.name, 'Example status · '+pack.status, 'Next action · '+pack.next]);
+    if (index === 0) console.log(detail.children[1].textContent);
+    assert.deepStrictEqual(Object.keys(pack), ['name','status','next']);
+  }}
+  choices[0].click();
+  assert.deepStrictEqual((await capsTool.execute({{}})).product_preview, preview);
+  assert(!('product_preview' in await statusTool.execute({{}})));
+  for (const id of ['agent-preview','agent-handoff']) {{
+    nodes[id].open = false;
+    nodes[id].toggle();
+    nodes[id].open = true;
+    assert(!('product_preview' in await capsTool.execute({{}})));
+    share();
+  }}
+  ctx.cards[0].dataset.openError = 'true';
+  assert(!('product_preview' in await capsTool.execute({{}})));
+  ctx.cards[0].dataset.openError = 'false';
+  assert(!('product_preview' in await capsTool.execute({{}})));
+  for (const verdict of ['BLOCK','WARN','INCOMPLETE']) {{
+    share();
+    ctx.latestLive.daily_check.verdict = verdict;
+    assert(!('product_preview' in await capsTool.execute({{}})));
+    ctx.latestLive.daily_check.verdict = 'PASS';
+    assert(!('product_preview' in await capsTool.execute({{}})));
+  }}
+  share();
+  ctx.currentScope = () => false;
+  assert(!('product_preview' in await capsTool.execute({{}})));
+  ctx.currentScope = () => true;
+  assert(!('product_preview' in await capsTool.execute({{}})));
+  const original = vm.runInContext('prepareReadReceipt', ctx);
+  for (const revoke of [
+    () => nodes['preview-reset'].click(),
+    () => {{ ctx.latestLive.daily_check.verdict = 'BLOCK'; }},
+    () => {{ ctx.currentScope = () => false; }},
+    () => {{ ctx.cards[0].dataset.openIssue = 'true'; }},
+    () => {{ ctx.paused = true; }}
+  ]) {{
+    share();
+    ctx.prepareReadReceipt = async (name, result) => {{
+      assert(result.product_preview);
+      revoke();
+      return original(name, result);
+    }};
+    const pending = await capsTool.execute({{}});
+    assert.strictEqual(pending.state, 'UNAVAILABLE');
+    assert(!('product_preview' in pending));
+    ctx.prepareReadReceipt = original;
+    ctx.latestLive.daily_check.verdict = 'PASS';
+    ctx.currentScope = () => true;
+    ctx.cards[0].dataset.openIssue = 'false';
+    ctx.paused = false;
+    assert(!('product_preview' in await capsTool.execute({{}})));
+  }}
+  share();
+  ctx.paused = true;
+  assert(!('product_preview' in await capsTool.execute({{}})));
+  ctx.paused = false;
+  share();
+  choices[1].click();
+  nodes['preview-reset'].click();
+  assert(choices.every(choice => choice.getAttribute('aria-pressed') === 'false'));
+  assert(!('product_preview' in await capsTool.execute({{}})));
 }}
 
 (async () => {{
@@ -6399,9 +6688,18 @@ async function runLive(mode) {{
 }})().catch((err) => {{ console.error(err); process.exit(1); }});
 """
     done = subprocess.run(
-        [node], input=script, capture_output=True, text=True, timeout=30, check=True
+        [node],
+        input=script,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+        check=True,
     )
-    assert "WEBMCP_NAVIGATOR_OK" in done.stdout
+    # Check both directions across the Node pipe, even on non-UTF-8 Windows.
+    labels = done.stdout.splitlines()
+    assert labels[-1] == "WEBMCP_NAVIGATOR_OK"
+    assert len(labels) == 3 and labels[0] == labels[1]
+    assert labels[0].startswith("Example status · ")
 
 
 def test_project_share_rejects_stale_file_and_unrelated_receipt(tmp_path, monkeypatch):

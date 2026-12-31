@@ -7,6 +7,7 @@ authority boundary.
 
 from __future__ import annotations
 
+from functools import partial
 from hashlib import sha256
 from html import escape as _xml_escape
 import json
@@ -15,6 +16,7 @@ import string
 from pathlib import Path
 import re
 import stat
+import time
 from tempfile import NamedTemporaryFile
 from typing import Any
 from urllib.parse import quote as _url_quote
@@ -328,25 +330,85 @@ def _current_share_file(workspace, entry, agui):
     ).hexdigest() == entry.get("source_sha256")
 
 
-def _share_check_matches(workspace, check, paths, live):
-    if (
-        not paths
-        or not check.get("receipt_bound")
-        or check.get("thread_state") not in (None, "match")
+def _matched_check_paths(workspace, check, live):
+    if not check.get("receipt_bound") or check.get("thread_state") not in (
+        None,
+        "match",
     ):
-        return False
+        return set()
     routed = []
     context = live._review_context(workspace, check, routed_paths=routed)
     if (
         context.get("impact", {}).get("dependencies")
         and check.get("dependency_check") != "PASS"
     ):
-        return False
+        return set()
+    paths = set(routed)
     return (
-        context["state"] == "match"
-        and context["count"] == len(paths)
-        and set(routed) == paths
+        paths
+        if context["state"] == "match" and context["count"] == len(paths)
+        else set()
     )
+
+
+def _share_check_matches(workspace, check, paths, live):
+    return bool(paths) and _matched_check_paths(workspace, check, live) == paths
+
+
+def _brief_panel_matches(workspace, panel, paths, agui):
+    entries = panel["files"]
+    if len(entries) != panel["totals"]["files"]:
+        return False
+    if entries and {row["path"] for row in entries} != paths:
+        return False
+    return all(
+        row.get("state") == "audited"
+        and not row.get("findings")
+        and not row.get("omitted")
+        and _current_share_file(workspace, row, agui)
+        for row in entries
+    )
+
+
+def _brief_candidate(check, live):
+    return (
+        check.get("scope") == "staged"
+        and check.get("verdict") == "PASS"
+        and live._weekly_digest(check.get("receipt_sha256"))
+        and check.get("receipt_bound") is True
+        and not check.get("external")
+        and not check.get("file_limits")
+        and all(
+            row["state"] == "REVIEW_REQUIRED" and row["covered"] == row["sources"]
+            for row in check.get("worker_coverage", ())
+        )
+        and check.get("dependency_check") != "BLOCK"
+    )
+
+
+def staged_brief_receipt(workspace, panel, agui):
+    """A local hint for the current index only. Never authorizes a gate."""
+    from . import live_activity as live
+    from .repo_coordination import _check_dirty, _check_git
+
+    try:
+        operations, check = live._workspace_operations(workspace, strict=True)
+        if not check or not _brief_candidate(check, live):
+            return None
+        if any(row["status"] == "running" for row in operations):
+            return None
+        paths = _matched_check_paths(workspace, check, live)
+        if not paths or not _brief_panel_matches(workspace, panel, paths, agui):
+            return None
+        git = partial(_check_git, workspace, time.monotonic() + 1.6, offline=True)
+        if _check_dirty(git, None):
+            return None
+        receipt = {"receipt_sha256": check["receipt_sha256"], "files": len(paths)}
+        if check.get("worker_coverage"):
+            receipt["worker_review_required"] = True
+        return receipt
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def _share_activity(workspace, paths):

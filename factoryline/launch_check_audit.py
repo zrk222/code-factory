@@ -938,6 +938,94 @@ def _rule_fixture_policy(text: str, row: dict, cred_re):
     return "rule_fixture", _cred_signals(text, cred_re)
 
 
+def metadata_only_review(args, report, snapshot):
+    """A Team review of policy-checked metadata has no changed code to test."""
+    if (
+        report.get("profile") != "team"
+        or args.agent
+        or args.task
+        or args.feature
+        or getattr(args, "require_complete", False)
+        or report["missions"]
+        or report["required_security"]
+    ):
+        return False
+    return any(
+        lane.get("lane") == "scan"
+        and lane.get("state") == "PASS"
+        and lane.get("metadata_checks", {}).get("files", {}).keys()
+        == set(snapshot["paths"])
+        for lane in report["lanes"]
+    )
+
+
+def _checked_metadata_files(policy, names, kinds):
+    if (
+        not names
+        or not names <= kinds.keys()
+        or policy.get("state") != "OBSERVED"
+        or policy.get("gaps") != 0
+        or policy.get("leads") != []
+    ):
+        return None
+    files = [f for f in policy.get("files", []) if f["path"] in names]
+    if len(files) != len(names) or {f["path"] for f in files} != names:
+        return None
+    if any(
+        f.get("handling") != kinds[f["path"]]
+        or f.get("language") != "data"
+        or type(f.get("rules_checked")) is not int
+        or f["rules_checked"] < 1
+        for f in files
+    ):
+        return None
+    return files
+
+
+def bind_repository_metadata(root, deadline, snapshot, row):
+    """Bind reviewed metadata to regular blobs in the exact committed diff."""
+    if snapshot["base"] == snapshot["head"]:
+        return
+
+    from hashlib import sha256
+    from .repo_coordination import (
+        _check_git,
+        _commit_diff,
+        _index_changes,
+    )
+    from .security_sensors.fast_checks import _policy_format, _staged_text_problem
+
+    kinds = {".gitignore": "gitignore", "LICENSE": "license_text"}
+    names = {p for p in snapshot["paths"] if not Path(p).suffix}
+    files = _checked_metadata_files(row.get("file_policy", {}), names, kinds)
+    if not files:
+        return
+    raw = _check_git(root, deadline, *_commit_diff(snapshot["base"], snapshot["head"]))
+    if sha256(raw).hexdigest() != snapshot["change_sha256"]:
+        return
+    blobs = [(p, oid) for p, oid in _index_changes(raw)[1] if p in names]
+    if {p for p, _ in blobs} != names:
+        return
+    expected = {f["path"]: f.get("sha256") for f in files}
+    pins = {}
+    for path, oid in blobs:
+        if int(_check_git(root, deadline, "cat-file", "-s", oid)) > _LAUNCH_MAX_BYTES:
+            return
+        data = _check_git(root, deadline, "cat-file", "blob", oid)
+        pins[path] = sha256(data).hexdigest()
+        if _staged_text_problem(data, "plain", None, path):
+            return
+        if pins[path] != expected[path]:
+            # Windows checkouts can expand LF. Recheck the actual committed bytes.
+            expanded = sha256(data.replace(b"\n", b"\r\n")).hexdigest()
+            if expanded != expected[path] or _policy_format(data, path, {}) != (
+                kinds[path],
+                [],
+            ):
+                return
+    row["metadata_checks"] = {"files": pins}
+
+
 def _plain_text_policy(kind: str, text: str, row: dict, cred_re, *, req: bool = False):
     if _RAW_CONTROL.search(text):
         return "binary", ()

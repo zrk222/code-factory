@@ -52,7 +52,7 @@ not turn a source merge into release approval.
 | Devin | `code-factory-evidence` plugin 2.1.6 | Source-pinned contribution to `CognitionAI/devin-marketplace`, after live plugin tool acceptance | Accepted marketplace contribution and indexed entry; a submitted PR is pending review, not public availability |
 | OpenCode | Native `code-factory-opencode` plugin 2.1.6 | Build a self-contained module and install under `.opencode/plugins/`; publish a registry package only after registry authentication and independent receipt | Project plugin loads and CF/ForgeLine lanes run or report exact limits |
 | Muse | 2.1.6 candidate. Published [Code Factory Build Audit 2.0.2](https://github.com/zrk222/code-factory/releases/download/v0.55.0/code-factory-build-audit-2.0.2.zip) | The plugin ZIP stays on its original release when core updates | Verify the plugin version locally and record Meta moderation independently |
-| Codex and Claude Code | Code Factory for LangGraph 2.1.6 | Local MCP plugin for core 0.56.7 | A local install does not establish directory approval |
+| Codex and Claude Code | Code Factory for LangGraph 2.1.6 | Local MCP plugin for core 0.56.8 | A local install does not establish directory approval |
 | Product Hunt | Product page, gallery, and YouTube link | Signed-in maker editor | Public page visibly reflects the new copy/media |
 
 ### Verify the release handoff

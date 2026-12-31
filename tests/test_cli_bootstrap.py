@@ -3103,8 +3103,36 @@ def test_daily_check_profiles_use_index_and_branch(tmp_path, capsys):
     assert team["snapshot"]["base"] == base and team["policy"] == "block"
     assert team["lanes"][0]["scan_scope"] == "workspace"
     assert all(row["lane"] != "first-proof" for row in team["lanes"])
-    assert main([*args, "--team", "--json", "--budget", "241"]) == 2
-    assert "240" in capsys.readouterr().out
+    assert main([*args, "--team", "--json", "--budget", "271"]) == 2
+    assert "270" in capsys.readouterr().out
+
+
+def test_team_profile_tracks_repository_metadata_without_waiving_other_paths(
+    tmp_path, capsys
+):
+    _git(tmp_path, "init", "-q")
+    (tmp_path / "value.py").write_text("value = 1\n", encoding="utf8")
+    ignore = tmp_path / ".gitignore"
+    ignore.write_text("generated/\n", encoding="utf8")
+    base = _commit(tmp_path, "base")
+    _git(tmp_path, "update-ref", "refs/remotes/origin/main", base)
+    ignore.write_text("generated/\nbuild/\n", encoding="utf8")
+    (tmp_path / "LICENSE").write_text("MIT License\n", encoding="utf8")
+    _commit(tmp_path, "repository metadata")
+    team = _daily_verdict(tmp_path, capsys, "--team")
+    assert team["verdict"] == "PASS", (team["actions"], team["lanes"])
+    assert set(team["snapshot"]["paths"]) == {".gitignore", "LICENSE"}
+    scan = next(lane for lane in team["lanes"] if lane["lane"] == "scan")
+    assert set(scan["metadata_checks"]["files"]) == {".gitignore", "LICENSE"}
+    (tmp_path / "value.py").write_text("value = 2\n", encoding="utf8")
+    _commit(tmp_path, "mixed source and metadata")
+    mixed = _daily_verdict(tmp_path, capsys, "--team")
+    assert mixed["verdict"] == "BLOCK"
+    assert any("First Proof skipped" in action for action in mixed["actions"])
+    (tmp_path / "value.py").write_text("value = 1\n", encoding="utf8")
+    (tmp_path / "unknown").write_text("unknown\n", encoding="utf8")
+    _commit(tmp_path, "unsupported sibling")
+    assert _daily_verdict(tmp_path, capsys, "--team")["verdict"] == "BLOCK"
 
 
 def test_team_profile_uses_full_budget_and_solo_preserves_blocks(
@@ -3114,7 +3142,7 @@ def test_team_profile_uses_full_budget_and_solo_preserves_blocks(
     args = ["check", "--root", str(tmp_path)]
     assert main([*args, "--team", "--json"]) == 2
     result = json.loads(capsys.readouterr().out)
-    assert result["budget_seconds"] == 240
+    assert result["budget_seconds"] == 270
     report["state"] = "BLOCK"
     report["static_security"]["state"] = "BLOCK"
     assert main([*args, "--solo", "--strict"]) == 2
@@ -8498,6 +8526,7 @@ def test_daily_aliases_share_retry_identity_but_keep_strict_coverage(
 
     solo = target("--solo --json --root . --budget-seconds=20")
     team = target("--team --root=. --budget 240")
+    assert team == target("--team --budget 270")
     assert solo == target("") == target("--staged")
     assert solo != target("--solo --strict") == target("--strict --staged")
     assert team == target("--team --strict") == target("--since=origin/main --strict")
@@ -8513,7 +8542,7 @@ def test_daily_aliases_share_retry_identity_but_keep_strict_coverage(
         "--solo --team",
         "--team --since origin/main",
         "--solo --staged",
-        "--team --budget 241",
+        "--team --budget 271",
         "--team --diff",
         "--solo --budget -1",
         "--team --root . --root ..",

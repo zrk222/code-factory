@@ -4502,7 +4502,7 @@ def test_p0_live_profile_commands_bind_root_app_and_coverage(tmp_path):
     for flags in (
         "--solo --team",
         "--solo --diff",
-        "--team --budget 241",
+        "--team --budget 271",
         "--team --root ..",
         "--team --since origin/main",
     ):

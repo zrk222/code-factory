@@ -512,7 +512,7 @@ class _SensorWindow:
     def __init__(self, pool, slots, deadline, stop_workers):
         self.pool, self.slots = pool, slots
         self.deadline, self.stop_workers = deadline, stop_workers
-        self.cancel = threading.Event()
+        self.cancel, self.analysis = threading.Event(), threading.Event()
         self.stopping = False
         self.lock = threading.Lock()
         self.ready, self.used = {}, set()
@@ -529,7 +529,7 @@ class _SensorWindow:
                 self.remaining -= size
                 self.ready[name] = pid, version, sha, payload
 
-    def run(self, batches, checks):
+    def run(self, batches, checks, cache=None):
         pending = set()
         try:
             while not self.cancel.is_set() and time.monotonic() < self.deadline:
@@ -543,10 +543,31 @@ class _SensorWindow:
                 done, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
                 for task in done:
                     self.retain(task.result())
+            if cache and not pending:
+                self.prime(cache, pending)
         except Exception:  # noqa: BLE001 - abandon speculation on worker failure
             pass
         finally:
             self.retire(pending)
+
+    def prime(self, cache, pending):
+        """Reuse a single drained slot after both foreground phases are ready."""
+        if not self.analysis.wait(max(0, self.deadline - time.monotonic() - 30)):
+            return
+        if self.cancel.is_set() or self.deadline - time.monotonic() < 30:
+            return
+        budget, root, locate, prepare = cache
+        path = locate(root)
+        models = getattr(budget._SPAWN_POOL, "_max_workers", 0)
+        limit = budget.optimal_worker_count(
+            "process_pool", env_var="FACTORY_SCAN_WORKERS"
+        )
+        if path is None or path.exists() or limit <= models + 1 or self.cancel.is_set():
+            return
+        pending.add(self.pool.submit(budget.prepare_file_cache, root, locate, prepare))
+        while not self.cancel.is_set() and time.monotonic() < self.deadline:
+            if wait(pending, timeout=0.05).done:
+                break
 
     def stop_once(self):
         # Scope exit may race the coordinator while it is already stopping.
@@ -567,6 +588,7 @@ class _SensorWindow:
 def _finish_sensors(window, thread, token, stats):
     try:
         window.cancel.set()
+        window.analysis.set()
         if thread.ident is not None:
             thread.join(timeout=0.25)
             if thread.is_alive():
@@ -625,6 +647,8 @@ def _pattern_capacity(files, filters, worker_count):
 
 
 def _local_sensor_slots(files, stats, budget):
+    if stats.get("prewarm"):
+        return 0
     if len(files) < 64 or not all(type(raw) is bytes for raw in files.values()):
         return 0
     if budget.spawn_pool_failure() or multiprocessing.current_process().daemon:
@@ -660,13 +684,13 @@ def prepare_local_sensors(root, files, stats, owner, sensors):
             sensors._cache_entry_digest,
         )
         stop = owner._ScanDrainTimeout().stop_workers
-        pool = ProcessPoolExecutor(
-            slots, mp_context=multiprocessing.get_context("spawn")
-        )
+        context = multiprocessing.get_context("spawn")
+        pool = ProcessPoolExecutor(slots, mp_context=context)
         window = _SensorWindow(pool, slots, deadline, stop)
-        thread = threading.Thread(
-            target=window.run, args=(_sensor_batches(root, files), checks), daemon=True
-        )
+        prep = stats.get("_cache_prep") if len(files) >= 128 else None
+        cache = (budget, root, *prep) if prep else None
+        args = _sensor_batches(root, files), checks, cache
+        thread = threading.Thread(target=window.run, args=args, daemon=True)
         token = _LOCAL_SENSORS.set(window)
         stack.callback(_finish_sensors, window, thread, token, stats)
         thread.start()

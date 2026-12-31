@@ -1446,33 +1446,9 @@ def _inventory_policy(root, inputs, count, checks, options):
     return checks.policy_receipt(files, report["leads"])
 
 
-def _finish_file_policy(root, report, count, checks, disable):
-    """Continue default file batches within the shared byte and lead budgets."""
+def _finish_file_policy(root, report, checks):
+    """Check remaining media after the source pages have been joined."""
     files, limits = report["files"], report["limits"]
-    pending = [r for r in files if r.get("reason_code") == "budget"]
-    if pending:
-        files = [r for r in files if r.get("reason_code") != "budget"]
-        available = limits["total_bytes"] - sum(
-            r.get("bytes", 0)
-            for r in files
-            if r["handling"] not in {"oversize", "excluded", "byte_budget"}
-            and not r["path"].lower().endswith(".py")
-        )
-        leads = report["leads"]
-        for start in range(0, len(pending), count):
-            batch = [
-                dict(path=r["path"], bytes=r["bytes"])
-                for r in pending[start : start + count]
-            ]
-            extra = checks._policy_rows(
-                root, batch, count, available, [], leads, disable_rule=disable
-            )
-            files.extend(extra["files"])
-            available -= sum(
-                r["bytes"]
-                for r in extra["files"]
-                if r.get("reason_code") != "byte_budget"
-            )
     # Container evidence has an independent streaming allowance, never source credit.
     remaining = limits["total_bytes"]
     for row in files:

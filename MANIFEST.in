@@ -8,6 +8,8 @@ include factory.topology.json
 include mcp/server.json
 include factoryline/studio_audit.js
 recursive-include docs *.md *.svg *.json
+# Keep the historical benchmark answer key in Git only.
+exclude docs/evidence/label-key-exposed-20261125.json
 recursive-include editors *.md *.svg
 recursive-include plugins *
 recursive-include factoryline/builtin_packs *

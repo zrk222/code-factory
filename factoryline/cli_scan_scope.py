@@ -24,7 +24,7 @@ from .runtime_audit_common import (
     _bounded_file,
     require_digest,
 )
-from .worker_budget import _scan_auth_key, scan_progress
+from .worker_budget import _scan_auth_key, retire_spawn_pool, scan_progress
 import subprocess
 from .deep_audit_io import (
     LANGUAGES,
@@ -58,11 +58,11 @@ def flag_private_configs(selected, integrity):
 
 def _checked_language_paths(row, scan):
     checked = verified_worker_paths(scan)
-    for lane in ("document_checks", "php", "workflow_checks", "database_checks"):
+    lanes = "document_checks php workflow_checks database_checks metadata_checks"
+    for lane in lanes.split():
         checked.update(row.get(lane, {}).get("files", {}))
     for language in ("javascript", "typescript", "shell"):
-        evidence = row.get(language, {})
-        if evidence.get("state") == "PASS":
+        if (evidence := row.get(language, {})).get("state") == "PASS":
             checked.update(evidence.get("inputs", {}))
     return checked
 
@@ -438,14 +438,13 @@ def default_changed(args):
 
 def analyze(args, stats, workspace_scan, attach_fast_checks):
     """Run the requested scan and fast checks against a common source snapshot."""
-    scope = None
+    scope = {"scope": "full"} if getattr(args, "full", False) else None
     if getattr(args, "changed_default", False):
         root = Path(args.root).resolve()
         base, paths, divergent = changed_scan_paths(root)
         if paths:
-            with TemporaryDirectory(
-                prefix="factory-changed-", dir=getattr(args, "_scratch", None)
-            ) as tmp:
+            scratch = getattr(args, "_scratch", None)
+            with TemporaryDirectory(prefix="factory-changed-", dir=scratch) as tmp:
                 captured = Path(tmp)
                 scope, identity = capture_changed_sources(
                     root, base, paths, divergent, captured
@@ -455,9 +454,10 @@ def analyze(args, stats, workspace_scan, attach_fast_checks):
                 attach_fast_checks(result, args, root=captured)
                 return result
         scope = {"scope": "full"}
-    elif getattr(args, "full", False):
-        scope = {"scope": "full"}
     result = workspace_scan(args, scan_scope=scope) if scope else workspace_scan(args)
+    from .runtime_audit_recovery import _ScanDrainTimeout
+
+    retire_spawn_pool(drain=_ScanDrainTimeout().stop_workers)
     stats["phase"] = "fast checks"
     scan_progress(phase=stats["phase"])
     attach_fast_checks(result, args)
@@ -572,12 +572,14 @@ def _bind_file_policy(
     if result["assessment"]["files_truncated"]:
         file_inputs.append({"path": ".", "reason_code": "truncated", "directory": True})
     options = dict(static=result["static_security"], disable_rule=disable)
+    if finish is not None:
+        options["paged"] = True
     if bind:
         report = bind(workspace, file_inputs, max_files, checks, options)
     else:
         report = checks.check_file_policy(workspace, file_inputs, max_files, **options)
     if finish and report["gaps"]:
-        report = finish(workspace, report, max_files, checks, disable)
+        report = finish(workspace, report, checks)
     result["file_policy"] = report
     if (report["gaps"] or report["leads"]) and result["state"] == "PASS":
         result.update(state="INCOMPLETE", verdict="INCOMPLETE")
