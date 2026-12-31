@@ -12,6 +12,139 @@ import stat
 import time
 
 
+def _daily_options(words):
+    """Parse just the options whose inputs the daily check ledger can bind."""
+    options = {}
+    stream = iter(words)
+    for word in stream:
+        key, sep, value = word.partition("=")
+        if key == "--budget-seconds":
+            key = "--budget"
+        if key in options:
+            return None
+        if key in ("--root", "--since", "--budget"):
+            value = value if sep else next(stream, "")
+            if not value or value.startswith("-"):
+                return None
+        elif sep or key not in ("--staged", "--solo", "--team", "--json", "--strict"):
+            return None
+        options[key] = value
+    return options
+
+
+def _plain_check(args):
+    """Bind equivalent daily profiles only after checking all flags and bounds."""
+    if not args or args[0] != "check" or not all(isinstance(a, str) for a in args):
+        return None
+    opts = _daily_options(args[1:])
+    if (
+        opts is None
+        or len(opts.keys() & {"--since", "--team", "--staged", "--solo"}) > 1
+    ):
+        return None
+    team = "--team" in opts
+    value = opts.get("--budget", "1")
+    if not re.fullmatch("[0-9]{1,3}", value) or not 0 < int(value) <= (
+        240 if team else 300
+    ):
+        return None
+    root = opts.get("--root", ".")
+    base = "origin/main" if team else opts.get("--since")
+    result = ["check"] if root == "." else ["check", "--root", root]
+    result.extend(["--since", base] if base else ["--staged"])
+    if team or "--strict" in opts:
+        result.append("--strict")
+    return result
+
+
+def _strict_workspace(report):
+    return (
+        report.get("policy") == "block"
+        and report["verdict"] == "PASS"
+        and any(
+            lane.get("lane") == "scan"
+            and lane.get("scan_scope") == "workspace"
+            and lane.get("state") == "PASS"
+            for lane in report["lanes"]
+        )
+    )
+
+
+def _retry_plan(argv):
+    """Moved-base recovery accepts only the two daily PR checks or exact trusted form."""
+    base = ["check", "--since", "origin/main"]
+    valid = [base, ["check", "--root", ".", *base[1:]]]
+    if isinstance(argv, list):
+        plain = _plain_check(argv)
+        if plain == [*base, "--strict"]:
+            return plain, False, True
+        if argv in valid:
+            return argv, False, False
+        if (
+            argv[:-3] in valid
+            and argv[-3:-1] == ["--trust-tests", "--python"]
+            and isinstance(argv[-1], str)
+            and argv[-1]
+            and not argv[-1].startswith("-")
+        ):
+            return argv, True, False
+    raise ValueError("Need the original plain PR check arguments.")
+
+
+def _retry_arguments(action, arguments, strip_budget):
+    """Normalize only valid profiles. Never turn a rejected Team budget into a retry."""
+    args = list(arguments)
+    if action == "check" and (plain := _plain_check(args)):
+        return tuple(plain)
+    if action in ("check", "scan") and "--team" not in args:
+        strip_budget(args, action)
+    return tuple(arg for arg in args if arg != "--json")
+
+
+def _live_targets(root, argv, digest):
+    """Match the canonical invocation and historical default-root spellings."""
+    action, *flags = _plain_check(argv) or argv
+    folder = str(root.resolve())
+    if "--trust-tests" in flags:
+        return {digest((folder, tuple(argv)))}
+    forms = [flags]
+    if flags == ["--since", "origin/main", "--strict"]:
+        forms.extend((["--team"], ["--team", "--strict"]))
+    return {
+        digest((folder, (action, *words)))
+        for args in forms
+        for words in (args, ["--root", ".", *args], [*args, "--root", "."])
+    }
+
+
+def _hook_command(command):
+    """Preserve spaces inside path arguments while accepting quoted scope switches."""
+    text = re.sub(
+        r"""(?<!\S)(["'])(--(?:team|solo|staged|strict|since|root))\1(?!\S)""",
+        r"\2",
+        command,
+    )
+    return text if '"' in text or "'" in text else " ".join(text.split())
+
+
+def _check_identity(argv, command):
+    """Keep host routing intact when matching equivalent profile commands."""
+    if argv is not None:
+        return json.dumps(_plain_check(argv) or argv)
+    before, marker, tail = command.partition("factory check")
+    if (
+        marker
+        and (not before or before.endswith(" -- "))
+        and (not tail or tail.startswith(" "))
+    ):
+        if '"' in tail or "'" in tail:
+            return command
+        plain = _plain_check(["check", *tail.split()])
+        if plain is not None:
+            return json.dumps([before, plain])
+    return command
+
+
 def audit_scope(app=None) -> tuple[str, str]:
     """Derive the same local channel for the daemon and standalone tools."""
     if app is None:

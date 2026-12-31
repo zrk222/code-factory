@@ -4485,6 +4485,60 @@ def test_strict_stop_response_blocks_first_and_warns_on_a_repeated_stop() -> Non
     }
 
 
+def test_p0_live_profile_commands_bind_root_app_and_coverage(tmp_path):
+    from factoryline.guardrails import _p0_shell
+
+    def allowed(command):
+        return _p0_shell(command, "ref", True, tmp_path, "codex", "codex", tmp_path)
+
+    for command in (
+        "factory live --root . -- factory check --solo",
+        "factory live --root . --app codex -- factory check --team",
+        "factory-live --root . --host codex -- factory check --since origin/main --strict",
+    ):
+        assert _verification_name(command) == "factory check"
+        assert allowed(command)
+    prefix = "factory live --root . --app codex -- factory check "
+    for flags in (
+        "--solo --team",
+        "--solo --diff",
+        "--team --budget 241",
+        "--team --root ..",
+        "--team --since origin/main",
+    ):
+        assert not allowed(prefix + flags)
+    assert not allowed(prefix.replace("codex", "cursor") + "--team")
+    assert not allowed(prefix.replace("--root .", "--root ..") + "--solo")
+    assert not allowed("factory live --root . -- git push")
+    assert not allowed("factory-live --root . --host cursor -- factory check --solo")
+    assert not allowed("factory-live --root . --host cursor -- factory check --team")
+    assert not allowed(
+        "factory-live --root . --host cursor --app codex -- factory check --solo"
+    )
+
+
+def test_hook_identity_preserves_whitespace_in_quoted_roots(tmp_path, monkeypatch):
+    from factoryline import failure_guidance as guide
+
+    roots = []
+
+    def state(paths):
+        roots.append(paths[-1])
+        return "same"
+
+    monkeypatch.setattr(guide, "_code_state", state)
+    monkeypatch.setattr(guide, "_git_bytes", lambda *_: b"same")
+
+    def key(name):
+        command = f'factory check --team --root "{name}"'
+        return guide._run_identity(
+            {"cwd": str(tmp_path), "tool_input": {"command": command}}
+        )[1]
+
+    assert key("repo one") != key("repo  one")
+    assert roots == [tmp_path / "repo one", tmp_path / "repo  one"]
+
+
 def test_verification_name_sees_through_timeout_and_factory_live() -> None:
     wrapped = "timeout 100 factory-live --root . --host claude -- factory check --json"
     assert _verification_name(wrapped) == "factory check"

@@ -16,6 +16,7 @@ import os
 import re
 from . import _editor_host, _shell_host, worker_budget
 from .ops_telemetry import LIVE_IGNORE
+from .factory_core import contracts as _profiles
 from .factory_core.contracts import (
     _jev_counts,
     _jev_stamp,
@@ -851,10 +852,10 @@ def retry_target(root, brick, action, arguments):
         return (str(root.resolve()), _worker_scope(arguments))
     if action not in _SCOPED_ACTIONS and tuple(arguments[:1]) != ("audit",):
         return None
-    args = list(arguments)
-    if action in ("check", "scan"):
-        worker_budget.strip_retry_budget(args, action)
-    return (str(root.resolve()), tuple(arg for arg in args if arg != "--json"))
+    scope = _profiles._retry_arguments(
+        action, arguments, worker_budget.strip_retry_budget
+    )
+    return str(root.resolve()), scope
 
 
 def _worker_scope(arguments):

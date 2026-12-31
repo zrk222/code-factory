@@ -742,7 +742,8 @@ _P0_CHECK = re.compile(
     re.I,
 )
 _P0_WRAPPER = re.compile(
-    r'(?:(?:rtk +proxy +)?factory-live +--root +(?P<root>"[^"]+"|[^\s"]+) +--host +(?P<host>[a-z]+)(?: +--app +(?P<app>[a-z0-9-]+))? +-- +)',
+    r'(?:rtk +proxy +)?factory(?P<join>-| +)live +--root +(?P<root>"[^"]+"|[^\s"]+) +'
+    r"(?:--host +(?P<host>[a-z]+) +)?(?:--app +(?P<app>[a-z0-9][a-z0-9_-]{0,39}) +)?-- +",
     re.I,
 )
 _P0_CF = re.compile(
@@ -861,11 +862,24 @@ def _p0_shell(command, ref, same, cwd, host=None, app=None, root=None):
     if wrapper := _P0_WRAPPER.match(command):
         if (
             (cwd / wrapper["root"].strip('"')).resolve() != root
-            or (wrapper["app"] and host and wrapper["host"] != host)
+            or (wrapper["join"] == "-" and not wrapper["host"])
+            or (
+                wrapper["host"]
+                and host
+                and wrapper["host"] != host
+                and (
+                    wrapper["app"]
+                    or {"--solo", "--team"}.intersection(
+                        _p0_args(command[wrapper.end() :])
+                    )
+                )
+            )
             or wrapper["app"] not in (None, app)
         ):
             return False
         command = command[wrapper.end() :]
+        if wrapper["join"] != "-" and not command.startswith("factory check "):
+            return False
         cwd = root  # Live launches its child in the selected workspace.
     args = _p0_args(command)
     if not args or _ships(command):

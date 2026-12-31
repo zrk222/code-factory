@@ -13,6 +13,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from . import PRIVATE_MCP_RULES
+from .factory_core.contracts import _plain_check
 from .repo_coordination import (
     git_environment_without_overrides,
     is_workspace_link,
@@ -530,6 +531,17 @@ def _scan_repair_args(args):
 
 
 def _p0_batch_args(args, cwd, root):
+    if [word.lower() for word in args[:2]] == ["factory", "check"]:
+        plain = _plain_check(["check", *args[2:]])
+        if plain is None:
+            return False
+        return (
+            (cwd / plain[2]).resolve() == root if plain[1] == "--root" else cwd == root
+        )
+    return _p0_other_args(args, cwd, root)
+
+
+def _p0_other_args(args, cwd, root):
     switches = "--json --staged --strict --strict-release --deep --full --changed --quick --verify-workers".split()
     scan = [word.lower() for word in args[:2]] == ["factory", "scan"]
     if scan:

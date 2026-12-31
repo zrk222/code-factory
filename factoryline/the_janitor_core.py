@@ -795,9 +795,13 @@ def _repair_args(args):
 
 def repair_input_pin(root, args, state):
     """Bind one IDE recovery to its measured Git inputs, across sessions."""
-    scope = _repair_args(args)
+    from .factory_core.contracts import _plain_check
+
+    scope = _repair_args(_plain_check(args) or args)
     since = any(arg.partition("=")[0] == "--since" for arg in scope)
-    if "--staged" in scope or (scope[0] == "check" and not since):
+    if "--staged" in scope or (
+        scope[0] == "check" and not since and "--team" not in scope
+    ):
         # A touch or an unstaged change cannot repair a staged check.
         index = _git_bytes(root, "ls-files", "--stage", "-z")
         head = _git_bytes(root, "rev-parse", "--verify", "HEAD")
