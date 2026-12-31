@@ -9,7 +9,7 @@
 Stage an edit in a trusted Git project. Check it locally, then see whether
 a passing test would catch a deliberate change to your code.
 
-**Python 3.11 or newer is required for core 0.56.7.** Python 3.10 cannot
+**Python 3.11 or newer is required for core 0.56.8.** Python 3.10 cannot
 install this release. An unpinned install on 3.10 can select the older 0.54.0
 instead. Use the explicit Python version below and check `factory --version`.
 
@@ -231,7 +231,7 @@ The [public ProofLab fixture](docs/OVERVIEW.md#run-the-five-brick-workflow)
 exercises five of the seven bricks in 0.56.1.
 **Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.56.4 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.56.4"` and check `factory --version`. The full `[factory]` install requires Python 3.11+.
 The [offline application bundle](docs/RELEASE_CHANNELS.md#install-the-six-local-bricks-offline)
-installs the core, AppForge and four separately distributed packages. Core 0.56.7
+installs the core, AppForge and four separately distributed packages. Core 0.56.8
 pins SpecLine 0.6.1, ForgeLine 0.10.10, HSF 0.6.1 and Prestige 0.9.1 in
 [`pyproject.toml`](pyproject.toml). Their source lives in the linked repositories.
 [Compare released and source-only changes](docs/OVERVIEW.md#release-and-source-status).
@@ -621,22 +621,23 @@ the full workspace passed.
 
 ## What changed
 
-**Code Factory 0.56.7**
+**Code Factory 0.56.8**
 
-- **Go command checks.** Restored detection of shell commands built with an inline string prefix and a variable. Checks also cover multiline calls and `exec.CommandContext`.
-- **App handoff.** `factory app handoff` now checks Python exports for SQL injection and embedded credentials alongside frontend findings. It reports file counts by language and flags unresolved SQL checks without running the app.
-- **Language checks.** Expanded command and TLS checks across 14 language groups. Python also flags direct request input in redirects, raw HTML markers and HTML returned by web routes.
-- **Coverage.** Local checks now include C and C++ headers. App handoff and the GitHub scoreboard recognize shell scripts without file extensions. Worker verification remains separate.
-- **Scan exit codes.** A completed default scan exits with code `4` when incomplete coverage is the only blocker. With `--require-complete`, the same result exits with code `2`. Findings and execution failures can produce other exit codes. `--static-only` and `--staged` report on their selected scope.
-- **Doctor.** Managed hooks work on core-only installations. Doctor still verifies installed companions and refreshes IDE checks when database settings or executable paths change.
-- **Claude Code.** Project setup and the Live plugin now register the same five hook events. Strict mode persists after installation. Ambiguous transcripts and mislabeled evidence block completion.
-- **JavaScript and TypeScript.** A strict stop check can accept a current staged receipt when the compiler is trusted and every changed file matches.
-- **Live meters.** If the offline tokenizer is unavailable, Live keeps earlier totals visible, shows new report sizes in bytes and offers recovery steps in Details. Duplicate reports count once.
-- **Local storage.** Scan preparation removes a redundant SQLite index and prunes stale entries after a full inventory. Live retains up to 256 temporary samples while preserving verified totals.
-- **SQLite checks.** An index on a guarded table no longer crashes analysis when only column names are available. Unknown columns still count as coverage gaps.
-- **Build isolation.** CI builds workspace wheels in a separate checkout of the same commit so generated copies cannot inflate the architecture count.
+- **Solo and Team.** Solo checks staged files offline. Team compares a clean branch with `origin/main` in strict mode. Copy the command from Live and run it in your terminal.
+- **Repository metadata.** Team checks the committed contents of `.gitignore` and `LICENSE`. When these are the only changes, a successful metadata check can pass without running project tests. Changes to code still require proof.
+- **Recovery.** Hooks recognize equivalent commands from Live. A changed base or worktree requires fresh evidence. A staged or non-strict result cannot resolve a strict Team failure.
+- **First result.** Live can show a successful Doctor run or scan before your first code check. The receipt indicator still requires a current code check.
+- **Changed files.** Scans batch Git queries and recheck the checkout for drift. Workers account for memory pressure. The optional native accelerator validates the syntax tree before reuse.
+- **Worker scheduling.** Local file checks get the available worker slots first. Cache preparation can reuse an idle slot once Python analysis starts. The CLI releases its idle model workers before the final checks.
+- **Background preparation.** Live and `factoryd` share one prewarmer per session. It yields to foreground checks, keeps one Python model in memory and ignores routine status updates after a successful warmup.
+- **Time limits.** Full scans and Team checks default to 270 seconds. Ordinary scans still default to 90 seconds. Each background warmup gets at most 150 seconds.
+- **Live meters.** Narrow panels abbreviate large numbers. Hover or open Details for exact counts. CPU and RAM indicators highlight elevated use at 80% and high use at 92%.
+- **Weekly proof card.** Copy seven days of retained check and repair counts from Details. Project token comparisons use matched runs and appear separately from the weekly totals.
+- **WebMCP.** Preview example handoffs in Live. Samples stay local until you choose to share them with the agent. Close the preview to stop sharing.
+- **MCP and Antigravity.** Reuse a verified brief when the staged files still match the receipt. A brief cannot approve a merge or replace a required check.
+- **Demo tooling.** The Remotion video project now uses js-yaml 4.3.3. The Python package gains no new dependency.
 
-- [Changelog](CHANGELOG.md) · [Release notes after publication](https://github.com/zrk222/code-factory/releases/tag/v0.56.7)
+- [Changelog](CHANGELOG.md) · [Release notes after publication](https://github.com/zrk222/code-factory/releases/tag/v0.56.8)
 
 Check the [published files on PyPI](https://pypi.org/project/factoryline-code-factory/#files) before pinning a version.
 

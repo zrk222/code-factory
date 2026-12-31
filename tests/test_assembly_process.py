@@ -781,6 +781,37 @@ def test_observed_posix_descendant_outside_cleanup_group_blocks_receipt(monkeypa
     assert assembly_process._escaped_descendant_status(unit) is False
 
 
+@pytest.mark.parametrize(
+    "output,expected",
+    [
+        ("1 0 0 Ss\n101 1 100 Z+\n102 1 100 Z\n", True),
+        ("101 1 100 Z\n102 1 100 S+\n", False),
+        ("101 1 100 Z\ninvalid\n", None),
+        ("101 1 100 R\n101 1 100 Z\n", None),
+        ("101 1 101 S\n", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_darwin_group_requires_positive_zombie_only_snapshot(
+    monkeypatch, output, expected
+):
+    monkeypatch.setattr(assembly_process.sys, "platform", "darwin")
+    monkeypatch.setattr(assembly_process, "_posix_group_members", lambda pgid: None)
+    monkeypatch.setattr(
+        assembly_process,
+        "os",
+        SimpleNamespace(name="posix", killpg=lambda pgid, sig: None),
+    )
+
+    def snapshot(command, **kwargs):
+        assert command == ["ps", "-axo", "pid=,ppid=,pgid=,stat="]
+        return SimpleNamespace(returncode=int(output is None), stdout=output)
+
+    monkeypatch.setattr(assembly_process.subprocess, "run", snapshot)
+    assert assembly_process._posix_group_status(100) is expected
+
+
 def test_posix_snapshot_accepts_host_owned_zero_process_group(monkeypatch):
     class _Result:
         returncode = 0
@@ -1136,6 +1167,9 @@ def _validated_shard_upload(steps, test_step):
     return upload
 
 
+_UBUNTU_312_SHARDS = 4
+
+
 def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     import yaml
 
@@ -1159,7 +1193,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
         "--cov=factoryline --cov-branch --cov-report="
     )
     assert "primary-test-shards" in jobs["test"]["needs"]
-    for platform, count in (("ubuntu", 2), ("windows", 8)):
+    for platform, count in (("ubuntu", _UBUNTU_312_SHARDS), ("windows", 8)):
         strategy = jobs[platform + "-shards"]["strategy"]
         matrix = strategy["matrix"]
         assert len(matrix["python"]) * len(matrix["shard"]) == count
@@ -1700,7 +1734,7 @@ def test_candidate_quality_gate_keeps_attribution_floor_and_python_cap() -> None
 
 @pytest.mark.parametrize(
     ("os", "versions", "count"),
-    [("windows", ["3.11", "3.12"], 4), ("ubuntu", ["3.12"], 2)],
+    [("windows", ["3.11", "3.12"], 4), ("ubuntu", ["3.12"], _UBUNTU_312_SHARDS)],
 )
 def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) -> None:
     import yaml
@@ -1765,7 +1799,7 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
         (4, "99"),
         (4, "113"),
         (4, "237"),
-        (2, "166"),
+        (_UBUNTU_312_SHARDS, "166"),
         (4, "64"),
     ],
 )

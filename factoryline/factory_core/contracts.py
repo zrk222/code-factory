@@ -11,6 +11,8 @@ import subprocess
 import stat
 import time
 
+WORKSPACE_SECONDS = 270
+
 
 def _daily_options(words):
     """Parse just the options whose inputs the daily check ledger can bind."""
@@ -45,7 +47,7 @@ def _plain_check(args):
     team = "--team" in opts
     value = opts.get("--budget", "1")
     if not re.fullmatch("[0-9]{1,3}", value) or not 0 < int(value) <= (
-        240 if team else 300
+        WORKSPACE_SECONDS if team else 300
     ):
         return None
     root = opts.get("--root", ".")

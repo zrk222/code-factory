@@ -713,8 +713,7 @@ def _agy_take_fresh(
     try:
         with _agy_store(root) as data:
             conversation = _agy_conversation(data, payload)
-            fresh = _agy_fresh(conversation)
-            if fresh:
+            if fresh := _agy_fresh(conversation):
                 told = {key for path, row in fresh for key in _agy_keys(path, [row])}
                 conversation["delivered"] = sorted({*conversation["delivered"], *told})
                 _agy_save(root, data, conversation)
@@ -738,6 +737,7 @@ def _agy_pre_invocation(payload: dict[str, Any]) -> dict[str, object]:
     ]
     if not fresh:
         return {}
+    fresh.sort(key=lambda item: not _agy_blocking(item[1]))
     lines = [_agy_line(path, row) for path, row in fresh[:_AGY_MAX_LINES]]
     if len(fresh) > _AGY_MAX_LINES:
         lines.append(f"- and {len(fresh) - _AGY_MAX_LINES} more in factory_live_panel")

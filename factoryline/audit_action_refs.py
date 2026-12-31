@@ -9,7 +9,7 @@ import gc
 import sys
 import re
 import json
-from . import worker_budget
+from . import worker_budget, runtime_audit_stateful as _local_batch
 from .worker_budget import _SCAN_STATS, run_scan_child, scan_file_progress
 import threading
 from collections import Counter, OrderedDict
@@ -3258,7 +3258,7 @@ def _run_spawned_scan_chunk(payload):
     try:
         if tune:
             gc.set_threshold(20000, 50, 50)
-        return run_scan_child(_scan_chunk, payload)
+        return run_scan_child(_local_batch.run_batch_rows, _scan_chunk, payload)
     finally:
         if tune:
             gc.set_threshold(*previous)
@@ -3309,7 +3309,7 @@ def queue_resident_database(root, retained, stats):
     from . import credential_role_constructor_provider as provider
 
     iq = provider.iq
-    pool = worker_budget._SPAWN_POOL
+    pool = worker_budget.persistent_spawn_pool(0)
     owner, _, wire = stats["_resident_scan"]
     if (
         id(pool) != owner
@@ -3426,21 +3426,24 @@ def _settle_scan(pending):
 
 
 def _first_scan_window(chunks, limit):
-    """Checkpoint a representative first slice without resetting every batch."""
+    """Interleave large jobs at startup and where the parent and child meet."""
     if limit != 1 or not chunks or type(chunks[0][1]) is not str:
         return chunks
-    head = chunks[0]
-    items = head[6]
+    head, items = chunks[0], chunks[0][6]
     if len(items) < 48:
         return chunks
-    # LPT orders files by size. Interleave so both slices retain heavy work.
-    early = items[::3]
-    rest = [item for i, item in enumerate(items) if i % 3]
-    return [(*head[:6], part, *head[7:]) for part in (early, rest)] + chunks[1:]
+    parts = items[::3], [item for i, item in enumerate(items) if i % 3]
+    result = [(*head[:6], part, *head[7:]) for part in parts]
+    for i, chunk in enumerate(chunks[1:], 1):
+        if len(chunks) == 6 and i in (2, 3) and len(chunk[6]) >= 48:
+            result.extend((*chunk[:6], chunk[6][j::2], *chunk[7:]) for j in (0, 1))
+        else:
+            result.append(chunk)
+    return result
 
 
 def _collect_windowed_batches(pool, chunks, local, max_in_flight):
-    chunks = _first_scan_window(chunks, max_in_flight)
+    chunks = _local_batch.attach_batch_rows(_first_scan_window(chunks, max_in_flight))
     callbacks = _run_spawned_scan_chunk, scan_file_progress, _settle_scan
     return _windowed(pool, chunks, local, max_in_flight, *callbacks)
 

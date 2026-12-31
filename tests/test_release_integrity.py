@@ -161,6 +161,7 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.56.5", "zrk222", "v0.56.5", "true", True),
         ("v0.56.6", "zrk222", "v0.56.6", "true", True),
         ("v0.56.7", "zrk222", "v0.56.7", "true", True),
+        ("v0.56.8", "zrk222", "v0.56.8", "true", True),
         ("v0.54.1", "zrk222", "v0.54.1", "false", False),
         ("v0.54.2", "zrk222", "v0.54.2", "false", False),
         ("v0.55.0", "zrk222", "v0.55.0", "false", False),
@@ -172,6 +173,7 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.56.5", "zrk222", "v0.56.5", "false", False),
         ("v0.56.6", "zrk222", "v0.56.6", "false", False),
         ("v0.56.7", "zrk222", "v0.56.7", "false", False),
+        ("v0.56.8", "zrk222", "v0.56.8", "false", False),
         ("v0.54.1", "other-user", "v0.54.1", "true", False),
         ("v0.54.2", "other-user", "v0.54.2", "true", False),
         ("v0.55.0", "other-user", "v0.55.0", "true", False),
@@ -183,6 +185,7 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.56.5", "other-user", "v0.56.5", "true", False),
         ("v0.56.6", "other-user", "v0.56.6", "true", False),
         ("v0.56.7", "other-user", "v0.56.7", "true", False),
+        ("v0.56.8", "other-user", "v0.56.8", "true", False),
         ("v0.54.1", "zrk222", "", "true", False),
         ("v0.54.2", "zrk222", "", "true", False),
         ("v0.55.0", "zrk222", "", "true", False),
@@ -194,6 +197,7 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.56.5", "zrk222", "", "true", False),
         ("v0.56.6", "zrk222", "", "true", False),
         ("v0.56.7", "zrk222", "", "true", False),
+        ("v0.56.8", "zrk222", "", "true", False),
         ("v0.54.2", "zrk222", "v0.54.1", "true", False),
         ("v0.55.0", "zrk222", "v0.54.2", "true", False),
         ("v0.56.0", "zrk222", "v0.54.2", "true", False),
@@ -206,6 +210,7 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.56.5", "zrk222", "v0.56.4", "true", False),
         ("v0.56.6", "zrk222", "v0.56.4", "true", False),
         ("v0.56.7", "zrk222", "v0.56.4", "true", False),
+        ("v0.56.8", "zrk222", "v0.56.4", "true", False),
         ("v0.53.2", "zrk222", "v0.53.2", "true", False),
         ("v0.52.13", "zrk222", "v0.52.13", "true", False),
         ("v0.52.3", "zrk222", "v0.52.3", "true", False),
@@ -397,6 +402,7 @@ def test_publish_0496_guard_keeps_cooldown_cap_and_exact_owner(
         "0.56.5",
         "0.56.6",
         "0.56.7",
+        "0.56.8",
     ],
 )
 def test_publish_core_exception_record_binds_request_and_candidate_sha(
@@ -436,6 +442,8 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
     )
     assert result["monthly_cap_exception"] is True
     assert result["one_time_version_opt_in"] == version
+    if version.startswith("0.56."):
+        _check_core_exception_limits(tmp_path, path, result, monkeypatch)
     record = value["owner_request_record"]
     if version == "0.50.1":
         assert record["request"] == "apply to this one"
@@ -465,6 +473,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         "0.56.5",
         "0.56.6",
         "0.56.7",
+        "0.56.8",
     }:
         expected_requests = {
             "0.52.5": "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES",
@@ -488,6 +497,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
             "0.56.5": "Approve these exact cadence exceptions as zrk222",
             "0.56.6": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
             "0.56.7": "Keep the original tag and approve a one-time v0.56.7 core cadence exception for the corrected release",
+            "0.56.8": "Approve the one-time core v0.56.8 cadence exception as zrk222",
         }
         assert record["request"] == expected_requests[version]
         assert record["scope"] == [f"core {version}"]
@@ -508,6 +518,46 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
     assert value["owner_request_record"]["candidate_sha"] == "c" * 40
     assert value["source_commit"] == "c" * 40
     assert "signed_receipts fetch-ci" in WORKFLOW.read_text(encoding="utf-8")
+
+
+def _check_core_exception_limits(root, path, result, monkeypatch):
+    """Exercise the actual publisher output against the admission and replay guards."""
+    cadence = {
+        "release_train_status": "valid",
+        "available": True,
+        "admission": False,
+        "state": "rate_limited",
+        "max_releases_30d": 4,
+        "recent_count": 5,
+    }
+    assert candidate._cadence_admission(cadence, result)[0] is True
+    assert (
+        candidate._cadence_admission({**cadence, "available": False}, result)[0]
+        is False
+    )
+
+    def load(version=result["one_time_version_opt_in"], sha="c" * 40):
+        return candidate._cadence_exception_payload(
+            root,
+            path,
+            {"version": version, "commit": sha},
+            "core",
+            f"v{version}",
+            {"approved_by": "zrk222"},
+        )
+
+    with pytest.raises(ValueError, match="candidate identity"):
+        load(sha="d" * 40)
+    with pytest.raises(ValueError, match="exact approved"):
+        load(version="0.53.2")
+    for key, value, error in (
+        ("GITHUB_ACTOR", "other", "owner dispatch"),
+        ("GITHUB_RUN_ATTEMPT", "3", "run attempt"),
+    ):
+        with monkeypatch.context() as change:
+            change.setenv(key, value)
+            with pytest.raises(ValueError, match=error):
+                load()
 
 
 @pytest.mark.parametrize(

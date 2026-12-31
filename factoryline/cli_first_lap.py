@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from . import cli_scan_delta, cli_scan_scope
+from . import verification
 from .cli_scan_scope import (
     _scan_partition,
     unverified_suffixes,
@@ -133,6 +134,7 @@ from .cli_coordination import _display_value, run_assertion_repair
 import os
 import threading
 from .worker_budget import (
+    _FULL_SCAN_SECONDS,
     _SCAN_STATS,
     _freeze_full_collection_survivors as _freeze_full_collection_survivors,
     run_scan_child,
@@ -1268,10 +1270,8 @@ def _mission_modules(root, feature, ui, run_id, result):
 
 def _mission_check(root, feature, report, ui, run_id=None):
     """Reuse the strict verifier, including SpecLine, ForgeLine and conditional bricks."""
-    from .verification import verify_feature
-
     selected = {"sequence_run_id": run_id} if run_id else {}
-    result = verify_feature(root, feature, strict_release=True, **selected)
+    result = verification.verify_feature(root, feature, strict_release=True, **selected)
     modules, missing = _mission_modules(root, feature, ui, run_id, result)
     ok = result["release_ready"] is True and not missing and not result["blockers"]
     report["lanes"].append(
@@ -1995,15 +1995,14 @@ def _daily_coverage(args, root, deadline, report, snapshot):
     from .cli_review_surfaces import _proposals
     from .webmcp import scan_index
 
+    verification.bind_repository_metadata(root, deadline, snapshot, row)
     row["review_index"] = scan_index(scan, root, _proposals)
     compiler = None if args.since else (root, deadline)
     scan_actions = _check_scan_actions(
         row, scan, paths, report["policy"], compiler=compiler
     )
-    blocked = not row.get("harness_advisories") and "BLOCKED" in (
-        row["full_scan_state"],
-        row["static_state"],
-    )
+    states = row["full_scan_state"], row["static_state"]
+    blocked = not row.get("harness_advisories") and "BLOCKED" in states
     blocked |= cli_scan_delta._semantic_block(scan, row, scan_actions, report["policy"])
     blocked |= bool(row.get("pattern_blocks"))
     blocked |= extra_check_blocks(args, row, scan, scan_actions)
@@ -2117,7 +2116,9 @@ def _daily_proof(args, root, deadline, report, snapshot, blocked):
         return True
     if args.trust_tests:
         return _check_proof(root, deadline, snapshot["base"], report, args)
-    if args.since or args.agent:
+    if (args.since or args.agent) and not verification.metadata_only_review(
+        args, report, snapshot
+    ):
         report["actions"].append(
             "First Proof skipped. Review project tests before enabling --trust-tests."
         )
@@ -2332,7 +2333,8 @@ def _evaluate_check(args, *, preparing=False):
     start = time.monotonic()
     team = getattr(args, "team", False)
     default = _DAILY_DEFAULT_LIMIT if args.since else 10
-    budget = args.budget if args.budget is not None else (240 if team else default)
+    ceiling = _FULL_SCAN_SECONDS if team else 300
+    budget = args.budget if args.budget is not None else (ceiling if team else default)
     report = {
         "schema": "factory.check.v1",
         "scope": "pr" if args.since else "staged",
@@ -2345,7 +2347,7 @@ def _evaluate_check(args, *, preparing=False):
     if team or getattr(args, "solo", False):
         report["profile"] = "team" if team else "solo"
     try:
-        _validate_check_args(args, budget, 240 if team else 300)
+        _validate_check_args(args, budget, ceiling)
         report["task"] = args.task
         if getattr(args, "auto_audit", False):
             report["schema"] = "factory.auto-audit.v1"
@@ -2935,7 +2937,15 @@ def _record_scan_timing(result, stats, staged):
 def _local_analysis(args, stats):
     if getattr(args, "staged", False):
         return _scan_staged(args)
-    return cli_scan_scope.analyze(args, stats, _workspace_scan, _attach_fast_checks)
+    excluded = ("changed_default", "partition", "sarif", "no_fast_checks")
+    if "_scan_deadline" in stats and not any(getattr(args, k, None) for k in excluded):
+        from .security_sensors.fast_checks import _sensor_cache_path, _sensor_section
+
+        stats["_cache_prep"] = _sensor_cache_path, _sensor_section
+    try:
+        return cli_scan_scope.analyze(args, stats, _workspace_scan, _attach_fast_checks)
+    finally:
+        stats.pop("_cache_prep", None)
 
 
 def _execute_scan_request(

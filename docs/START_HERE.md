@@ -23,7 +23,8 @@ and how to resume. Pro shows timings and evidence. Review requests never grant a
 An idle local audit closes after 15 minutes. Run `factoryd --panel` to restart it.
 
 For repeated workspace scans, try `factoryd --panel --prewarm`. After five
-quiet seconds it starts preparing local Python observations. Each attempt has
+quiet seconds it starts preparing local Python observations. Live and the daemon
+share one prewarmer in a session. Foreground checks take priority. Each attempt has
 a 150-second limit. If it saves new results before timing out and
 the child process is confirmed stopped, the watcher can resume after another five
 idle seconds, at most twice. Saves, staged checks, pausing and quitting take
@@ -95,7 +96,7 @@ Choose a scope for each run. Both profiles keep repository policy in force.
 | When | Command | What it checks |
 | --- | --- | --- |
 | Before a commit | `factory check --solo` | Checks only the files you staged, offline. Add `--explain` for detail. |
-| Before a pull request | `factory check --team` | Compares a clean branch with `origin/main` and requests strict workspace checks with a 240-second ceiling. |
+| Before a pull request | `factory check --team` | Compares a clean branch with `origin/main` and requests strict workspace checks with a 270-second ceiling. |
 
 Stage the changes you want reviewed with `git add <file>`. An empty index gives
 you a next step. For Team, fetch the base branch first. For a different base, use
@@ -533,7 +534,7 @@ required evidence is available. Follow the printed next command for that scan
 scope. Exit 0 means checks did not block. Use `--strict` to require complete
 evidence.
 
-Use `factory scan --full` for a 150-second workspace deadline on slower machines.
+Use `factory scan --full` for a 270-second workspace deadline on slower machines.
 Other standalone scans default to 90 seconds. To set a different
 limit, use `factory scan --time-budget 30 --json`. A timeout exits 5 even
 without `--detailed-exit-codes`. Review the phase, completed findings and

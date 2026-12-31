@@ -1961,7 +1961,7 @@ def _check_options(sub: Any) -> None:
         "--budget",
         "--budget-seconds",
         type=int,
-        help="shared deadline in seconds (staged 10–90, PR 90, Team 240 by default, maximum 240 for Team or 300 otherwise)",
+        help="shared deadline in seconds (staged 10–90, PR 90, Team 270 by default, maximum 270 for Team or 300 otherwise)",
     )
     check.add_argument(
         "--explain", action="store_true", help="show the per-lane verdict and evidence"

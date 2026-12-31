@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+## 0.56.8 (2026-12-31)
+
+**Core release candidate.** This patch focuses on repeat checks, scan scheduling and the Live panel. The latest published package at the start of this release cycle was 0.56.7.
+
+### Checks and recovery
+
+- **Solo and Team.** Solo checks staged files offline. Team compares a clean branch with `origin/main` in strict mode. Copy the command from Live and run it in your terminal.
+- **Repository metadata.** Team checks the committed contents of `.gitignore` and `LICENSE`. When these are the only changes, a successful metadata check can pass without running project tests. Changes to code still require proof.
+- **Recovery.** Hooks recognize equivalent commands from Live. A changed base or worktree requires fresh evidence. A staged or non-strict result cannot resolve a strict Team failure.
+- **First result.** Live can show a successful Doctor run or scan before your first code check. The receipt indicator still requires a current code check.
+
+### Scanner and Live
+
+- **Changed files.** Scans batch Git queries and recheck the checkout for drift. Workers account for memory pressure. The optional native accelerator validates the syntax tree before reuse.
+- **Worker scheduling.** Local file checks get the available worker slots first. Cache preparation can reuse an idle slot once Python analysis starts. The CLI releases its idle model workers before the final checks.
+- **Background preparation.** Live and `factoryd` share one prewarmer per session. It yields to foreground checks, keeps one Python model in memory and ignores routine status updates after a successful warmup.
+- **Time limits.** Full scans and Team checks default to 270 seconds. Ordinary scans still default to 90 seconds. Each background warmup gets at most 150 seconds.
+- **Live meters.** Narrow panels abbreviate large numbers. Hover or open Details for exact counts. CPU and RAM indicators highlight elevated use at 80% and high use at 92%.
+- **Weekly proof card.** Copy seven days of retained check and repair counts from Details. Project token comparisons use matched runs and appear separately from the weekly totals.
+
+### IDE handoffs and tooling
+
+- **WebMCP.** Preview example handoffs in Live. Samples stay local until you choose to share them with the agent. Close the preview to stop sharing.
+- **MCP and Antigravity.** Reuse a verified brief when the staged files still match the receipt. A brief cannot approve a merge or replace a required check.
+- **Demo tooling.** The Remotion video project now uses js-yaml 4.3.3. The Python package gains no new dependency.
+
+### Upgrading from 0.56.5
+
+Version 0.56.6 was withheld from PyPI. This candidate carries forward the Python checks during app handoff, restored Go check, core-only Doctor hooks and updated scan exit codes from 0.56.7. Recheck older exports and inspect coverage by language. A default scan exits with code `4` when incomplete coverage is the only blocker.
+
+**Coverage limits.** A fast changed-file check does not establish a full cold-scan time. Reports of missed Python web output and Rust, TypeScript and PHP command variants, and a false alarm involving `secure_filename`, remain outside the fixes claimed here.
+
 ## 0.56.7 (2026-12-30)
 
 This patch restores a Go check missed in the 0.56.6 candidate and expands the checks that run before an app handoff. It includes the changes since the last public release, 0.56.5.

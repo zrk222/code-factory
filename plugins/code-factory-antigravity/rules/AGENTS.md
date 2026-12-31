@@ -14,7 +14,7 @@ Before saying code work is done:
 
 Static per-file checks cover syntax, security patterns, and credentials—zero findings does not prove runtime correctness.
 
-- Run the project's tests and verify staged changes with `factory check --staged` to produce a receipt.
+- Run the project's tests. Read `factory_context_brief` after staging. Reuse a matching `staged_receipt` for the unchanged index and HEAD only. Quote its digest and complete any required worker review. If missing or stale, run `factory check --staged` through Live. Required gates still apply.
 - Use `factory_next_action`, `factory_status`, `factory_graph_impact`, and `verify_claim` to inspect workspace readiness, blast radius, and claim-to-evidence bindings.
 
 ## 3. Target & Contract Compilation

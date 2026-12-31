@@ -17,7 +17,9 @@ from .atomic_review_audit import (
     foreign_root_absent_ascii,
 )
 from . import (
+    _ORIG_AST_WALK,
     _replace_with_retry,
+    fast_ast_nodes,
     security_effect_audit as _effects,
 )
 from .test_callback_closure import (
@@ -631,7 +633,7 @@ def provider_walk(index, tree, excluded, callback):
     if not owned or excluded or callback is not None:
         return [node for node in ast.walk(tree) if node not in excluded]
     if tree not in epoch.provider_walks:
-        epoch.provider_walks[tree] = tuple(ast.walk(tree))
+        epoch.provider_walks[tree] = tuple(fast_ast_nodes(tree))
     return epoch.provider_walks[tree]
 
 
@@ -729,16 +731,16 @@ def _owned_ast_query_nodes(epoch, facts, module):
     facts.waiting.pop(module)
     if not all(epoch.index.validate(path) for path in epoch.owned[module]):
         return
-    nodes, pending = facts.nodes, [module]
-    stock = _stock_ast_fields()
-    while pending:
-        node = pending.pop()
-        # AST contexts and operators are shared singletons. One strong reference
-        # proves identity without rebuilding an owner tuple on every visit.
-        if id(node) in nodes:
-            continue
-        nodes[id(node)] = (node, module)
-        _push_ast_children(node, pending, stock)
+    if ast.walk is not _ORIG_AST_WALK:
+        return
+    walk = epoch.provider_walks.get(module) or fast_ast_nodes(module, limit=500_000)
+    if walk is None:
+        return
+    for node in walk:
+        facts.nodes.setdefault(id(node), (node, module))
+    decl = ast.Global, ast.Nonlocal
+    if _stock_ast_fields() and not any(isinstance(n, decl) for n in walk):
+        facts.no_declarations.add(module)
 
 
 def _owned_ast_query_covers(epoch, facts, roots):
@@ -766,6 +768,7 @@ def _owned_ast_query_facts(epoch, roots, *, source=None):
     if epoch.query_facts is None:
         epoch.query_facts = SimpleNamespace(
             nodes={},
+            no_declarations=set(),
             top_level={id(stmt): mod for mod in epoch.owned for stmt in mod.body},
             waiting=dict.fromkeys(epoch.owned),
             bindings={},
@@ -781,12 +784,8 @@ def binding_walker_epoch():
     from . import credential_role_constructor_provider as provider
 
     return tuple(
-        (
-            helper,
-            getattr(helper, "__code__", None),
-            id(getattr(helper, "__defaults__", None)),
-        )
-        for helper in (
+        (fn, getattr(fn, "__code__", None), id(getattr(fn, "__defaults__", None)))
+        for fn in (
             provider.binding_occurrences,
             provider._binding_occurrence_events,
             provider._binds,
@@ -3543,12 +3542,16 @@ def _security_scope_local_and_nonlocal_names(scope):
     """Collect local and nonlocal bindings in a single walk of the lexical scope."""
     body = getattr(scope, "body", [])
     statements = body if isinstance(body, list) else [body]
-    bound, globals_declared, nonlocals_declared = set(), set(), set()
+    globals_declared, nonlocals_declared = set(), set()
     nested = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-    pending = [s for s in statements if isinstance(s, ast.AST)]
-    for statement in pending:
-        bound.update(_bound_names(statement))
-    stack, stock = list(pending), _stock_ast_fields()
+    stack = [s for s in statements if isinstance(s, ast.AST)]
+    bound = {name for s in stack for name in _bound_names(s)}
+    epoch = _FINGERPRINT_EPOCH.get()
+    facts = epoch and epoch.active and epoch.query_facts
+    owned = facts and facts.nodes.get(id(scope))
+    if owned and owned[1] in facts.no_declarations:
+        return bound, nonlocals_declared
+    stock = _stock_ast_fields()
     while stack:
         node = stack.pop()
         if isinstance(node, nested):

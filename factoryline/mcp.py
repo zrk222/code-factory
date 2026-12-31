@@ -1108,6 +1108,12 @@ def _combine_status(root: Path, arguments: object) -> dict[str, object]:
     }
 
 
+def _replay() -> Any:
+    from . import mcp_replay
+
+    return mcp_replay
+
+
 def _rules() -> Any:
     from . import ide_playbook  # loaded on the first call, not at server start
 
@@ -2396,14 +2402,13 @@ def _lease_or_receipt_tool(
 ) -> dict[str, object]:
     if not isinstance(arguments, dict):
         raise McpError(f"{name} arguments must be a JSON object")
-    from .mcp_replay import verify_workspace_receipt
     from .ops_telemetry import active_workspace_leases
 
     try:
         if name == "factory.lease_status":
             _require_empty(arguments, name)
             return active_workspace_leases(root)
-        return verify_workspace_receipt(
+        return _replay().verify_workspace_receipt(
             root,
             str(arguments.get("path", "")),
             expected_sha256=arguments.get("expected_sha256"),
@@ -2677,7 +2682,6 @@ def _share_report(root: Path, arguments: object) -> dict[str, object]:
 
 def project_share(root: Path, arguments: object, *, out_dir) -> dict[str, object]:
     """Validate both entry points. Only the CLI can provide an output folder."""
-    from .mcp_replay import SHARE_PLATFORMS, build_project_share_report
 
     if not isinstance(arguments, dict) or set(arguments) - {
         "project_name",
@@ -2693,14 +2697,17 @@ def project_share(root: Path, arguments: object, *, out_dir) -> dict[str, object
     ):
         raise McpError("project_name must be a string of at most 80 characters")
     platform = arguments.get("platform", "all")
-    if not isinstance(platform, str) or platform not in ("all", *SHARE_PLATFORMS):
+    if not isinstance(platform, str) or platform not in (
+        "all",
+        *_replay().SHARE_PLATFORMS,
+    ):
         raise McpError(
             "platform must be all, x, linkedin, bluesky, reddit, or markdown"
         )
     include_name = arguments.get("include_project_name", True)
     if type(include_name) is not bool:
         raise McpError("include_project_name must be a boolean")
-    return build_project_share_report(
+    return _replay().build_project_share_report(
         root,
         project_name=project_name,
         platform=platform,
@@ -2710,7 +2717,7 @@ def project_share(root: Path, arguments: object, *, out_dir) -> dict[str, object
 
 
 def _context_brief(root: Path, arguments: object) -> dict[str, object]:
-    from .agui import antigravity_panel, discover_manifests
+    from . import agui
 
     _require_empty(arguments, "factory.context_brief")
     state = workspace_hygiene_status(root)
@@ -2722,9 +2729,9 @@ def _context_brief(root: Path, arguments: object) -> dict[str, object]:
             "next_action": "Run factory doctor --strict --brief before scanning.",
             "authority": dict(_AUTHORITY),
         }
-    panel = antigravity_panel(root)
+    panel = agui.antigravity_panel(root)
     totals = panel.get("totals") or {}
-    manifests = discover_manifests(root, brief=True)
+    manifests = agui.discover_manifests(root, brief=True)
     blocking = int(totals.get("blocking") or 0)
     fresh = int(totals.get("new") or 0)
     next_step = (
@@ -2745,6 +2752,16 @@ def _context_brief(root: Path, arguments: object) -> dict[str, object]:
         "next_action": next_step,
         "authority": dict(_AUTHORITY),
     }
+    if (
+        not blocking
+        and not totals.get("findings")
+        and (receipt := _replay().staged_brief_receipt(root, panel, agui))
+    ):
+        brief["staged_receipt"] = receipt
+        brief["next_action"] = (
+            "Reuse this staged result only for the unchanged index and HEAD. "
+            "Complete remaining tests, reviews and required gates."
+        )
     while brief["manifests"] and len(_canonical(brief).encode("utf-8")) >= 2048:
         brief["manifests"].pop()
         brief["manifests_omitted"] += 1
@@ -3081,7 +3098,6 @@ def dispatch_stateless(request: object, root: Path | str) -> dict[str, object]:
     history.  The returned envelope is local/read-only metadata around the
     normal JSON-RPC response; it does not add execution or provider authority.
     """
-    from .mcp_replay import build_stateless_replay_hints
 
     try:
         encoded = _canonical(request).encode("utf-8")
@@ -3119,7 +3135,7 @@ def dispatch_stateless(request: object, root: Path | str) -> dict[str, object]:
         "marker": "MCP_STATELESS_RESPONSE",
         "request_sha256": request_digest,
         "response": response,
-        "replay": build_stateless_replay_hints(request_digest, response),
+        "replay": _replay().build_stateless_replay_hints(request_digest, response),
         "state": "stateless",
         "server_state": "none",
         "authority": dict(_AUTHORITY),

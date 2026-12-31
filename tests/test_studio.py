@@ -4065,12 +4065,11 @@ def test_viewer_idle_prewarm_yields_and_rearms_without_duplicate_workers(
     first, second = Future(), Future()
     pool.submit.side_effect = [first, second]
     stop = Event()
-    now, operations = [0], []
+    now = [0]
     monkeypatch.setattr(cli_ops, "time", Mock(monotonic=lambda: now[0]))
     monkeypatch.setattr(cli_ops, "_audit_directory", lambda _: tmp_path)
     monkeypatch.setattr(cli_ops, "_audit_git_paths", lambda _: ())
     monkeypatch.setattr(cli_ops, "_audit_revision", lambda: ())
-    monkeypatch.setattr(live_activity, "_operation_paths", lambda _: operations)
     policy = Mock(return_value=("auto_resolve_safe", False))
 
     def events(root):
@@ -4082,13 +4081,17 @@ def test_viewer_idle_prewarm_yields_and_rearms_without_duplicate_workers(
         yield set()
         warm, workspace, running = pool.submit.call_args.args
         assert warm is cli_ops.prewarm_python and workspace == root and running()
-        operations.append(tmp_path / "operation-1.json")
+        foreground = live_activity.LiveOperation(tmp_path, "factory", "scan", "codex")
+        for _ in range(5):
+            done = live_activity.LiveOperation(tmp_path, "factory", "check", "codex")
+            done.record(status="finished", exit_code=0)
         yield set()
         assert not running()
+        first.set_result("interrupted")
         now[0] = 12
         yield set()
         assert pool.submit.call_count == 1
-        first.set_result("interrupted")
+        foreground.record(status="finished", exit_code=0)
         policy.return_value = ("human_approval", False)
         yield set()
         policy.return_value = ("auto_resolve_safe", True)
@@ -4100,7 +4103,17 @@ def test_viewer_idle_prewarm_yields_and_rearms_without_duplicate_workers(
         yield set()
         assert pool.submit.call_count == 2
         active = pool.submit.call_args.args[-1]
+        assert active() and not running()
+        done.record(status="finished", exit_code=0)
+        yield set()
         assert active()
+        second.set_result("stored")
+        yield set()
+        done.record(status="finished", exit_code=0)
+        yield set()
+        now[0] += 10
+        yield set()
+        assert pool.submit.call_count == 2
         stop.set()
         yield set()
         pytest.fail("closed viewer continued prewarming")
@@ -4114,6 +4127,72 @@ def test_viewer_idle_prewarm_yields_and_rearms_without_duplicate_workers(
     assert claim.call_count == 2
     assert pool.submit.call_count == 2
     assert not pool.submit.call_args.args[-1]()
+
+
+def test_prewarm_yields_to_unreadable_records_and_expires_stale_heartbeats(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from factoryline import cli_ops, live_activity as live
+
+    path = tmp_path / "operation-1.json"
+    path.write_bytes(b"{")
+    assert cli_ops._foreground_active(tmp_path)
+    stale = datetime.now(timezone.utc) - timedelta(seconds=live.STALE_AFTER_SECONDS + 1)
+    live.write_live_record(
+        path, {"status": "running", "heartbeat_at": stale.isoformat()}
+    )
+    assert not cli_ops._foreground_active(tmp_path)
+
+
+def test_factoryd_prewarm_shares_viewer_lock_without_blocking_checks(
+    tmp_path, monkeypatch
+):
+    from contextlib import nullcontext
+    from factoryline import cli_first_lap, cli_ops, cli_studio
+
+    state = tmp_path / "auto-audit"
+    state.mkdir()
+    monkeypatch.setattr(cli_ops, "_audit_directory", lambda _: state)
+    monkeypatch.setattr(cli_ops, "_audit_git_paths", lambda _: ())
+    monkeypatch.setattr(cli_ops.repo_coordination, "_check_git", lambda *a: b"")
+    monkeypatch.setattr(cli_first_lap, "staged_session", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(cli_ops, "_publish_audit", lambda *a: None)
+    options = cli_studio._factoryd_options(["--prewarm"])
+    seen = []
+
+    def run(watcher, once):
+        with cli_studio._claim_staged_check(state, "prewarm.lock") as owned:
+            assert not owned
+        seen.append((watcher.prewarm, watcher.warm_on_change))
+        watcher.last_activity -= 6
+        watcher._maybe_prewarm()
+        assert watcher.prewarm_task is None
+
+    monkeypatch.setattr(cli_ops.AutoAudit, "run", run)
+    with cli_studio._claim_staged_check(state, "prewarm.lock") as owned:
+        assert owned
+        cli_studio._factoryd_session(tmp_path, options)
+    live_activity = tmp_path / "operation-1.json"
+    live_activity.write_bytes(b"{")
+    cli_studio._factoryd_session(tmp_path, options)
+    assert seen == [(False, False), (True, True)]
+
+
+def test_prewarm_owns_one_model_and_restores_foreground_capacity(monkeypatch):
+    from factoryline import worker_budget as budget
+    from factoryline.capability_evidence import _local_sensor_slots
+
+    profile = {"process_pool": 8, "io_bound": 4}
+    monkeypatch.setattr(budget, "cpu_kernel_profile", lambda: profile)
+    token = budget._SCAN_STATS.set({"prewarm": True})
+    try:
+        files = dict.fromkeys(range(427), b"x" * 8192)
+        assert _local_sensor_slots(files, budget._SCAN_STATS.get(), budget) == 0
+        assert budget.optimal_worker_count("process_pool", items=427) == 1
+        assert budget.optimal_worker_count("process_pool", items=0) == 0
+        assert budget.optimal_worker_count("io_bound", items=427) == 4
+    finally:
+        budget._SCAN_STATS.reset(token)
+    assert budget.optimal_worker_count("process_pool", items=427) == 8
 
 
 def test_live_file_tracks_only_work_in_progress(tmp_path, monkeypatch):
@@ -12044,7 +12123,10 @@ def test_live_recheck_receipt_staged_digest_includes_gate_and_checks():
         (90, 90),
         (135, 135),
         (240, 240),
-        (241, 240),
+        (241, 241),
+        (270, 270),
+        (271, 270),
+        (300, 270),
     ],
 )
 def test_live_recheck_cold_capture_budget(seconds, budget):
@@ -15890,6 +15972,97 @@ def test_live_inline_script_is_fully_scanned_without_shell_false_positives(tmp_p
         assert result["omitted_count"] == 0 and result["lead_count"] == expected
 
 
+def test_live_compact_counts_and_load_preserve_exact_readings(tmp_path):
+    with _factory_scene(tmp_path, 456, 686) as (page, expect):
+        page.evaluate("""() => {
+          meterCell("session-used", 10596910370n);
+          meterCell("session-base", 9999999n);
+          meterCell("session-saved", -10000000n, "more");
+          meterCell("lifetime-used", 9007199254740993n);
+          exactMeter();
+        }""")
+        used = page.locator("#session-used")
+        expect(used).to_have_text("10.6B")
+        expect(used).to_have_attribute("title", "10,596,910,370")
+        expect(page.locator("#session-base")).to_have_text("9,999,999")
+        expect(page.locator("#session-saved")).to_have_text("-10M")
+        expect(page.locator("#meter-exact")).to_contain_text("9,007,199,254,740,993")
+        page.set_viewport_size({"width": 1140, "height": 800})
+        page.evaluate('pilotNode("token-savings").style.width="690px"')
+        expect(used).to_have_text("10,596,910,370")
+        page.evaluate('pilotNode("token-savings").style.width="390px"')
+        expect(used).to_have_text("10.6B")
+        page.evaluate('meterCell("session-used",null)')
+        expect(used).to_have_text("—")
+        assert used.get_attribute("data-short") is None
+        assert (
+            page.evaluate("""() => ["cpu","ram"].map(key=>{
+          const pill=pilotNode(key+"-value").closest(".cpu-panel");
+          return [79,80,91,92,null].map(n=>{
+            drawLoad(key,n);
+            return [pill.dataset.pressure,pill.title.includes("High load"),
+              getComputedStyle(pill).backgroundImage.includes("linear-gradient")];
+          });
+        })""")
+            == [
+                [
+                    ["normal", False, False],
+                    ["busy", False, True],
+                    ["busy", False, True],
+                    ["high", True, True],
+                    ["unknown", False, False],
+                ]
+            ]
+            * 2
+        )
+
+
+def test_live_week_card_and_station_credit_keep_scope(tmp_path):
+    before = """window.copied = [];
+      Object.defineProperty(navigator, "clipboard", {value: {
+        writeText: async text => window.copied.push(text)
+      }});"""
+    with _factory_scene(tmp_path, 456, 786, before=before) as (page, expect):
+        page.evaluate("""() => {
+          window.week={...base.weekly,checks:5,passes:3,repairs:1};
+          window.pairs={pairs:2,with_factory_tokens:"12",without_factory_tokens:"10",saved_tokens:"-2"};
+          report(command("doctor","finished"),{weekly:week,token_savings:pairs});
+        }""")
+        expect(page.locator("#foundry-status-pill")).to_have_text("Doctor passed")
+        expect(page.locator("#foundry-now-cooking")).to_have_text("No code check yet.")
+        expect(page.locator("#foundry-floor")).to_have_attribute("data-sealed", "false")
+        assert page.locator("#profile-copy").get_attribute("data-next") is not None
+        page.locator("#foundry-stage-pills button").nth(2).hover()
+        expect(page.locator("#stage-tip")).to_contain_text("with First Proof")
+        page.evaluate('pilotNode("token-lab").open=true')
+        page.locator("#copy-week").click()
+        assert page.evaluate("copied") == [
+            "Code Factory · Last 7 UTC days · up to 128 retained checks\n"
+            "Checks 5 · Changes passed 3 · Repairs 1\n"
+            "Project comparisons · 2 extra tokens across 2 pairs"
+        ]
+        assert page.evaluate("""weeklyCard({weekly:week, token_savings:{
+          ...pairs,saved_tokens:"100"}}).endsWith("Comparison unavailable")""")
+        page.evaluate("""() => {
+          paint({...base, weekly:week, daily_check:{milestone:"checkpoint"}});
+          pilotNode("copy-week").click();
+        }""")
+        expect(page.locator("#copy-week")).to_be_hidden()
+        assert page.evaluate("copied.length") == 1
+        page.evaluate("""() => {
+          report({...command("scan","finished"),verdict:"PASS",receipt_sha256:"a".repeat(64),
+                  observations:0,completed_files:7});
+        }""")
+        expect(page.locator("#foundry-status-pill")).to_have_text("Scan passed")
+        page.evaluate("""() => {
+          const failed={...command("scan","finished"),verdict:"INCOMPLETE",exit_code:4};
+          report(failed,{weekly:week,latest_by_brick:{factory:failed},issue_history:[failed]});
+        }""")
+        expect(page.locator("#foundry-status-pill")).to_have_text("Needs attention")
+        expect(page.locator("#copy-week")).to_be_hidden()
+        assert page.locator("#profile-copy").get_attribute("data-next") is None
+
+
 def test_live_check_profiles_copy_only_and_preserve_staged_rechecks(tmp_path):
     before = """window.copied = [];
       Object.defineProperty(navigator, "clipboard", {value: {
@@ -15913,14 +16086,16 @@ def test_live_check_profiles_copy_only_and_preserve_staged_rechecks(tmp_path):
         expect(scope).to_contain_text("Offline")
         copy.click()
         expect(copy).to_have_text("Copied")
+        expect(scope).to_contain_text("Paste in terminal · Staged files")
         team.press("Space")
         expect(team).to_have_attribute("aria-pressed", "true")
         expect(solo).to_have_attribute("aria-pressed", "false")
         expect(scope).to_contain_text("origin/main")
-        expect(scope).to_contain_text("240s")
+        expect(scope).to_contain_text("270s")
         expect(copy).to_have_text("Copy check")
         copy.click()
         expect(copy).to_have_text("Copied")
+        expect(scope).to_contain_text("Paste in terminal · Strict · origin/main")
         assert [s.split(" -- factory check ")[1] for s in page.evaluate("copied")] == [
             "--solo",
             "--team",
@@ -17725,3 +17900,49 @@ def test_live_staged_static_only_revalidates_exact_index(tmp_path, monkeypatch, 
         != result["staged_scope"]["change_sha256"]
     )
     assert live.live_view_snapshot(tmp_path)["operations"][0]["verdict"] == "INCOMPLETE"
+
+
+def test_live_staged_js_requires_current_pinned_node_for_every_blob(
+    tmp_path, monkeypatch, capsys
+):
+    import shutil
+    import subprocess
+    from factoryline import cli_bootstrap, live_activity as live
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not installed")
+    node = Path(node_bin).resolve()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FACTORY_LIVE_HOST", "codex")
+    monkeypatch.setenv("FACTORY_LIVE_APP", "staged-js")
+    monkeypatch.delenv("FACTORY_LIVE_OPERATION", raising=False)
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(node))
+    monkeypatch.delenv("FACTORY_STAGED_NODE_SHA256", raising=False)
+    subprocess.run(["git", "init", "-q", "--template="], check=True)
+    directory = live.live_directory(tmp_path, create=True)
+    live.write_live_record(directory / "viewer.json", {"port": 4567})
+    source = tmp_path / "app.mjs"
+    source.write_bytes(b"export const ok = true;\n")
+    (tmp_path / "util.cjs").write_bytes(b"module.exports = 12;\n")
+    subprocess.run(["git", "add", "--", "app.mjs", "util.cjs"], check=True)
+
+    def run(*extra):
+        args = ["scan", "--root", ".", "--staged", "--json", *extra]
+        assert cli_bootstrap.main(args) == (2 if extra else 0)
+        result = json.loads(capsys.readouterr().out)
+        assert result["verdict"] == "INCOMPLETE"
+        assert result["worker_missing"] == {"javascript": 2}
+        return live.live_view_snapshot(tmp_path)["operations"][0]["verdict"]
+
+    assert run() == "INCOMPLETE"
+    monkeypatch.setenv("FACTORY_STAGED_NODE_SHA256", "0" * 64)
+    assert run() == "INCOMPLETE"
+    monkeypatch.setenv(
+        "FACTORY_STAGED_NODE_SHA256", hashlib.sha256(node.read_bytes()).hexdigest()
+    )
+    source.write_bytes(b"export const ok = ;\n")
+    assert run() == "STATIC_CLEAN"
+    assert run("--require-complete") == "INCOMPLETE"
+    subprocess.run(["git", "add", "--", "app.mjs"], check=True)
+    assert run() == "INCOMPLETE"

@@ -305,7 +305,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         "--time-budget",
         type=float,
         metavar="SECONDS",
-        help="Wall-clock limit (150s for --full, otherwise 90s). A deadline returns 5 with partial coverage.",
+        help="Wall-clock limit (270s for --full, otherwise 90s). A deadline returns 5 with partial coverage.",
     )
     scan.add_argument(
         "--max-files",

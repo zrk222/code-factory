@@ -290,6 +290,8 @@ def _sensor_section(root: Path, captured=None) -> tuple[dict, list[dict]]:
         if captured is None
         else _captured_scan(root, files, captured)
     )
+    if report.get("state") == "INDEX_ONLY":
+        return report, []
     rows = [
         {
             "source": "pattern",
@@ -1738,6 +1740,7 @@ def check_file_policy(
     records_required=False,
     disable_rule=None,
     polyglot_only=False,
+    paged=False,
 ) -> dict:
     """Describe precisely the captured file policy, never native-worker credit."""
     tracked = None
@@ -1757,6 +1760,7 @@ def check_file_policy(
         tracked=tracked,
         disable_rule=disable_rule,
         polyglot_only=polyglot_only,
+        paged=paged,
     )
 
 
@@ -1869,8 +1873,11 @@ def _policy_rows(
     tracked=None,
     disable_rule=None,
     polyglot_only=False,
+    paged=False,
 ):
-    to_inspect = _policy_batch(inputs, remaining, byte_limit, files, tracked)
+    # Default scans page reads under one byte budget and resolve references once.
+    limit = len(inputs) if paged else remaining
+    to_inspect = _policy_batch(inputs, limit, byte_limit, files, tracked)
     if polyglot_only:
         # Allocate the normal budget first. A preview cannot widen the scan scope.
         def candidate(row):
@@ -1880,19 +1887,19 @@ def _policy_rows(
         to_inspect = list(filter(candidate, to_inspect))
 
     cache_path = _policy_cache_path(root) if to_inspect else None
-    results = _read_policy_batch(
-        root, to_inspect, _load_policy_disk_cache(cache_path, root)
-    )
+    disk = _load_policy_disk_cache(cache_path, root)
+    size = max(1, remaining)
     disk_updates: dict[str, dict[str, Any]] = {}
     inspected = []
-    for row, parsed, ckey, entry in results:
+    pages = (to_inspect[i : i + size] for i in range(0, len(to_inspect), size))
+    results = (_read_policy_batch(root, page, disk) for page in pages)
+    for row, parsed, ckey, entry in chain.from_iterable(results):
         if ckey is not None and entry is not None:
             disk_updates[ckey] = entry
         if "handling" in parsed and "sha256" not in parsed:
             row.update(parsed)
-            inspected.append((row, None))
-        else:
-            inspected.append((row, parsed))
+            parsed = None
+        inspected.append((row, parsed))
 
     _resolve_policy_xrefs(inspected)
     if disable_rule:
@@ -1926,17 +1933,11 @@ def _read_policy_batch(root, to_inspect, disk_cache):
 
     if len(to_inspect) >= 16:
         workers = max(2, min(12, os.cpu_count() or 4, (len(to_inspect) + 7) // 8))
-        chunk_size = max(8, min(32, (len(to_inspect) + workers - 1) // workers))
-        chunks = [
-            to_inspect[i : i + chunk_size]
-            for i in range(0, len(to_inspect), chunk_size)
-        ]
+        size = max(8, min(32, (len(to_inspect) + workers - 1) // workers))
+        chunks = (to_inspect[i : i + size] for i in range(0, len(to_inspect), size))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = [item for batch in pool.map(read_chunk, chunks) for item in batch]
-    else:
-        results = read_chunk(to_inspect)
-
-    return results
+            return [item for batch in pool.map(read_chunk, chunks) for item in batch]
+    return read_chunk(to_inspect)
 
 
 def policy_receipt(files, leads):

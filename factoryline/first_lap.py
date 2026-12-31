@@ -1835,6 +1835,9 @@ def document_and_language_gaps(
     other, paths, row, policy, scan, compiler, validate, review=None
 ):
     """Return staged coverage gaps after checking documents and language-specific evidence."""
+    if "(no extension)" in other and (metadata := row.get("metadata_checks")):
+        if {p for p in paths if not Path(p).suffix} == metadata["files"].keys():
+            other = [ext for ext in other if ext != "(no extension)"]
     other = discharge_checked_markdown(
         other, paths, row, policy, scan, compiler, validate, review
     )

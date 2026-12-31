@@ -496,6 +496,10 @@ def _regex_use(lines, index, rule):
     return True
 
 
+def _index_only():
+    return (worker_budget._SCAN_STATS.get() or {}).get("cache_task")
+
+
 def _scan_text(
     text: str, lang: str, rel: str, native=None, cached=None
 ) -> list[Finding]:
@@ -549,10 +553,12 @@ def _scan_text(
             )
             f.sha256 = f.evidence_digest()
             findings.append(f)
+    # Only candidate line numbers are persisted by the private cache builder.
+    if _index_only():
+        return findings
     from . import scan_enterprise_source
 
-    for row in scan_enterprise_source(text, lang, rel):
-        findings.append(Finding(**row))
+    findings.extend(Finding(**row) for row in scan_enterprise_source(text, lang, rel))
     if lang == "ts_js":
         add_js_credential_findings(text, rel, findings, Finding)
     return findings
@@ -653,10 +659,29 @@ def _pattern_batch(root, entries, identity):
 
 
 def _pattern_windows(root, files, cache, slots, stats):
+    """Bound in-flight work and return verified batches in original input order."""
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
     identity = _scanner_digest("python"), _ruleset_fingerprint()
-    return _run_pattern_windows(
-        root, files, cache, slots, stats, _pattern_batch, identity
-    )
+    processes = set()
+    with ProcessPoolExecutor(
+        max_workers=slots, mp_context=multiprocessing.get_context("spawn")
+    ) as executor:
+        pending = []
+        for start in range(0, len(files), 4):
+            entries, expected = [], []
+            for path in files[start : start + 4]:
+                rel = path.relative_to(root).as_posix()
+                hit = {rel: cache[rel]} if cache and rel in cache else None
+                entries.append((path, hit))
+                expected.append(rel)
+            task = executor.submit(_pattern_batch, root, entries, identity)
+            pending.append((task, expected))
+            if len(pending) >= 2 * slots:
+                yield from _pattern_results(pending.pop(0), processes, stats)
+        for task in pending:
+            yield from _pattern_results(task, processes, stats)
 
 
 def _pattern_capacity(files, filters):
@@ -696,10 +721,8 @@ def _scan_files_python(
 
     scanned = _pattern_rows(root, files, cache, scan, filters)
     findings: list[Finding] = []
-    observed = []
-    cached_files: dict = {}
-    cache_hits = 0
-    omitted = []
+    observed, omitted = [], []
+    cached_files, cache_hits = {}, 0
     for rel, digest, found, is_hit, problem, lang in scanned:
         if problem:
             omitted.append({"path": rel, "reason_code": problem})
@@ -739,17 +762,17 @@ def scan_tree(
     profile = _cache_profile(backend, fingerprint) if cache_path else None
     cache = _load_cache(cache_path, profile) if profile else None
     unreadable = []
-    source = (
-        files
-        if files is not None
-        else iter_source_files(root, exclude, omitted=unreadable)
-    )
+    if files is None:
+        files = iter_source_files(root, exclude, omitted=unreadable)
     findings, cached_files, cache_hits, observed, omitted = _scan_files_python(
-        root, source, cache, filters
+        root, files, cache, filters
     )
-    if profile and cache_path and cached_files != cache:
+    if profile and cached_files != cache:
         _save_cache(cache_path, {**profile, "files": cached_files})
+    if _index_only():
+        return {"state": "INDEX_ONLY"}
     findings = _dedupe_sorted(findings)
+    omitted = unreadable + omitted
     return {
         "schema": "factory.security-sensor-findings.v1",
         "root": str(root),
@@ -759,10 +782,10 @@ def scan_tree(
             "authority": "review_only",
             "ruleset_sha256": fingerprint,
             "files": observed,
-            "omitted_count": len(unreadable) + len(omitted),
-            "state": "INCOMPLETE" if unreadable or omitted else "OK",
+            "omitted_count": len(omitted),
+            "state": "INCOMPLETE" if omitted else "OK",
         },
-        "omitted": unreadable + omitted,
+        "omitted": omitted,
         "cache_hits": cache_hits,
         "finding_count": len(findings),
         "engine": backend,
@@ -819,9 +842,8 @@ def _scanner_digest(backend):
 
 def _cache_profile(backend, fingerprint):
     try:
-        return dict(
-            engine=backend, ruleset=fingerprint, scanner=_scanner_digest(backend)
-        )
+        scanner = _scanner_digest(backend)
+        return dict(engine=backend, ruleset=fingerprint, scanner=scanner)
     except (OSError, TypeError):
         return None
 
@@ -961,31 +983,6 @@ def _disk_cache_file_lock(cache_path: Path):
                 except OSError:
                     pass
             fh.close()
-
-
-def _run_pattern_windows(root, files, cache, slots, stats, batch, identity):
-    """Bound in-flight work and return verified batches in original input order."""
-    import multiprocessing
-    from concurrent.futures import ProcessPoolExecutor
-
-    processes = set()
-    with ProcessPoolExecutor(
-        max_workers=slots, mp_context=multiprocessing.get_context("spawn")
-    ) as executor:
-        pending = []
-        for start in range(0, len(files), 4):
-            entries = []
-            for path in files[start : start + 4]:
-                rel = path.relative_to(root).as_posix()
-                hit = {rel: cache[rel]} if cache and rel in cache else None
-                entries.append((path, hit))
-            expected = [path.relative_to(root).as_posix() for path, _ in entries]
-            task = executor.submit(batch, root, entries, identity)
-            pending.append((task, expected))
-            if len(pending) >= 2 * slots:
-                yield from _pattern_results(pending.pop(0), processes, stats)
-        for task in pending:
-            yield from _pattern_results(task, processes, stats)
 
 
 def _pattern_results(batch, processes, stats):

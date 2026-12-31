@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from collections import OrderedDict
 from copy import copy
+from contextvars import ContextVar
 from functools import lru_cache
 from hashlib import sha256
 import json
@@ -13,8 +14,10 @@ from pathlib import Path
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 _STOCK_AST_PARSE = ast.parse
+_LOCAL_SENSORS = ContextVar("scan_local_sensors", default=None)
 _PROVIDER_CAP_MAX_ENTRIES = 4096
 _PROVIDER_CAP_MAX_DISK_BYTES = 512 * 1024
 _PROVIDER_CAP_LOCK = threading.RLock()
@@ -710,6 +713,83 @@ def _scan_mock_provider_capability(tree) -> bool:
     return not aliases.isdisjoint(names)
 
 
+def project(relative, raw, text, check, ffi):
+    """Derive file-local facts from one parse. Project-specific decisions stay local."""
+    if check is None:
+        return ffi(text, relative), None
+    tree = _STOCK_AST_PARSE(raw)
+    capability = _scan_mock_provider_capability(tree)
+    hits = ffi(text, relative, tree=tree)
+    # Only share a negative result. Nonempty rows require the full contract filter.
+    empty = check(relative, tree, text) == []
+    return hits, (relative, sha256(raw).hexdigest(), capability, empty)
+
+
+def _local_facts(relative, digest):
+    window = _LOCAL_SENSORS.get()
+    if window is None or not _capability_cache_native():
+        return None
+    with window.lock:
+        result = window.ready.get(relative)
+    if result is None:
+        return None
+    pid, version, text_hash, payload = result
+    if version != getattr(window, "version", None) or version is None:
+        return None
+    try:
+        document = json.loads(payload)
+        if not isinstance(document, dict) or not isinstance(document.get("rows"), list):
+            return None
+        path, source, capability, empty = document["projection"]
+        if (path, source) != (relative, digest):
+            return None
+        if type(capability) is not bool or type(empty) is not bool:
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    window.used.add(pid)
+    return capability, empty, text_hash
+
+
+def projected_implementation(relative, tree, text, check):
+    """Only consume projections from the active batch's verified source capture."""
+    digest = getattr(tree, "_oracle_source_sha256", None)
+    if digest and isinstance(text, str) and (facts := _local_facts(relative, digest)):
+        if facts[1] and sha256(text.encode()).digest() == facts[2]:
+            return []
+    return check(relative, tree, text)
+
+
+def attach_batch_rows(chunks):
+    """Transfer only the corresponding bounded rows, never a syntax tree."""
+    window = _LOCAL_SENSORS.get()
+    if window is None:
+        return chunks
+    result = []
+    with window.lock:
+        for chunk in chunks:
+            paths = (item[0].relative_to(chunk[0]).as_posix() for item in chunk[6])
+            rows = {p: window.ready[p] for p in paths if p in window.ready}
+            data = (rows, window.version)
+            result.append((*chunk, data) if rows and len(chunk) == 8 else chunk)
+    return result
+
+
+def run_batch_rows(run, chunk):
+    """Expose file-local projections only while their owning batch runs."""
+    if len(chunk) != 9:
+        return run(chunk)
+    rows, version = chunk[-1]
+    state = SimpleNamespace(
+        ready=rows, version=version, lock=threading.Lock(), used=set()
+    )
+    token = _LOCAL_SENSORS.set(state)
+    try:
+        return run(chunk[:-1])
+    finally:
+        _LOCAL_SENSORS.reset(token)
+
+
 def _mock_provider_capability(raw, *, source_sha256=None, _flush=True):
     global _PROVIDER_CAP_DISK_DIRTY
     if _capability_cache_native():
@@ -770,7 +850,12 @@ def provider_source_inventory(root, source_bytes, manifest, output=None):
         raw = retained.get(path)
         if raw is not None:
             digest = sha256(raw).hexdigest()
-            cap = _mock_provider_capability(raw, source_sha256=digest, _flush=False)
+            facts = _local_facts(path, digest)
+            cap = (
+                facts[0]
+                if facts
+                else _mock_provider_capability(raw, source_sha256=digest, _flush=False)
+            )
             rows.append(
                 {
                     "path": path,

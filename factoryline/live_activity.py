@@ -703,12 +703,14 @@ def bind_legacy_explain_sidecars(root, directory, operation, stdout_text):
                 )
 
 
-def _operation_paths(directory: Path) -> list[Path]:
+def _operation_paths(directory: Path, *, since=None) -> list[Path]:
     with os.scandir(directory) as entries:
         names = (
             e.name
             for e in entries
-            if e.name.startswith("operation-") and e.name.endswith(".json")
+            if e.name.startswith("operation-")
+            and e.name.endswith(".json")
+            and (since is None or e.stat(follow_symlinks=False).st_mtime >= since)
         )
         return [directory / name for name in nlargest(OPERATION_LIMIT * 2, names)]
 

@@ -27,7 +27,8 @@ Tell the user which finding is wrong and why. Never obfuscate or reword code mer
 
 Per-file static checks cover syntax, security patterns, and credentials, not full runtime behavior. Always run the repository's test suite and use Code Factory's workspace tools:
 
-- `factory check --staged` (terminal) — Checks the full staged change set and writes a verifiable receipt.
+- Read `factory_context_brief` after staging. If it returns `staged_receipt`, quote its digest and reuse that staged result only while the index and HEAD remain unchanged. Complete any required worker review. After an edit, restage or branch change, refresh the brief.
+- Run `factory check --staged` through Live when the receipt is missing or stale, or when a gate requires a fresh check.
 - `factory_next_action` — Returns the single highest-priority next step for the workspace.
 - `factory_status` — Summarizes workspace gate, receipt, and readiness state.
 - `factory_graph_impact` — Maps blast radius and affected symbols/files before or after edits.

@@ -3485,15 +3485,8 @@ def _audit_survivor(subject):
 
     change = subject["mutation"]
     mutation = f"{change['original']} -> {change['broken']}"
-    return _audit_mutants(
-        [
-            dict(
-                path=subject["function"].rsplit(":", 1)[0],
-                line=change["line"],
-                mutation=mutation,
-            )
-        ]
-    )
+    path = subject["function"].rsplit(":", 1)[0]
+    return _audit_mutants([dict(path=path, line=change["line"], mutation=mutation)])
 
 
 def _staged_feedback(report):
@@ -3558,18 +3551,14 @@ def _audit_revision(git, common):
 
 
 def _audit_source(relative):
-    ignored = {
-        ".git",
-        ".factory",
-        ".venv",
-        "node_modules",
-        "__pycache__",
-        ".pytest_cache",
-        ".ruff_cache",
-    }
-    return not ignored.intersection(relative.parts) and not relative.name.endswith(
+    return _AUDIT_IGNORED.isdisjoint(relative.parts) and not relative.name.endswith(
         ("~", ".swp", ".tmp")
     )
+
+
+_AUDIT_IGNORED = frozenset(
+    ".git .factory .venv node_modules __pycache__ .pytest_cache .ruff_cache".split()
+)
 
 
 def _audit_poll(root):
@@ -3695,6 +3684,24 @@ def _record_auto_audit(root, directory, row, report):
     )
 
 
+def _foreground_active(directory):
+    """Check recent heartbeats only, including jobs behind newer completions."""
+    from . import live_activity as live
+
+    now = datetime.now(timezone.utc)
+    cutoff = now.timestamp() - live.STALE_AFTER_SECONDS
+    try:
+        for path in live._operation_paths(directory, since=cutoff):
+            row = live.live_record(path)
+            if row.get("status") != "finished":
+                stamp = live._parse_time(row.get("heartbeat_at"))
+                if stamp is None or stamp.timestamp() >= cutoff:
+                    return True
+    except OSError:
+        return True
+    return False
+
+
 class AutoAudit:
     """Serialize local checks. The opt-in assembly runs in a separate bounded child."""
 
@@ -3707,15 +3714,13 @@ class AutoAudit:
         self.manual = mode == "human_approval"
         self.queued = self.busy = False
         self.prewarm = self.warm_on_change = False
-        self.prewarm_task = None
+        self.prewarm_task = self.prewarm_stamp = None
         self.prewarm_retries = 2
-        self.prewarm_stamp = None
         self.auto_count = 0
         self.saves = {}
         self.root, self.directory, self.request = root, directory, request
         self.pool, self.feature = pool, feature
-        self.job = self.staged = self.stamp = None
-        self.assembly = None
+        self.job = self.staged = self.stamp = self.assembly = None
         self.current = {"state": "WATCHING"}
         self.last_update = 0
         self.git = _audit_git_paths(root)
@@ -3897,28 +3902,26 @@ class AutoAudit:
     def _maybe_prewarm(self):
         """A save, staged check or shutdown takes priority over preparation."""
         self._resume_prewarm()
-        if (
-            self.prewarm_task
-            or not self.prewarm
-            or time.monotonic() - self.last_activity < 5
-        ):
+        if not (self.prewarm_task or self.prewarm):
+            return
+        folder = self.directory
+        if _foreground_active(folder.parent if folder.name == "auto-audit" else folder):
+            self._touch()
+            self.prewarm = True
+            self.prewarm_stamp = None
+            return
+        if self.prewarm_task or time.monotonic() - self.last_activity < 5:
             return
 
-        stamp = self.last_activity
+        stamp = self.prewarm_stamp = self.last_activity
 
         def keep_running():
-            return not (
-                self.stop.is_set()
-                or self.paused
-                or self.manual
-                or self.queued
-                or self.job
-                or self.last_activity != stamp
-            )
+            idle = not (self.paused or self.manual or self.queued or self.job)
+            valid = stamp == self.last_activity == self.prewarm_stamp
+            return idle and valid and not self.stop.is_set()
 
         if keep_running():
             self.prewarm = False
-            self.prewarm_stamp = stamp
             self.prewarm_task = self.pool.submit(
                 prewarm_python, self.root, keep_running
             )
@@ -3962,11 +3965,11 @@ def prewarm_python(root, keep_running):
     """Prepare local Python observations only. Never produce an audit verdict."""
 
     from .assembly_process import _SCAN_LAUNCH, run_cli_detailed
-    from .worker_budget import _FULL_SCAN_SECONDS, _ScanProgress
+    from .worker_budget import _PREWARM_SECONDS, _ScanProgress
 
     if not keep_running() or not repo_coordination._static_scan_cache_dir():
         return "disabled"
-    deadline = time.monotonic() + _FULL_SCAN_SECONDS
+    deadline = time.monotonic() + _PREWARM_SECONDS
     progress = _ScanProgress({})
     package = Path(__file__).resolve().parents[1]
     launch = _SCAN_LAUNCH + (
@@ -3979,7 +3982,7 @@ def prewarm_python(root, keep_running):
         ["-I", "-c", launch, str(package), str(root), str(deadline)],
         package,
         heartbeat=keep_running,
-        timeout=_FULL_SCAN_SECONDS,
+        timeout=_PREWARM_SECONDS,
         stderr_line=progress.observe,
     )
     if not child["ok"]:
