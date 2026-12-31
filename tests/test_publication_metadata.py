@@ -25,6 +25,52 @@ from factoryline.release_integrity import _python_package_data_check
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize("environment", ["vscode-marketplace", "openvsx"])
+def test_vscode_cadence_rejects_monthly_cap_for_non_opt_in_tag(
+    tmp_path, monkeypatch, environment
+):
+    from datetime import datetime, timedelta, timezone
+
+    from factoryline.release_candidate import _cadence_exception_payload
+
+    (tmp_path / "release-train.json").write_text(
+        json.dumps({"cadence": {"exceptions_enabled": True}}), encoding="utf-8"
+    )
+    issued = datetime.now(timezone.utc)
+    tag = "vscode-v1.1.4"
+    source = {"commit": "a" * 40, "platform_versions": {"vscode": "1.1.4"}}
+    receipt = {
+        "schema": "factory.release-cadence-exception.v1",
+        "channel": "vscode",
+        "version": "1.1.4",
+        "candidate_tag": tag,
+        "source_commit": source["commit"],
+        "requesting_actor": "zrk222",
+        "reason": "Test editor release without the monthly override.",
+        "issued_at": issued.isoformat(),
+        "expires_at": (issued + timedelta(minutes=30)).isoformat(),
+        "workflow_run_id": "12345",
+        "workflow_run_attempt": "2",
+        "environment": environment,
+        "environment_authorized": True,
+        "publish_enabled": True,
+    }
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_ACTOR", "zrk222")
+    monkeypatch.setenv("GITHUB_RUN_ID", "12345")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    path = tmp_path / "exception.json"
+    args = tmp_path, path, source, "vscode", tag, {"approved_by": "zrk222"}
+    path.write_text(json.dumps(receipt), encoding="utf-8")
+    assert _cadence_exception_payload(*args)["monthly_cap_exception"] is False
+
+    # A valid workflow attempt does not grant the build-specific monthly exception.
+    receipt["monthly_cap_exception"] = True
+    path.write_text(json.dumps(receipt), encoding="utf-8")
+    with pytest.raises(ValueError, match="monthly cap exception is restricted"):
+        _cadence_exception_payload(*args)
+
+
 def test_codeql_actions_share_one_immutable_release():
     workflow = (ROOT / ".github/workflows/codeql.yml").read_text(encoding="utf-8")
     refs = re.findall(r"uses: github/codeql-action/([^@\s]+)@([^\s]+)", workflow)
@@ -629,7 +675,8 @@ def test_native_and_video_dependency_locks_match_patched_declarations():
     assert [p["version"] for p in locked["package"] if p["name"] == "pyo3"] == [pyo3]
 
     video = ROOT / "videos/code-factory-proof-of-survival/remotion"
-    declared = json.loads((video / "package.json").read_bytes())["dependencies"]
+    video_manifest = json.loads((video / "package.json").read_bytes())
+    declared = video_manifest["dependencies"]
     packages = json.loads((video / "package-lock.json").read_bytes())["packages"]
     assert packages[""]["dependencies"] == declared
     for name in ("remotion", "@remotion/cli", "@remotion/renderer"):
@@ -639,9 +686,14 @@ def test_native_and_video_dependency_locks_match_patched_declarations():
             == declared["remotion"]
         )
     ws = packages["node_modules/ws"]["version"]
-    assert packages["node_modules/@remotion/renderer"]["dependencies"]["ws"] == ws
+    # npm preserves the renderer's original dependency even when its scoped
+    # override selects a patched version. Check both sides of that resolution.
+    renderer = f"@remotion/renderer@{declared['@remotion/renderer']}"
+    requested = packages["node_modules/@remotion/renderer"]["dependencies"]["ws"]
+    assert requested == "8.23.0"
+    assert video_manifest["overrides"][renderer]["ws"] == ws == "8.23.4"
     assert all(
-        Version(row["version"]) >= Version("8.23.0")
+        Version(row["version"]) >= Version("8.23.4")
         for path, row in packages.items()
         if path.endswith("/node_modules/ws") or path == "node_modules/ws"
     )

@@ -18,12 +18,13 @@ function expectedVersions() {
 
 // Publishers dispatch from main but select a separate release tag. Their
 // candidate artifact names carry that tag even when the dispatch SHA differs.
-const publishers = {
-  publish: ['core', 'Publish the verified GitHub draft', 'release-contract-v'],
-  'Publish VS Code Marketplace extension': ['editor', 'publish verified Marketplace candidate', 'vscode-marketplace-candidate-vscode-v'],
-  'Publish Open VSX extension': ['editor', 'publish verified Open VSX candidate', 'openvsx-candidate-vscode-v'],
-  'Publish JetBrains Marketplace plugin': ['idea', 'publish verified Marketplace candidate', 'jetbrains-marketplace-jetbrains-v'],
-};
+// GitHub can put a dynamic run-name in workflow_run.name. Bind to the file instead.
+const publishers = new Map([
+  ['.github/workflows/publish.yml', ['core', 'Publish the verified GitHub draft', 'release-contract-v']],
+  ['.github/workflows/vscode-marketplace.yml', ['editor', 'publish verified Marketplace candidate', 'vscode-marketplace-candidate-vscode-v']],
+  ['.github/workflows/openvsx.yml', ['editor', 'publish verified Open VSX candidate', 'openvsx-candidate-vscode-v']],
+  ['.github/workflows/jetbrains-marketplace.yml', ['idea', 'publish verified Marketplace candidate', 'jetbrains-marketplace-jetbrains-v']],
+]);
 
 async function runMetadata(path) {
   const token = process.env.CF_RUN_TOKEN;
@@ -37,7 +38,7 @@ async function runMetadata(path) {
 }
 
 async function verifyPublisher(pins, run, request = runMetadata) {
-  const publisher = publishers[run.name];
+  const publisher = publishers.get(run.path);
   if (!publisher || run.event !== 'workflow_dispatch' || run.head_branch !== 'main'
       || run.conclusion !== 'success' || !Number.isSafeInteger(run.id) || run.id < 1
       || !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) {
@@ -54,7 +55,9 @@ async function verifyPublisher(pins, run, request = runMetadata) {
   if (page.total_count !== page.artifacts.length || candidates.length !== 1 || candidates[0].expired) {
     throw new Error('Missing or ambiguous release tag');
   }
-  const published = version(candidates[0].name.slice(prefix.length));
+  const tag = candidates[0].name.slice(prefix.length);
+  // The approved VSIX rebuild retains its Marketplace manifest version.
+  const published = product === 'editor' && tag === '2.1.6+build.1' ? '2.1.6' : version(tag);
   assert.equal(pins[product], published, `${product} pin differs from published version ${published}`);
   return true;
 }
@@ -173,24 +176,28 @@ test('binds only the publishing product to the triggering run and attempt', asyn
   const run = { id: 17, run_attempt: 2, event: 'workflow_dispatch', head_branch: 'main', conclusion: 'success' };
   const cases = [
     ['publish', 'core', 'Publish the verified GitHub draft', 'release-contract-v0.56.7'],
-    ['Publish VS Code Marketplace extension', 'editor', 'publish verified Marketplace candidate', 'vscode-marketplace-candidate-vscode-v2.1.6'],
-    ['Publish Open VSX extension', 'editor', 'publish verified Open VSX candidate', 'openvsx-candidate-vscode-v2.1.6'],
-    ['Publish JetBrains Marketplace plugin', 'idea', 'publish verified Marketplace candidate', 'jetbrains-marketplace-jetbrains-v2.1.7'],
+    ['vscode-marketplace', 'editor', 'publish verified Marketplace candidate', 'vscode-marketplace-candidate-vscode-v2.1.6+build.1'],
+    ['openvsx', 'editor', 'publish verified Open VSX candidate', 'openvsx-candidate-vscode-v2.1.6'],
+    ['jetbrains-marketplace', 'idea', 'publish verified Marketplace candidate', 'jetbrains-marketplace-jetbrains-v2.1.7'],
   ];
-  for (const [name, product, job, artifact] of cases) {
+  for (const [workflow, product, job, artifact] of cases) {
+    const event = { ...run, path: `.github/workflows/${workflow}.yml`, name: 'Publish core v0.56.7 at ' + 'a'.repeat(40) };
     const request = path => {
       if (path === '17/attempts/2/jobs?per_page=100') return { total_count: 1, jobs: [{ name: job, conclusion: 'success' }] };
       assert.equal(path, '17/artifacts?per_page=100');
       return { total_count: 1, artifacts: [{ name: artifact }] };
     };
-    assert.ok(await verifyPublisher(versions, { ...run, name }, request));
-    await assert.rejects(verifyPublisher({ ...versions, [product]: '1.0.0' }, { ...run, name }, request), /pin differs/);
+    assert.ok(await verifyPublisher(versions, event, request));
+    await assert.rejects(verifyPublisher({ ...versions, [product]: '1.0.0' }, event, request), /pin differs/);
   }
 });
 
 test('validation-only runs skip listings and missing or ambiguous metadata fails closed', async () => {
   const run = { id: 17, run_attempt: 1, event: 'workflow_dispatch', head_branch: 'main', conclusion: 'success',
-    name: 'Publish Open VSX extension' };
+    name: 'Publish Open VSX extension', path: '.github/workflows/openvsx.yml' };
+  for (const path of [undefined, '.github/workflows/unrelated.yml', 'constructor']) {
+    await assert.rejects(verifyPublisher(versions, { ...run, path }), /Unexpected/);
+  }
   const job = { name: 'publish verified Open VSX candidate', conclusion: 'skipped' };
   const jobs = { total_count: 1, jobs: [job] };
   assert.equal(await verifyPublisher(versions, run, () => jobs), false);
@@ -202,6 +209,8 @@ test('validation-only runs skip listings and missing or ambiguous metadata fails
   const candidate = { name: 'openvsx-candidate-vscode-v2.1.6' };
   await assert.rejects(verifyPublisher(versions, run, path => path.includes('/jobs?')
     ? jobs : { total_count: 1, artifacts: [{ name: candidate.name + '-rc1' }] }), /Missing release version/);
+  await assert.rejects(verifyPublisher(versions, run, path => path.includes('/jobs?')
+    ? jobs : { total_count: 1, artifacts: [{ name: candidate.name + '+build.2' }] }), /Missing release version/);
   for (const artifacts of [[], [candidate, candidate], [{ ...candidate, expired: true }]]) {
     await assert.rejects(verifyPublisher(versions, run, path => path.includes('/jobs?')
       ? jobs : { total_count: artifacts.length, artifacts }), /release tag/);

@@ -14,6 +14,9 @@
     "remotion": "4.0.550"
   },
   "overrides": {
-    "semver@7.5.3": "7.8.6"
+    "semver@7.5.3": "7.8.6",
+    "@remotion/renderer@4.0.550": {
+      "ws": "8.23.4"
+    }
   }
 }
