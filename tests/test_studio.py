@@ -9120,21 +9120,39 @@ def _serve_live_ports(studio, live, monkeypatch):
     return ports
 
 
+@pytest.mark.parametrize("busy", [False, True])
 def test_live_viewer_keeps_its_workspace_port_across_build_restarts(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, busy
 ):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import errno
+
     from factoryline import live_activity as live, studio
 
     directory = live.live_directory(tmp_path, create=True)
     ports = _serve_live_ports(studio, live, monkeypatch)
     expected = _workspace_port(tmp_path)
-    assert _workspace_port(tmp_path) == expected
+    base, span = studio._WORKSPACE_PORT_BASE, studio._WORKSPACE_PORT_SPAN
+    selected = base + (expected - base + int(busy)) % span
+    attempts = []
+
+    def bind(address, handler):
+        host, port = address
+        assert host == studio.LOOPBACK_HOST
+        attempts.append(port)
+        if busy and port == expected:
+            raise OSError(errno.EADDRINUSE, "busy workspace port")
+        return nullcontext(SimpleNamespace(server_port=port))
+
+    monkeypatch.setattr(studio, "_LiveServer", bind)
     for _ in range(2):
         # A new build leaves no reusable marker. The open tab must still work.
         for name in ("viewer.json", "viewer-builds.json"):
             (directory / name).unlink(missing_ok=True)
         studio.serve_activity(tmp_path, directory, 0, background=True)
-    assert ports == [expected, expected]
+    assert attempts == ([expected, selected] if busy else [expected]) * 2
+    assert ports == [selected, selected]
 
 
 def test_live_retiring_build_retries_registered_port_only(tmp_path, monkeypatch):

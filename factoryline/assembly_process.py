@@ -733,15 +733,19 @@ def _await_cleanup(
     if terminate:
         _terminate_unit(child, unit)
     deadline = time.monotonic() + CLEANUP_TIMEOUT_SECONDS
+    resampled = False
     while True:
         status = _unit_status(child, unit)
         escaped = _escaped_descendant_status(unit)
-        if escaped is not True:
+        # A busy host can time out one ps snapshot. Recheck both facts once
+        # within the same deadline. A confirmed escape always fails immediately.
+        if escaped is False or (escaped is None and resampled):
             return False
-        if status is True:
+        if status is True and escaped is True:
             return True
         if time.monotonic() >= deadline:
             return False
+        resampled |= escaped is None
         time.sleep(0.01)
 
 
