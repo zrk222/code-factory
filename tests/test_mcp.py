@@ -6339,6 +6339,20 @@ const crypto = require('crypto');
 
 async function runLive(mode) {{
   const registered = [];
+  const element = () => ({{
+    open: false, children: [], attributes: {{}},
+    setAttribute(key, value) {{ this.attributes[key] = value; }},
+    getAttribute(key) {{ return this.attributes[key]; }},
+    append(...children) {{ this.children.push(...children); }},
+    addEventListener(event, listener) {{ this[event] = listener; }}
+  }});
+  const nodes = {{'agent-handoff':element(), 'agent-options':element()}};
+  let mounted = 0;
+  nodes['agent-options'].before = preview => {{
+    mounted++;
+    assert.strictEqual(preview.id, 'agent-preview');
+    for (const item of [preview,...preview.children]) if (item.id) nodes[item.id]=item;
+  }};
   const statusEl = {{ textContent: '' }};
   const navModelContext = mode === 'register'
     ? {{ registerTool: async (t) => registered.push(t) }}
@@ -6349,7 +6363,7 @@ async function runLive(mode) {{
   const ctx = {{
     window: win,
     navigator: {{ modelContext: navModelContext }},
-    document: {{ hidden: false, getElementById: () => null }},
+    document: {{ hidden: false, createElement: element, getElementById: id => nodes[id] }},
     location: {{ hostname: '127.0.0.1', protocol: 'http:' }},
     performance: {{ now: () => 1000 }},
     crypto: crypto.webcrypto,
@@ -6370,11 +6384,12 @@ async function runLive(mode) {{
     agentBody: '',
     agentRevision: '',
     agentStatus: statusEl,
-    pilotNode: () => ({{ value: '', textContent: '' }}),
+    pilotNode: id => nodes[id],
   }};
   ctx.globalThis = ctx;
   const code = {json.dumps(snippet)} + '\\n(async () => {{ await registerLiveAgent(); await registerLiveAgent(); return {{ status: agentStatus.textContent, tools: registered }}; }})();';
-  const result = await vm.runInNewContext(code, {{ ...ctx, registered }});
+  ctx.registered = registered;
+  const result = await vm.runInNewContext(code, ctx);
   assert.strictEqual(result.status, 'WebMCP ready');
   assert.strictEqual(result.tools.length, 8);
   const statusTool = result.tools.find((t) => t.name === 'factory.live_status');
@@ -6385,6 +6400,103 @@ async function runLive(mode) {{
   const caps = await capsTool.execute({{}});
   assert.strictEqual(caps.tools.length, 8);
   assert(typeof caps.ticket === 'string' && caps.ticket.length > 0);
+  assert(!('product_preview' in caps));
+  vm.runInContext('installPreview(); installPreview()', ctx);
+  assert.strictEqual(mounted, 1);
+  assert.strictEqual(nodes['preview-status'].getAttribute('role'), 'status');
+  assert.strictEqual(nodes['preview-status'].textContent, 'Sharing off');
+  nodes['agent-handoff'].open = nodes['agent-preview'].open = true;
+  const share = nodes['preview-share'].click;
+  const rows = nodes['preview-packs'].children;
+  const choices = rows.map(row => row.children[1]);
+  assert.strictEqual(choices.length, 3);
+  for (const choice of choices) {{
+    assert.strictEqual(choice.textContent, 'Interested');
+    assert.strictEqual(choice.getAttribute('aria-pressed'), 'false');
+    choice.click();
+    assert.strictEqual(choice.getAttribute('aria-pressed'), 'true');
+  }}
+  choices[0].click();
+  assert.strictEqual(choices[0].getAttribute('aria-pressed'), 'false');
+  assert.strictEqual(choices[1].getAttribute('aria-pressed'), 'true');
+  share();
+  assert(!('product_preview' in await capsTool.execute({{}})));
+  ctx.latestLive.daily_check = {{ verdict: 'PASS', receipt_sha256: 'a'.repeat(64) }};
+  ctx.currentScope = () => true;
+  assert(!('product_preview' in await capsTool.execute({{}})));
+  const beforeConsent = capsTool.execute({{}});
+  share();
+  assert(!('product_preview' in await beforeConsent));
+  const preview = (await capsTool.execute({{}})).product_preview;
+  assert.strictEqual(preview.illustrative, true);
+  assert.deepStrictEqual(Array.from(preview.samples, pack => pack.name),
+    ['Team evidence pack','AppForge release pack','Agency workspace']);
+  for (const [index, pack] of preview.samples.entries()) {{
+    const detail = rows[index].children[0];
+    assert.strictEqual(detail.open, false);
+    assert.deepStrictEqual(detail.children.map(el => el.textContent),
+      [pack.name, 'Example status · '+pack.status, 'Next action · '+pack.next]);
+    assert.deepStrictEqual(Object.keys(pack), ['name','status','next']);
+  }}
+  choices[0].click();
+  assert.deepStrictEqual((await capsTool.execute({{}})).product_preview, preview);
+  assert(!('product_preview' in await statusTool.execute({{}})));
+  for (const id of ['agent-preview','agent-handoff']) {{
+    nodes[id].open = false;
+    nodes[id].toggle();
+    nodes[id].open = true;
+    assert(!('product_preview' in await capsTool.execute({{}})));
+    share();
+  }}
+  ctx.cards[0].dataset.openError = 'true';
+  assert(!('product_preview' in await capsTool.execute({{}})));
+  ctx.cards[0].dataset.openError = 'false';
+  assert(!('product_preview' in await capsTool.execute({{}})));
+  for (const verdict of ['BLOCK','WARN','INCOMPLETE']) {{
+    share();
+    ctx.latestLive.daily_check.verdict = verdict;
+    assert(!('product_preview' in await capsTool.execute({{}})));
+    ctx.latestLive.daily_check.verdict = 'PASS';
+    assert(!('product_preview' in await capsTool.execute({{}})));
+  }}
+  share();
+  ctx.currentScope = () => false;
+  assert(!('product_preview' in await capsTool.execute({{}})));
+  ctx.currentScope = () => true;
+  assert(!('product_preview' in await capsTool.execute({{}})));
+  const original = vm.runInContext('prepareReadReceipt', ctx);
+  for (const revoke of [
+    () => nodes['preview-reset'].click(),
+    () => {{ ctx.latestLive.daily_check.verdict = 'BLOCK'; }},
+    () => {{ ctx.currentScope = () => false; }},
+    () => {{ ctx.cards[0].dataset.openIssue = 'true'; }},
+    () => {{ ctx.paused = true; }}
+  ]) {{
+    share();
+    ctx.prepareReadReceipt = async (name, result) => {{
+      assert(result.product_preview);
+      revoke();
+      return original(name, result);
+    }};
+    const pending = await capsTool.execute({{}});
+    assert.strictEqual(pending.state, 'UNAVAILABLE');
+    assert(!('product_preview' in pending));
+    ctx.prepareReadReceipt = original;
+    ctx.latestLive.daily_check.verdict = 'PASS';
+    ctx.currentScope = () => true;
+    ctx.cards[0].dataset.openIssue = 'false';
+    ctx.paused = false;
+    assert(!('product_preview' in await capsTool.execute({{}})));
+  }}
+  share();
+  ctx.paused = true;
+  assert(!('product_preview' in await capsTool.execute({{}})));
+  ctx.paused = false;
+  share();
+  choices[1].click();
+  nodes['preview-reset'].click();
+  assert(choices.every(choice => choice.getAttribute('aria-pressed') === 'false'));
+  assert(!('product_preview' in await capsTool.execute({{}})));
 }}
 
 (async () => {{
