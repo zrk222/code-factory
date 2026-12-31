@@ -4592,6 +4592,16 @@ def test_vscode_cadence_exception_is_bound_to_v114_run_attempt(
 
     assert result["workflow_run_attempt"] == "2"
     assert result["candidate_tag"] == "vscode-v1.1.4"
+    assert result["monthly_cap_exception"] is False
+
+    # Only the approved +build.1 tag can claim the 1.1.4 monthly exception.
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["monthly_cap_exception"] = True
+    path.write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(ValueError, match="monthly cap exception is restricted"):
+        candidate._cadence_exception_payload(
+            tmp_path, path, source, "vscode", "vscode-v1.1.4", contract
+        )
 
 
 def test_disabled_release_policy_rejects_otherwise_valid_exception(
