@@ -16,11 +16,15 @@ import os
 import re
 from . import _editor_host, _shell_host, worker_budget
 from .ops_telemetry import LIVE_IGNORE
-from .proof_delta_telemetry import (
+from .factory_core.contracts import (
+    _jev_counts,
+    _jev_stamp,
     _daily_milestone,
+    _last_gates,
+)
+from .proof_delta_telemetry import (
     _failure_to_keep,
     _failure_fields,
-    _last_gates,
     _parse_time,
     _snapshot_key,
     _challenge_alias,
@@ -3204,66 +3208,6 @@ def operations_panel(root: Path, *, local=False) -> dict:
     }
 
 
-def _jev_counts(report):
-    if (
-        report["schema"] != "factory.jev-experimental-trial.v1"
-        or report["model"] != "typesafe-ai/jev"
-    ):
-        raise ValueError
-    flags = report["authority"]
-    if any(
-        flags[key] is not False for key in ("release", "approval", "scanner_override")
-    ):
-        raise ValueError
-    if report["mode"] not in ("live", "dry_run") or not isinstance(
-        report["results"], list
-    ):
-        raise ValueError
-    counts = {"actionable": 0, "other": 0, "unresolved": 0}
-    for row in report["results"]:
-        label, key = _jev_label(row["prediction"])
-        if row["advisory_label"] != label:
-            raise ValueError
-        counts[key] += 1
-    return _jev_summary(report, counts)
-
-
-def _jev_label(prediction):
-    if prediction is True:
-        return "ACTIONABLE", "actionable"
-    if prediction is False:
-        return "NOT_ACTIONABLE", "other"
-    if prediction is None:
-        return "INSUFFICIENT_EVIDENCE", "unresolved"
-    raise ValueError
-
-
-def _jev_summary(report, counts):
-    metrics, state = report["metrics"], report["state"]
-    total, unresolved = sum(counts.values()), counts["unresolved"]
-    expected = dict(total=total, unresolved=unresolved, decided=total - unresolved)
-    if not total or any(
-        type(metrics[k]) is not int or metrics[k] != v for k, v in expected.items()
-    ):
-        raise ValueError
-    if report["mode"] == "dry_run":
-        if (
-            state != "NOT_RUN"
-            or unresolved != total
-            or any(
-                row["status"] != "not_run" or row["admission"] != "not_run"
-                for row in report["results"]
-            )
-        ):
-            raise ValueError
-        return {"state": "NOT_RUN"}
-    if state not in ("INCOMPLETE", "MEASURED_TRIAL", "ADVISORY_REVIEW") or (
-        unresolved and state != "INCOMPLETE"
-    ):
-        raise ValueError
-    return {"state": state, **counts}
-
-
 @lru_cache(maxsize=16)
 def _jev_file(path, stamp):
     with path.open("rb") as stream:
@@ -3278,17 +3222,6 @@ def _jev_file(path, stamp):
         return {"state": "UNAVAILABLE"}
 
 
-def _jev_stamp(info):
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_nlink != 1
-        or getattr(info, "st_file_attributes", 0) & 0x400
-        or info.st_size > 1048576
-    ):
-        raise ValueError
-    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
-
-
 def jev_report_name():
     """Keep each Live app and T3 thread separate without exposing their names."""
     return f"actionability-report{_scope()[0]}.json"
@@ -3297,10 +3230,8 @@ def jev_report_name():
 def _jev_advisory(root):
     """Expose only counts from the last local trial, never a judgement of current bytes."""
     try:
-        path = (
-            _local_directory(_local_directory(root / ".factory") / "jev")
-            / jev_report_name()
-        )
+        state = _local_directory(root / ".factory")
+        path = _local_directory(state / "jev") / jev_report_name()
         stamp = _jev_stamp(path.lstat())
         if os.name == "nt":
             # On 3.12 Windows lstat reports creation time as ctime, fstat

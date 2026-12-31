@@ -34,6 +34,12 @@ from . import (
     walk_with_parents as walk_with_parents,
 )
 
+from .factory_core.contracts import (
+    ScanProgress,
+    _provisional_polyglot,
+    seal_deadline as seal_deadline,
+)
+
 if os.name == "nt" or sys.platform == "darwin":
     import ctypes as c
 
@@ -171,119 +177,10 @@ def _release_scan_chunk(epoch):
             gc.collect(0)
 
 
-def _provisional_polyglot(event, validate_rows):
-    """Only bounded local observations survive an interrupted scan."""
-    raw = event["polyglot"]
-    rows = validate_rows(raw)
-    digest, leads = event.get("policy_digest"), event.get("policy_leads")
-    if not rows or len(rows) != len(raw):
-        return None
-    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
-        return None
-    if type(leads) is not int or not 0 <= leads <= 256:
-        return None
-    fields = ("language", "sources", "local_checked")
-    return {
-        "state": "INCOMPLETE",
-        "policy_sha256": digest,
-        "local_leads": leads,
-        "languages": [{k: v for k, v in row.items() if k in fields} for row in rows],
-    }
-
-
-class _ScanProgress:
-    """Retain only completed observations. No partial batch is proof of clean code."""
-
-    def __init__(self, stats, validate_rows=None):
-        self.stats, self.validate_rows = stats, validate_rows
-        self.total = self.finished = None
-        self.files = {}
-        self.pending_bytes = 0
-        self.dispatch = {}
-        self.polyglot = None
-
-    def observe(self, line):
-        if not line.startswith(b"CF_SCAN "):
-            return False
-        event = json.loads(line[8:])
-        if "polyglot" in event and self.validate_rows:
-            self.polyglot = _provisional_polyglot(event, self.validate_rows)
-        known = ("phase", "kept", "python_files_reused", "checkpoint_gain")
-        self.stats.update((k, event[k]) for k in known if k in event)
-        for key in (
-            "jobs",
-            "slots",
-            "retained_bytes",
-            "replicas",
-            "checkpoint",
-            "warm_slots",
-        ):
-            if type(event.get(key)) is int and event[key] >= 0:
-                self.dispatch[key] = event[key]
-        if self.finished is not None:
-            return True
-        self.total = event.get("total", self.total)
-        if "file" in event:
-            self.pending_bytes += len(line)
-            if self.pending_bytes > 16 * 1024 * 1024:
-                raise ValueError(
-                    "Pending file observations exceeded the capture limit."
-                )
-            self.files[event["file"]] = event
-            self.stats["visited"] = len(self.files), self.total
-        if "coverage" in event:
-            self.finished = event
-            self.stats.pop("visited", None)
-            self.files.clear()
-            self.stats["python_files_reused"] = event.get("reused", 0)
-        return True
-
-    def partial(self, budget, cleanup):
-        completed = self.finished or {}
-        coverage = completed.get("coverage", {})
-        total = coverage.get("files_discovered", self.total)
-        audited = coverage.get(
-            "files_audited", sum(row["audited"] for row in self.files.values())
-        )
-        rows = completed.get("findings")
-        if rows is None:
-            rows = [item for row in self.files.values() for item in row["findings"]]
-        remaining = None if total is None else max(0, total - audited)
-        return {
-            "schema": "factory.repo-scan.error.v1",
-            "state": "INCOMPLETE",
-            "verdict": "INCOMPLETE",
-            **({"polyglot_progress": self.polyglot} if self.polyglot else {}),
-            "deadline": {
-                "seconds": budget,
-                "phase": self.stats["phase"],
-                "cleanup_confirmed": cleanup,
-                **({"dispatch": self.dispatch.copy()} if self.dispatch else {}),
-            },
-            "static_security": {
-                "state": "INCOMPLETE",
-                "findings": rows,
-                "audit_coverage": {
-                    "reason": "DEADLINE",
-                    "complete": False,
-                    "files_audited": audited,
-                    "files_discovered": total,
-                    "files_remaining": remaining,
-                },
-            },
-        }
-
-    def worker_exit(self, budget, child):
-        """Keep partial evidence and identify the failed worker exit."""
-        cleaned = child["cleanup_confirmed"]
-        result = self.partial(budget, cleaned)
-        cause = "WORKER_EXIT" if cleaned else "CLEANUP_UNCONFIRMED"
-        result["static_security"]["audit_coverage"]["reason"] = cause
-        result["state"] = "INVALID"
-        failure = result.pop("deadline")
-        failure.update(exit_code=child["exit_code"], reason=child["reason"] or cause)
-        result["worker_failure"] = failure
-        return result
+class _ScanProgress(ScanProgress):
+    @staticmethod
+    def _polyglot(event, validate_rows):
+        return _provisional_polyglot(event, validate_rows)
 
 
 def _analysis_options(args):
@@ -339,49 +236,6 @@ def supervised_scan(args, stats, local, process, validate_rows=None):
         raise ValueError(payload["error"])
     stats.update(payload["stats"])
     return payload["result"]
-
-
-def seal_deadline(result, stats, digest):
-    """A partial result has a separate schema and cannot authorize a baseline or a pass."""
-    failure = result.get("worker_failure")
-    deadline = failure or result["deadline"]
-    coverage = result["static_security"]["audit_coverage"]
-    audited, total = coverage["files_audited"], coverage["files_discovered"]
-    remainder = (
-        "inventory unfinished, remaining count unknown"
-        if total is None
-        else f"{audited} of {total} Python files audited, {coverage['files_remaining']} remaining"
-    )
-    if failure:
-        stop = f"Scan worker stopped unexpectedly (exit {failure['exit_code']})"
-        action = "Free memory and retry with FACTORY_SCAN_WORKERS=1 or scan a smaller folder."
-        if failure["exit_code"] in (-9, 137):
-            action = "The system may have run out of memory. " + action
-    else:
-        stop = f"BUDGET · stopped at {deadline['seconds']:g}s"
-        again = "on a subfolder"
-        if kept := stats.get("kept"):
-            again = f"unchanged to continue after {kept} finished file(s),"
-        action = f"Rerun {again} or set --time-budget SECONDS."
-    if progress := result.get("polyglot_progress"):
-        rows = progress["languages"]
-        seen = sum(row.get("local_checked", 0) for row in rows)
-        count = sum(row["sources"] for row in rows)
-        remainder += (
-            f". Polyglot local checks {seen}/{count}, worker coverage unverified"
-        )
-    result["message"] = f"{stop} during {deadline['phase']}. {remainder}. {action}"
-    if not deadline["cleanup_confirmed"]:
-        result["message"] += " Worker cleanup could not be confirmed."
-    result["timing"] = {
-        "elapsed_ms": stats["elapsed_ms"],
-        "python_files_scanned": audited,
-        "python_files_reused": stats["python_files_reused"],
-    }
-    result.pop("run_receipt_sha256", None)
-    result.pop("scan_sha256", None)
-    result["run_receipt_sha256"] = digest(result)
-    return result
 
 
 def _which_signature(name: str, path: str, hit: str) -> tuple:

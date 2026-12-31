@@ -805,45 +805,6 @@ def _failure_to_keep(existing, row):
     return existing
 
 
-def _daily_milestone(report):
-    """Keep only a bounded result from the local check, never incident details."""
-    if report["verdict"] == "BLOCK":
-        if any(
-            row.get("lane") == "assembly"
-            and (row.get("build") or {}).get("status") == "waiting_for_human"
-            for row in report["lanes"]
-        ):
-            return "checkpoint"
-        return "blocked"
-    if report["verdict"] != "PASS":
-        return "review"
-    proof = report.get("regression") or {}
-    pins = ("patch_sha256", "proof_sha256", "rehearsal_sha256", "contract_sha256")
-    if proof.get("state") == "VERIFIED" and all(
-        _DIGEST.fullmatch(str(proof.get(key))) for key in pins
-    ):
-        return "repair"
-    return "passed"
-
-
-_GATE_ACTIONS = frozenset(
-    "architecture audit check scan verify-workers qa strict challenge verify gate".split()
-)
-
-
-def _last_gates(operations):
-    """Do not let an older failure take over after the recent list rolls over."""
-    gates = {}
-    for row in operations:
-        if row.get("verdict") == "NO_CHANGES" or row.get("not_run") == "usage":
-            continue
-        if row["action"] in _GATE_ACTIONS and row["status"] == "finished":
-            prior = gates.get(row["brick"])
-            if not prior or row["heartbeat_at"] > prior["heartbeat_at"]:
-                gates[row["brick"]] = row
-    return gates
-
-
 def _find_enclosing_symbol(
     node: ast.AST, line: int, prefix: str
 ) -> tuple[int, int, str] | None:

@@ -9,7 +9,6 @@ nothing. Quick paths (--help / --version / live) return before dispatch.
 from __future__ import annotations
 
 import json
-import re
 import sys
 import time
 from pathlib import Path
@@ -318,15 +317,6 @@ def _assembly_only(report, actions):
     )
 
 
-def _captured(scope):
-    if scope["kind"] != "git_index" or any(
-        scope[k]
-        for k in ("excluded", "excluded_factory_paths", "deleted_or_nonregular")
-    ):
-        raise ValueError("Incomplete staged inventory. Run a full check.")
-    return scope["captured"]
-
-
 def _staged_rechecked(result, packets):
     text = result["text_integrity"]
     scope = result["staged_scope"]
@@ -364,47 +354,13 @@ def _recheck_modules():
     return cli_first_lap, live_activity
 
 
-def _recheck_support(root, stage, head, packets):
-    """Put unchanged, pinned DB inputs in the disposable baseline, outside the diff."""
-    from . import cli_ops, cli_scan_delta
-
-    context = cli_scan_delta.staged_database_scope(
-        root, (head, head), stage, packets, cli_ops
-    )
-    if not context:
-        return {}, None
-    pins = context["supporting_inputs"]
-    paths = sorted(pins)
-    if not paths or any(p["path"] in pins for p in packets):
-        raise ValueError("Database support overlaps the staged inventory.")
-    env = cli_ops._janitor_sandbox_git()
-
-    def git(*args):
-        return cli_ops._janitor_git(stage, "--literal-pathspecs", *args, env=env)
-
-    git("add", "-f", "--", *paths)
-    git(
-        "-c",
-        "user.name=Code Factory",
-        "-c",
-        "user.email=local@invalid.example",
-        "commit",
-        "--only",
-        "-m",
-        "Temporary database context",
-        "--",
-        *paths,
-    )
-    return pins, git("rev-parse", "--verify", "HEAD").decode().strip()
-
-
 def _rescan_paths(root, deadline, head, report):
     from tempfile import TemporaryDirectory
 
     lap, live = _recheck_modules()
     from .cli_ops import _janitor_capture
 
-    paths = [r["path"] for r in _captured(report["staged_scope"])]
+    paths = [r["path"] for r in lap._captured(report["staged_scope"])]
     raw = lap._check_git(
         root, deadline, "--literal-pathspecs", "ls-tree", "-r", "-z", head, "--", *paths
     )
@@ -420,7 +376,7 @@ def _rescan_paths(root, deadline, head, report):
         packets, excluded = _janitor_capture(root, Path(stage), sorted(rows))
         if excluded or len(packets) != len(paths):
             raise ValueError("Incomplete capture at HEAD.")
-        pins, baseline = _recheck_support(root, Path(stage), head, packets)
+        pins, baseline = lap._recheck_support(root, Path(stage), head, packets)
         scan = lap._check_child(Path(stage), deadline, "scan", "--staged")
     if (
         scan.get("supporting_inputs", {}) != pins
@@ -446,125 +402,21 @@ def _rescan_paths(root, deadline, head, report):
 
 
 def _verify_repaired_inventory(prior, packets, scan):
-    """A failed measurement needs fresh evidence for every file and partial lane."""
-    gate = scan["gate"]
-    coverage = gate["semantic_coverage"]
-    files = scan["file_policy"]["files"]
-    expected = {p["path"]: p["sha256"] for p in packets}
-    if (
-        scan["scope"] != "staged"
-        or scan["staged_scope"]["kind"] != "git_index"
-        or coverage["status"] != "complete"
-        or coverage["partial_lanes"]
-        or any(
-            (
-                gate["reasons"],
-                gate["failing"],
-                gate["accepted"],
-                gate["baseline"],
-                gate["block"],
-            )
-        )
-        or len(files) != len(expected)
-        or {r["path"]: r["sha256"] for r in files} != expected
-        or not _measured_staged_inputs(prior, scan, expected)
-    ):
-        raise ValueError("Missing path or lane evidence in staged recovery.")
+    return _recheck_modules()[0]._verify_repaired_inventory(prior, packets, scan)
 
 
-def _measured_staged_inputs(prior, scan, expected):
-    audit = scan["static_security"]
-    sources = audit["sources"]
-    python = {n: s for n, s in expected.items() if n.lower().endswith(".py")}
-    return (
-        len(sources) == len(python) == audit["audit_coverage"]["files_audited"]
-        and {s["path"]: s["sha256"] for s in sources} == python
-        and set(scan["text_integrity"]["unsupported_extensions"])
-        <= set(prior["text_integrity"]["unsupported_extensions"])
-    )
+def _retry_graph(root, deadline, old, new):
+    return _recheck_modules()[0]._retry_graph(root, deadline, old, new)
 
 
 def _staged_recheck_kind(prior, row, live):
-    if row.get("exit_code") == 0:
-        return "staged-files"
-    profile = {
-        ("INCOMPLETE", 4): ("semantic_coverage", "INCOMPLETE", "INCOMPLETE"),
-        ("BLOCK", 2): ("audit_invalid", "BLOCKED", "INVALID"),
-    }.get((row.get("verdict"), row.get("exit_code")))
-    if not profile or not _coverage_failure(prior, profile, live):
-        raise ValueError("Need an isolated staged measurement failure.")
-    return "staged-coverage"
-
-
-def _coverage_failure(prior, profile, live):
-    reason, state, audit_state = profile
-    gate, audit = prior["gate"], prior["static_security"]
-    if (
-        prior["schema"] != "factory.repo-scan.v1"
-        or prior["scope"] != "staged"
-        or prior["state"] != state
-        or prior["verdict"] != state
-        or audit["state"] != audit_state
-        or gate["decision"] != "BLOCKED"
-        or gate["reasons"] != [reason]
-        or not live._static_receipt_current(prior)
-    ):
-        return False
-    return _isolated_measurement(prior)
-
-
-def _isolated_measurement(prior):
-    gate, audit, text = prior["gate"], prior["static_security"], prior["text_integrity"]
-    packets = _captured(prior["staged_scope"])
-    original = {p["path"]: p["sha256"] for p in packets}
-    if not original or len(original) != len(packets):
-        return False
-    if any(
-        (
-            gate["failing"],
-            gate["accepted"],
-            gate["baseline"],
-            gate["block"],
-            audit["findings"],
-            audit.get("regressions"),
-            text["omitted_count"],
-            text["findings"],
-            prior["deep_audit"],
-            prior.get("source_partition"),
-        )
-    ):
-        return False
-    return all(
-        original.get(lead["path"]) == lead["sha256"]
-        for lead in prior["file_policy"]["leads"]
-    )
+    return _recheck_modules()[0]._staged_recheck_kind(prior, row, live)
 
 
 def _recheck_prerequisite(root, deadline, base, report, scope):
-    lap, _ = _recheck_modules()
-    snapshot = lap._check_snapshot(root, deadline, base, False)
-    evidence = dict(snapshot=snapshot, lanes=[], actions=[])
-    if scope == "assembly":
-        if snapshot["base"] != report["snapshot"]["base"]:
-            raise ValueError("Assembly base has changed.")
-        rules = lap._check_policy(root, deadline, snapshot)
-        # The original UI or spec may no longer differ from base. Keep its gates.
-        paths = sorted(set(snapshot["paths"]).union(report["snapshot"]["paths"]))
-        evidence["snapshot"] = dict(snapshot, paths=paths)
-        missions = lap._daily_routes(paths, rules, report["missions"][0])
-        args = SimpleNamespace(
-            since=base,
-            physical_matrix=None,
-            billing_policy_sha256=None,
-            run_bricks=False,
-            task=None,
-            agent=False,
-        )
-        if missions != report["missions"] or lap._daily_bricks(
-            args, root, deadline, evidence, missions
-        ):
-            raise ValueError("Assembly prerequisites still blocked or changed.")
-    return evidence
+    return _recheck_modules()[0]._recheck_prerequisite(
+        root, deadline, base, report, scope
+    )
 
 
 def _recheck_operations(directory, host):
@@ -603,40 +455,6 @@ def _active_recheck(directory, host, targets, pin, current):
 
 
 _MOVED_BASE_ERROR = "Use a trusted ancestor of HEAD as --since BASE. Check the Git history and time budget."
-
-
-def _retry_graph(root, deadline, old, new):
-    """Prove the saved base is still the sole fork, with no lost or deleted paths."""
-    lap, _ = _recheck_modules()
-
-    base, before, head = old["base"], old["head"], new["head"]
-    if not all(
-        re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}", v) for v in (base, before, head)
-    ):
-        raise ValueError("Need full commit IDs.")
-
-    def git(*args):
-        return lap._check_git(root, deadline, *args)
-
-    remote = (
-        git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
-        .decode()
-        .strip()
-    )
-    fork = git("merge-base", "--all", remote, head).decode().split()
-    if fork != [base] or remote == base or new["base"] != base:
-        raise ValueError("No unique matching historical fork.")
-    git("merge-base", "--is-ancestor", base, before)
-    git("merge-base", "--is-ancestor", before, head)
-    for snapshot in (old, new):
-        raw = git(*lap._commit_diff(base, snapshot["head"]))
-        rows = []
-        actual = lap._snapshot_data(snapshot["head"], base, raw, rows)
-        if actual != snapshot or not rows or len(rows) != len(snapshot["paths"]):
-            raise ValueError("Missing, deleted or changed scope.")
-    if old["paths"] != new["paths"]:
-        raise ValueError("Need the original path set.")
-    return remote
 
 
 def _repaired_scan(old, new):

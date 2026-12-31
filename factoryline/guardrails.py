@@ -10,6 +10,7 @@ import sys
 import time
 from .failure_guidance import _deny, _failure_text, _ledger, _ledger_add, _ledger_events
 
+from .cli_setup_plan import _p0_args, _p0_batch_args, _test_arg_ok
 from .contract import Receipt
 from hashlib import sha256
 import json
@@ -834,63 +835,10 @@ def _declared_repair(paths, root, ref, repo_root):
     )
 
 
-_P0_ARG = re.compile(
-    r"""(?:"([\\\w .:/=+_-]+)"|'([\\\w .:/=+_-]+)'|([\\\w.:/=+_-]+))(?=\s|$)"""
-)
-
-
-def _p0_args(command):
-    args = []
-    while command:
-        match = _P0_ARG.match(command)
-        if not match:
-            return []
-        args.append(next(word for word in match.groups() if word is not None))
-        command = command[match.end() :].lstrip()
-    return args
-
-
-def _scan_repair_args(args):
-    """Normalize flag spellings only for validation. Live keeps the original scope."""
-    for arg in args:
-        if arg.startswith(("--root=", "--time-budget=")):
-            yield from arg.split("=", 1)
-        else:
-            yield arg
-
-
 def _p0_cf_args(args, cwd, root):
     if "--watch" in args:
         return cwd == root and _staged_watch_repair(args)
     return _p0_batch_args(args, cwd, root)
-
-
-def _p0_batch_args(args, cwd, root):
-    switches = "--json --staged --strict --strict-release --deep --full --changed --quick --verify-workers".split()
-    scan = [word.lower() for word in args[:2]] == ["factory", "scan"]
-    if scan:
-        switches.extend(("--static-only", "--worktree"))
-    valued = "--root --contract --observations --time-budget --since".split()
-    words = _scan_repair_args(args[2:]) if scan else iter(args[2:])
-    selections = []
-    for word in words:
-        if word in valued:
-            value = next(words, "")
-            if not value or value.startswith("-"):
-                return False
-            if word == "--root":
-                selections.append((cwd / value).resolve())
-            if word == "--time-budget" and not re.fullmatch(r"[1-9][0-9]{0,3}", value):
-                return False
-            if word in {"--contract", "--observations"} and not (
-                cwd / value
-            ).resolve().is_relative_to(cwd / ".factory"):
-                return False
-        elif word.startswith("-") and word not in switches:
-            return False
-        elif scan and not word.startswith("-"):
-            selections.append((cwd / word).resolve())
-    return selections == [root] if selections else not scan or cwd == root
 
 
 def _staged_watch_repair(args):
@@ -904,12 +852,6 @@ def _staged_watch_repair(args):
         "--staged",
         "--watch",
     ]
-
-
-def _test_arg_ok(arg, cwd):
-    if arg.startswith("-"):
-        return arg in {"-q", "-v", "-vv", "-x", "--maxfail=1"}
-    return (cwd / arg.split("::")[0]).resolve().is_relative_to(cwd)
 
 
 def _p0_shell(command, ref, same, cwd, host=None, app=None, root=None):

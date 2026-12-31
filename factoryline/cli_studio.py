@@ -645,16 +645,16 @@ def _activity_url(root: Path, directory: Path) -> str | None:
     expected = activity_identity(root)
     build = expected["viewer_sha256"]
     registered = live_record(directory / "viewer-builds.json").get(build)
-    if _viewer_matches(registered, expected):
-        return f"http://127.0.0.1:{registered}/activity"
     # Either marker can outlive a process. Never reuse on port number alone.
-    marker = live_record(directory / "viewer.json")
-    port = marker.get("port")
-    if marker.get("viewer_sha256", build) != build or port == registered:
-        return None
-    return (
-        f"http://127.0.0.1:{port}/activity" if _viewer_matches(port, expected) else None
-    )
+    port = registered
+    if not _viewer_matches(port, expected):
+        marker = live_record(directory / "viewer.json")
+        port = marker.get("port")
+        if marker.get("viewer_sha256", build) != build or port == registered:
+            return None
+        if not _viewer_matches(port, expected):
+            return None
+    return f"http://127.0.0.1:{port}/activity"
 
 
 def _viewer_matches(port, expected) -> bool:
@@ -715,34 +715,27 @@ def _phone_browser():
     """Prefer an installed app-window browser, never search the repository PATH."""
 
     if sys.platform == "win32":
-        for base in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
-            folder = Path(os.environ.get(base, ""))
-            for binary in (
-                "Microsoft/Edge/Application/msedge.exe",
-                "Google/Chrome/Application/chrome.exe",
-                "BraveSoftware/Brave-Browser/Application/brave.exe",
-            ):
-                if folder.is_absolute() and (folder / binary).is_file():
-                    return folder / binary
-    elif sys.platform == "darwin":
-        for name in ("Google Chrome", "Microsoft Edge", "Brave Browser"):
-            path = Path("/Applications") / (name + ".app") / "Contents/MacOS" / name
-            if path.is_file():
-                return path
-    else:
-        return next(
-            (
-                p
-                for name in (
-                    "google-chrome",
-                    "chromium",
-                    "chromium-browser",
-                    "microsoft-edge",
-                )
-                if (p := Path("/usr/bin") / name).is_file()
-            ),
-            None,
+        binaries = (
+            "Microsoft/Edge/Application/msedge.exe",
+            "Google/Chrome/Application/chrome.exe",
+            "BraveSoftware/Brave-Browser/Application/brave.exe",
         )
+        for key in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+            root = Path(os.environ.get(key, ""))
+            if root.is_absolute():
+                for binary in binaries:
+                    if (root / binary).is_file():
+                        return root / binary
+        return None
+    if sys.platform == "darwin":
+        names = ("Google Chrome", "Microsoft Edge", "Brave Browser")
+        paths = (
+            Path(f"/Applications/{name}.app/Contents/MacOS/{name}") for name in names
+        )
+    else:
+        names = ("google-chrome", "chromium", "chromium-browser", "microsoft-edge")
+        paths = (Path("/usr/bin") / name for name in names)
+    return next((path for path in paths if path.is_file()), None)
 
 
 def _phone_geometry():
@@ -770,12 +763,8 @@ def _phone_open(url):
     elif os.name == "nt":
         os.startfile(target)
     else:
-        _spawn_live(
-            [
-                "/usr/bin/open" if sys.platform == "darwin" else "/usr/bin/xdg-open",
-                target,
-            ]
-        )
+        opener = "/usr/bin/open" if sys.platform == "darwin" else "/usr/bin/xdg-open"
+        _spawn_live([opener, target])
 
 
 def _show_live(root, directory, destination, url, *, explicit=False, trigger=None):
@@ -820,23 +809,10 @@ def present_live(root, directory, destination, url=None, trigger=None):
         if url:
             _show_live(root, directory, destination, url, trigger=trigger)
         else:
-            _spawn_live(
-                _live_argv(
-                    "factory",
-                    [
-                        "live",
-                        "--root",
-                        str(root.resolve()),
-                        "--present",
-                        destination,
-                        *(
-                            ["--trigger", trigger]
-                            if trigger in ("scan", "check")
-                            else []
-                        ),
-                    ],
-                )
-            )
+            args = ["live", "--root", str(root.resolve()), "--present", destination]
+            if trigger in ("scan", "check"):
+                args.extend(["--trigger", trigger])
+            _spawn_live(_live_argv("factory", args))
     except (OSError, ValueError, RuntimeError):
         pass
 

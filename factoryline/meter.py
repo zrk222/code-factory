@@ -1,21 +1,8 @@
-"""factoryline.meter - real, receipted cost measurement. No invented numbers.
+"""Measure stage wall time and module-reported usage from local receipts.
 
-The factory's value claim is "saves time and tokens." That claim is only credible
-if the numbers are *measured on your own runs*, not marketed. This module records
-what actually happened and computes the savings against an explicit, stated
-baseline - so every figure in the summary table traces to a receipt.
-
-Two things are measured per stage:
-  - wall_ms      : real elapsed time (measured here, always honest)
-  - model_calls / tokens : reported BY each module in its receipt's `meter` block
-                   (0 if the module made no model call - which is the whole point:
-                    HSF compiles once and runs at zero token cost thereafter)
-
-The savings model is explicit and conservative:
-  baseline = "an agent re-derives context and re-generates every run"
-  factory  = "compile/verify once, then run deterministically at zero token cost"
-Savings are reported per the baseline you declare, and the baseline is printed in
-the summary so no one can accuse the number of hiding its assumptions.
+The savings model compares measured runs against the declared baseline of an
+agent re-deriving context and regenerating every run. The summary prints that
+baseline so each savings figure can be traced to its inputs.
 """
 
 from __future__ import annotations

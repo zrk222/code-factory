@@ -118,6 +118,150 @@ def test_changed_inventory_measures_branch_index_and_untracked_bytes(tmp_path):
     assert scan_gate({**scope, "divergent_index_paths": []})["decision"] == "BLOCKED"
 
 
+def test_changed_inventory_batches_git_and_rechecks_branch(tmp_path, monkeypatch):
+    from factoryline import cli_scan_scope as scope
+
+    def git(*args):
+        who = ("-c", "user.name=T", "-c", "user.email=t@example.invalid")
+        return subprocess.check_output(["git", *who, *args], cwd=tmp_path).strip()
+
+    git("init", "-b", "main")
+    file = tmp_path / "first file.py"
+    file.write_bytes(b"a = 1\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    git("checkout", "-qb", "feature")
+    original, calls = scope.run_workspace_git, []
+
+    def record(*args, **kwargs):
+        calls.append(args)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(scope, "run_workspace_git", record)
+    file.write_bytes(b"a = 2\n")
+    before = scope.changed_scan_paths(tmp_path)
+    assert before[1:] == (["first file.py"], [])
+    assert len(calls) <= 4
+    git("commit", "-qam", "feature")
+    assert scope.changed_scan_paths(tmp_path) == before
+    git("branch", "-f", "main", "HEAD")
+    after = scope.changed_scan_paths(tmp_path)
+    assert after[0] != before[0] and after[1:] == ([], [])
+    git("update-ref", "refs/remotes/origin/main", "HEAD^")
+    assert scope.changed_scan_paths(tmp_path) == before
+    assert scope.changed_scan_paths(tmp_path, base_ref="main") == after
+
+    def change_head(*args, **kwargs):
+        if "status" in args:
+            git("checkout", "-q", "--detach", "HEAD^")
+            (tmp_path / "untracked.py").write_text("v = 1")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(scope, "run_workspace_git", change_head)
+    assert scope.changed_scan_paths(tmp_path) == (None, [], [])
+
+
+def test_changed_inventory_status_parity_for_conflicts_and_untracked_files():
+    from factoryline.cli_scan_scope import _worktree_paths
+
+    raw = (
+        b"UU clash.py\0AA new.py\0MM mixed.py\0 M modified.py\0D  old.py\0"
+        b"?? old.py\0?? .factory/ignore.py\0M  .factory/tracked.py\0 T type.py\0"
+        b"?? new file.py\0M  submodule\0"
+    )
+    paths, divergent = _worktree_paths(raw)
+    assert divergent == {"clash.py", "new.py", "mixed.py"}
+    assert paths == divergent | {
+        "modified.py",
+        "old.py",
+        ".factory/tracked.py",
+        "type.py",
+        "new file.py",
+        "submodule",
+    }
+
+
+def test_fingerprint_helpers_current_rejects_changed_fingerprint_helpers(monkeypatch):
+    from factoryline import import_context as context
+    from factoryline.runtime_audit_stateful import fingerprint_helpers_current
+    from factoryline.type_intent_hollow import fingerprint_helpers
+
+    assert fingerprint_helpers(context) == context._FP_STOCK
+    assert fingerprint_helpers_current(context, context._effects)
+    monkeypatch.setattr(context, "_measure_ast_branch", lambda *args: 1)
+    assert fingerprint_helpers(context) != context._FP_STOCK
+    assert not fingerprint_helpers_current(context, context._effects)
+
+
+def test_native_fingerprint_marks_only_current_results(monkeypatch):
+    from factoryline import import_context as context, runtime_audit_stateful as state
+
+    tree = ast.parse("x = 1")
+    observed = []
+    monkeypatch.setattr(state.budget, "_ast_accelerator", lambda: object())
+    monkeypatch.setattr(state, "mark_computed_fp", lambda *args: observed.append(args))
+    monkeypatch.setattr(state.budget, "native_ast_result", lambda *args: None)
+    assert state.native_fingerprint(tree, context, context._effects) is None
+    assert not observed
+    monkeypatch.setattr(state.budget, "native_ast_result", lambda *args: "a" * 64)
+    assert state.native_fingerprint(tree, context, context._effects) == "a" * 64
+    monkeypatch.setattr(context, "_bounded_dump_digest", lambda *args: None)
+    assert state.native_fingerprint(tree, context, context._effects) is None
+    assert observed == [(tree, "a" * 64)]
+
+
+def test_sensor_counts_and_ordered_findings_keep_unique_positions():
+    from types import SimpleNamespace
+    from factoryline.factory_core.contracts import ordered_findings, sensor_counts
+
+    def item(line, level):
+        return SimpleNamespace(
+            uri="example.PY", rule_id="sample", level=level, line=line
+        )
+
+    a, b = item(4, "warning"), item(5, "error")
+    rows = ordered_findings([a, b, a])
+    assert rows == [b, a]
+    counts = sensor_counts([*rows, {"language": "go", "leads": [1]}, {"uri": "z.txt"}])
+    assert counts["python"] == 2 and counts["go"] == 1 and sum(counts.values()) == 3
+
+
+def test_sensor_sarif_retains_omissions_and_original_position():
+    from factoryline.factory_core.contracts import sensor_sarif
+
+    rule = dict(rule_id="sample", message="Example", cwe=None)
+    row = dict(rule, uri="one.py", level="note", line=7)
+    report = dict(findings=[row], omitted=["two.py"])
+    run = sensor_sarif(report, {"python": [rule]})["runs"][0]
+    assert run["invocations"] == [{"executionSuccessful": False}]
+    assert run["properties"]["omitted"] == ["two.py"]
+    where = run["results"][0]["locations"][0]["physicalLocation"]
+    assert where == {"artifactLocation": {"uri": "one.py"}, "region": {"startLine": 7}}
+
+
+def test_progress_contract_preserves_partial_counts_on_worker_exit():
+    from factoryline.factory_core.contracts import ScanProgress
+
+    stats = {"phase": "work"}
+    progress = ScanProgress(stats)
+    assert not progress.observe(b"ordinary output")
+    assert progress.observe(b'CF_SCAN {"total":3,"jobs":2,"slots":2}')
+    row = b'CF_SCAN {"file":"a.py","audited":true,"findings":[]}'
+    assert progress.observe(row) and progress.observe(row)
+    assert stats["visited"] == (1, 3)
+    assert progress.partial(5, True)["state"] == "INCOMPLETE"
+    child = dict(cleanup_confirmed=True, exit_code=1, reason="")
+    failed = progress.worker_exit(5, child)
+    assert failed["state"] == "INVALID"
+    coverage = failed["static_security"]["audit_coverage"]
+    assert coverage["files_audited"] == 1 and coverage["files_remaining"] == 2
+    assert failed["worker_failure"]["dispatch"] == {"jobs": 2, "slots": 2}
+    assert progress.observe(b'CF_SCAN {"coverage":{"files_audited":2},"reused":1}')
+    assert progress.observe(b'CF_SCAN {"jobs":false,"slots":1,"file":"late.py"}')
+    assert not progress.files and progress.dispatch == {"jobs": 2, "slots": 1}
+    assert stats["python_files_reused"] == 1
+
+
 def test_known_remote_default_without_common_ancestor_falls_back_to_full(tmp_path):
     from factoryline.cli_scan_scope import changed_scan_paths
 

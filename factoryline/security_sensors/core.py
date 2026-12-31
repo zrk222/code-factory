@@ -19,6 +19,12 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 from .. import worker_budget
+from ..factory_core.contracts import (
+    EXT_LANG,
+    sensor_counts as _by_language,
+    ordered_findings as _dedupe_sorted,
+    sensor_sarif,
+)
 from ..runtime_audit_process import regular_target_within, source_language
 from ..the_janitor_core import add_js_credential_findings
 from ..the_janitor_core import scan_credentials_shared as scan_credentials_shared
@@ -27,27 +33,6 @@ from ..the_janitor_core import scan_credentials_shared as scan_credentials_share
 # consume the same inventory and bind its contents into the ruleset fingerprint.
 _RULE_PATH = Path(__file__).parents[1] / "data" / "security-sensor-rules.json"
 RULES: dict[str, list[dict]] = json.loads(_RULE_PATH.read_bytes())
-
-EXT_LANG = {
-    suffix: lang
-    for lang, extensions in (
-        ("python", ".py .pyw"),
-        ("java", ".java"),
-        ("swift", ".swift"),
-        ("c", ".c .h"),
-        ("cpp", ".cc .cpp .cxx .c++ .hpp"),
-        ("csharp", ".cs"),
-        ("kotlin", ".kt .kts"),
-        ("rust", ".rs"),
-        ("shell", ".sh .bash .zsh"),
-        ("powershell", ".ps1 .psm1 .psd1"),
-        ("php", ".php .phtml .inc"),
-        ("ts_js", ".ts .cts .mts .tsx .js .jsx .mjs .cjs"),
-        ("ruby", ".rb .gemspec .erb"),
-        ("go", ".go"),
-    )
-    for suffix in extensions.split()
-}
 
 
 def sensor_language(name: str, raw: bytes, suffix_kind: str | None) -> str | None:
@@ -806,19 +791,6 @@ def _engine_filters(engine):
         ) from None
 
 
-_LEVEL_ORDER = {"error": 0, "warning": 1, "note": 2}
-
-
-def _dedupe_sorted(findings: list[Finding]) -> list[Finding]:
-    """Drop exact duplicates (same file, line, rule); order by severity, then
-    file, line and rule so output and SARIF are stable and errors come first."""
-    unique = {(f.uri, f.line, f.rule_id): f for f in findings}
-    return sorted(
-        unique.values(),
-        key=lambda f: (_LEVEL_ORDER.get(f.level, 3), f.uri, f.line, f.rule_id),
-    )
-
-
 def _ruleset_fingerprint() -> str:
     blob = json.dumps(
         {
@@ -888,18 +860,6 @@ def _save_cache(cache_path: Path, data: dict) -> None:
         pass  # a cache that cannot be written only costs speed
 
 
-def _by_language(findings) -> dict:
-    counts = dict.fromkeys(EXT_LANG.values(), 0)
-    for item in findings:
-        if isinstance(item, dict) and "leads" in item:
-            counts[item["language"]] += len(item["leads"])
-            continue
-        path = item["uri"] if isinstance(item, dict) else item.uri
-        if lang := EXT_LANG.get(Path(path).suffix.lower()):
-            counts[lang] += 1
-    return counts
-
-
 def _finding_dict(f: Finding, root: Path) -> dict:
     d = asdict(f)
     d["uri"] = (
@@ -915,47 +875,7 @@ def _finding_dict(f: Finding, root: Path) -> dict:
 
 
 def to_sarif(report: dict) -> dict:
-    rules_by_lang = {r["rule_id"]: r for rules in RULES.values() for r in rules}
-    return {
-        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-        "version": "2.1.0",
-        "runs": [
-            {
-                "tool": {
-                    "driver": {
-                        "name": "code-factory-security-sensors",
-                        "informationUri": "https://github.com/zrk222/code-factory",
-                        "rules": [
-                            {
-                                "id": rid,
-                                "shortDescription": {"text": r["message"]},
-                                "properties": {"cwe": r["cwe"]},
-                            }
-                            for rid, r in sorted(rules_by_lang.items())
-                        ],
-                    }
-                },
-                "invocations": [{"executionSuccessful": not report.get("omitted")}],
-                "properties": {"omitted": report.get("omitted", [])},
-                "results": [
-                    {
-                        "ruleId": f["rule_id"],
-                        "level": f["level"],
-                        "message": {"text": f["message"]},
-                        "locations": [
-                            {
-                                "physicalLocation": {
-                                    "artifactLocation": {"uri": f["uri"]},
-                                    "region": {"startLine": f["line"]},
-                                }
-                            }
-                        ],
-                    }
-                    for f in report["findings"]
-                ],
-            }
-        ],
-    }
+    return sensor_sarif(report, RULES)
 
 
 def compile_patterns() -> None:

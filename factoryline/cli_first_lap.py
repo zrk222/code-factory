@@ -433,6 +433,153 @@ def _required_security(rules):
     return policy
 
 
+def _captured(scope):
+    if scope["kind"] != "git_index" or any(
+        scope[k]
+        for k in ("excluded", "excluded_factory_paths", "deleted_or_nonregular")
+    ):
+        raise ValueError("Incomplete staged inventory. Run a full check.")
+    return scope["captured"]
+
+
+def _recheck_support(root, stage, head, packets):
+    """Put unchanged, pinned DB inputs in the disposable baseline, outside the diff."""
+    from . import cli_ops
+
+    context = cli_scan_delta.staged_database_scope(
+        root, (head, head), stage, packets, cli_ops
+    )
+    if not context:
+        return {}, None
+    pins = context["supporting_inputs"]
+    paths = sorted(pins)
+    if not paths or any(p["path"] in pins for p in packets):
+        raise ValueError("Database support overlaps the staged inventory.")
+    env = cli_ops._janitor_sandbox_git()
+
+    def git(*args):
+        return cli_ops._janitor_git(stage, "--literal-pathspecs", *args, env=env)
+
+    git("add", "-f", "--", *paths)
+    git(
+        "-c",
+        "user.name=Code Factory",
+        "-c",
+        "user.email=local@invalid.example",
+        "commit",
+        "--only",
+        "-m",
+        "Temporary database context",
+        "--",
+        *paths,
+    )
+    return pins, git("rev-parse", "--verify", "HEAD").decode().strip()
+
+
+def _verify_repaired_inventory(prior, packets, scan):
+    """A failed measurement needs fresh evidence for every file and partial lane."""
+    gate = scan["gate"]
+    coverage = gate["semantic_coverage"]
+    files = scan["file_policy"]["files"]
+    expected = {p["path"]: p["sha256"] for p in packets}
+    if (
+        scan["scope"] != "staged"
+        or scan["staged_scope"]["kind"] != "git_index"
+        or coverage["status"] != "complete"
+        or coverage["partial_lanes"]
+        or any(
+            (
+                gate["reasons"],
+                gate["failing"],
+                gate["accepted"],
+                gate["baseline"],
+                gate["block"],
+            )
+        )
+        or len(files) != len(expected)
+        or {r["path"]: r["sha256"] for r in files} != expected
+        or not _measured_staged_inputs(prior, scan, expected)
+    ):
+        raise ValueError("Missing path or lane evidence in staged recovery.")
+
+
+def _measured_staged_inputs(prior, scan, expected):
+    audit = scan["static_security"]
+    sources = audit["sources"]
+    python = {n: s for n, s in expected.items() if n.lower().endswith(".py")}
+    return (
+        len(sources) == len(python) == audit["audit_coverage"]["files_audited"]
+        and {s["path"]: s["sha256"] for s in sources} == python
+        and set(scan["text_integrity"]["unsupported_extensions"])
+        <= set(prior["text_integrity"]["unsupported_extensions"])
+    )
+
+
+def _staged_recheck_kind(prior, row, live):
+    from .repair_loop import _staged_recheck_kind as classify
+
+    return classify(prior, row, live, _captured)
+
+
+def _recheck_prerequisite(root, deadline, base, report, scope):
+    snapshot = _check_snapshot(root, deadline, base, False)
+    evidence = dict(snapshot=snapshot, lanes=[], actions=[])
+    if scope == "assembly":
+        if snapshot["base"] != report["snapshot"]["base"]:
+            raise ValueError("Assembly base has changed.")
+        rules = _check_policy(root, deadline, snapshot)
+        # The original UI or spec may no longer differ from base. Keep its gates.
+        paths = sorted(set(snapshot["paths"]).union(report["snapshot"]["paths"]))
+        evidence["snapshot"] = dict(snapshot, paths=paths)
+        missions = _daily_routes(paths, rules, report["missions"][0])
+        args = argparse.Namespace(
+            since=base,
+            physical_matrix=None,
+            billing_policy_sha256=None,
+            run_bricks=False,
+            task=None,
+            agent=False,
+        )
+        if missions != report["missions"] or _daily_bricks(
+            args, root, deadline, evidence, missions
+        ):
+            raise ValueError("Assembly prerequisites still blocked or changed.")
+    return evidence
+
+
+def _retry_graph(root, deadline, old, new):
+    """Prove the saved base is still the sole fork, with no lost or deleted paths."""
+
+    base, before, head = old["base"], old["head"], new["head"]
+    if not all(
+        re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}", v) for v in (base, before, head)
+    ):
+        raise ValueError("Need full commit IDs.")
+
+    def git(*args):
+        return _check_git(root, deadline, *args)
+
+    remote = (
+        git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+        .decode()
+        .strip()
+    )
+    fork = git("merge-base", "--all", remote, head).decode().split()
+    if fork != [base] or remote == base or new["base"] != base:
+        raise ValueError("No unique matching historical fork.")
+    git("merge-base", "--is-ancestor", base, before)
+    git("merge-base", "--is-ancestor", before, head)
+    for snapshot in (old, new):
+        raw = git(*_commit_diff(base, snapshot["head"]))
+        rows = []
+        actual = _snapshot_data(snapshot["head"], base, raw, rows)
+        if actual != snapshot or not rows or len(rows) != len(snapshot["paths"]):
+            raise ValueError("Missing, deleted or changed scope.")
+    if old["paths"] != new["paths"]:
+        raise ValueError("Need the original path set.")
+    return remote
+
+
 def _check_policy(root, deadline, snapshot):
     """Read policy from the trusted base, never from a proposed edit."""
     base = snapshot["base"]
@@ -2101,174 +2248,16 @@ def _apply_security_requirements(report):
         )
 
 
-def _review_lane(name, row):
-    """Separate limited scope from a failed check and never score unobserved work."""
-    if name == "correctness":
-        return "checked" if row.get("state") == "TEST_CAUGHT_BREAK" else "attention"
-    if name == "ux":
-        return "checked" if row["stages"]["prestige"] == "passed" else "attention"
-    if row.get("state") != "PASS":
-        return "attention"
-    if row["lane"] == "scan" and (
-        row.get("complete") is not True or row.get("full_scan_state") != "PASS"
-    ):
-        return "limited"
-    return "checked"
-
-
-def _time_signal(report):
-    if report.get("timed_out_lane") and report.get("verdict") in (
-        "BLOCK",
-        "INCOMPLETE",
-    ):
-        return "attention"
-    if report["elapsed_ms"] > report["budget_seconds"] * 1000:
-        return "attention"
-    if report.get("scope") == "staged" and report["elapsed_ms"] > 10_000:
-        return "limited"
-    return "checked"
-
-
-def _review_evidence(report, name, lanes):
-    indices = [
-        i
-        for i, row in enumerate(report["lanes"])
-        if row.get("lane") in lanes
-        and (name != "ux" or "prestige" in row.get("stages", {}))
-    ]
-    states = [_review_lane(name, report["lanes"][i]) for i in indices]
-    if name == "performance":
-        states.append(_time_signal(report))
-    return dict(
-        state=next(
-            (s for s in ("attention", "limited", "checked") if s in states),
-            "unmeasured",
-        ),
-        lane_indices=indices,
-    )
-
-
-def _assembly_repair(row):
-    build = row.get("build", {})
-    if build.get("reason") == "spec":
-        return "specline"
-    if build.get("paused_at") == "decision_goldens":
-        return "hsf"
-    gaps = {name.partition(":")[0] for name in row.get("missing", [])}
-    gaps.update(
-        name for name, status in row.get("stages", {}).items() if status != "passed"
-    )
-    gaps.update(
-        stage.get("module")
-        for stage in build.get("stages", [])
-        if stage.get("status") not in ("ok", "skipped")
-    )
-    return next(
-        (name for name in ("specline", "forgeline", "hsf", "prestige") if name in gaps),
-        "assembly",
-    )
-
-
-def _static_repair(scan):
-    if scan.get("database_dialect_required"):
-        return "database_dialect"
-    if scan.get("worker_coverage") and scan.get("static_state") in (
-        "CLEAN",
-        "NO_SOURCES",
-    ):
-        return "polyglot"
-    static_ok = scan.get("static_state") == "CLEAN" or scan.get("database_note")
-    if static_ok and scan.get("complete") is True:
-        policy = scan.get("file_policy", {})
-        if policy.get("leads") or policy.get("gaps"):
-            return "file_policy"
-        if scan.get("leads") or _pattern_status(scan) == "incomplete":
-            return "patterns"
-        if not scan.get("omitted") and set(policy.get("counts", {})) - {"python_lane"}:
-            return "mixed_scope"
-    return "static"
-
-
-def _security_repair(report, blocked):
-    if "red_team" in blocked:
-        return "red_team"
-    gaps = report.get("security_controls", {}).get("missing_required", [])
-    # The PR stops at this prerequisite. Other required lanes haven't run yet.
-    if "red_team" in gaps:
-        return "red_team_missing"
-    workers = blocked.get("scan", {}).get("workers")
-    if workers:
-        return "worker_review" if workers == "review_required" else "workers"
-    if blocked.get("dependencies", {}).get("uncovered_manifests"):
-        return "dependency_scope"
-    if gaps:
-        return gaps[0]
-    if "dependencies" in blocked:
-        return "dependencies"
-    return _static_repair(blocked.get("scan", {}))
-
-
 def _review_repair(report, priority):
-    """Select a fixed hint without relaying lane details to Live."""
-    # Later missions blocked behind a checkpoint have no diagnosis of their own.
-    blocked = {
-        r["lane"]: r for r in reversed(report["lanes"]) if r.get("state") != "PASS"
-    }
-    if priority == "security":
-        return _security_repair(report, blocked)
-    if (
-        priority == "performance"
-        and report.get("scope") == "staged"
-        and report.get("timed_out_lane") == "scan"
-    ):
-        return "staged_latency"
-    if priority == "ux":
-        return "prestige"
-    if priority == "reliability":
-        for key in ("agent_policy", "janitor", "journey", "appforge"):
-            if key in blocked:
-                return key
-        return _assembly_repair(blocked.get("assembly", {}))
-    return None
+    from .repair_loop import _review_repair as diagnose
+
+    return diagnose(report, priority, _pattern_status)
 
 
 def _review_check(report):
-    """Read existing lane results once per dimension without changing admission."""
-    live_activity = _live_module()
-    lenses = {
-        name: _review_evidence(report, name, lanes)
-        for name, lanes in (
-            ("security", ("scan", "dependencies", "red_team")),
-            ("correctness", ("first-proof",)),
-            ("ux", ("assembly",)),
-            (
-                "reliability",
-                ("agent_policy", "janitor", "journey", "assembly", "appforge"),
-            ),
-            ("performance", ()),
-        )
-    }
-    priority = next((k for k, v in lenses.items() if v["state"] == "attention"), None)
-    if report.get("security_controls", {}).get("missing_required"):
-        priority = "security"
-        lenses["security"]["state"] = "attention"
-    if not priority:
-        priority = "inspect" if report["verdict"] != "PASS" else "continue"
-    repair = (
-        "snapshot_changed"
-        if report.get("snapshot_changed")
-        else _review_repair(report, priority)
-    )
-    return dict(
-        schema="factory.polymath.v1",
-        lenses=lenses,
-        priority=priority,
-        repair=repair,
-        next_action=live_activity.REPAIR_ACTIONS.get(
-            repair, live_activity.REVIEW_ACTIONS[priority]
-        ),
-        advisory=True,
-    )
+    from .repair_loop import _review_check as review
+
+    return review(report, _live_module(), _pattern_status)
 
 
 def _print_daily_check(report):
