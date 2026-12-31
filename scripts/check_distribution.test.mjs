@@ -16,6 +16,49 @@ function expectedVersions() {
   return { core, editor, idea };
 }
 
+// Publishers dispatch from main but select a separate release tag. Their
+// candidate artifact names carry that tag even when the dispatch SHA differs.
+const publishers = {
+  publish: ['core', 'Publish the verified GitHub draft', 'release-contract-v'],
+  'Publish VS Code Marketplace extension': ['editor', 'publish verified Marketplace candidate', 'vscode-marketplace-candidate-vscode-v'],
+  'Publish Open VSX extension': ['editor', 'publish verified Open VSX candidate', 'openvsx-candidate-vscode-v'],
+  'Publish JetBrains Marketplace plugin': ['idea', 'publish verified Marketplace candidate', 'jetbrains-marketplace-jetbrains-v'],
+};
+
+async function runMetadata(path) {
+  const token = process.env.CF_RUN_TOKEN;
+  if (!token) throw new Error('Missing run metadata access');
+  const response = await fetch('https://api.github.com/repos/zrk222/code-factory/actions/runs/' + path, {
+    headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' },
+    redirect: 'error', signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw new Error(`Run metadata HTTP ${response.status}`);
+  return response.json();
+}
+
+async function verifyPublisher(pins, run, request = runMetadata) {
+  const publisher = publishers[run.name];
+  if (!publisher || run.event !== 'workflow_dispatch' || run.head_branch !== 'main'
+      || run.conclusion !== 'success' || !Number.isSafeInteger(run.id) || run.id < 1
+      || !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) {
+    throw new Error('Unexpected publishing run');
+  }
+  const [product, job, prefix] = publisher;
+  const jobs = await request(`${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
+  const matches = jobs.jobs.filter(row => row.name === job);
+  if (jobs.total_count !== jobs.jobs.length || matches.length !== 1) throw new Error('Missing publish job');
+  if (matches[0].conclusion === 'skipped' && product === 'editor') return false;
+  if (matches[0].conclusion !== 'success') throw new Error('Publication did not succeed');
+  const page = await request(`${run.id}/artifacts?per_page=100`);
+  const candidates = page.artifacts.filter(row => row.name.startsWith(prefix));
+  if (page.total_count !== page.artifacts.length || candidates.length !== 1 || candidates[0].expired) {
+    throw new Error('Missing or ambiguous release tag');
+  }
+  const published = version(candidates[0].name.slice(prefix.length));
+  assert.equal(pins[product], published, `${product} pin differs from published version ${published}`);
+  return true;
+}
+
 function overviewMatches(text, core) {
   const pins = [...text.matchAll(/factoryline-code-factory(?:\[factory\])?==([\d.]+)/g)];
   return pins.length > 0 && pins.every(pin => pin[1] === core)
@@ -126,9 +169,53 @@ test('a sealed candidate, stale listing and missing API cannot count as publicat
   assert.equal(rows.find(row => row.name === 'MCP').error, 'offline');
 });
 
+test('binds only the publishing product to the triggering run and attempt', async () => {
+  const run = { id: 17, run_attempt: 2, event: 'workflow_dispatch', head_branch: 'main', conclusion: 'success' };
+  const cases = [
+    ['publish', 'core', 'Publish the verified GitHub draft', 'release-contract-v0.56.7'],
+    ['Publish VS Code Marketplace extension', 'editor', 'publish verified Marketplace candidate', 'vscode-marketplace-candidate-vscode-v2.1.6'],
+    ['Publish Open VSX extension', 'editor', 'publish verified Open VSX candidate', 'openvsx-candidate-vscode-v2.1.6'],
+    ['Publish JetBrains Marketplace plugin', 'idea', 'publish verified Marketplace candidate', 'jetbrains-marketplace-jetbrains-v2.1.7'],
+  ];
+  for (const [name, product, job, artifact] of cases) {
+    const request = path => {
+      if (path === '17/attempts/2/jobs?per_page=100') return { total_count: 1, jobs: [{ name: job, conclusion: 'success' }] };
+      assert.equal(path, '17/artifacts?per_page=100');
+      return { total_count: 1, artifacts: [{ name: artifact }] };
+    };
+    assert.ok(await verifyPublisher(versions, { ...run, name }, request));
+    await assert.rejects(verifyPublisher({ ...versions, [product]: '1.0.0' }, { ...run, name }, request), /pin differs/);
+  }
+});
+
+test('validation-only runs skip listings and missing or ambiguous metadata fails closed', async () => {
+  const run = { id: 17, run_attempt: 1, event: 'workflow_dispatch', head_branch: 'main', conclusion: 'success',
+    name: 'Publish Open VSX extension' };
+  const job = { name: 'publish verified Open VSX candidate', conclusion: 'skipped' };
+  const jobs = { total_count: 1, jobs: [job] };
+  assert.equal(await verifyPublisher(versions, run, () => jobs), false);
+  await assert.rejects(verifyPublisher(versions, { ...run, head_branch: 'other' }, () => jobs), /Unexpected/);
+  await assert.rejects(verifyPublisher(versions, run, () => ({ ...jobs, jobs: [] })), /Missing publish job/);
+  job.conclusion = 'failure';
+  await assert.rejects(verifyPublisher(versions, run, () => jobs), /did not succeed/);
+  job.conclusion = 'success';
+  const candidate = { name: 'openvsx-candidate-vscode-v2.1.6' };
+  await assert.rejects(verifyPublisher(versions, run, path => path.includes('/jobs?')
+    ? jobs : { total_count: 1, artifacts: [{ name: candidate.name + '-rc1' }] }), /Missing release version/);
+  for (const artifacts of [[], [candidate, candidate], [{ ...candidate, expired: true }]]) {
+    await assert.rejects(verifyPublisher(versions, run, path => path.includes('/jobs?')
+      ? jobs : { total_count: artifacts.length, artifacts }), /release tag/);
+  }
+});
+
 if (process.env.CF_VERIFY_PUBLIC_LISTINGS === '1') {
-  test('public listings match install pins after publication', async () => {
-    const rows = await inspect(expectedVersions());
+  test('public listings match install pins after publication', async t => {
+    const pins = expectedVersions();
+    if (process.env.GITHUB_EVENT_NAME === 'workflow_run') {
+      const { workflow_run: run } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+      if (!await verifyPublisher(pins, run)) return t.skip('Editor validation only, publish job skipped');
+    }
+    const rows = await inspect(pins);
     console.table(rows);
     assert.deepEqual(rows.filter(row => !row.ok), []);
   });
