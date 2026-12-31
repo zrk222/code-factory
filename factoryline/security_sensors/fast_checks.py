@@ -290,6 +290,8 @@ def _sensor_section(root: Path, captured=None) -> tuple[dict, list[dict]]:
         if captured is None
         else _captured_scan(root, files, captured)
     )
+    if report.get("state") == "INDEX_ONLY":
+        return report, []
     rows = [
         {
             "source": "pattern",

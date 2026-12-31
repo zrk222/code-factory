@@ -3535,18 +3535,31 @@ def test_provider_imports_only_reuse_exact_owned_walks(tmp_path):
     assert not batch.accepted
 
 
-def test_provider_walk_reuses_only_owned_unfiltered_syntax(query_facts_memo):
+def test_provider_walk_reuses_only_owned_unfiltered_syntax(
+    query_facts_memo, monkeypatch
+):
     from factoryline import import_context as context
+    from unittest.mock import Mock
 
     memo, paths = query_facts_memo
     index, path = memo.index, paths["source.py"]
     tree = index.snapshots[path]
     raw = list(ast.walk(tree))
+    traverse = Mock(wraps=context.fast_ast_nodes)
+    monkeypatch.setattr(context, "fast_ast_nodes", traverse)
     with memo.analysis_batch() as batch:
         assert index.validate(path)
+        # Small indexes seed a walk during validation. Large workspaces do not.
+        epoch = context._FINGERPRINT_EPOCH.get()
+        if tree in epoch.provider_walks:
+            assert context.provider_walk(index, tree, (), None) == tuple(raw)
+            traverse.assert_not_called()
+            epoch.provider_walks.pop(tree)
+            epoch.provider_parents.pop(tree, None)
         nodes = context.provider_walk(index, tree, (), None)
         assert list(nodes) == raw
         assert context.provider_walk(index, tree, (), None) is nodes
+        traverse.assert_called_once_with(tree)
         indexes = context.provider_inputs(nodes)
         assert context.provider_inputs(nodes) is indexes
         assert context.provider_inputs(tuple(raw)) is not indexes

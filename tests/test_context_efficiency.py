@@ -13890,6 +13890,38 @@ def test_scan_local_sensor_result_parity_and_drift(tmp_path):
         lane._LOCAL_SENSORS.reset(token)
 
 
+def test_cache_prep_indexes_once_and_leaves_full_checks_to_foreground(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import Mock
+    from factoryline import security_sensors as sensors, worker_budget as budget
+    from factoryline.security_sensors import core, fast_checks
+
+    (tmp_path / ".factory").mkdir()
+    files = [tmp_path / "alpha.py", tmp_path / "beta.js"]
+    for path in files:
+        path.write_text("value = 1\n", encoding="utf8")
+    path = fast_checks._sensor_cache_path(tmp_path)
+    extra = Mock(wraps=sensors.scan_enterprise_source)
+    js = Mock(wraps=core.add_js_credential_findings)
+    monkeypatch.setattr(sensors, "scan_enterprise_source", extra)
+    monkeypatch.setattr(core, "add_js_credential_findings", js)
+    built = []
+    budget.prepare_file_cache(
+        tmp_path,
+        fast_checks._sensor_cache_path,
+        lambda root: built.append(fast_checks._sensor_section(root)),
+    )
+    assert built == [({"state": "INDEX_ONLY"}, [])]
+    extra.assert_not_called()
+    js.assert_not_called()
+    hit = core.scan_tree(tmp_path, files=files, cache_path=path)
+    assert hit.pop("cache_hits") == 2
+    assert extra.call_count == 2 and js.call_count == 1
+    cold = core.scan_tree(tmp_path, files=files)
+    assert cold.pop("cache_hits") == 0 and cold == hit
+
+
 def test_cache_prep_is_optional_single_slot_and_restores_state(tmp_path):
     from factoryline import worker_budget as budget
 

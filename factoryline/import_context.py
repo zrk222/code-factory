@@ -18,6 +18,7 @@ from .atomic_review_audit import (
 )
 from . import (
     _replace_with_retry,
+    fast_ast_nodes,
     security_effect_audit as _effects,
 )
 from .test_callback_closure import (
@@ -631,7 +632,7 @@ def provider_walk(index, tree, excluded, callback):
     if not owned or excluded or callback is not None:
         return [node for node in ast.walk(tree) if node not in excluded]
     if tree not in epoch.provider_walks:
-        epoch.provider_walks[tree] = tuple(ast.walk(tree))
+        epoch.provider_walks[tree] = tuple(fast_ast_nodes(tree))
     return epoch.provider_walks[tree]
 
 

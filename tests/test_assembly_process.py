@@ -1167,6 +1167,9 @@ def _validated_shard_upload(steps, test_step):
     return upload
 
 
+_UBUNTU_312_SHARDS = 4
+
+
 def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     import yaml
 
@@ -1190,7 +1193,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
         "--cov=factoryline --cov-branch --cov-report="
     )
     assert "primary-test-shards" in jobs["test"]["needs"]
-    for platform, count in (("ubuntu", 2), ("windows", 8)):
+    for platform, count in (("ubuntu", _UBUNTU_312_SHARDS), ("windows", 8)):
         strategy = jobs[platform + "-shards"]["strategy"]
         matrix = strategy["matrix"]
         assert len(matrix["python"]) * len(matrix["shard"]) == count
@@ -1731,7 +1734,7 @@ def test_candidate_quality_gate_keeps_attribution_floor_and_python_cap() -> None
 
 @pytest.mark.parametrize(
     ("os", "versions", "count"),
-    [("windows", ["3.11", "3.12"], 4), ("ubuntu", ["3.12"], 4)],
+    [("windows", ["3.11", "3.12"], 4), ("ubuntu", ["3.12"], _UBUNTU_312_SHARDS)],
 )
 def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) -> None:
     import yaml
@@ -1796,7 +1799,7 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
         (4, "99"),
         (4, "113"),
         (4, "237"),
-        (4, "166"),
+        (_UBUNTU_312_SHARDS, "166"),
         (4, "64"),
     ],
 )
