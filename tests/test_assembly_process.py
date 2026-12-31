@@ -36,11 +36,13 @@ def test_staged_worker_closes_all_pipes_after_shutdown(monkeypatch):
 )
 def test_started_observer_matches_native_child_output_once(tmp_path):
     observed = []
+    # A Windows venv launcher spawns another process with a different PID.
+    native = getattr(sys, "_base_executable", None) or sys.executable
     payload = b"stdin-sentinel-939:\x00\xff\n"
     stdin_seen = []
     with pytest.raises(TypeError, match="stdin_bytes must be bytes"):
         run_cli_detailed(
-            sys.executable,
+            native,
             ["-c", "pass"],
             tmp_path,
             stdin_bytes="text",
@@ -49,7 +51,7 @@ def test_started_observer_matches_native_child_output_once(tmp_path):
         )
     assert not observed
     result = run_cli_detailed(
-        sys.executable,
+        native,
         [
             "-c",
             "import os, sys, time; print(os.getpid(), flush=True); "
@@ -485,8 +487,34 @@ def test_cleanup_accepts_later_confirmed_empty_state_after_terminate_failure(
     assert len(termination_requests) == 1
 
 
-@pytest.mark.parametrize("group_status", [False, None])
-def test_cleanup_rejects_live_or_unknown_bound_group(monkeypatch, group_status):
+@pytest.mark.parametrize(
+    "snapshots,confirmed",
+    [
+        ([None, True], True),
+        ([None, False], False),
+        ([None, None], False),
+        ([False], False),
+    ],
+)
+def test_cleanup_requires_positive_descendant_snapshot(
+    monkeypatch, snapshots, confirmed
+):
+    pending = iter(snapshots)
+    monkeypatch.setattr(assembly_process, "_unit_status", lambda *_: True)
+    monkeypatch.setattr(
+        assembly_process, "_escaped_descendant_status", lambda _: next(pending)
+    )
+    unit = assembly_process._CleanupUnit(pgid=100)
+    assert assembly_process._await_cleanup(None, unit, terminate=False) is confirmed
+    assert list(pending) == []
+
+
+@pytest.mark.parametrize(
+    "group_status,expected", [(False, False), (None, False), (True, True)]
+)
+def test_cleanup_rejects_live_or_unknown_bound_group(
+    monkeypatch, group_status, expected
+):
     class Child:
         pid = 100
 
@@ -506,7 +534,7 @@ def test_cleanup_rejects_live_or_unknown_bound_group(monkeypatch, group_status):
     )
     monkeypatch.setattr(assembly_process.time, "sleep", lambda _: None)
 
-    assert assembly_process._await_cleanup(Child(), unit, terminate=False) is False
+    assert assembly_process._await_cleanup(Child(), unit, terminate=False) is expected
 
 
 def test_unbound_windows_cleanup_uses_bounded_tree_fallback(monkeypatch):

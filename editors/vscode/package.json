@@ -193,8 +193,8 @@
     "package": "npm run test && vsce package --no-dependencies"
   },
   "overrides": {
-    "brace-expansion": "5.0.12",
-    "minimatch": "11.0.25",
+    "brace-expansion": "5.1.6",
+    "minimatch": "11.0.31",
     "@azure/msal-node": "7.1.1",
     "tinyglobby": "$tinyglobby"
   },
