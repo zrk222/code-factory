@@ -364,6 +364,40 @@ def _recheck_modules():
     return cli_first_lap, live_activity
 
 
+def _recheck_support(root, stage, head, packets):
+    """Put unchanged, pinned DB inputs in the disposable baseline, outside the diff."""
+    from . import cli_ops, cli_scan_delta
+
+    context = cli_scan_delta.staged_database_scope(
+        root, (head, head), stage, packets, cli_ops
+    )
+    if not context:
+        return {}, None
+    pins = context["supporting_inputs"]
+    paths = sorted(pins)
+    if not paths or any(p["path"] in pins for p in packets):
+        raise ValueError("Database support overlaps the staged inventory.")
+    env = cli_ops._janitor_sandbox_git()
+
+    def git(*args):
+        return cli_ops._janitor_git(stage, "--literal-pathspecs", *args, env=env)
+
+    git("add", "-f", "--", *paths)
+    git(
+        "-c",
+        "user.name=Code Factory",
+        "-c",
+        "user.email=local@invalid.example",
+        "commit",
+        "--only",
+        "-m",
+        "Temporary database context",
+        "--",
+        *paths,
+    )
+    return pins, git("rev-parse", "--verify", "HEAD").decode().strip()
+
+
 def _rescan_paths(root, deadline, head, report):
     from tempfile import TemporaryDirectory
 
@@ -386,18 +420,124 @@ def _rescan_paths(root, deadline, head, report):
         packets, excluded = _janitor_capture(root, Path(stage), sorted(rows))
         if excluded or len(packets) != len(paths):
             raise ValueError("Incomplete capture at HEAD.")
+        pins, baseline = _recheck_support(root, Path(stage), head, packets)
         scan = lap._check_child(Path(stage), deadline, "scan", "--staged")
+    if (
+        scan.get("supporting_inputs", {}) != pins
+        or scan.get("supporting_head") != baseline
+    ):
+        raise ValueError("Database context changed during recheck.")
     if not _staged_rechecked(scan, packets) or not live._static_scope_clean(scan):
         raise ValueError(
             "Staged source recheck found issues or incomplete coverage. "
             + _recheck_diagnostic(scan, packets)
         )
-    return {
+    evidence = {
         "scan": scan["run_receipt_sha256"],
         "files": len(packets),
+        "supporting_inputs": len(pins),
         "full_scan": scan["state"],
         "unsupported_text": scan["text_integrity"]["unsupported_extensions"],
     }
+    if report.get("gate", {}).get("decision") == "BLOCKED":
+        _verify_repaired_inventory(report, packets, scan)
+        evidence["captured"] = live.compat_sha(packets)
+    return evidence
+
+
+def _verify_repaired_inventory(prior, packets, scan):
+    """A failed measurement needs fresh evidence for every file and partial lane."""
+    gate = scan["gate"]
+    coverage = gate["semantic_coverage"]
+    files = scan["file_policy"]["files"]
+    expected = {p["path"]: p["sha256"] for p in packets}
+    if (
+        scan["scope"] != "staged"
+        or scan["staged_scope"]["kind"] != "git_index"
+        or coverage["status"] != "complete"
+        or coverage["partial_lanes"]
+        or any(
+            (
+                gate["reasons"],
+                gate["failing"],
+                gate["accepted"],
+                gate["baseline"],
+                gate["block"],
+            )
+        )
+        or len(files) != len(expected)
+        or {r["path"]: r["sha256"] for r in files} != expected
+        or not _measured_staged_inputs(prior, scan, expected)
+    ):
+        raise ValueError("Missing path or lane evidence in staged recovery.")
+
+
+def _measured_staged_inputs(prior, scan, expected):
+    audit = scan["static_security"]
+    sources = audit["sources"]
+    python = {n: s for n, s in expected.items() if n.lower().endswith(".py")}
+    return (
+        len(sources) == len(python) == audit["audit_coverage"]["files_audited"]
+        and {s["path"]: s["sha256"] for s in sources} == python
+        and set(scan["text_integrity"]["unsupported_extensions"])
+        <= set(prior["text_integrity"]["unsupported_extensions"])
+    )
+
+
+def _staged_recheck_kind(prior, row, live):
+    if row.get("exit_code") == 0:
+        return "staged-files"
+    profile = {
+        ("INCOMPLETE", 4): ("semantic_coverage", "INCOMPLETE", "INCOMPLETE"),
+        ("BLOCK", 2): ("audit_invalid", "BLOCKED", "INVALID"),
+    }.get((row.get("verdict"), row.get("exit_code")))
+    if not profile or not _coverage_failure(prior, profile, live):
+        raise ValueError("Need an isolated staged measurement failure.")
+    return "staged-coverage"
+
+
+def _coverage_failure(prior, profile, live):
+    reason, state, audit_state = profile
+    gate, audit = prior["gate"], prior["static_security"]
+    if (
+        prior["schema"] != "factory.repo-scan.v1"
+        or prior["scope"] != "staged"
+        or prior["state"] != state
+        or prior["verdict"] != state
+        or audit["state"] != audit_state
+        or gate["decision"] != "BLOCKED"
+        or gate["reasons"] != [reason]
+        or not live._static_receipt_current(prior)
+    ):
+        return False
+    return _isolated_measurement(prior)
+
+
+def _isolated_measurement(prior):
+    gate, audit, text = prior["gate"], prior["static_security"], prior["text_integrity"]
+    packets = _captured(prior["staged_scope"])
+    original = {p["path"]: p["sha256"] for p in packets}
+    if not original or len(original) != len(packets):
+        return False
+    if any(
+        (
+            gate["failing"],
+            gate["accepted"],
+            gate["baseline"],
+            gate["block"],
+            audit["findings"],
+            audit.get("regressions"),
+            text["omitted_count"],
+            text["findings"],
+            prior["deep_audit"],
+            prior.get("source_partition"),
+        )
+    ):
+        return False
+    return all(
+        original.get(lead["path"]) == lead["sha256"]
+        for lead in prior["file_policy"]["leads"]
+    )
 
 
 def _recheck_prerequisite(root, deadline, base, report, scope):
@@ -616,7 +756,7 @@ def _moved_retry(root, directory, host, plan, prior, current, deadline):
         or argv[-1].startswith("-")
     ):
         raise ValueError("Need the original plain trusted PR check arguments.")
-    original = live.live_record(Path(request["original"]))
+    original = live.live_record(Path(request["original"]), receipt=True)
     lap._check_digest(original, "receipt_sha256")
     _moved_reports(original, prior, current, trusted=trusted)
     snapshot = current["snapshot"]
@@ -644,7 +784,7 @@ def _recheck_input(root, directory, options, deadline):
     lap, live = _recheck_modules()
 
     old, new, base = options.recheck_receipt
-    prior, current = (live.live_record(Path(p)) for p in (old, new))
+    prior, current = (live.live_record(Path(p), receipt=True) for p in (old, new))
     lap._check_digest(current, "receipt_sha256")
     if current["scope"] != "pr" or not live._supersede_flags(current).get(
         "clean_commit"
@@ -676,11 +816,38 @@ def _recheck_input(root, directory, options, deadline):
     return prior, current, row, None
 
 
+def _staged_recheck_deadline(start, current):
+    """Reuse the verified check's budget for a cold capture, including setup time."""
+    seconds = current.get("budget_seconds")
+    if type(seconds) is not int or seconds <= 90:
+        return start + 90
+    return start + min(seconds, 240)
+
+
+def _replay_staged(root, deadline, prior, current, row, live):
+    scope = _staged_recheck_kind(prior, row, live)
+    head = current["snapshot"]["head"]
+    evidence = _rescan_paths(root, deadline, head, prior)
+    if scope == "staged-files":
+        return scope, evidence
+    return scope, dict(
+        reason=prior["gate"]["reasons"][0],
+        prior=prior["run_receipt_sha256"],
+        target=row["target_sha256"],
+        scan=evidence["scan"],
+        captured=evidence["captured"],
+        files=evidence["files"],
+        head=head,
+        current=current["receipt_sha256"],
+    )
+
+
 def recheck_receipt(root, directory, options):
     """Revisit only the failed prerequisite or exact staged files. Never grant a full check."""
     lap, live = _recheck_modules()
 
-    deadline = time.monotonic() + 90
+    start = time.monotonic()
+    deadline = start + 90
     try:
         prior, current, row, evidence = _recheck_input(
             root, directory, options, deadline
@@ -690,8 +857,8 @@ def recheck_receipt(root, directory, options):
         if evidence:
             scope = "pinned-pr"
         elif base == "staged":
-            scope = "staged-files"
-            evidence = _rescan_paths(root, deadline, snapshot["head"], prior)
+            deadline = _staged_recheck_deadline(start, current)
+            scope, evidence = _replay_staged(root, deadline, prior, current, row, live)
         elif scope := _failed_prerequisite(prior):
             evidence = _recheck_prerequisite(root, deadline, base, prior, scope)
         else:
@@ -718,7 +885,7 @@ def recheck_receipt(root, directory, options):
             evidence=live.compat_sha(evidence),
             release_approval=False,
         )
-        if scope == "pinned-pr":
+        if scope in ("pinned-pr", "staged-coverage"):
             result["pins"] = evidence
         result["receipt_sha256"] = live.compat_sha(result)
         if not live._rechecked_scope(row, lambda _: result):

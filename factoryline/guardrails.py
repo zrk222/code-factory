@@ -850,22 +850,36 @@ def _p0_args(command):
     return args
 
 
-def _p0_cf_args(args, cwd):
+def _scan_repair_args(args):
+    """Normalize flag spellings only for validation. Live keeps the original scope."""
+    for arg in args:
+        if arg.startswith(("--root=", "--time-budget=")):
+            yield from arg.split("=", 1)
+        else:
+            yield arg
+
+
+def _p0_cf_args(args, cwd, root):
+    if "--watch" in args:
+        return cwd == root and _staged_watch_repair(args)
+    return _p0_batch_args(args, cwd, root)
+
+
+def _p0_batch_args(args, cwd, root):
     switches = "--json --staged --strict --strict-release --deep --full --changed --quick --verify-workers".split()
-    words = iter(args)
+    scan = [word.lower() for word in args[:2]] == ["factory", "scan"]
+    if scan:
+        switches.extend(("--static-only", "--worktree"))
+    valued = "--root --contract --observations --time-budget --since".split()
+    words = _scan_repair_args(args[2:]) if scan else iter(args[2:])
+    selections = []
     for word in words:
-        if word in {
-            "--root",
-            "--contract",
-            "--observations",
-            "--time-budget",
-            "--since",
-        }:
+        if word in valued:
             value = next(words, "")
             if not value or value.startswith("-"):
                 return False
-            if word == "--root" and (cwd / value).resolve() != cwd:
-                return False
+            if word == "--root":
+                selections.append((cwd / value).resolve())
             if word == "--time-budget" and not re.fullmatch(r"[1-9][0-9]{0,3}", value):
                 return False
             if word in {"--contract", "--observations"} and not (
@@ -874,7 +888,22 @@ def _p0_cf_args(args, cwd):
                 return False
         elif word.startswith("-") and word not in switches:
             return False
-    return True
+        elif scan and not word.startswith("-"):
+            selections.append((cwd / word).resolve())
+    return selections == [root] if selections else not scan or cwd == root
+
+
+def _staged_watch_repair(args):
+    """Admit the documented offline prepare/check protocol in its own worktree."""
+    from .worker_budget import strip_retry_budget
+
+    flags = list(args[2:])
+    strip_retry_budget(flags, "check")
+    return list(args[:2]) == ["factory", "check"] and sorted(flags) == [
+        "--json",
+        "--staged",
+        "--watch",
+    ]
 
 
 def _test_arg_ok(arg, cwd):
@@ -883,17 +912,19 @@ def _test_arg_ok(arg, cwd):
     return (cwd / arg.split("::")[0]).resolve().is_relative_to(cwd)
 
 
-def _p0_shell(command, ref, same, cwd, host=None, app=None):
+def _p0_shell(command, ref, same, cwd, host=None, app=None, root=None):
+    root = root or cwd
     if re.search(r"[\r\n;&|<>$()\x60]", command):
         return False
     if wrapper := _P0_WRAPPER.match(command):
         if (
-            (cwd / wrapper["root"].strip('"')).resolve() != cwd
+            (cwd / wrapper["root"].strip('"')).resolve() != root
             or (wrapper["app"] and host and wrapper["host"] != host)
             or wrapper["app"] not in (None, app)
         ):
             return False
         command = command[wrapper.end() :]
+        cwd = root  # Live launches its child in the selected workspace.
     args = _p0_args(command)
     if not args or _ships(command):
         return False
@@ -912,7 +943,7 @@ def _p0_shell(command, ref, same, cwd, host=None, app=None):
         return all(
             _test_arg_ok(arg, cwd) for arg in _p0_args(command[check.end() :].strip())
         )
-    return bool(_P0_CF.match(command)) and _p0_cf_args(args, cwd)
+    return bool(_P0_CF.match(command)) and _p0_cf_args(args, cwd, root)
 
 
 def _p0_reply(host, message):
@@ -939,7 +970,8 @@ def _p0_scope(raw, inputs, folder, host, find, repo_root, paths):
     base = _live_child(folder) or repo_root(folder) or folder
     cwd = (folder / str(inputs.get("workdir") or inputs.get("cwd") or ".")).resolve()
     target = _live_child(cwd) or repo_root(cwd) or cwd
-    roots = dict.fromkeys((base, target))
+    # Bind repairs to the selected worktree's own failure before checking siblings.
+    roots = dict.fromkeys((target, base))
     if len(paths) > 64:
         raise ValueError("Too many repair paths")
     for path in paths:
@@ -970,7 +1002,9 @@ def _guard_operation(raw, host, folder, find, repo_root, client_app):
         command = raw.get("command") or inputs.get("command") or inputs.get("cmd")
         if tool in _HOST_SHELLS or (not tool and command):
             app = client_app(host, session)
-            allowed = _p0_shell(str(command or "").strip(), ref, same, cwd, host, app)
+            allowed = _p0_shell(
+                str(command or "").strip(), ref, same, cwd, host, app, root
+            )
         elif tool in _P0_READ_TOOLS and not command:
             allowed = True
         else:

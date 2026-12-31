@@ -934,6 +934,13 @@ def _stop_viewer_startup(child):
             pass
 
 
+def _selected_scan_root(root, arguments):
+    from .cli_first_lap import _scan_root_from_argv
+
+    selected = _scan_root_from_argv(list(arguments))
+    return None if selected is None else (Path(root) / selected).resolve()
+
+
 def _static_scan_scope(target):
     """Pin the workspace with the real scan parser only when Live needs it."""
     if (
@@ -942,12 +949,10 @@ def _static_scan_scope(target):
         or "--static-only" not in target[1]
     ):
         return None
-    from .cli_first_lap import _scan_root_from_argv
-
-    selected = _scan_root_from_argv(list(target[1]))
+    selected = _selected_scan_root(*target)
     if selected is None:
         return None
-    return compat_sha(["static-only", str((Path(target[0]) / selected).resolve())])
+    return compat_sha(["static-only", str(selected)])
 
 
 def _live_action(arguments: list[str]) -> str:
@@ -1065,6 +1070,15 @@ def _run_live_operation(
     if brick == "factory" and arguments[:1] == ["appforge"]:
         brick, arguments = "appforge", arguments[1:]
     action = _live_action(arguments)
+    if brick == "factory" and action == "scan":
+        selected = _selected_scan_root(root, arguments)
+        if selected is not None and selected != root.resolve():
+            print(
+                "Scan and Live must share a workspace. Use factory-live --root <scan-folder> "
+                "--host <host> -- factory scan . with the same coverage options.",
+                file=sys.stderr,
+            )
+            return 2
     argv = _live_argv(brick, arguments)
     if argv is None:
         print(f"Could not find {brick} on PATH", file=sys.stderr)
@@ -1078,6 +1092,10 @@ def _run_live_operation(
             root, directory, argv, _live_env(operation), operation
         )
 
+    return _run_live_child(root, brick, argv, operation)
+
+
+def _run_live_child(root, brick, argv, operation):
     def record(**state):
         if operation is None:
             return

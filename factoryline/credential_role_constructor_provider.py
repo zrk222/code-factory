@@ -4397,7 +4397,7 @@ def constructor_provider_helper_epoch():
     from .mock_fixture_provenance import _django_import_rows
     from .import_context import import_source_bases, provider_registry_possible
     from .finite_capture import _provider_alias_bindings, _provider_mutation_for_node
-    from .review_audits import _module_security_aliases, _security_aliases
+    from . import review_audits
 
     model_helpers = constructor_provider_model_helper_epoch()
     source_workspace_helpers = (
@@ -4461,8 +4461,9 @@ def constructor_provider_helper_epoch():
         _provider_paths,
         import_source_bases,
         _resolved_ast_name,
-        _module_security_aliases,
-        _security_aliases,
+        review_audits._module_security_aliases,
+        review_audits._security_aliases,
+        review_audits._name,
         _name,
         _overlaps,
         _mutation_overlaps,

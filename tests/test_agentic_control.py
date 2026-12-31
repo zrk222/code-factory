@@ -7776,6 +7776,68 @@ def test_client_app_session_scope_and_overrides(monkeypatch, host, variable):
     assert live.client_app(host, "s2") == "explicit"
 
 
+def test_p0_repairs_the_selected_failed_worktree_without_unlocking_delivery(
+    captured, monkeypatch
+):
+    from factoryline import ide_playbook
+
+    monkeypatch.setenv(
+        "FACTORY_LIVE_APP", "claude-" + hashlib.sha256(b"s1").hexdigest()[:12]
+    )
+    captured.record(exit_code=4, action="scan")
+
+    def guard(cwd, command):
+        event = dict(
+            session_id="s1",
+            tool_name="exec_command",
+            tool_input=dict(workdir=str(cwd), cmd=command),
+        )
+        return ide_playbook._p0_decision(event, "codex", captured.repo)
+
+    retry = "factory-live --root . --host codex -- factory scan --root . --static-only --time-budget 240 --json"
+    assert "deny" in str(guard(captured.other, retry))
+    captured.record(exit_code=5, root=captured.other, action="scan")
+    assert not guard(captured.other, "factory scan --full")
+    warm = "factory check --staged --watch --json"
+    assert not guard(captured.other, warm)
+    assert not guard(captured.other, warm + " --budget-seconds 240")
+    for flag in (" --since main", " --budget=0", " --root ..", " --trust-tests"):
+        assert "deny" in str(guard(captured.other, warm + flag))
+    assert not guard(captured.other, "factory scan . --static-only")
+    assert not guard(captured.other, "factory scan --root=. --static-only")
+    assert not guard(captured.other, "factory scan . --worktree --time-budget=240")
+    assert not guard(captured.other, f'factory scan "{captured.other}" --full')
+    assert not guard(captured.other, retry)
+    assert not guard(captured.repo, retry)
+    nested = captured.other / "src"
+    nested.mkdir()
+    assert "deny" in str(guard(nested, retry))
+    assert "deny" in str(guard(nested, "factory scan --static-only"))
+    assert not guard(nested, retry.replace("--root . --host", "--root .. --host"))
+    assert not guard(nested, "factory scan --root=.. --static-only")
+    assert not guard(nested, "factory scan .. --worktree")
+    assert "deny" in str(guard(nested, "factory scan --root . --static-only"))
+    for cmd in (
+        "git commit -m fix",
+        "git push",
+        "gh pr merge 996",
+        "factory scan --root .. --static-only",
+        "factory scan .. --static-only",
+        "factory scan ../repo --full",
+        "FACTORY scan ../repo --full",
+        "factory scan --static-only ../repo",
+        "factory scan --static-only --root ../repo",
+        "factory scan --root=../repo --static-only",
+        "factory scan --root= --worktree",
+        "factory scan --worktree --time-budget=0",
+        "factory scan --static-only --output out.json",
+        "factory scan --static-only && git push",
+        "factory check --static-only",
+    ):
+        assert "deny" in str(guard(captured.other, cmd))
+    assert "deny" in str(guard(captured.repo.parent, retry))
+
+
 def test_p0_parent_session_sees_its_registered_checkout(captured, monkeypatch):
     from factoryline import guardrails, ide_playbook
 

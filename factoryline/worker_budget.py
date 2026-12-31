@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import stat
 import gc
 import json
 import math
@@ -26,11 +28,9 @@ import hashlib
 import importlib
 from contextvars import ContextVar
 from . import (
-    _batch_value,
-    _checked_walk,
-    _clear_native_sidecars,
-    _file_batch,
-    _scan_auth_key as _scan_auth_key,
+    _ORIG_AST_WALK,
+    _ORIG_ITER_CHILD_NODES,
+    _ORIG_ITER_FIELDS,
     walk_with_parents as walk_with_parents,
 )
 
@@ -92,7 +92,7 @@ def _valid_retry_budget(raw, check):
 def strip_retry_budget(args, action):
     """Match retries across time changes only, keeping every coverage option."""
     check = action == "check"
-    daily = r"--budget(?:=(?:[1-9][0-9]?|[12][0-9]{2}|300))?"
+    daily = r"--budget(?:-seconds)?(?:=(?:[1-9][0-9]?|[12][0-9]{2}|300))?"
     option = daily if check else r"--time-budget(?:=.*)?"
     for i, value in enumerate(args):
         if value == "--" and not check:
@@ -998,3 +998,118 @@ def fast_sha256_files(paths) -> dict[str, str]:
 def fast_python_file_stats(paths) -> dict[str, tuple[int, str]]:
     """Compute (line_count, sha256) via optional Rust Rayon `_cf_fast` with Python fallback."""
     return _file_batch(paths, _native_mod, _note_native_failure, stats=True)
+
+
+def _checked_walk(operation, tree, result, args):
+    if operation == "fast_ast_nodes":
+        ok, nodes = result
+        if ok is False or nodes is None:
+            return None
+        limit = args[0]
+        if (
+            ok is True
+            and type(nodes) is list
+            and (limit is None or len(nodes) <= limit)
+        ):
+            if nodes and nodes[0] is tree:
+                return nodes
+    else:
+        nodes, parents = result
+        if (
+            type(nodes) is tuple
+            and nodes
+            and nodes[0] is tree
+            and type(parents) is dict
+        ):
+            return nodes, parents
+    raise ValueError("Invalid native AST result")
+
+
+def _batch_value(value, stats):
+    if stats:
+        if type(value) is not tuple or len(value) != 2:
+            raise ValueError("Invalid native file statistics")
+        lines, digest = value
+        if type(lines) is not int or lines < 0:
+            raise ValueError("Invalid native line count")
+    else:
+        digest = value
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("Invalid native file digest")
+    return value
+
+
+def _file_batch(paths, native_mod, note_failure, *, stats):
+    """Require one ordered result per input. Recompute the entire batch on failure."""
+
+    names = list(dict.fromkeys(str(Path(p)) for p in paths))
+    method = "python_file_stats_parallel" if stats else "sha256_files_parallel"
+    fn = getattr(native_mod(), method, None) if len(names) >= 8 else None
+    if callable(fn):
+        try:
+            result = {}
+            for expected, (path, value) in zip(names, fn(names.copy()), strict=True):
+                if path != expected or value is None:
+                    raise ValueError("Incomplete or out-of-order native batch")
+                result[path] = _batch_value(value, stats)
+            return result
+        except Exception as exc:
+            note_failure(exc)
+    result = {}
+    for name in names:
+        try:
+            data = Path(name).read_bytes()
+        except OSError:
+            continue
+        digest = hashlib.sha256(data).hexdigest()
+        result[name] = (
+            (data.count(b"\n") + int(bool(data) and not data.endswith(b"\n")), digest)
+            if stats
+            else digest
+        )
+    return result
+
+
+def _scan_auth_key(workspace):
+    """Never trust a key in the checkout or in the configurable cache directory."""
+    home = Path.home().resolve() / ".factoryline"
+    if home.resolve() != home or home.is_relative_to(workspace):
+        return None
+    home.mkdir(mode=0o700, exist_ok=True, parents=True)
+    path = home / "python-scan-v1.key"
+    try:
+        with os.fdopen(
+            os.open(
+                path,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                0o600,
+            ),
+            "wb",
+        ) as f:
+            f.write(os.urandom(32))
+    except FileExistsError:
+        pass
+    meta = path.lstat()
+    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or path.resolve() != path:
+        return None
+    if os.name != "nt" and (meta.st_uid != os.getuid() or meta.st_mode & 0o077):
+        return None
+    key = path.read_bytes() if meta.st_size == 32 else b""
+    return key if len(key) == 32 else None
+
+
+def _clear_native_sidecars(tree, enroll, accelerator):
+    """Only a preflight refusal can safely retry cleanup in Python."""
+    if (
+        ast.walk is not _ORIG_AST_WALK
+        or ast.iter_child_nodes is not _ORIG_ITER_CHILD_NODES
+        or ast.iter_fields is not _ORIG_ITER_FIELDS
+    ):
+        return False
+    clear = getattr(accelerator(), "clear_ast_sidecars", None)
+    if clear is None:
+        return False
+    result = clear(tree, enroll)
+    if type(result) is not bool:
+        raise ValueError("Invalid native sidecar cleanup result")
+    return result

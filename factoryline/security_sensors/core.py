@@ -9,6 +9,9 @@ import json
 import os
 import re
 import tokenize
+import threading
+import time
+from contextlib import contextmanager
 from functools import lru_cache
 from itertools import chain, islice
 from dataclasses import asdict, dataclass
@@ -16,11 +19,6 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 from .. import worker_budget
-from ..assembly_process import (
-    _disk_cache_file_lock as _disk_cache_file_lock,
-    _pattern_results as _pattern_results,
-    _pattern_windows as _run_pattern_windows,
-)
 from ..runtime_audit_process import regular_target_within, source_language
 from ..the_janitor_core import add_js_credential_findings
 from ..the_janitor_core import scan_credentials_shared as scan_credentials_shared
@@ -998,3 +996,84 @@ def _workflow_structure(documents, gitlab):
     keys = {key.value for key, _ in root.value} if root and root.id == "mapping" else ()
     if not {"on", "jobs"} <= set(keys):
         raise ValueError("workflow needs on and jobs")
+
+
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
+    import fcntl
+
+_DISK_CACHE_LOCK = threading.RLock()
+
+
+@contextmanager
+def _disk_cache_file_lock(cache_path: Path):
+    lock_path = cache_path.with_suffix(cache_path.suffix + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with _DISK_CACHE_LOCK:
+        fh = open(lock_path, "a+b")
+        locked = False
+        try:
+            deadline = time.monotonic() + 2.0
+            while True:
+                try:
+                    if msvcrt is not None:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.01)
+            yield locked
+        finally:
+            if locked:
+                try:
+                    if msvcrt is not None:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            fh.close()
+
+
+def _run_pattern_windows(root, files, cache, slots, stats, batch, identity):
+    """Bound in-flight work and return verified batches in original input order."""
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    processes = set()
+    with ProcessPoolExecutor(
+        max_workers=slots, mp_context=multiprocessing.get_context("spawn")
+    ) as executor:
+        pending = []
+        for start in range(0, len(files), 4):
+            entries = []
+            for path in files[start : start + 4]:
+                rel = path.relative_to(root).as_posix()
+                hit = {rel: cache[rel]} if cache and rel in cache else None
+                entries.append((path, hit))
+            expected = [path.relative_to(root).as_posix() for path, _ in entries]
+            task = executor.submit(batch, root, entries, identity)
+            pending.append((task, expected))
+            if len(pending) >= 2 * slots:
+                yield from _pattern_results(pending.pop(0), processes, stats)
+        for task in pending:
+            yield from _pattern_results(task, processes, stats)
+
+
+def _pattern_results(batch, processes, stats):
+    task, expected = batch
+    result = task.result()
+    if result is None or [row[0] for row in result[1]] != expected:
+        raise RuntimeError("Pattern worker or file coverage mismatch")
+    pid, rows = result
+    processes.add(pid)
+    stats["pattern_processes"] = len(processes)
+    return rows

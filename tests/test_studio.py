@@ -10320,6 +10320,11 @@ def test_static_clean_requires_launch_check_coverage():
         "Python spawn analysis",
         "Python fork analysis",
         "Python serial analysis",
+        "Python parent analysis (no spawn, prefetch: ready)",
+        "Python parent analysis (slots, prefetch: absent) (242/426 files)",
+        "Python parent analysis (wire limit, prefetch: pool or source changed)",
+        "Python low-memory analysis (32/426 files)",
+        "Python local sensors (7 processes)",
     ],
 )
 def test_live_deadline_shows_true_coverage_without_raw_output(
@@ -10347,13 +10352,53 @@ def test_live_deadline_shows_true_coverage_without_raw_output(
     row = live.live_view_snapshot(tmp_path)["operations"][0]
     assert row["verdict"] == "INCOMPLETE"
     assert row["deadline"] == {
-        "phase": phase,
+        "phase": phase.partition(" (")[0],
         "seconds": 90,
         "audited": 0,
         "total": 403,
     }
     row["deadline"].update(phase="PRIVATE_OUTPUT", total=-1, audited=True)
     assert "PRIVATE_OUTPUT" not in json.dumps(live._scan_summary(row))
+
+
+@pytest.mark.parametrize(
+    "phase",
+    [
+        "Python parent analysis (slots, prefetch: private)",
+        "Python parent analysis (slots, prefetch: ready) (5/8 files)\nraw",
+        "Python local sensors (0 processes)",
+        "Python low-memory analysis (1/2 files) /private",
+        "Python serial analysis (1/2 files)",
+        ["Python parent analysis"],
+    ],
+)
+def test_live_deadline_rejects_unknown_or_private_dispatch_details(phase):
+    from factoryline.meter import live_deadline
+
+    row = {"verdict": "INCOMPLETE", "deadline": {"phase": phase, "seconds": 240}}
+    assert live_deadline(row) == {}
+
+
+def test_live_deadline_uses_measured_files_instead_of_last_chunk_label():
+    from factoryline.meter import live_deadline
+
+    row = {
+        "verdict": "INCOMPLETE",
+        "deadline": {
+            "phase": "Python parent analysis (slots, prefetch: absent) (242/426 files)",
+            "seconds": 240,
+            "cleanup_confirmed": False,
+        },
+    }
+    assert live_deadline(row, {"files_audited": 252, "files_discovered": 426}) == {
+        "deadline": {
+            "phase": "Python parent analysis",
+            "seconds": 240,
+            "audited": 252,
+            "total": 426,
+            "cleanup_confirmed": False,
+        }
+    }
 
 
 def test_live_workflow_retries_bind_the_evidence_paths(tmp_path):
@@ -10448,7 +10493,12 @@ def test_live_retry_extends_time_without_changing_coverage(tmp_path):
         )
 
     assert target() == target("--budget", "300", "--json") == target("--budget=90")
+    assert (
+        target() == target("--budget-seconds", "240") == target("--budget-seconds=45")
+    )
     for option in (
+        "--budget-seconds=301",
+        "--budget-seconds=bad",
         "--strict",
         "--trust-tests",
         "--budget=bad",
@@ -10668,6 +10718,79 @@ def test_repair_alias_respects_end_of_options_and_never_retries_a_check(tmp_path
     assert target and live._repair_alias((str(tmp_path), request + args)) == target
     assert live._repair_alias((str(tmp_path), request + ("--",) + args)) is None
     assert live._repair_alias((str(tmp_path), ("check",) + args)) is None
+
+
+@pytest.mark.parametrize("form", ["positional", "separate", "equals"])
+def test_live_scan_requires_matching_workspace_before_start(
+    tmp_path, capsys, monkeypatch, form
+):
+    from factoryline import cli_studio
+
+    viewer = tmp_path / "viewer"
+    viewer.mkdir()
+    fixture = tmp_path / "temporary-fixture"
+    fixture.mkdir()
+    arguments = {
+        "positional": ["../temporary-fixture"],
+        "separate": ["--root", str(fixture)],
+        "equals": ["--root=../temporary-fixture"],
+    }
+    command = ["factory", "scan", *arguments[form], "--full", "--json"]
+    with monkeypatch.context() as guard:
+        guard.setattr(
+            cli_studio.subprocess,
+            "Popen",
+            lambda *_a, **_k: pytest.fail("wrong workspace launched"),
+        )
+        code, view = _live_run(viewer, *command)
+    message = capsys.readouterr().err
+    assert code == 2 and "factory-live --root" in message
+    assert str(fixture) not in message and not (fixture / ".factory").exists()
+    assert not view["operations"] and not view["issue_history"]
+
+
+@pytest.mark.parametrize("selector", ["--root=.", "--root", "."])
+def test_live_scan_same_workspace_records_the_real_retry(
+    tmp_path, monkeypatch, selector
+):
+    from factoryline import ide_playbook, live_activity as live
+
+    monkeypatch.delenv("FACTORY_LIVE_OPERATION", raising=False)
+    (tmp_path / "example.py").write_text("answer = 42\n", encoding="utf-8")
+    workspace = ["--root", str(tmp_path)] if selector == "--root" else [selector]
+    args = ["scan", *workspace, "--static-only", "--json"]
+    target = live.retry_target(tmp_path, "factory", "scan", args)
+    failed = live.LiveOperation(
+        live.live_directory(tmp_path, create=True),
+        "factory",
+        "scan",
+        "claude",
+        target=target,
+    )
+    failed.record(status="finished", exit_code=5)
+    assert ide_playbook._first_open(live, tmp_path)
+    code, view = _live_run(tmp_path, "factory", *args)
+    assert code == 0 and view["resolved_commands"] == 1
+    assert ide_playbook._first_open(live, tmp_path) is None
+    current, previous = view["operations"][:2]
+    assert current["verdict"] == "STATIC_CLEAN" and previous["resolved"]
+    assert previous["retry_receipt_sha256"] == current["receipt_sha256"]
+
+
+def test_live_worktree_retry_keeps_missing_evidence_open(tmp_path, monkeypatch):
+    from factoryline import ide_playbook, live_activity as live
+
+    monkeypatch.delenv("FACTORY_LIVE_OPERATION", raising=False)
+    (tmp_path / "example.py").write_text("answer = 42\n", encoding="utf-8")
+    code, view = _live_run(tmp_path, "factory", "scan", ".", "--worktree", "--json")
+    assert code == 4 and view["operations"][0]["verdict"] == "INCOMPLETE"
+    assert ide_playbook._first_open(live, tmp_path)
+    code, view = _live_run(
+        tmp_path, "factory", "scan", "--root=.", "--static-only", "--json"
+    )
+    assert code == 0 and view["operations"][0]["verdict"] == "STATIC_CLEAN"
+    assert not view["operations"][1]["resolved"]
+    assert ide_playbook._first_open(live, tmp_path)
 
 
 def _live_run(tmp_path, *command):
@@ -11828,7 +11951,11 @@ def _finish_check(
 
     directory = live.live_directory(root, create=True)
     op = live.LiveOperation(
-        directory, "factory", "check", "claude", target=target or scope
+        directory,
+        "factory",
+        "check",
+        report.pop("host", "claude"),
+        target=target or scope,
     )
     repair = report.pop("repair", "static")
     body = dict(
@@ -11887,6 +12014,314 @@ def test_live_recheck_receipt_staged_digest_includes_gate_and_checks():
     assert live._static_receipt_current(report)
     report["gate"]["decision"] = "BLOCK"
     assert not live._static_receipt_current(report)
+
+
+@pytest.mark.parametrize(
+    ("seconds", "budget"),
+    [
+        (None, 90),
+        ("240", 90),
+        (True, 90),
+        (0, 90),
+        (90, 90),
+        (135, 135),
+        (240, 240),
+        (241, 240),
+    ],
+)
+def test_live_recheck_cold_capture_budget(seconds, budget):
+    from factoryline import cli_bootstrap as boot
+
+    assert boot._staged_recheck_deadline(17, {"budget_seconds": seconds}) == 17 + budget
+
+
+def test_live_recheck_cold_capture_includes_setup_time(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from factoryline import cli_bootstrap as boot
+
+    ticks = iter([17, 42])
+    monkeypatch.setattr(boot, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    current = {"snapshot": {"head": "head"}, "budget_seconds": 240}
+
+    def verified(root, directory, options, deadline):
+        assert deadline == 107
+        assert boot.time.monotonic() == 42
+        return {}, current, {"exit_code": 0}, None
+
+    def capture(root, deadline, head, prior):
+        assert deadline == 257
+        raise ValueError("capture failed")
+
+    monkeypatch.setattr(boot, "_recheck_input", verified)
+    monkeypatch.setattr(boot, "_rescan_paths", capture)
+    options = SimpleNamespace(recheck_receipt=("old", "current", "staged"))
+    with pytest.raises(ValueError, match="capture failed"):
+        boot.recheck_receipt(tmp_path, tmp_path, options)
+    assert not list(tmp_path.glob("recheck-*.json"))
+
+
+@pytest.mark.parametrize("drift", ["", "supporting_inputs", "supporting_head"])
+def test_live_recheck_retains_only_committed_database_support(
+    tmp_path, monkeypatch, drift
+):
+    from factoryline import cli_bootstrap as boot, cli_first_lap as lap, cli_ops
+    from factoryline import cli_scan_delta, live_activity
+
+    root = tmp_path.resolve()
+    env = cli_ops._janitor_sandbox_git()
+
+    def git(*args):
+        return cli_ops._janitor_git(root, *args, env=env).decode().strip()
+
+    git("init", "--template=")
+    config = root / "factory.database.json"
+    config.write_text(
+        json.dumps(
+            dict(
+                schema="factory.database-context-config.v1",
+                dialect="sqlite",
+                migration_order=["schema.sql"],
+            )
+        ),
+        encoding="utf-8",
+    )
+    (root / "schema.sql").write_bytes(b"CREATE TABLE sample (id INTEGER);\n")
+    (root / "consumer.py").write_bytes(b"x = 1\n")
+    git("add", ".")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-m",
+        "test",
+    )
+    head = git("rev-parse", "HEAD")
+    config.write_text("invalid uncommitted change", encoding="utf-8")
+    git("add", "factory.database.json")
+    original = git("write-tree")
+    scope = dict(
+        kind="git_index",
+        captured=[{"path": "consumer.py"}],
+        excluded=[],
+        excluded_factory_paths=[],
+        deleted_or_nonregular=[],
+    )
+
+    def check(stage, deadline, command, flags):
+        assert (command, flags) == ("scan", "--staged")
+        assert (
+            cli_ops._janitor_git(
+                stage, "diff", "--cached", "--name-only", env=env
+            ).strip()
+            == b"consumer.py"
+        )
+        target = root / "capture"
+        target.mkdir()
+        packets = [
+            dict(path="consumer.py", sha256=hashlib.sha256(b"x = 1\n").hexdigest())
+        ]
+        (target / "consumer.py").write_bytes(b"x = 1\n")
+        context = cli_scan_delta.staged_database_scope(
+            stage, None, target, packets, cli_ops
+        )
+        assert sorted(context["supporting_inputs"]) == [
+            "factory.database.json",
+            "schema.sql",
+        ]
+        if drift:
+            context[drift] = None
+        return dict(
+            context,
+            staged_scope=dict(scope, captured=packets),
+            gate=dict(decision="PASS"),
+            text_integrity=dict(
+                omitted_count=0, findings=[], unsupported_extensions=[]
+            ),
+            run_receipt_sha256="a" * 64,
+            state="INCOMPLETE",
+        )
+
+    monkeypatch.setattr(lap, "_check_child", check)
+    monkeypatch.setattr(live_activity, "_static_scope_clean", lambda _: True)
+    args = (root, time.monotonic() + 30, head, dict(staged_scope=scope))
+    if drift:
+        with pytest.raises(ValueError, match="Database context changed"):
+            boot._rescan_paths(*args)
+    else:
+        assert boot._rescan_paths(*args)["supporting_inputs"] == 2
+    assert git("rev-parse", "HEAD") == head and git("write-tree") == original
+
+
+def _staged_measurement_error(reason):
+    from factoryline import live_activity as live
+
+    state = "INCOMPLETE" if reason == "semantic_coverage" else "BLOCKED"
+    packet = dict(path="component.py", sha256="a" * 64)
+    report = dict(
+        schema="factory.repo-scan.v1",
+        scope="staged",
+        state=state,
+        verdict=state,
+        gate=dict(
+            decision="BLOCKED",
+            failing=0,
+            accepted=0,
+            baseline=None,
+            block=[],
+            reasons=[reason],
+        ),
+        static_security=dict(
+            state="INCOMPLETE" if state == "INCOMPLETE" else "INVALID", findings=[]
+        ),
+        text_integrity=dict(omitted_count=0, findings=[], unsupported_extensions=[]),
+        file_policy=dict(leads=[packet.copy()]),
+        staged_scope=dict(
+            kind="git_index",
+            captured=[packet],
+            excluded=[],
+            excluded_factory_paths=[],
+            deleted_or_nonregular=[],
+        ),
+        deep_audit=None,
+    )
+    report["run_receipt_sha256"] = live.compat_sha(report)
+    return report
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda r: r.update(scope="full"),
+        lambda r: r["gate"].update(reasons=["semantic_coverage", "other"]),
+        lambda r: r["gate"].update(failing=1),
+        lambda r: r["static_security"].update(findings=[{}]),
+        lambda r: r["staged_scope"].update(excluded=["x.py"]),
+        lambda r: r["file_policy"]["leads"][0].update(sha256="b" * 64),
+        lambda r: r["text_integrity"].update(omitted_count=1),
+        lambda r: r.update(source_partition="1/2"),
+    ],
+)
+def test_live_recheck_rejects_other_failures_even_when_resealed(change):
+    from factoryline import cli_bootstrap as boot, live_activity as live
+
+    prior = _staged_measurement_error("semantic_coverage")
+    change(prior)
+    prior.pop("run_receipt_sha256")
+    prior["run_receipt_sha256"] = live.compat_sha(prior)
+    with pytest.raises(ValueError):
+        boot._staged_recheck_kind(prior, dict(verdict="INCOMPLETE", exit_code=4), live)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda r: r.update(scope="workspace"),
+        lambda r: r["staged_scope"].update(kind="committed_changes"),
+        lambda r: r["gate"].update(accepted=1),
+        lambda r: r["gate"].update(block=["x"]),
+        lambda r: r["gate"].update(baseline="old"),
+        lambda r: r["static_security"].update(sources=[]),
+        lambda r: r["static_security"]["audit_coverage"].update(files_audited=2),
+        lambda r: r["static_security"]["sources"][0].update(path="unrelated.py"),
+        lambda r: r["gate"]["semantic_coverage"].update(partial_lanes=["database"]),
+        lambda r: r["gate"]["semantic_coverage"].update(status="partial"),
+        lambda r: r["file_policy"].update(files=[]),
+        lambda r: r["file_policy"]["files"][0].update(sha256="e" * 64),
+        lambda r: r["text_integrity"].update(unsupported_extensions=[".py"]),
+        lambda r: r["gate"].update(reasons=["incomplete_coverage"]),
+    ],
+)
+def test_live_recheck_rejects_unmeasured_replacement(change):
+    from factoryline import cli_bootstrap as boot
+
+    prior = _staged_measurement_error("audit_invalid")
+    packets = prior["staged_scope"]["captured"]
+    result = dict(
+        scope="staged",
+        staged_scope=dict(kind="git_index"),
+        static_security=dict(
+            sources=[packets[0].copy()], audit_coverage=dict(files_audited=1)
+        ),
+        file_policy=dict(files=[packets[0].copy()]),
+        text_integrity=dict(unsupported_extensions=[]),
+        gate=dict(
+            semantic_coverage=dict(status="complete", partial_lanes=[]),
+            reasons=[],
+            failing=0,
+            accepted=0,
+            block=[],
+            baseline=None,
+        ),
+    )
+    boot._verify_repaired_inventory(prior, packets, result)
+    change(result)
+    with pytest.raises(ValueError):
+        boot._verify_repaired_inventory(prior, packets, result)
+
+
+@pytest.mark.parametrize(
+    ("reason", "verdict", "code"),
+    [
+        ("semantic_coverage", "INCOMPLETE", 4),
+        ("audit_invalid", "BLOCK", 2),
+    ],
+)
+def test_live_recheck_staged_coverage_preserves_both_receipts(
+    tmp_path, monkeypatch, reason, verdict, code
+):
+    from types import SimpleNamespace
+    from factoryline import (
+        cli_bootstrap as boot,
+        cli_first_lap as lap,
+        live_activity as live,
+    )
+
+    prior = _staged_measurement_error(reason)
+    current = dict(snapshot=dict(head="d" * 40, base="e" * 40), receipt_sha256="f" * 64)
+    row = dict(
+        action="scan",
+        brick="factory",
+        host="codex",
+        status="finished",
+        receipt_sha256=prior["run_receipt_sha256"],
+        target_sha256="b" * 64,
+        verdict=verdict,
+        exit_code=code,
+    )
+    monkeypatch.setattr(boot, "_recheck_input", lambda *a: (prior, current, row, None))
+    monkeypatch.setattr(lap, "_check_snapshot", lambda *a: current["snapshot"])
+    monkeypatch.setattr(
+        boot,
+        "_rescan_paths",
+        lambda *a: dict(scan="9" * 64, captured="1" * 64, files=1),
+    )
+    directory = live.live_directory(tmp_path.resolve(), create=True)
+    opts = SimpleNamespace(recheck_receipt=("old", "new", "staged"))
+    assert boot.recheck_receipt(tmp_path, directory, opts) == 0
+    stored = live.live_record(directory / f"recheck-{live._recheck_key(row)}.json")
+    assert stored["release_approval"] is False
+    assert (
+        live._rechecked_scope(row, lambda _: stored)["rechecked_scope"]
+        == "staged-coverage"
+    )
+    assert not live._rechecked_scope(dict(row, host="claude"), lambda _: stored)
+    for field, value in (
+        ("prior", "0" * 64),
+        ("files", 0),
+        ("target", "0" * 64),
+        ("head", "0" * 40),
+        ("current", "0" * 64),
+        ("scan", row["receipt_sha256"]),
+        ("reason", "other"),
+        ("captured", "invalid"),
+    ):
+        edited = dict(stored, pins=dict(stored["pins"], **{field: value}))
+        edited.pop("receipt_sha256")
+        edited["evidence"] = live.compat_sha(edited["pins"])
+        edited["receipt_sha256"] = live.compat_sha(edited)
+        assert not live._rechecked_scope(row, lambda _: edited)
 
 
 def test_live_recheck_receipt_preserves_original_mission_and_ui(tmp_path, monkeypatch):
@@ -12266,6 +12701,89 @@ def test_live_same_content_rerun_never_hides_anything_else(
     assert view["focus"]["situation"] == "ATTENTION"
     assert not view["issue_history"][-1].get("superseded")
     assert _roll_over(tmp_path, monkeypatch) == "ATTENTION"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "same",
+        "changed",
+        "strict",
+        "finding",
+        "unprepared",
+        "policy",
+        "unexplained",
+        "other_host",
+        "required",
+    ],
+)
+@pytest.mark.parametrize("archived", [True, False])
+def test_live_prepared_watch_answers_only_matching_timeout(
+    tmp_path, monkeypatch, case, archived
+):
+    from factoryline import live_activity as live
+
+    def target(*extra):
+        return live.retry_target(
+            tmp_path, "factory", "check", ["check", "--staged", *extra]
+        )
+
+    if case == "finding":
+        _finish_check(
+            tmp_path, "BLOCK", [_scan_lane(static_findings=1)], target=target()
+        )
+    else:
+        failed = {
+            "policy": dict(_SCAN_TIMEOUT, policy="block"),
+            "unexplained": dict(repair="static"),
+            "other_host": dict(_SCAN_TIMEOUT, host="codex"),
+            "required": dict(_SCAN_TIMEOUT, required_security=["red_team"]),
+        }
+        _finish_check(
+            tmp_path,
+            "INCOMPLETE",
+            [],
+            target=target(),
+            **failed.get(case, _SCAN_TIMEOUT),
+        )
+    if archived:
+        assert _roll_over(tmp_path, monkeypatch) == "ATTENTION"
+    watched = target("--watch", "--json", "--budget-seconds", "240")
+    if case == "strict":
+        watched = target("--watch", "--strict", "--json")
+    assert watched != target()
+    view = _finish_check(
+        tmp_path,
+        "PASS",
+        [] if case == "unprepared" else [_scan_lane()],
+        target=watched,
+        head=("e" if case == "changed" else "c") * 40,
+    )
+    assert view["resolved_commands"] == 0
+    assert (view["focus"]["situation"] != "ATTENTION") == (case == "same")
+    assert (_roll_over(tmp_path, monkeypatch) != "ATTENTION") == (case == "same")
+
+
+def test_live_prepared_watch_cannot_clear_a_combined_marker(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    args = ["check", "--staged"]
+    direct = live.retry_target(tmp_path, "factory", "check", args)
+    watched = live.retry_target(
+        tmp_path, "factory", "check", [*args, "--watch", "--json"]
+    )
+    for head in ("a", "b", "b"):
+        _finish_check(
+            tmp_path, "INCOMPLETE", [], target=direct, head=head * 40, **_SCAN_TIMEOUT
+        )
+        assert _roll_over(tmp_path, monkeypatch) == "ATTENTION"
+    view = _finish_check(
+        tmp_path, "PASS", [_scan_lane()], target=watched, head="b" * 40
+    )
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert _roll_over(tmp_path, monkeypatch) == "ATTENTION"
+    view = _finish_check(tmp_path, "PASS", [_scan_lane()], target=direct, head="b" * 40)
+    assert view["focus"]["situation"] != "ATTENTION"
 
 
 def test_live_older_review_cannot_prove_a_complete_scan(tmp_path, monkeypatch):
@@ -14308,6 +14826,15 @@ def test_live_recheck_exclusive_across_editor_processes(tmp_path):
             finally:
                 child.kill()
                 child.wait(timeout=10)
+        # Windows can signal process exit before releasing its byte-range lock.
+        # Observe kernel readiness before issuing exactly one new check.
+        deadline = time.monotonic() + 5
+        while True:
+            with _claim_staged_check(directory) as ready:
+                if ready:
+                    break
+            assert time.monotonic() < deadline, "dead editor retained its lock"
+            time.sleep(0.01)
         assert pilot.recheck()
         assert pilot.pending.result(timeout=5)[1] == "STALE"
         assert invoked == ["check"]
@@ -16475,7 +17002,7 @@ def test_live_recheck_staged_matches_only_same_root_and_profile(
 
     root = tmp_path.resolve()
     old, current = root / "old.json", root / "current.json"
-    prior = {"staged_scope": {"kind": "git_index"}}
+    prior = {"staged_scope": {"kind": "git_index"}, "details": "x" * 250_000}
     prior["run_receipt_sha256"] = live.compat_sha(prior)
     snapshot = {
         "base": "a" * 40,
@@ -16509,6 +17036,24 @@ def test_live_recheck_staged_matches_only_same_root_and_profile(
             boot._recheck_input(root, root, opts, 0)
     else:
         assert boot._recheck_input(root, root, opts, 0)[2] == failure
+        live.write_live_record(old, dict(prior, details="changed"))
+        with pytest.raises(ValueError, match="digest mismatch"):
+            boot._recheck_input(root, root, opts, 0)
+
+
+def test_live_recheck_receipt_keeps_telemetry_small_and_rejects_bad_input(tmp_path):
+    from factoryline import live_activity as live
+    from factoryline.contract import MAX_RECEIPT_BYTES
+
+    path = tmp_path / "receipt.json"
+    for size in (65536, 65537, MAX_RECEIPT_BYTES, MAX_RECEIPT_BYTES + 1):
+        path.write_bytes(b'{"x":1}' + b" " * (size - 7))
+        assert live.live_record(path) == ({"x": 1} if size <= 65536 else {})
+        assert live.live_record(path, receipt=True) == (
+            {"x": 1} if size <= MAX_RECEIPT_BYTES else {}
+        )
+    path.write_bytes(b'{"x":1,"x":2}')
+    assert live.live_record(path, receipt=True) == {}
 
 
 def test_assembly_input_id_binds_checkout_and_complete_spec(tmp_path):
