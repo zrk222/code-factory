@@ -1126,24 +1126,29 @@ class SourceSnapshotIndex:
         stock_rel = getattr(
             self.relative, "__func__", None
         ) is SourceSnapshotIndex._stock_relative and "relative" not in vars(self)
-        if cached and stock_rel and cached[0] == self.root and cached[1] == keys:
+        if cached and stock_rel and cached[:2] == (self.root, keys):
             return dict(cached[3]) if all(self.validate(p) for p in cached[2]) else None
         paths = {self.relative(path): path for path in self.snapshots}
         if None in paths:
             return None
         checked_inits = {}
-        for path in self.snapshots:
-            package_root = self._package_root_for(path, checked_inits)
-            if package_root is False:
-                return None
-            if package_root is None:
-                continue
-            alias = path.relative_to(package_root).as_posix()
-            paths[alias] = None if (alias in paths and paths[alias] != path) else path
+        if not self._add_package_aliases(paths, checked_inits):
+            return None
         if stock_rel:
             pins = tuple(checked_inits)
             self._module_paths_cache = self.root, keys, pins, paths.copy()
         return paths
+
+    def _add_package_aliases(self, paths, checked_inits):
+        for path in self.snapshots:
+            package_root = self._package_root_for(path, checked_inits)
+            if package_root is False:
+                return False
+            if package_root is None:
+                continue
+            alias = path.relative_to(package_root).as_posix()
+            paths[alias] = None if (alias in paths and paths[alias] != path) else path
+        return True
 
 
 def source_session_factories(tree, aliases):
@@ -2775,9 +2780,8 @@ def _terminal_provider_mutated(
     ):
         return False
     from .credential_role_paths import terminal_events
-    from .import_context import provider_inputs
 
-    parents, bindings = provider_inputs(nodes)
+    parents, bindings = import_context.provider_inputs(nodes)
     mutations = set()
     receiver_facts = {} if readonly_argument is None else None
     # The validated outer inventory owns the full closure; avoid rewalking foreign sources.
@@ -2976,11 +2980,11 @@ def _terminal_namespace_import_prefix(bindings, name, canonical):
 
 def _terminal_registry_mutation(nodes, aliases, audit, canonical):
     from .credential_role_paths import registry_query_nodes
-    from .import_context import provider_inputs, provider_registry_possible
+    from .import_context import provider_registry_possible
 
     if not provider_registry_possible(nodes, aliases, audit, _REGISTRY_PATH_HELPERS):
         return False
-    parents, bindings = provider_inputs(nodes)
+    parents, bindings = import_context.provider_inputs(nodes)
     for node in registry_query_nodes(nodes, aliases, audit, bindings):
         if isinstance(node, ast.AugAssign) and _terminal_registry_augmented_alias(
             node, aliases, audit, bindings
@@ -4391,11 +4395,9 @@ def _owner_container_paths(nodes, aliases, audit, parents, mutations):
 def constructor_provider_helper_epoch():
     """Return semantic helper identities for batch-cache freshness checks."""
     from .mock_fixture_provenance import _django_import_rows
-    from .finite_capture import _provider_alias_bindings
     from .import_context import import_source_bases, provider_registry_possible
-    from .finite_capture import _provider_mutation_for_node
-    from .review_audits import _module_security_aliases, _name, _resolved_ast_name
-    from .review_audits import _security_aliases
+    from .finite_capture import _provider_alias_bindings, _provider_mutation_for_node
+    from .review_audits import _module_security_aliases, _security_aliases
 
     model_helpers = constructor_provider_model_helper_epoch()
     source_workspace_helpers = (

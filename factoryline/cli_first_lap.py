@@ -2881,11 +2881,9 @@ def _scan_heartbeat(stop, started, stats, *, interval=5):
 
     while not stop.wait(interval):
         try:
-            print(
-                cli_scan_delta.scan_heartbeat(stats, time.perf_counter() - started),
-                file=sys.stderr,
-                flush=True,
-            )
+            elapsed = time.perf_counter() - started
+            message = cli_scan_delta.scan_heartbeat(stats, elapsed)
+            print(message, file=sys.stderr, flush=True)
         except (OSError, ValueError):
             return
 

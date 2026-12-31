@@ -19,6 +19,15 @@ import time
 from typing import Any, Iterable
 
 from .service_boundaries import _db_adapter_owners, _db_adapter_sources
+from .contract import Receipt
+from .hybrid_retrieval import (
+    _body_literal_spans,
+    _mask_spans,
+    _print_is_shadowed as _print_is_shadowed,
+    _repo_mutates_print_builtin,
+    _tree_has_safe_edit_candidate,
+)
+from .ops_telemetry import _measure_phase
 from .run_metrics import _atomic_json
 from .savings import record_savings_pair
 from . import sha256_hex as _sha_bytes
@@ -982,8 +991,6 @@ def evaluate_proofs(
     auto_savings: bool = False,
 ) -> dict[str, Any]:
     """Evaluate without saving the plan; auto_savings may save a separate pair."""
-    from .ops_telemetry import _measure_phase
-
     with _measure_phase("proof_evaluation"):
         gates = _validated_gates(manifest)
         changed = _normalize_changed(changed_paths)
@@ -1205,8 +1212,6 @@ def ingest_harness_heal(
     root: Path, heal_path: Path, *, feature: str | None = None
 ) -> dict[str, Any]:
     """Import historical heal evidence. The supported schemas lack execution-time proof fingerprints."""
-    from .contract import Receipt
-
     root = Path(root).resolve()
     relative, receipt, digest = _load_heal_receipt(root, heal_path)
     name = feature if feature is not None else receipt.get("harness", "harness")
@@ -1599,163 +1604,6 @@ def plan_incremental(
     return result
 
 
-_SAFE_BODY_LIT_RE = re.compile(
-    rb"(?i)(?:select|insert|update|delete|create|alter|drop|table|pragma|sqlite|postgres|http://|https://|secret|token|password|api[_-]?key|begin\s+private|\{|\})"
-)
-
-
-def _safe_print_arg(stmt, lines):
-    if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
-        return None
-    call = stmt.value
-    if not (
-        isinstance(call.func, ast.Name)
-        and call.func.id == "print"
-        and not call.keywords
-        and len(call.args) == 1
-        and isinstance(call.args[0], ast.Constant)
-        and type(call.args[0].value) is str
-    ):
-        return None
-    arg = call.args[0]
-    if arg.lineno != arg.end_lineno:
-        return None
-    seg = lines[arg.lineno - 1][arg.col_offset : arg.end_col_offset]
-    val_bytes = arg.value.encode("utf-8", "replace")
-    return (
-        None
-        if _SAFE_BODY_LIT_RE.search(seg) or _SAFE_BODY_LIT_RE.search(val_bytes)
-        else (arg.lineno, arg.col_offset, arg.end_col_offset, b'""')
-    )
-
-
-def _fn_body_stmts(fn):
-    stack = list(fn.body)
-    skip = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-    while stack:
-        stmt = stack.pop()
-        if isinstance(stmt, skip):
-            continue
-        yield stmt
-        for attr in ("body", "orelse", "finalbody"):
-            sub = getattr(stmt, attr, None)
-            if isinstance(sub, list):
-                stack.extend(sub)
-        for handler in getattr(stmt, "handlers", ()) or ():
-            stack.extend(handler.body)
-
-
-def _body_literal_spans(tree, data):
-    """Safe literal-only spans inside undecorated function bodies (non-return, non-SQL/secret)."""
-    if (
-        b"coding:" in data
-        or b"coding=" in data
-        or b"\r" in data.replace(b"\r\n", b"")
-        or data.startswith(b"\xef\xbb\xbf")
-    ):
-        return []
-    lines, spans = data.split(b"\n"), []
-    for fn in tree.body:
-        if not isinstance(fn, ast.FunctionDef) or fn.decorator_list:
-            continue
-        for stmt in _fn_body_stmts(fn):
-            if isinstance(stmt, ast.Return) and stmt in fn.body:
-                vals = (
-                    ast.iter_child_nodes(stmt.value)
-                    if isinstance(stmt.value, ast.BinOp)
-                    else (stmt.value,)
-                )
-                for node in vals:
-                    if isinstance(node, ast.Constant) and type(node.value) is int:
-                        spans.append(
-                            (node.lineno, node.col_offset, node.end_col_offset, b"?")
-                        )
-            elif hit := _safe_print_arg(stmt, lines):
-                spans.append(hit)
-    return spans
-
-
-def _node_shadows_print(node):
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return node.name == "print"
-    if isinstance(node, ast.arg):
-        return node.arg == "print"
-    if isinstance(node, ast.Name):
-        return (
-            node.id == "print" and isinstance(node.ctx, (ast.Store, ast.Del))
-        ) or node.id in {"builtins", "__builtins__"}
-    if isinstance(node, ast.Attribute):
-        return node.attr == "print" and isinstance(node.ctx, (ast.Store, ast.Del))
-    if isinstance(node, (ast.Import, ast.ImportFrom)):
-        if (getattr(node, "module", None) or "").partition(".")[0] == "builtins":
-            return True
-        return any(
-            (a.asname or a.name.partition(".")[0]) in {"print", "builtins", "*"}
-            or a.name.partition(".")[0] == "builtins"
-            for a in node.names
-        )
-    if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
-        return node.name == "print"
-    return isinstance(node, ast.MatchMapping) and node.rest == "print"
-
-
-def _print_is_shadowed(tree):
-    return any(_node_shadows_print(node) for node in fast_ast_nodes(tree))
-
-
-def _repo_mutates_print_builtin(snapshots):
-    for tree in snapshots.values():
-        if not isinstance(tree, ast.Module):
-            continue
-        for node in fast_ast_nodes(tree):
-            if isinstance(node, ast.Attribute) and node.attr == "print":
-                if isinstance(node.ctx, (ast.Store, ast.Del)):
-                    return True
-            elif isinstance(node, ast.Name) and node.id in {"builtins", "__builtins__"}:
-                return True
-            elif isinstance(node, (ast.Import, ast.ImportFrom)):
-                if (getattr(node, "module", None) or "").partition(".")[
-                    0
-                ] == "builtins" or any(
-                    a.name.partition(".")[0] == "builtins" for a in node.names
-                ):
-                    return True
-    return False
-
-
-def _mask_spans(data, spans):
-    lines = data.split(b"\n")
-    changed = False
-    for line, start, end, repl in sorted(spans, reverse=True):
-        raw = lines[line - 1]
-        if repl == b"?" and not raw[start:end].isdigit():
-            continue
-        lines[line - 1] = raw[:start] + repl + raw[end:]
-        changed = True
-    return hashlib.sha256(b"\n".join(lines)).hexdigest() if changed else None
-
-
-def _tree_has_safe_edit_candidate(tree):
-    for fn in tree.body:
-        if not isinstance(fn, ast.FunctionDef) or fn.decorator_list:
-            continue
-        for stmt in _fn_body_stmts(fn):
-            if isinstance(stmt, ast.Return) and stmt in fn.body:
-                return True
-            if (
-                isinstance(stmt, ast.Expr)
-                and isinstance(stmt.value, ast.Call)
-                and isinstance(stmt.value.func, ast.Name)
-                and stmt.value.func.id == "print"
-                and not stmt.value.keywords
-                and len(stmt.value.args) == 1
-                and isinstance(stmt.value.args[0], ast.Constant)
-                and type(stmt.value.args[0].value) is str
-            ):
-                return True
-    return False
-
-
 _LOCAL_ARITHMETIC = (
     ast.Assign,
     ast.If,
@@ -1816,42 +1664,51 @@ def _arithmetic_body_digest(tree, data):
     ).hexdigest()[:32]
 
 
-def safe_edit_shapes(root, retained, snapshots, reader=None):
-    """Bind return digits, unshadowed print strings or restricted local arithmetic."""
-    shapes = {}
+def _verified_edit_source(root, rel, tree, reader):
+    if reader is None or not _tree_has_safe_edit_candidate(tree):
+        return None
+    data = reader(root, rel)
+    expected = getattr(tree, "_oracle_source_sha256", None)
+    if (
+        isinstance(data, bytes)
+        and expected
+        and hashlib.sha256(data).hexdigest() == expected
+    ):
+        return data
+    return None
+
+
+def _edit_sources(root, retained, snapshots, reader):
     if not snapshots:
-        return shapes
-    allow_prt = None
+        return
     items = retained.items() if retained else snapshots.items()
     for path, item in items:
         tree = snapshots.get(path) if retained else item
         if tree is None or path.name == "__init__.py":
             continue
         rel = path.relative_to(root).as_posix()
-        if retained:
-            data = item
-        else:
-            if reader is None or not _tree_has_safe_edit_candidate(tree):
-                continue
-            data = reader(root, rel)
-            expected = getattr(tree, "_oracle_source_sha256", None)
-            if (
-                not isinstance(data, bytes)
-                or not expected
-                or hashlib.sha256(data).hexdigest() != expected
-            ):
-                continue
+        data = item if retained else _verified_edit_source(root, rel, tree, reader)
+        if retained or data is not None:
+            yield rel, tree, data
+
+
+def safe_edit_shapes(root, retained, snapshots, reader=None):
+    """Bind return digits, unshadowed print strings or restricted local arithmetic."""
+    shapes = {}
+    allow_prt = None
+    for rel, tree, data in _edit_sources(root, retained, snapshots, reader):
         spans = _body_literal_spans(tree, data)
         body_h = _arithmetic_body_digest(tree, data)
         ret_spans = [s for s in spans if s[3] == b"?"]
         prt_spans = [s for s in spans if s[3] == b'""']
         if prt_spans and allow_prt is None:
             allow_prt = not _repo_mutates_print_builtin(snapshots)
-        if prt_spans and (not allow_prt or _print_is_shadowed(tree)):
-            prt_spans = []
+        if prt_spans and allow_prt and not _print_is_shadowed(tree):
+            prt_h = _mask_spans(data, prt_spans)
+        else:
+            prt_h = None
         ret_h = _mask_spans(data, ret_spans) if ret_spans else None
-        prt_h = _mask_spans(data, prt_spans) if prt_spans else None
-        if ret_h or prt_h or body_h:
+        if any((ret_h, prt_h, body_h)):
             shapes[rel] = (ret_h, prt_h, body_h)
     return shapes
 
@@ -1975,6 +1832,10 @@ def _context_digests(root, contexts, sources=None):
 
 
 def stale_contexts(peers, old, new):
+    """Invalidate peers lacking identical SHA-256 context pins in both inventories.
+
+    Preserve peer order and invalidate every peer when either inventory is unavailable.
+    """
     if type(old) is not dict or type(new) is not dict:
         return peers
     return [

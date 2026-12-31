@@ -701,6 +701,21 @@ def test_cache_usage_rejects_reparse_ancestor_and_invalid_counter(
     assert _cache_hit_count(candidate, "a" * 64) is None
 
 
+def test_stale_contexts_invalidates_only_unverified_peers(tmp_path):
+    from factoryline.proof_reuse import _context_digests, stale_contexts
+
+    paths = [tmp_path / name for name in ("stable.py", "changed.py", "missing.py")]
+    old = _context_digests(tmp_path, {path: {"binding": "old"} for path in paths})
+    new = _context_digests(
+        tmp_path, {paths[0]: {"binding": "old"}, paths[1]: {"binding": "new"}}
+    )
+    old["invalid.py"] = new["invalid.py"] = "invalid"
+    peers = ["missing.py", "stable.py", "invalid.py", "changed.py"]
+    assert stale_contexts(peers, old, new) == ["missing.py", "invalid.py", "changed.py"]
+    assert stale_contexts(peers, None, new) == peers
+    assert stale_contexts(peers, old, None) == peers
+
+
 def test_source_drift_blocks_verification(tmp_path):
     (tmp_path / "README.md").write_text("before", encoding="utf-8")
     packet = build_context_packet(tmp_path, _request())
@@ -6982,13 +6997,13 @@ def test_application_fixture_literal_demand_keeps_config_and_source_validation(
         for name, data in configs.items()
     ]
     indexes = []
-    original = roles.SourceSnapshotIndex
+    original = roles.SourceSnapshotIndex.__init__
 
     def counted(*args, **kwargs):
         indexes.append(1)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(roles, "SourceSnapshotIndex", counted)
+    monkeypatch.setattr(roles.SourceSnapshotIndex, "__init__", counted)
 
     def read_source(_root, name):
         return configs[name]

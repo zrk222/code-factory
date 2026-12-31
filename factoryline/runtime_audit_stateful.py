@@ -8,6 +8,12 @@ from contextlib import ExitStack
 from pathlib import Path
 from . import worker_budget as budget
 from .type_intent_hollow import (
+    _FP_HELPERS as _FP_HELPERS,
+    fingerprint_helpers,
+    _clear_worker_snapshot_sidecars,
+    _worker_chunk_paths,
+    _verify_worker_chunk_paths,
+    _spawn_precomputed_fingerprints as _spawn_precomputed_fingerprints,
     record_fresh_ast,
     release_tree_sidecars,
     _BoundedParents as _BoundedParents,
@@ -27,8 +33,6 @@ from .capability_evidence import (
     _owned_import_roots as _owned_import_roots,
     remember_import_roots as remember_import_roots,
     _scope_has_import_or_global as _scope_has_import_or_global,
-)
-from .capability_evidence import (
     _sources_cache_digest,
     _precomputed_cache_digest,
 )
@@ -76,21 +80,8 @@ _ARTIFACT_KEYS = {
 }
 
 
-_FP_HELPERS = (
-    "_bounded_dump_digest",
-    "_subtree_ast_sizes",
-    "_fast_subtree_ast_sizes",
-    "_measure_ast_branch",
-    "_fp_is_plain_leaf",
-    "_py_structural_ast_fingerprint",
-)
-
-
-def fingerprint_helpers(mod):
-    return (*(getattr(mod, name, None) for name in _FP_HELPERS), mod.hashlib.sha256)
-
-
 def fingerprint_helpers_current(mod, effects):
+    """Check that AST traversal and fingerprint helpers match their original bindings."""
     return (
         ast.dump is effects._AST_DUMP
         and ast.iter_child_nodes is effects._ORIG_ITER_CHILD_NODES
@@ -102,6 +93,7 @@ def fingerprint_helpers_current(mod, effects):
 
 
 def native_fingerprint(tree, mod, effects):
+    """Record a native digest only when the Python fingerprint contract is intact."""
     if budget._ast_accelerator() is None or not fingerprint_helpers_current(
         mod, effects
     ):
@@ -469,36 +461,6 @@ def _worker_cache_key(audit, workspace, raw_retained, model_paths, precomputed, 
     )
 
 
-def _clear_worker_snapshot_sidecars(audit, snapshots):
-    clear = getattr(getattr(audit, "contracts", None), "_clear_analysis_sidecars", None)
-    for tree in snapshots.values():
-        if clear is not None:
-            clear(tree)
-        for attr in ("_security_provider_events", "_security_helper_table"):
-            if hasattr(tree, attr):
-                delattr(tree, attr)
-
-
-def _worker_chunk_paths(items):
-    check_paths = {item[0] for item in items}
-    for _, _, _, ctx in items:
-        for name in ctx.get("_spawn_callback_pins", ()):
-            check_paths.add(Path(name))
-    return check_paths
-
-
-def _verify_worker_chunk_paths(audit, snapshots, fingerprints, items):
-    """Verify exact tree fingerprints for every item and callback pin in this chunk."""
-    check_paths = _worker_chunk_paths(items)
-    for path in check_paths:
-        tree = snapshots.get(path)
-        if tree is None or audit._oracle_tree_fingerprint(tree) != fingerprints.get(
-            path
-        ):
-            return None
-    return check_paths
-
-
 def _worker_cached_inputs(audit, key, items, workspace, own_fn):
     cached = _WORKER_MODEL_CACHE.get(key)
     if cached is None:
@@ -584,17 +546,6 @@ def _late_parent_rows(jobs, retained, scan, replicas, chunker=None):
         job = jobs[index]
         rows[index] = job[0], budget.scan_file_progress(job[0], scan(*job))
     return rows
-
-
-def _spawn_precomputed_fingerprints(source):
-    """Extract structural AST fingerprints indexed by path and SHA-256."""
-    fps = getattr(source, "producer_fingerprints", None)
-    if not fps:
-        return None
-    inv = getattr(source, "inventory", {})
-    return {
-        (p, inv[p]): fp for p, fp in fps.items() if p in inv and isinstance(fp, str)
-    }
 
 
 def _take_preparsed_snapshot(workspace, key, parse_snapshots, own_fn):

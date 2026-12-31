@@ -20,6 +20,16 @@ from types import SimpleNamespace
 from typing import Any
 from pathlib import Path
 
+from .captured_operand_audit import (
+    _provisional_witnesses as _provisional_witnesses,
+    _declaration_source_stage as _declaration_source_stage,
+    _stage_operand_proof,
+    captured_local_representation_proof,
+    captured_command_operand_proof,
+    _attach_installer_prerequisite as _attach_installer_prerequisite,
+    _attach_validation_marker_context as _attach_validation_marker_context,
+    _bound_operand_refutation as _bound_operand_refutation,
+)
 from .runtime_audit_common import canonical_bytes
 from .import_context import _declaration_bindings
 from .repo_coordination import (
@@ -653,10 +663,6 @@ def _finish_security_scan_seal(audit, core, captured, baseline, input_physical):
 
 def _security_fixture_verifier_bindings(audit, core, root, verified):
     """Validate current collection and configuration; producer proof rows are not inputs."""
-    from .import_context import (
-        application_configuration_names,
-        application_profile_configuration,
-    )
     from .pytest_collection_audit import pytest_collection_authoritative
 
     if root is None and _has_application_fixture_claim(core):
@@ -673,12 +679,12 @@ def _security_fixture_verifier_bindings(audit, core, root, verified):
         _, current = audit._pytest_collection_config(root, files, allow_unknown=True)
         if current != expected or not pytest_collection_authoritative(current):
             return None
-        _, identities, valid = application_profile_configuration(
+        _, identities, valid = import_context.application_profile_configuration(
             root, audit._security_source_bytes, audit.MAX_BYTES
         )
     except (OSError, ValueError, audit.ReviewAuditError, audit.RuntimeAuditError):
         return None
-    names = application_configuration_names(verified) & verified.keys()
+    names = import_context.application_configuration_names(verified) & verified.keys()
     reads = {
         name: item["sha256"]
         for name, item in identities.items()
@@ -1217,18 +1223,15 @@ _VERIFIER_BINDING_MEMO = ContextVar("factory_verifier_binding_memo", default=Non
 
 def _verifier_binding_helpers():
     from . import import_context, semantic_credential_sensor as sensor
-    from .credential_role_constructor_provider import (
-        SourceSnapshotIndex,
-        _ast_matches_source,
-    )
+    from . import credential_role_constructor_provider as provider
 
     return (
         import_context.epoch_binding_occurrences,
         import_context.binding_walker_epoch,
         sensor.signing_configuration_inventory,
         sensor._signing_inventory_snapshots,
-        SourceSnapshotIndex._matches_snapshot,
-        _ast_matches_source,
+        provider.SourceSnapshotIndex._matches_snapshot,
+        provider._ast_matches_source,
         _verifier_owned_nodes,
         _verifier_binding_query,
         ast.walk,
@@ -1803,28 +1806,14 @@ def with_captured_declaration_proof(relative, node, row):
     return row
 
 
-def _declaration_source_stage(node):
-    """Return the source index, path and provisional exclusions bound to a node."""
-    from .pytest_collection_audit import _captured_pytest_inputs
-    from .semantic_credential_sensor import _security_helper_source_context
-
-    module, index, path = _security_helper_source_context(node, None)
-    staged = getattr(_captured_pytest_inputs(module)[1], "provisional_exclusions", None)
-    return index, path, staged
-
-
 def _captured_operand_prover(code, node):
     """Select the proof for this exact diagnostic and syntactic operand shape."""
     match code, node:
         case "SECURITY_DYNAMIC_EXECUTION", ast.Call(
             func=ast.Name(id="eval"), args=[ast.Call()], keywords=[]
         ):
-            from .captured_operand_audit import captured_local_representation_proof
-
             return captured_local_representation_proof
         case "SECURITY_OS_COMMAND", ast.Call(args=[_], keywords=[]):
-            from .captured_operand_audit import captured_command_operand_proof
-
             return captured_command_operand_proof
         case "SECURITY_UNSAFE_DESERIALIZATION", ast.Call(
             args=[ast.Call()], keywords=[]
@@ -1870,129 +1859,10 @@ def _with_captured_operand_proof(relative, node, row):
     prove = _captured_operand_prover(row["code"], node)
     if prove is None or row["facts"].get("security_precondition") is not None:
         return row
+    from .fixture_scope_value_audit import HASH_FIXTURE_MAX_SNAPSHOTS as cap
 
-    from .captured_security_audit import _native_span
-    from .fixture_scope_value_audit import HASH_FIXTURE_MAX_SNAPSHOTS
-    from .pytest_collection_audit import _captured_pytest_inputs
-    from .semantic_credential_sensor import _security_helper_source_context
-
-    module, index, path = _security_helper_source_context(node, None)
-    span = _native_span(node)
-    if path is None or span is None or index.relative(path) != relative:
-        return row
-    point = (row["code"], relative, *span, row["severity"])
-    max_snapshots = (
-        HASH_FIXTURE_MAX_SNAPSHOTS
-        if row["code"] == "SECURITY_HARDCODED_SECRET"
-        else 128
-    )
-    evidence = _bound_operand_refutation(
-        index, path, node, point, prove, max_snapshots=max_snapshots
-    )
-    if evidence is None:
-        if row["code"] == "SECURITY_OS_COMMAND":
-            _attach_installer_prerequisite(index, path, node, point, row)
-        elif row["code"] == "SECURITY_HARDCODED_SECRET":
-            _attach_validation_marker_context(index, path, node, point, row)
-        return row
-    row["facts"]["captured_operand_role"] = evidence
-    stage = getattr(_captured_pytest_inputs(module)[1], "provisional_exclusions", None)
-    if type(stage) is set:
-        stage.add((*point, evidence["source_authority_sha256"]))
-    return row
-
-
-def _attach_installer_prerequisite(index, path, node, point, row):
-    """Record a conditional manifest guard while preserving the shell finding."""
-    from .captured_operand_audit import captured_installer_prerequisite
-    from .pytest_collection_audit import captured_pytest_documents
-
-    evidence = _bound_operand_refutation(
-        index, path, node, point, captured_installer_prerequisite
-    )
-    if evidence is None:
-        return
-    manifest = evidence["manifest"]
-    documents = captured_pytest_documents(index.snapshots[path]) or {}
-    raw = documents.get(manifest["path"])
-    if not isinstance(raw, bytes) or sha256(raw).hexdigest() != manifest["sha256"]:
-        return
-    row["facts"]["captured_installer_prerequisite"] = evidence
-    row["message"] = (
-        "The script raises before this shell call when the working directory selects "
-        "the captured root manifest. The actual invocation directory remains unresolved."
-    )
-
-
-def _attach_validation_marker_context(index, path, node, point, row):
-    """Record the local test use while keeping the unresolved credential review."""
-    from .pytest_collection_audit import captured_validation_marker_context
-
-    evidence = _bound_operand_refutation(
-        index, path, node, point, captured_validation_marker_context
-    )
-    if evidence is None:
-        return
-    row["facts"]["captured_validation_marker_context"] = evidence
-    row["message"] = (
-        "The captured in-process test uses this literal as a validation marker. "
-        "The declared classifier engine reads a shared registry. "
-        "Actual consumer selection remains unresolved."
-    )
-
-
-def _bound_operand_refutation(index, path, node, point, prove, *, max_snapshots=128):
-    from .credential_role_constructor_provider import SourceSnapshotIndex
-
-    if (
-        not index.bounded
-        or len(index.snapshots) > max_snapshots
-        or not index.validate(path)
-    ):
-        return None
-    try:
-        proof = prove(index, path, node)
-        if proof is None:
-            return None
-        # A successful proof must survive a fresh byte-to-AST check and freshly
-        # built parent maps before even its first-pass evidence is attached.
-        source = SourceSnapshotIndex(
-            index.root,
-            dict(index.snapshots),
-            dict(index.source_bytes),
-            dict(index.inventory),
-        )
-        if not all(source.validate(peer) for peer in source.snapshots):
-            return None
-        if prove(source, path, node) != proof:
-            return None
-        manifest = sorted(
-            (source.relative(peer), source.inventory[peer]) for peer in source.snapshots
-        )
-        authority = sha256(
-            canonical_bytes(["captured-operand-refutation-v1", point, manifest, proof])
-        ).hexdigest()
-    except (SyntaxError, TypeError, ValueError, RecursionError, MemoryError):
-        return None
-    return {**proof, "source_authority_sha256": authority}
-
-
-def _provisional_witnesses(points):
-    witnesses = {}
-    for point in points:
-        if len(point) not in (7, 8):
-            raise ValueError("invalid source role point")
-        identity = tuple((type(value), value) for value in point[:7])
-        authority = point[7] if len(point) == 8 else None
-        if identity in witnesses or (
-            len(point) == 8
-            and not (
-                type(authority) is str and re.fullmatch(r"[0-9a-f]{64}", authority)
-            )
-        ):
-            raise ValueError("ambiguous or invalid source role point")
-        witnesses[identity] = authority
-    return witnesses
+    limit = cap if row["code"] == "SECURITY_HARDCODED_SECRET" else 128
+    return _stage_operand_proof(relative, node, row, prove, limit)
 
 
 def _bound_test_configuration_refutation(
@@ -3279,11 +3149,9 @@ def scan_workers(jobs):
 
     if jobs < 4 or not _can_fork():
         return 1
-    from .worker_budget import optimal_worker_count
-
     return max(
         1,
-        optimal_worker_count(
+        worker_budget.optimal_worker_count(
             "process_pool", items=jobs, env_var="FACTORY_SCAN_WORKERS", cap=16
         ),
     )
@@ -3363,9 +3231,7 @@ def note_scan_dispatch(**fields):
 def spawn_scan_workers(job_count: int, source_bytes: int) -> int:
     """Use spawn for sufficiently large work when fork is unavailable or unsafe."""
 
-    from .worker_budget import optimal_worker_count, spawn_pool_running
-
-    warm = spawn_pool_running()
+    warm = worker_budget.spawn_pool_running()
     if _skip_scan_startup(_SCAN_STATS.get(), job_count, warm, worker_budget.monotonic):
         return 1
     floor = _SPAWN_SCAN_WARM_BYTES if warm else _SPAWN_SCAN_COLD_BYTES
@@ -3375,7 +3241,7 @@ def spawn_scan_workers(job_count: int, source_bytes: int) -> int:
         return 1
     return max(
         1,
-        optimal_worker_count(
+        worker_budget.optimal_worker_count(
             "process_pool", items=job_count, env_var="FACTORY_SCAN_WORKERS", cap=8
         ),
     )
@@ -3440,8 +3306,9 @@ def _prime_resident_database(root, wire):
 
 def queue_resident_database(root, retained, stats):
     """Send only a cache reference. The parent still validates every input."""
-    from . import intent_quality as iq
+    from . import credential_role_constructor_provider as provider
 
+    iq = provider.iq
     pool = worker_budget._SPAWN_POOL
     owner, _, wire = stats["_resident_scan"]
     if (
@@ -3476,6 +3343,13 @@ def _prime_scan_replica(stats, bundle, request, workers, limit):
     return submit(root, paths, retained, stats, admitted=workers) is not None
 
 
+def _warm_replica_count(retained, workers, size, limit):
+    if workers < 2 or size > workers * limit:
+        return 0
+    slots = worker_budget._scan_warmup_slots(workers, size, limit)
+    return min(8, _spawn_replica_limit(retained, slots, limit))
+
+
 def warm_scan_pool(stats, request=None):
     """Overlap Windows imports and a bounded model with parent preparation."""
     from .credential_role_constructor_provider import _SPAWN_WIRE_BYTES
@@ -3493,10 +3367,9 @@ def warm_scan_pool(stats, request=None):
     size = sum(map(len, retained.values()))
     workers = spawn_scan_workers(len(retained), size)
     worker_budget.scan_progress(warm_slots=workers)
-    if workers < 2 or size > workers * _SPAWN_WIRE_BYTES:
+    count = _warm_replica_count(retained, workers, size, _SPAWN_WIRE_BYTES)
+    if not count:
         return
-    slots = worker_budget._scan_warmup_slots(workers, size, _SPAWN_WIRE_BYTES)
-    count = min(8, _spawn_replica_limit(retained, slots, _SPAWN_WIRE_BYTES))
     executor = None
     try:
         executor = worker_budget.persistent_spawn_pool(count)

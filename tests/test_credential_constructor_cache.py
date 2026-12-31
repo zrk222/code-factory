@@ -5414,3 +5414,74 @@ def test_missing_accelerator_is_probed_once_and_bad_results_recomputed(monkeypat
     monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
     assert ic._uncached_structural_ast_fingerprint(tree) == digest
     assert wb._NATIVE_ACCEL_FAILED == "ValueError"
+
+
+def test_snapshot_requires_computed_fingerprint_and_rechecks_mutations():
+    from types import SimpleNamespace
+    from factoryline import import_context as fp, type_intent_hollow as hollow
+
+    raw = b"x = 1"
+    tree = ast.parse(raw)
+    digest = "source"
+    tree._oracle_source_sha256 = digest
+    index = SimpleNamespace(bounded=True, inventory={"a.py": digest})
+    compute = fp._py_structural_ast_fingerprint
+    hollow.record_fresh_ast(tree, digest, "unverified")
+    assert not hollow.fresh_ast_matches(tree, digest, index, None, compute)
+    fingerprint = compute(tree)
+    hollow.mark_computed_fp(tree, fingerprint)
+    hollow.record_fresh_ast(tree, digest, fingerprint)
+    assert hollow.fresh_ast_matches(tree, digest, index, None, compute)
+    assert not hollow.fresh_ast_matches(tree, "other", index, None, compute)
+
+    def reject(raw, tree):
+        return False
+
+    args = (
+        index,
+        "a.py",
+        tree,
+        raw,
+        digest,
+        ast.parse,
+        reject,
+        reject,
+        fp,
+        fp.structural_ast_fingerprint,
+    )
+    assert hollow.snapshot_tree_matches(*args)
+    tree.body[0].value.value = 2
+    assert not hollow.snapshot_tree_matches(*args)
+    index.inventory.clear()
+    assert not hollow.snapshot_tree_matches(*args)
+
+
+def test_native_ast_contracts_and_repeated_parent_order(monkeypatch):
+    from types import SimpleNamespace
+    from factoryline import worker_budget as wb
+
+    tree = ast.parse("a + b")
+    expr = tree.body[0].value
+    expr.right = expr.left
+    parents = {}
+    nodes = wb.walk_with_parents(tree, parents)
+    assert nodes == list(ast.walk(tree))
+    assert parents[id(expr.left)] is expr
+    assert parents[id(expr.left.ctx)] is expr.left
+    other = ast.parse("a + b")
+    other_expr = other.body[0].value
+    other_expr.right.ctx = other_expr.left.ctx
+    wb.walk_with_parents(other, parents)
+    assert parents[id(other_expr.left.ctx)] is other_expr.right
+    module = SimpleNamespace(
+        clear_ast_sidecars=lambda tree, enroll: True,
+        fast_ast_nodes=lambda tree, limit: (True, nodes),
+    )
+    monkeypatch.setattr(wb, "_ast_accelerator", lambda: module)
+    monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+    assert wb.native_clear_sidecars(tree, False)
+    assert wb.native_ast_result("fast_ast_nodes", tree, len(nodes)) is nodes
+    assert wb.native_ast_result("fast_ast_nodes", tree, 1) is None
+    assert wb._NATIVE_ACCEL_FAILED == "ValueError"
+    monkeypatch.setattr(ast, "walk", lambda tree: iter(()))
+    assert not wb.native_clear_sidecars(tree, False)

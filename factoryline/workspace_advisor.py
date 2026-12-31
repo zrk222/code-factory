@@ -737,7 +737,7 @@ def _inert_single_edit(saved, inputs, shapes):
     return root, sources, old, new, rel, data, tree, comment_only, new_shapes
 
 
-def _comment_observations(saved, inputs, shapes=None):
+def _comment_observations(saved, inputs, shapes, digests):
     """Reuse observations only for one proven inert append or print literal edit."""
     if not inputs or "selected_defect_policy" in saved:
         return None
@@ -749,6 +749,7 @@ def _comment_observations(saved, inputs, shapes=None):
     from . import review_audits as audit
     from .audit_action_refs import _finish_security_scan_seal, _security_scan_hash
 
+    digests.pop(relative, None)
     path = root / relative
     source_text = data.decode("utf-8")
     tree._oracle_source_sha256 = new["sha256"]
@@ -874,16 +875,14 @@ def _local_python_reuse(saved, reused, matches_test, prescan, previous, old_ctx=
     equivalent = _only_comment_appends(saved["sources"], prescan)
     blocked = (ast.Import, ast.ImportFrom, ast.ClassDef, ast.Attribute, ast.Call)
     sources = saved["sources"]
-    guarded = old_ctx is not None or any(
-        isinstance(s, (list, tuple)) and len(s) == 3 for s in (previous or {}).values()
-    )
-    peers = set()
+    peers, stale = set(), set()
 
     def prepare(shapes, snapshots, new_ctx=None):
-        nonlocal peers
+        nonlocal peers, stale
         if not equivalent:
             args = previous, shapes, prescan, sources, snapshots
             peers = _return_peers(*args, old_ctx, new_ctx)
+            stale = set(stale_contexts(clean, old_ctx, new_ctx))
         return lookup
 
     def lookup(relative, data, tree, patterns):
@@ -897,7 +896,7 @@ def _local_python_reuse(saved, reused, matches_test, prescan, previous, old_ctx=
             return None
         # Outside the proven independent set, preserve the standalone rule.
         if relative not in peers:
-            if guarded and not equivalent:
+            if relative in stale:
                 return None
             if any(
                 getattr(n, "decorator_list", None)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import tokenize
 import threading as _threading
 from collections.abc import Mapping
 from types import MappingProxyType
@@ -499,8 +500,6 @@ def bind_negative_checker_context(root, contexts, identity):
 
 
 def _negative_type_ignore_comment(statement, lines):
-    import tokenize
-
     try:
         comments = [
             token
@@ -693,6 +692,13 @@ def _push_call_arg_children(cur, recv, refl, stack, ast_cls, list_cls):
                     stack.append((item, recv, refl))
 
 
+def _push_receiver(cur, refl, stack):
+    val = cur.value
+    if isinstance(val, ast.AST):
+        is_refl = refl or (isinstance(cur.attr, str) and cur.attr.startswith("__"))
+        stack.append((val, True, is_refl))
+
+
 def fast_provider_call_args(nodes):
     """Top-down O(calls) equivalent of _provider_call_argument over ast.Name/Attribute."""
     out = set()
@@ -711,15 +717,16 @@ def fast_provider_call_args(nodes):
             if isinstance(cur, name_attr) and (not recv or refl):
                 out.add(id(cur))
             if isinstance(cur, attr_cls) and "_fields" not in cur.__dict__:
-                val = cur.value
-                if isinstance(val, ast_cls):
-                    is_refl = refl or (
-                        isinstance(cur.attr, str) and cur.attr.startswith("__")
-                    )
-                    stack.append((val, True, is_refl))
+                _push_receiver(cur, refl, stack)
             else:
                 _push_call_arg_children(cur, recv, refl, stack, ast_cls, list_cls)
     return out
+
+
+def _provider_write(node):
+    return isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(
+        node.ctx, (ast.Store, ast.Del)
+    )
 
 
 def provider_event_nodes(nodes, parents, event_types, call_arg_fn, stock_call_arg):
@@ -731,26 +738,30 @@ def provider_event_nodes(nodes, parents, event_types, call_arg_fn, stock_call_ar
         and (not nodes or id(nodes[0]) not in parents)
     )
     call_args = fast_provider_call_args(nodes) if can_fast else None
-    if call_args is not None:
-        return tuple(
-            node
-            for node in nodes
-            if isinstance(node, event_types)
-            or (
-                isinstance(node, (ast.Attribute, ast.Subscript))
-                and isinstance(node.ctx, (ast.Store, ast.Del))
-            )
-            or (isinstance(node, (ast.Name, ast.Attribute)) and id(node) in call_args)
-        )
     return tuple(
         node
         for node in nodes
         if isinstance(node, event_types)
+        or _provider_write(node)
         or (
-            isinstance(node, (ast.Attribute, ast.Subscript))
-            and isinstance(node.ctx, (ast.Store, ast.Del))
+            isinstance(node, (ast.Name, ast.Attribute))
+            and (
+                id(node) in call_args
+                if call_args is not None
+                else call_arg_fn(node, parents)
+            )
         )
-        or (isinstance(node, (ast.Name, ast.Attribute)) and call_arg_fn(node, parents))
+    )
+
+
+def _snapshot_source_matches(index, path, tree, raw, digest):
+    return (
+        index.bounded
+        and isinstance(tree, ast.Module)
+        and isinstance(raw, bytes)
+        and len(raw) <= 1_000_000
+        and index.inventory.get(path) == digest
+        and getattr(tree, "_oracle_source_sha256", None) == digest
     )
 
 
@@ -758,14 +769,7 @@ def snapshot_tree_matches(
     index, path, tree, raw, digest, stock_parse, match_fn, stock_match, fp_mod, stock_fp
 ):
     """Verify snapshot bytes/AST using proven-fresh digest before falling back to re-parse."""
-    if not (
-        index.bounded
-        and isinstance(tree, ast.Module)
-        and isinstance(raw, bytes)
-        and len(raw) <= 1_000_000
-        and index.inventory.get(path) == digest
-        and getattr(tree, "_oracle_source_sha256", None) == digest
-    ):
+    if not _snapshot_source_matches(index, path, tree, raw, digest):
         return False
     if (
         ast.parse is stock_parse
@@ -920,3 +924,59 @@ def _fp_emit_constant(ndict, emit) -> bool:
         return True
     except KeyError:
         return False
+
+
+def _clear_worker_snapshot_sidecars(audit, snapshots):
+    clear = getattr(getattr(audit, "contracts", None), "_clear_analysis_sidecars", None)
+    for tree in snapshots.values():
+        if clear is not None:
+            clear(tree)
+        for attr in ("_security_provider_events", "_security_helper_table"):
+            if hasattr(tree, attr):
+                delattr(tree, attr)
+
+
+def _worker_chunk_paths(items):
+    check_paths = {item[0] for item in items}
+    for _, _, _, ctx in items:
+        for name in ctx.get("_spawn_callback_pins", ()):
+            check_paths.add(Path(name))
+    return check_paths
+
+
+def _verify_worker_chunk_paths(audit, snapshots, fingerprints, items):
+    """Verify exact tree fingerprints for every item and callback pin in this chunk."""
+    check_paths = _worker_chunk_paths(items)
+    for path in check_paths:
+        tree = snapshots.get(path)
+        if tree is None or audit._oracle_tree_fingerprint(tree) != fingerprints.get(
+            path
+        ):
+            return None
+    return check_paths
+
+
+def _spawn_precomputed_fingerprints(source):
+    """Extract structural AST fingerprints indexed by path and SHA-256."""
+    fps = getattr(source, "producer_fingerprints", None)
+    if not fps:
+        return None
+    inv = getattr(source, "inventory", {})
+    return {
+        (p, inv[p]): fp for p, fp in fps.items() if p in inv and isinstance(fp, str)
+    }
+
+
+_FP_HELPERS = (
+    "_bounded_dump_digest",
+    "_subtree_ast_sizes",
+    "_fast_subtree_ast_sizes",
+    "_measure_ast_branch",
+    "_fp_is_plain_leaf",
+    "_py_structural_ast_fingerprint",
+)
+
+
+def fingerprint_helpers(mod):
+    """Capture the helper identities and hash function used by the Python fingerprint."""
+    return (*(getattr(mod, name, None) for name in _FP_HELPERS), mod.hashlib.sha256)

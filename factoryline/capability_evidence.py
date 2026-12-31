@@ -578,6 +578,52 @@ def _finish_sensors(window, thread, token, stats):
         _LOCAL_SENSORS.reset(token)
 
 
+def _pattern_workers(count, budget):
+    """File-local work needs no copy of the project's Python syntax model."""
+    stats = budget._SCAN_STATS.get() or {}
+    if (
+        count < 128
+        or stats.get("phase") != "fast checks"
+        or multiprocessing.current_process().daemon
+        or budget.spawn_pool_failure()
+    ):
+        return 0
+    deadline = stats.get("_scan_deadline")
+    if deadline is None and budget._SCAN_PROGRESS.get() is None:
+        return 0
+    if deadline is not None and deadline - budget.monotonic() < 5:
+        return 0
+    cap = budget._positive_env_int("FACTORY_SCAN_WORKERS") or 8
+    # Idle model processes already count against available memory. Only
+    # outstanding work competes for CPUs once the Python phase has returned.
+    pool = budget._SPAWN_POOL
+    models = getattr(pool, "_max_workers", 0)
+    pending = getattr(pool, "_pending_work_items", None)
+    if pending is not None:
+        models = min(models, len(pending))
+    slots = _sensor_slots(budget.cpu_kernel_profile(), count, 0, cap, models)
+    return slots if slots >= 2 else 0
+
+
+def _pattern_capacity(files, filters, worker_count):
+    if (
+        filters
+        or not isinstance(files, list)
+        or not (slots := worker_count(len(files)))
+    ):
+        return 0
+    # Avoid spawn overhead on small projects. This is only a scheduling hint.
+    size = 0
+    for path in files:
+        try:
+            size += path.lstat().st_size
+        except OSError:
+            continue
+        if size >= 1024 * 1024:
+            return slots
+    return 0
+
+
 def _local_sensor_slots(files, stats, budget):
     if len(files) < 64 or not all(type(raw) is bytes for raw in files.values()):
         return 0

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import gc
-import math
 import json
+import math
 import zlib
 from tempfile import TemporaryDirectory
 from contextlib import nullcontext
@@ -12,7 +12,9 @@ import re
 import os
 import shutil
 import sys
-import stat
+import atexit
+import multiprocessing
+from concurrent import futures
 from collections import deque
 from pathlib import Path
 from threading import Condition, Lock, local
@@ -23,6 +25,14 @@ from itertools import islice
 import hashlib
 import importlib
 from contextvars import ContextVar
+from . import (
+    _batch_value,
+    _checked_walk,
+    _clear_native_sidecars,
+    _file_batch,
+    _scan_auth_key as _scan_auth_key,
+    walk_with_parents as walk_with_parents,
+)
 
 if os.name == "nt" or sys.platform == "darwin":
     import ctypes as c
@@ -818,10 +828,8 @@ def _ordered_pool(run, items, workers: int, kind):
 
 
 def _worker_results(run, items, workers, kind):
-    from concurrent.futures import ThreadPoolExecutor
-
     source = iter(items)
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="cf-work") as pool:
+    with futures.ThreadPoolExecutor(workers, thread_name_prefix="cf-work") as pool:
         pending = deque()
         while True:
             with _pool_slots:
@@ -860,10 +868,6 @@ def spawn_pool_running() -> bool:
 
 def persistent_spawn_pool(workers: int, replica_bytes: int | None = None):
     """Reuse one spawn pool. Non-fork pools start processes only as work arrives."""
-    import atexit
-    import multiprocessing
-    from concurrent.futures import ProcessPoolExecutor
-
     global _SPAWN_POOL
     with _SPAWN_POOL_LOCK:
         if _SPAWN_POOL is not None:
@@ -876,7 +880,7 @@ def persistent_spawn_pool(workers: int, replica_bytes: int | None = None):
             replica_bytes = sum(map(len, prescan[2][0].values())) if prescan else 0
         size = int(replica_bytes)
         context = multiprocessing.get_context("spawn")
-        pool = ProcessPoolExecutor(
+        pool = futures.ProcessPoolExecutor(
             limit, mp_context=context, initializer=_init_scan_replica, initargs=(size,)
         )
         _SPAWN_POOL = pool
@@ -915,10 +919,8 @@ def _native_mod():
             return None
     try:
         mod = sys.modules.get("_cf_fast") or importlib.import_module("_cf_fast")
-        if not all(
-            callable(getattr(mod, n, None))
-            for n in ("python_file_stats_parallel", "sha256_files_parallel")
-        ):
+        methods = ("python_file_stats_parallel", "sha256_files_parallel")
+        if not all(callable(getattr(mod, method, None)) for method in methods):
             raise AttributeError("Incomplete native API")
         return mod
     except Exception as exc:
@@ -939,23 +941,7 @@ def _ast_accelerator():
 
 def native_clear_sidecars(tree, enroll):
     """Only a preflight refusal can safely retry cleanup in Python."""
-    import ast
-
-    from . import _ORIG_AST_WALK, _ORIG_ITER_CHILD_NODES, _ORIG_ITER_FIELDS
-
-    if (
-        ast.walk is not _ORIG_AST_WALK
-        or ast.iter_child_nodes is not _ORIG_ITER_CHILD_NODES
-        or ast.iter_fields is not _ORIG_ITER_FIELDS
-    ):
-        return False
-    clear = getattr(_ast_accelerator(), "clear_ast_sidecars", None)
-    if clear is None:
-        return False
-    result = clear(tree, enroll)
-    if type(result) is not bool:
-        raise ValueError("Invalid native sidecar cleanup result")
-    return result
+    return _clear_native_sidecars(tree, enroll, _ast_accelerator)
 
 
 def native_ast_result(operation, tree, *args):
@@ -982,31 +968,6 @@ def native_ast_result(operation, tree, *args):
         return None
 
 
-def _checked_walk(operation, tree, result, args):
-    if operation == "fast_ast_nodes":
-        ok, nodes = result
-        if ok is False or nodes is None:
-            return None
-        limit = args[0]
-        if (
-            ok is True
-            and type(nodes) is list
-            and (limit is None or len(nodes) <= limit)
-        ):
-            if nodes and nodes[0] is tree:
-                return nodes
-    else:
-        nodes, parents = result
-        if (
-            type(nodes) is tuple
-            and nodes
-            and nodes[0] is tree
-            and type(parents) is dict
-        ):
-            return nodes, parents
-    raise ValueError("Invalid native AST result")
-
-
 def native_accelerator_status() -> dict[str, Any]:
     """Report the actual runtime. Never leak loader diagnostics to a viewer."""
     mod = _native_mod()
@@ -1029,108 +990,11 @@ def native_accelerator_status() -> dict[str, Any]:
     }
 
 
-def _batch_value(value, stats):
-    if stats:
-        if type(value) is not tuple or len(value) != 2:
-            raise ValueError("Invalid native file statistics")
-        lines, digest = value
-        if type(lines) is not int or lines < 0:
-            raise ValueError("Invalid native line count")
-    else:
-        digest = value
-    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
-        raise ValueError("Invalid native file digest")
-    return value
-
-
-def _file_batch(paths, *, stats):
-    """Require one ordered result per input. Recompute the entire batch on failure."""
-
-    names = list(dict.fromkeys(str(Path(p)) for p in paths))
-    method = "python_file_stats_parallel" if stats else "sha256_files_parallel"
-    fn = getattr(_native_mod(), method, None) if len(names) >= 8 else None
-    if callable(fn):
-        try:
-            result = {}
-            for expected, (path, value) in zip(names, fn(names.copy()), strict=True):
-                if path != expected or value is None:
-                    raise ValueError("Incomplete or out-of-order native batch")
-                result[path] = _batch_value(value, stats)
-            return result
-        except Exception as exc:
-            _note_native_failure(exc)
-    result = {}
-    for name in names:
-        try:
-            data = Path(name).read_bytes()
-        except OSError:
-            continue
-        digest = hashlib.sha256(data).hexdigest()
-        result[name] = (
-            (data.count(b"\n") + int(bool(data) and not data.endswith(b"\n")), digest)
-            if stats
-            else digest
-        )
-    return result
-
-
 def fast_sha256_files(paths) -> dict[str, str]:
     """Hash files via optional Rust Rayon `_cf_fast` with fail-closed pure-Python fallback."""
-    return _file_batch(paths, stats=False)
+    return _file_batch(paths, _native_mod, _note_native_failure, stats=False)
 
 
 def fast_python_file_stats(paths) -> dict[str, tuple[int, str]]:
     """Compute (line_count, sha256) via optional Rust Rayon `_cf_fast` with Python fallback."""
-    return _file_batch(paths, stats=True)
-
-
-def _scan_auth_key(workspace):
-    """Never trust a key in the checkout or in the configurable cache directory."""
-    home = Path.home().resolve() / ".factoryline"
-    if home.resolve() != home or home.is_relative_to(workspace):
-        return None
-    home.mkdir(mode=0o700, exist_ok=True, parents=True)
-    path = home / "python-scan-v1.key"
-    try:
-        with os.fdopen(
-            os.open(
-                path,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
-                0o600,
-            ),
-            "wb",
-        ) as f:
-            f.write(os.urandom(32))
-    except FileExistsError:
-        pass
-    meta = path.lstat()
-    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or path.resolve() != path:
-        return None
-    if os.name != "nt" and (meta.st_uid != os.getuid() or meta.st_mode & 0o077):
-        return None
-    key = path.read_bytes() if meta.st_size == 32 else b""
-    return key if len(key) == 32 else None
-
-
-def walk_with_parents(tree, parents):
-    """Keep the last parent of each repeated node, matching ast.walk order."""
-    import ast
-
-    nodes = [tree]
-    append, ast_cls, list_cls = nodes.append, ast.AST, list
-    missing = object()
-    for parent in nodes:
-        ndict = parent.__dict__
-        for field in parent._fields:
-            val = ndict.get(field, missing)
-            if val is missing:
-                val = getattr(parent, field, None)
-            if isinstance(val, ast_cls):
-                append(val)
-                parents[id(val)] = parent
-            elif isinstance(val, list_cls):
-                for child in val:
-                    if isinstance(child, ast_cls):
-                        append(child)
-                        parents[id(child)] = parent
-    return nodes
+    return _file_batch(paths, _native_mod, _note_native_failure, stats=True)

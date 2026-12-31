@@ -238,6 +238,14 @@ def test_missing_context_cannot_use_standalone_reuse_fallback(tmp_path):
     )
     assert reused == ["bridge.py"]
 
+    # An unrecognized edit may still reuse an independent file with matching pins.
+    reused.clear()
+    for current in ({}, {"bridge.py": "c" * 64}, ctx):
+        lookup = prepare({}, snapshots, current)
+        row = lookup("bridge.py", data, snapshots[bridge], patterns)
+        assert (row is not None) == (current == ctx)
+    assert reused == ["bridge.py"]
+
 
 def test_context_digests_preserve_nested_evidence_and_refuse_partial_values(tmp_path):
     from factoryline import workspace_advisor as wa
@@ -546,3 +554,41 @@ def test_context_inventory_pins_reject_tampering(tmp_path):
         {"fixed_program_workspace": {**profile, "nodes_examined": 200001}},
     ):
         assert not _context_digests(tmp_path, {path: {**ctx, **change}}, sources)
+
+
+def test_queue_resident_database_requires_current_single_worker(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+    from types import SimpleNamespace
+
+    from factoryline import audit_action_refs, intent_quality, worker_budget
+
+    submitted = []
+    future = Future()
+
+    def submit(*args):
+        submitted.append(args)
+        return future
+
+    pool = SimpleNamespace(_max_workers=1, submit=submit)
+    monkeypatch.setattr(worker_budget, "_SPAWN_POOL", pool)
+    monkeypatch.setattr(worker_budget, "optimal_worker_count", lambda *a, **kw: 2)
+    monkeypatch.setattr(intent_quality, "_database_prefetch_available", lambda: True)
+    wire = "a" * 64
+    stats = {"_resident_scan": (id(pool), None, wire)}
+    retained = {tmp_path / "model.py": b"import sqlite3"}
+    assert audit_action_refs.queue_resident_database(tmp_path, retained, stats) == (
+        pool,
+        future,
+    )
+    pool._max_workers = 2
+    assert audit_action_refs.queue_resident_database(tmp_path, retained, stats) is None
+    pool._max_workers = 1
+    assert (
+        audit_action_refs.queue_resident_database(
+            tmp_path, {tmp_path / "model.py": b"pass"}, stats
+        )
+        is None
+    )
+    stats["_resident_scan"] = (0, None, wire)
+    assert audit_action_refs.queue_resident_database(tmp_path, retained, stats) is None
+    assert submitted == [(audit_action_refs._prime_resident_database, tmp_path, wire)]
