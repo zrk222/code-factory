@@ -1513,9 +1513,10 @@ def _implementation_call_name(node: ast.AST, aliases: dict[str, str]) -> str:
     return ""
 
 
-def _implementation_parents(tree: ast.AST) -> dict[ast.AST, ast.AST]:
+def _implementation_parents(tree: ast.AST, *, with_nodes=False):
     nodes, by_id = _fresh_tree_index(tree)
-    return {n: by_id[id(n)] for n in nodes if id(n) in by_id}
+    parents = {n: by_id[id(n)] for n in nodes if id(n) in by_id}
+    return (parents, nodes) if with_nodes else parents
 
 
 def _implementation_scope_chain(
@@ -1677,11 +1678,12 @@ def _implementation_comment_findings(
     tree: ast.Module,
     parents: dict[ast.AST, ast.AST],
     module_aliases: dict[str, str],
+    nodes=None,
 ) -> list[dict[str, Any]]:
     if "#" not in source or not _OMISSION_COMMENT.search(source):
         return []
     findings, excluded_lines = [], set()
-    for node in ast.walk(tree):
+    for node in ast.walk(tree) if nodes is None else nodes:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         aliases = _implementation_aliases_for(node, parents, module_aliases, tree)
@@ -1818,9 +1820,10 @@ def _implementation_function_findings(
     tree: ast.Module,
     parents: dict[ast.AST, ast.AST],
     module_aliases: dict[str, str],
+    nodes=None,
 ) -> list[dict[str, Any]]:
     findings = []
-    for node in ast.walk(tree):
+    for node in ast.walk(tree) if nodes is None else nodes:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         if _implementation_is_test_function(node, parents):
@@ -1881,27 +1884,21 @@ def implementation_completeness_findings(
         raise TypeError("source must be str or bytes")
     if test_source or _implementation_is_test_path(relative):
         return []
-    supplied = {
-        name: target
-        for name, target in (aliases or {}).items()
-        if isinstance(name, str) and isinstance(target, str)
-    }
+    pairs = (aliases or {}).items()
+    supplied = {k: v for k, v in pairs if isinstance(k, str) and isinstance(v, str)}
     mod_imports = _implementation_imports(tree.body)
     module_aliases = {**mod_imports, **supplied}
-    parents = _implementation_parents(tree)
+    parents, nodes = _implementation_parents(tree, with_nodes=True)
     tree._implementation_alias_cache = {}
     tree._implementation_fixture_cache = {}
     tree._implementation_module_imports = mod_imports
     try:
         findings = _implementation_comment_findings(
-            relative, source, tree, parents, module_aliases
+            relative, source, tree, parents, module_aliases, nodes
         )
-        findings.extend(
-            _implementation_function_findings(relative, tree, parents, module_aliases)
-        )
-        findings.extend(
-            _implementation_mock_findings(relative, tree, parents, module_aliases)
-        )
+        args = relative, tree, parents, module_aliases
+        findings.extend(_implementation_function_findings(*args, nodes))
+        findings.extend(_implementation_mock_findings(*args))
         return sorted(
             findings,
             key=lambda item: (

@@ -10842,6 +10842,31 @@ def test_implementation_comment_findings_prefilter_and_parents_parity(monkeypatc
     assert findings[0]["line"] == 2
 
 
+def test_implementation_reuses_fresh_walk_including_comments(monkeypatch):
+    import ast
+    from factoryline import review_integrity as ri
+
+    raw = b"# coding: latin-1\n# TODO: implement\ndef caf\xe9():\n    pass\n"
+    text = raw.decode("latin-1")
+    tree = ast.parse(raw)
+    expected = ri.implementation_completeness_findings("app.py", tree, raw)
+    assert any(row["code"] == "QUALITY_EMPTY_IMPLEMENTATION" for row in expected)
+    walk = ast.walk
+    calls = []
+
+    def track(node):
+        if node is tree:
+            calls.append(node)
+        return walk(node)
+
+    monkeypatch.setattr(ast, "walk", track)
+    assert ri.implementation_completeness_findings("app.py", tree, text) == expected
+    assert not calls
+    tree.body[0].body = [ast.parse("return 42").body[0]]
+    changed = ri.implementation_completeness_findings("app.py", tree, text)
+    assert all(row["code"] != "QUALITY_EMPTY_IMPLEMENTATION" for row in changed)
+
+
 def test_implementation_parents_refreshes_after_ast_replacement():
     import ast
     from factoryline import review_integrity as ri, tree_index
@@ -13672,6 +13697,25 @@ def test_large_single_replica_bounds_model_resets_without_losing_sources(
     monkeypatch.setattr(provider, "_SPAWN_WIRE_BYTES", size)
     assert provider._scan_bucket_cap(retained, None, 1, True) == 16
     assert provider._scan_bucket_cap(retained, "f" * 64, 1, True) == 32
+
+
+def test_large_resident_model_balances_four_windows_without_resplitting(
+    tmp_path, monkeypatch
+):
+    provider = scan_snapshot_provider
+    files = {tmp_path / f"{i}.py": b"x\n" * 32 for i in range(427)}
+    jobs = [(p, (), {}, {}, None) for p in files]
+    limit = sum(map(len, files.values())) // 3
+    monkeypatch.setattr(provider, "_SPAWN_WIRE_BYTES", limit)
+    pin = "a" * 64
+    chunks = provider._spawn_scan_chunks(
+        jobs, 6, tmp_path, files, (), True, {}, tuple(files), parent=True, resident=pin
+    )
+    assert len(chunks) == 4 and all(c[1] == pin for c in chunks)
+    assert scan_pool._first_scan_window(chunks, 1) is chunks
+    assert sorted(len(c[6]) for c in chunks) == [106, 107, 107, 107]
+    assert sorted(item[0] for c in chunks for item in c[6]) == sorted(files)
+    assert provider._scan_bucket_cap({"a": b"x" * (limit * 3)}, pin, 1, True) == 6
 
 
 def test_resident_tail_checkpoints_are_bounded_and_ordered(tmp_path):

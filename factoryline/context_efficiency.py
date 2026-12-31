@@ -1210,7 +1210,7 @@ def _scan_security_source(
         []
         if security_only is True
         else audit.contracts.implementation_findings(
-            relative, tree, data, oracle_context
+            relative, tree, source_text, oracle_context
         )
     )
     with (

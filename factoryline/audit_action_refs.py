@@ -3430,7 +3430,7 @@ def _first_scan_window(chunks, limit):
     if limit != 1 or not chunks or type(chunks[0][1]) is not str:
         return chunks
     head, items = chunks[0], chunks[0][6]
-    if len(items) < 48:
+    if len(items) < 48 or len(chunks) == 4:
         return chunks
     parts = items[::3], [item for i, item in enumerate(items) if i % 3]
     result = [(*head[:6], part, *head[7:]) for part in parts]
