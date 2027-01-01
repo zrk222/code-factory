@@ -9149,9 +9149,12 @@ def test_claude_strict_typescript_receipt(
             blobs, staged_node_pin, "isolated-syntax-check"
         ),
     )
-    result = main(["check", "--root", str(root), "--staged", "--strict", "--json"])
+    # Test receipt binding independently of cold process startup on shared runners.
+    flags = ["--staged", "--strict", "--json", "--budget", "30"]
+    result = main(["check", "--root", str(root), *flags])
     report = json.loads(capsys.readouterr().out)
     assert result == 0, report["actions"]
+    assert report["budget_seconds"] == 30
 
     def stop(proof):
         transcript = _session(
@@ -9161,7 +9164,7 @@ def test_claude_strict_typescript_receipt(
                 "check",
                 "Bash",
                 json.dumps(proof),
-                command="factory check --staged --strict --json",
+                command="factory check " + " ".join(flags),
             ),
         )
         return _strict_stop(root, capsys, monkeypatch, transcript)
