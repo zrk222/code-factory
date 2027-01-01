@@ -477,11 +477,12 @@ def _indexable(rel_path: str) -> bool:
 
 def head_files(root: Path) -> dict[str, bytes]:
     """Read committed HEAD blobs for indexable paths through ``git cat-file``."""
-    listing = _git(root, "ls-tree", "-r", "-z", "HEAD").decode(
-        "utf-8", "surrogateescape"
-    )
+    return _listed_blobs(root, _git(root, "ls-tree", "-r", "-z", "HEAD"))
+
+
+def _listed_blobs(root, listing):
     wanted = []
-    for row in filter(None, listing.split("\0")):
+    for row in filter(None, listing.decode("utf-8", "surrogateescape").split("\0")):
         meta, _, path = row.partition("\t")
         mode, kind, blob = meta.split(" ")
         if kind == "blob" and mode != "120000" and _indexable(path):
@@ -564,11 +565,9 @@ _PATH_LOCKS: dict[str, threading.RLock] = {}
 def _path_lock(path: Path) -> threading.RLock:
     key = str(path.resolve())
     with _PATH_LOCKS_GUARD:
-        lock = _PATH_LOCKS.get(key)
-        if lock is None:
-            lock = threading.RLock()
-            _PATH_LOCKS[key] = lock
-        return lock
+        if key not in _PATH_LOCKS:
+            _PATH_LOCKS[key] = threading.RLock()
+        return _PATH_LOCKS[key]
 
 
 def _enable_wal(db: sqlite3.Connection) -> None:
@@ -607,14 +606,9 @@ class HybridIndex:
         self.scope_ref = _required(scope_ref, "scope_ref")
         self.tenant_sha = _sha("tenant:" + self.tenant_id)
         self.scope_sha = _sha("scope:" + self.scope_ref)
-        self.path = (
-            self.root
-            / ".factory"
-            / "index"
-            / self.tenant_sha[:24]
-            / self.scope_sha[:24]
-            / "meta.sqlite3"
-        )
+        base = self.root / ".factory" / "index" / self.tenant_sha[:24]
+        self.path = base / self.scope_sha[:24] / "meta.sqlite3"
+        self._head_cache = (None, None)
 
     def _expected_meta(self) -> dict[str, str]:
         return {
@@ -695,25 +689,24 @@ class HybridIndex:
     def sync(self) -> dict[str, object]:
         """Synchronize HEAD and the dirty delta, masking every changed HEAD path."""
         started = time.perf_counter()
-        if _is_git_repo(self.root):
-            head = head_files(self.root)
+        try:
+            listing = _git(self.root, "ls-tree", "-r", "-z", "HEAD")
             dirty = dirty_or_deleted_paths(self.root)
+        except HybridIndexError:
+            if _is_git_repo(self.root):
+                raise
+            head, dirty, key, listing = walk_files(self.root), set(), None, None
         else:
-            head, dirty = walk_files(self.root), set()
+            key = _sha(listing)
+            head = (
+                None
+                if self._head_cache[0] == key
+                else _listed_blobs(self.root, listing)
+            )
         delta = working_files(self.root, dirty)
-        with _path_lock(self.path):
-            db = self._connect_rw()
-            try:
-                with _write_tx(db):
-                    head_stats = self._sync_tier(db, "head", head)
-                    delta_stats = self._sync_tier(db, "delta", delta)
-                    db.execute("DELETE FROM tombstones")
-                    paths = ((p,) for p in sorted(dirty))
-                    db.executemany("INSERT INTO tombstones(path) VALUES (?)", paths)
-            except sqlite3.Error as exc:
-                raise HybridIndexError("E_INDEX_WRITE", "index sync failed") from exc
-            finally:
-                db.close()
+        with self._update(dirty) as db:
+            head_stats = self._sync_tier(db, "head", head, key, listing)
+            delta_stats = self._sync_tier(db, "delta", delta)
         return {
             "schema": INDEX_SCHEMA,
             "head": head_stats,
@@ -726,27 +719,34 @@ class HybridIndex:
         """Synchronize one tier from explicit bytes (used for non-git inputs)."""
         if tier not in {"head", "delta"}:
             raise HybridIndexError("E_TIER_INVALID", "tier must be head or delta")
+        with self._update(tombstones) as db:
+            return self._sync_tier(db, tier, files)
+
+    @contextmanager
+    def _update(self, tombstones):
         with _path_lock(self.path):
             db = self._connect_rw()
             try:
                 with _write_tx(db):
-                    stats = self._sync_tier(db, tier, files)
+                    yield db
                     db.execute("DELETE FROM tombstones")
                     paths = ((p,) for p in sorted(set(tombstones)))
                     db.executemany("INSERT INTO tombstones(path) VALUES (?)", paths)
             except sqlite3.Error as exc:
-                raise HybridIndexError(
-                    "E_INDEX_WRITE", "index tier sync failed"
-                ) from exc
+                raise HybridIndexError("E_INDEX_WRITE", "index sync failed") from exc
             finally:
                 db.close()
-        return stats
 
-    def _sync_tier(self, db: sqlite3.Connection, tier, files):
+    def _sync_tier(self, db: sqlite3.Connection, tier, files, key=None, listing=None):
         previous = dict(
             db.execute("SELECT path, sha256 FROM merkle_nodes WHERE tier = ?", (tier,))
         )
-        current = {path: _sha(data) for path, data in files.items()}
+        # Reuse hashes only when both Git and the locked partition still agree.
+        if files is None and self._head_cache != (key, previous):
+            files = _listed_blobs(self.root, listing)
+        current = previous if files is None else {p: _sha(b) for p, b in files.items()}
+        if key is not None:
+            self._head_cache = key, current
         removed = sorted(set(previous) - set(current))
         changed = sorted(
             p for p, digest in current.items() if previous.get(p) != digest
