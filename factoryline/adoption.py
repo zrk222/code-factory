@@ -325,7 +325,7 @@ def _card_facts(receipt: dict[str, Any]) -> dict[str, Any]:
 
 
 def _card_markdown(card: dict[str, Any]) -> str:
-    return "\n".join(
+    body = "\n".join(
         [
             "# Code Factory Proof Card",
             "",
@@ -345,11 +345,11 @@ def _card_markdown(card: dict[str, Any]) -> str:
             "",
             "https://github.com/zrk222/code-factory",
             "",
-            "Decision pending? Weigh this evidence with a board that records why:",
-            "https://sudhi.app/?ref=cf-receipt",
-            "",
         ]
     )
+    if card["outcome"] in {"HOLLOW_TEST_DETECTED", "PROOF_BLOCKED"}:
+        body += "\n[Weigh the release decision in SUDHI](https://sudhi.app/?ref=cf-receipt)\n"
+    return body
 
 
 def _card_svg(card: dict[str, Any]) -> str:

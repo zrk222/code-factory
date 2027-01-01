@@ -4332,6 +4332,9 @@ def test_core_passing_session_routes_to_human_review_ready(tmp_path: Path) -> No
 
     assert receipt["session"]["state"] == "verified_passed"
     assert receipt["route"] == "review_ready"
+    assert "sudhi.app" not in Path(receipt["artifacts"]["markdown"]).read_text(
+        encoding="utf-8"
+    )
     assert receipt["next_action"]["action"] == "human_review_record"
     assert receipt["final_approval"] is False
 
@@ -4351,6 +4354,8 @@ def test_core_failed_session_routes_to_human_required(tmp_path: Path) -> None:
 
     assert receipt["session"]["state"] == "verified_failed"
     assert receipt["route"] == "human_required"
+    markdown = Path(receipt["artifacts"]["markdown"]).read_text(encoding="utf-8")
+    assert markdown.count("https://sudhi.app/?ref=cf-receipt)") == 1
     assert receipt["session"]["failure_classes"] == ["wrong_output"]
 
 

@@ -8,7 +8,7 @@ import { meterHtml, savingsHtml } from "./meter";
 import { factoryExecutable, factoryStudioUrl, isFeatureName, persistedIntentStatus, validIntentPath } from "./runner";
 import { createUnapprovedRequirementProofDraft, findRequirementEvidence, MAX_TEST_DECLARATIONS_PER_DOCUMENT, MAX_TEST_PROOF_DOCUMENT_BYTES, MAX_TEST_PROOF_DOCUMENT_CHARS, readTestProofManifest, requirementIds, requirementProofManifestPath, testDeclarations, testProofId } from "./requirement";
 import { GITHUB_REPOSITORY_URL, shouldOfferGitHubStar, starPromptKey } from "./star_prompt";
-import { blockingFindingCount, DECISION_BOARD_URL, decisionBoardMessage, decisionBoardPromptKey, shouldOfferDecisionBoard } from "./decision_board";
+import { featureOutcome, DECISION_BOARD_URL, decisionBoardMessage, decisionBoardPromptKey, shouldOfferDecisionBoard } from "./decision_board";
 import { registerEvidence } from "./evidence";
 import { registerScanOnSave } from "./scan_on_save";
 import { nativeLiveHost, registerLivePanel } from "./live";
@@ -190,6 +190,15 @@ function requireTrustedWorkspace(): string | undefined {
 }
 
 async function runFactory(root: string, args: string[], selectedCommand?: string): Promise<string> {
+  const result = await executeFactory(root, args, selectedCommand);
+  if (result.state !== "OBSERVED" &&
+      !(selectedCommand && result.state === "FAILED" && (result.exitCode === 1 || result.exitCode === 3))) {
+    throw new Error(`FactoryLine ${result.state.toLowerCase()} (exit ${result.exitCode ?? "unavailable"}).`);
+  }
+  return result.stdout;
+}
+
+function executeFactory(root: string, args: string[], selectedCommand?: string) {
   const command = selectedCommand ?? factoryExecutable(vscode.workspace.getConfiguration("factoryline").get<string>("command", "factory"));
   output.clear();
   output.appendLine(`$ ${command} ${args.join(" ")}`);
@@ -198,12 +207,7 @@ async function runFactory(root: string, args: string[], selectedCommand?: string
     const controller = new AbortController();
     const cancel = token.onCancellationRequested(() => controller.abort());
     try {
-      const result = await runCommand(command, args, { root, liveHost: nativeLiveHost(), signal: controller.signal, timeoutMs: 30 * 60 * 1000, onOutput: text => output.append(text) });
-      if (result.state !== "OBSERVED" &&
-          !(selectedCommand && result.state === "FAILED" && (result.exitCode === 1 || result.exitCode === 3))) {
-        throw new Error(`FactoryLine ${result.state.toLowerCase()} (exit ${result.exitCode ?? "unavailable"}).`);
-      }
-      return result.stdout;
+      return await runCommand(command, args, { root, liveHost: nativeLiveHost(), signal: controller.signal, timeoutMs: 30 * 60 * 1000, onOutput: text => output.append(text) });
     } finally { cancel.dispose(); }
   });
 }
@@ -225,24 +229,27 @@ async function offerGitHubStar(context: vscode.ExtensionContext): Promise<void> 
   }
 }
 
-async function offerDecisionBoard(context: vscode.ExtensionContext, receiptFile: string): Promise<void> {
+let decisionBoardPending = false;
+
+async function reportBlocked(context: vscode.ExtensionContext, blocking: number): Promise<void> {
   const installedVersion = String(context.extension.packageJSON.version);
   const key = decisionBoardPromptKey();
-  if (!shouldOfferDecisionBoard(1, context.globalState.get<string>(key), installedVersion)) {
+  const fallback = "FactoryLine blocked this run. See the FactoryLine output channel.";
+  if (decisionBoardPending || !shouldOfferDecisionBoard(blocking, context.globalState.get<string>(key), installedVersion)) {
+    void vscode.window.showErrorMessage(fallback);
     return;
   }
-  let blocking = 0;
+  decisionBoardPending = true;
   try {
-    blocking = blockingFindingCount(JSON.parse(await fs.readFile(receiptFile, "utf8")));
+    await context.globalState.update(key, installedVersion);
   } catch {
+    void vscode.window.showErrorMessage(fallback);
     return;
+  } finally {
+    decisionBoardPending = false;
   }
-  if (blocking <= 0) {
-    return;
-  }
-  await context.globalState.update(key, installedVersion);
-  const choice = await vscode.window.showInformationMessage(decisionBoardMessage(blocking), "Weigh the release call", "Not now");
-  if (choice === "Weigh the release call") {
+  const choice = await vscode.window.showErrorMessage(decisionBoardMessage(blocking), "Open SUDHI", "Not now");
+  if (choice === "Open SUDHI") {
     await vscode.env.openExternal(vscode.Uri.parse(DECISION_BOARD_URL));
   }
 }
@@ -293,8 +300,12 @@ async function showReceipt(file: string): Promise<void> {
     await vscode.window.showTextDocument(vscode.Uri.file(file));
     return;
   }
-  const panel = vscode.window.createWebviewPanel("factorylineReceipt", `FactoryLine Receipt: ${path.basename(file)}`, vscode.ViewColumn.Beside, { enableScripts: false });
-  panel.webview.html = receiptHtml(parsed, path.basename(file));
+  renderReceipt(parsed, path.basename(file));
+}
+
+function renderReceipt(parsed: unknown, title: string): void {
+  const panel = vscode.window.createWebviewPanel("factorylineReceipt", `FactoryLine Receipt: ${title}`, vscode.ViewColumn.Beside, { enableScripts: false });
+  panel.webview.html = receiptHtml(parsed, title);
 }
 
 async function openLatestReceipt(): Promise<void> {
@@ -349,18 +360,18 @@ async function runFeature(context: vscode.ExtensionContext, command: "assemble" 
   if (!feature) {
     return;
   }
-  const before = new Set(await receiptFiles(root));
+  const args = [command, feature, "--root", root];
+  if (command === "verify") args.push("--json");
   try {
-    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `FactoryLine ${command}: ${feature}` }, () => runFactory(root, [command, feature, "--root", root]));
-    const latest = (await receiptFiles(root)).find((file) => !before.has(file)) ?? (await receiptFiles(root))[0];
-    if (latest) {
-      await showReceipt(latest);
+    const result = await executeFactory(root, args);
+    const outcome = featureOutcome(command, feature, result);
+    if (!outcome) {
+      throw new Error(`FactoryLine ${command} returned no matching result (${result.state}, exit ${result.exitCode ?? "unavailable"}).`);
     }
+    renderReceipt(outcome.report, `${command}: ${feature}`);
+    if (!outcome.success) return await reportBlocked(context, outcome.blockers);
     void vscode.window.showInformationMessage(`FactoryLine ${command} completed for ${feature}.`);
     await offerGitHubStar(context);
-    if (latest) {
-      await offerDecisionBoard(context, latest);
-    }
   } catch (error) {
     void vscode.window.showErrorMessage(`${error instanceof Error ? error.message : String(error)} See the FactoryLine output channel.`);
   }
