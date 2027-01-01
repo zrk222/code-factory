@@ -14,7 +14,7 @@ from .audit_taxonomy import (
     _ACTION_REFERENCE_FIELDS,
     _ACTION_REFERENCE_TEMPLATES,
     _BENCHMARK_REFERENCE_TEMPLATES,
-    audit_domain_ids,
+    MEASUREMENT_STATES,
     audit_taxonomy,
 )
 from pathlib import Path
@@ -553,44 +553,26 @@ _DENOMINATOR_STATES = {
 }
 
 
-def _expected_reference(
-    report: dict[str, Any], action: dict[str, Any], field: str
-) -> str:
-    ref_key = _ACTION_REFERENCE_FIELDS.get(field)
-    if ref_key is None:
+def _field_reference(action: dict[str, Any], field: str, digest: str) -> str:
+    if field not in _ACTION_REFERENCE_FIELDS:
         raise ValueError(f"unsupported agent action reference field: {field}")
-    measurement_id = action.get("measurement_id")
-    if measurement_id not in audit_domain_ids():
+    if field == "denominator" and action.get("benchmark_action_index") is not None:
+        return _BENCHMARK_REFERENCE_TEMPLATES["denominator"]
+    return _ACTION_REFERENCE_TEMPLATES[field].format(
+        taxonomy_sha256=digest, measurement_id=action["measurement_id"]
+    )
+
+
+def _action_domain(action: dict, domains: dict) -> dict:
+    key = action.get("measurement_id")
+    if not isinstance(key, str) or key not in domains:
         raise ValueError("agent action references an unknown measurement ID")
-    measurements = report.get("measurements")
-    contract = report.get("action_execution_contract")
-    taxonomy = audit_taxonomy()
-    if (
-        not isinstance(measurements, dict)
-        or measurements.get("taxonomy_sha256") != taxonomy["taxonomy_sha256"]
-    ):
-        raise ValueError("report taxonomy digest does not match the canonical source")
-    if contract != ACTION_EXECUTION_CONTRACT:
-        raise ValueError("report action contract digest is not canonical")
     index = action.get("benchmark_action_index")
     if index is not None and (
-        type(index) is not int
-        or index < 0
-        or measurement_id != "seeded_scanner_benchmark"
+        type(index) is not int or index < 0 or key != "seeded_scanner_benchmark"
     ):
         raise ValueError("benchmark action index or measurement ID is invalid")
-    if field in {"action", "evidence"}:
-        template = _ACTION_REFERENCE_TEMPLATES[field]
-        return template.format(
-            taxonomy_sha256=taxonomy["taxonomy_sha256"], measurement_id=measurement_id
-        )
-    if field in {"completion", "stop"}:
-        return _ACTION_REFERENCE_TEMPLATES[field]
-    if index is not None:
-        return _BENCHMARK_REFERENCE_TEMPLATES["denominator"]
-    return _ACTION_REFERENCE_TEMPLATES["denominator"].format(
-        measurement_id=measurement_id
-    )
+    return domains[key]
 
 
 def derive_agent_action_references(
@@ -599,20 +581,106 @@ def derive_agent_action_references(
     """Derive canonical references, rejecting caller-selected report pointers."""
     if not isinstance(report, dict) or not isinstance(action, dict):
         raise ValueError("report and agent action must be objects")
+    taxonomy = audit_taxonomy()
+    digest = taxonomy["taxonomy_sha256"]
+    _action_domain(action, {d["measurement_id"]: d for d in taxonomy["domains"]})
+    measurements = report.get("measurements")
+    if (
+        not isinstance(measurements, dict)
+        or measurements.get("taxonomy_sha256") != digest
+    ):
+        raise ValueError("report taxonomy digest does not match the canonical source")
+    if report.get("action_execution_contract") != ACTION_EXECUTION_CONTRACT:
+        raise ValueError("report action contract digest is not canonical")
     return {
-        field: _expected_reference(report, action, field)
+        field: _field_reference(action, field, digest)
         for field in _ACTION_REFERENCE_FIELDS
     }
 
 
-def _bound_report(report: dict[str, Any], action: dict[str, Any]) -> None:
+def _expected_reference(report: dict, action: dict, field: str) -> str:
+    if field not in _ACTION_REFERENCE_FIELDS:
+        raise ValueError(f"unsupported agent action reference field: {field}")
+    return derive_agent_action_references(report, action)[field]
+
+
+def _taxonomy_value(reference: str, action: dict, taxonomy: dict | None) -> str:
+    canonical = audit_taxonomy()
+    if taxonomy is not None and taxonomy != canonical:
+        raise ValueError("supplied taxonomy differs from the canonical source")
+    domain = _action_domain(
+        action, {d["measurement_id"]: d for d in canonical["domains"]}
+    )
+    for field, key in (("action", "next_action"), ("evidence", "required_evidence")):
+        if reference == _field_reference(action, field, canonical["taxonomy_sha256"]):
+            return domain[key]
+    raise ValueError("taxonomy reference is not canonical")
+
+
+def _bound_report(
+    report: dict, action: dict | None = None, *, taxonomy: dict | None = None
+) -> dict:
     _validate_report_shape(report, action)
-    _validate_report_contract(report, action)
+    canonical = audit_taxonomy()
+    if taxonomy is not None and taxonomy != canonical:
+        raise ValueError("supplied taxonomy differs from the canonical source")
+    _validate_report_contract(
+        report, action, expected_taxonomy=canonical["taxonomy_sha256"]
+    )
     _validate_report_digest(report)
+    return {d["measurement_id"]: d for d in canonical["domains"]}
 
 
-def _validate_report_shape(report: dict[str, Any], action: dict[str, Any]) -> None:
-    if not isinstance(report, dict) or not isinstance(action, dict):
+def _validate_indexed_assignments(report: dict, only: dict | None = None) -> None:
+    """Check the provenance of assignments delegated by the measured source."""
+    key = "seeded_scanner_benchmark"
+    measurements = report["measurements"]
+    ledger = measurements.get("audit_lane_coverage", {})
+    source = measurements.get(key, {})
+    if not isinstance(ledger, dict) or not isinstance(source, dict):
+        raise ValueError("assignment source is malformed")
+    row = ledger.get(key, {})
+    if not isinstance(row, dict):
+        raise ValueError("assignment ledger is malformed")
+    expected = source.get("agent_actions", [])
+    if not isinstance(expected, list) or expected != row.get("agent_actions", []):
+        raise ValueError("benchmark assignments differ from their source")
+    count = source.get("case_count")
+    if expected and (
+        type(count) is not int
+        or count < len(expected)
+        or source.get("state") != "MEASURED"
+        or row.get("measurement_state") != "MEASURED"
+    ):
+        raise ValueError("benchmark assignments lack measured cases")
+    checked = [only] if only is not None else report["agent_actions"]
+    _check_assignment_indices(checked, expected, complete=only is None)
+
+
+def _check_assignment_indices(
+    actions: list[dict], expected: list[dict], *, complete: bool
+) -> None:
+    seen = set()
+    for action in actions:
+        index = action.get("benchmark_action_index")
+        if index is None:
+            continue
+        if type(index) is not int or not 0 <= index < len(expected) or index in seen:
+            raise ValueError("invalid or repeated benchmark assignment index")
+        seen.add(index)
+        row = expected[index]
+        if not isinstance(row, dict) or not row.get("agent_role"):
+            raise ValueError("missing source assignment")
+        if action.get("specialist_role") != row["agent_role"] or action.get(
+            "priority"
+        ) != row.get("priority", "P2"):
+            raise ValueError("benchmark assignment differs from its source")
+    if complete and len(seen) != len(expected):
+        raise ValueError("missing benchmark assignments")
+
+
+def _validate_report_shape(report: dict[str, Any], action: dict | None = None) -> None:
+    if not isinstance(report, dict):
         raise ValueError("bound report and agent action must be objects")
     candidate = report.get("candidate")
     measurements = report.get("measurements")
@@ -626,29 +694,40 @@ def _validate_report_shape(report: dict[str, Any], action: dict[str, Any]) -> No
         raise ValueError("report trace is malformed")
     if not isinstance(trace.get("changed_files"), dict):
         raise ValueError("report trace inventory is malformed")
-    if any(not isinstance(row, dict) for row in actions) or action not in actions:
+    if any(not isinstance(row, dict) for row in actions):
+        raise ValueError("report agent_actions list is malformed")
+    if action is not None and action not in actions:
         raise ValueError(
             "agent action is not exactly present in the report or its reference is not canonical"
         )
 
 
-def _validate_report_contract(report: dict[str, Any], action: dict[str, Any]) -> None:
+def _validate_report_contract(
+    report: dict[str, Any],
+    action: dict | None = None,
+    *,
+    expected_taxonomy: str | None = None,
+) -> None:
+    if expected_taxonomy is None:
+        expected_taxonomy = audit_taxonomy()["taxonomy_sha256"]
     candidate = report["candidate"]
     measurements = report["measurements"]
-    expected_taxonomy = audit_taxonomy()["taxonomy_sha256"]
     if (
         measurements.get("taxonomy_sha256") != expected_taxonomy
         or report.get("action_execution_contract") != ACTION_EXECUTION_CONTRACT
     ):
         raise ValueError("report taxonomy or action contract digest is not canonical")
     candidate_sha = candidate.get("candidate_sha256")
-    if (
-        not isinstance(candidate_sha, str)
-        or len(candidate_sha) != 64
-        or action.get("candidate_sha256", candidate_sha) != candidate_sha
-        or action.get("taxonomy_sha256", expected_taxonomy) != expected_taxonomy
-    ):
+    if not isinstance(candidate_sha, str) or len(candidate_sha) != 64:
         raise ValueError("agent action digest does not match the report")
+    if measurements.get("candidate_sha256", candidate_sha) != candidate_sha:
+        raise ValueError("measurement candidate digest does not match the report")
+    for entry in report["agent_actions"] if action is None else (action,):
+        if (
+            entry.get("candidate_sha256", candidate_sha) != candidate_sha
+            or entry.get("taxonomy_sha256", expected_taxonomy) != expected_taxonomy
+        ):
+            raise ValueError("agent action digest does not match the report")
 
 
 def _validate_report_digest(report: dict[str, Any]) -> None:
@@ -676,28 +755,6 @@ def _validate_report_digest(report: dict[str, Any]) -> None:
     }
     if sha256(_canonical_encode(payload)).hexdigest() != digest:
         raise ValueError("report measurement/action digest does not match its contents")
-
-
-def _taxonomy_value(
-    reference: str, action: dict[str, Any], taxonomy: dict[str, Any] | None
-) -> Any:
-    canonical = audit_taxonomy()
-    if taxonomy is not None and taxonomy != canonical:
-        raise ValueError("supplied taxonomy differs from the canonical source")
-    prefix = f"taxonomy://{canonical['taxonomy_sha256']}/domains/"
-    if not reference.startswith(prefix):
-        raise ValueError(
-            "taxonomy reference digest does not match the canonical source"
-        )
-    domain_id, separator, field = reference[len(prefix) :].partition("/")
-    if not separator or field not in {"next_action", "required_evidence"}:
-        raise ValueError("taxonomy reference is outside supported canonical fields")
-    if domain_id != action.get("measurement_id"):
-        raise ValueError("taxonomy reference measurement ID does not match the action")
-    domain = next(
-        row for row in canonical["domains"] if row["measurement_id"] == domain_id
-    )
-    return domain[field]
 
 
 def _denominator(report: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
@@ -728,11 +785,42 @@ def _denominator(report: dict[str, Any], action: dict[str, Any]) -> dict[str, An
         "trust_state": "UNAUTHENTICATED_DATA",
         "measurement_id": action["measurement_id"],
         "measurement_state": row.get("measurement_state")
-        if row.get("measurement_state") in audit_taxonomy()["measurement_states"]
+        if row.get("measurement_state") in MEASUREMENT_STATES
         else "UNMEASURABLE",
         "denominator_state": state if state in _DENOMINATOR_STATES else "UNKNOWN",
         "values": values,
     }
+
+
+def _resolve_field(report: dict, action: dict, field: str, domain: dict) -> Any:
+    reference = _field_reference(
+        action, field, report["measurements"]["taxonomy_sha256"]
+    )
+    if action.get(_ACTION_REFERENCE_FIELDS[field], reference) != reference:
+        raise ValueError("agent action reference is not canonical")
+    if field == "action":
+        return domain["next_action"]
+    if field == "evidence":
+        return domain["required_evidence"]
+    if field == "denominator":
+        return _denominator(report, action)
+    return _CODE_RULES[reference]
+
+
+def _resolve_report_actions(report: dict, taxonomy: dict) -> list[dict]:
+    """Resolve only the actions contained in this request's checked snapshot."""
+    domains = _bound_report(report, taxonomy=taxonomy)
+    _validate_indexed_assignments(report)
+    resolved = []
+    for action in report["agent_actions"]:
+        domain = _action_domain(action, domains)
+        resolved.append(
+            {
+                field: _resolve_field(report, action, field, domain)
+                for field in _ACTION_REFERENCE_FIELDS
+            }
+        )
+    return resolved
 
 
 def resolve_agent_action_reference(
@@ -742,20 +830,12 @@ def resolve_agent_action_reference(
     taxonomy: dict[str, Any] | None = None,
 ) -> Any:
     """Resolve canonical instructions or return a sanitized unauthenticated count."""
-    _bound_report(report, action)
-    reference = action.get(
-        _ACTION_REFERENCE_FIELDS.get(field, ""),
-        _expected_reference(report, action, field),
-    )
-    if reference != _expected_reference(report, action, field):
-        raise ValueError("agent action reference is not canonical")
-    if field in {"action", "evidence"}:
-        return _taxonomy_value(reference, action, taxonomy)
-    if field == "denominator":
-        return _denominator(report, action)
-    if field in {"completion", "stop"}:
-        return _CODE_RULES[reference]
-    raise ValueError(f"unsupported agent action reference field: {field}")
+    if not isinstance(action, dict):
+        raise ValueError("bound report and agent action must be objects")
+    domains = _bound_report(report, action, taxonomy=taxonomy)
+    if action.get("benchmark_action_index") is not None:
+        _validate_indexed_assignments(report, action)
+    return _resolve_field(report, action, field, _action_domain(action, domains))
 
 
 def run_contract_command(args: Any) -> dict[str, Any]:

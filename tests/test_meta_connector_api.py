@@ -46,11 +46,15 @@ def _claims(subject="one", tenant="team", scopes="cf.audit.read cf.audit.write")
 
 
 def _app(tmp_path, claims=None):
+    # All four fixture accounts must reach the ownership checks after the cutoff.
     return MetaConnectorAPI(
         str(tmp_path / "meta.sqlite"),
         lambda _: claims or _claims(),
         authorization_url="https://id.example/authorize",
         token_url="https://id.example/token",
+        entitled_subjects=frozenset(
+            {("team", "one"), ("team", "two"), ("team", "other"), ("other", "one")}
+        ),
     )
 
 
@@ -226,6 +230,7 @@ def test_mcp_rejects_untrusted_input_and_advertises_oauth(tmp_path):
         authorization_url="https://clerk.example/oauth/authorize",
         token_url="https://clerk.example/oauth/token",
         public_base_url="https://cf.example/api",
+        entitled_subjects=frozenset({("team", "one")}),
     )
     status, metadata, _ = _call(
         app, "GET", "/.well-known/oauth-protected-resource", token=""
@@ -430,7 +435,9 @@ def test_relink_requires_fresh_oauth_grant(tmp_path):
 
 def test_tenant_and_subject_isolation(tmp_path):
     owner = _app(tmp_path)
-    audit_id = _call(owner, "POST", "/v1/audits", _snapshot())[1]["id"]
+    status, created, _ = _call(owner, "POST", "/v1/audits", _snapshot())
+    assert status == "201 Created", created
+    audit_id = created["id"]
     assert (
         _call(_app(tmp_path, _claims(subject="two")), "GET", f"/v1/audits/{audit_id}")[
             0
@@ -443,6 +450,14 @@ def test_tenant_and_subject_isolation(tmp_path):
         ]
         == "404 Not Found"
     )
+
+
+def test_post_cutoff_fixture_requires_the_exact_tenant_subject_pair(tmp_path):
+    app = _app(tmp_path, _claims(tenant="other", subject="two"))
+    app.clock = lambda: datetime(2027, 1, 1, tzinfo=timezone.utc)
+    status, result, _ = _call(app, "GET", "/v1/audits")
+    assert status == "402 Payment Required"
+    assert result["error"]["code"] == "ENTITLEMENT_REQUIRED"
 
 
 def test_rejects_stale_unbound_and_oversized_input(tmp_path):
@@ -1234,6 +1249,7 @@ def test_postgres_adapter_keeps_audits_across_stateless_instances(
             lambda _token: claims,
             authorization_url="https://id.example/authorize",
             token_url="https://id.example/token",
+            entitled_subjects=frozenset({("code-factory", "owner")}),
         )
 
     def call(app, method, path, payload=None):
@@ -1706,6 +1722,7 @@ def test_postgres_persists_across_instances_and_unlink_removes_rows():
             lambda _token: claims,
             authorization_url="https://id.example/authorize",
             token_url="https://id.example/token",
+            entitled_subjects=frozenset({("code-factory-storage-test", subject)}),
         )
 
     def call(application, method, path, payload=None):

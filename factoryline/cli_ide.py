@@ -555,7 +555,7 @@ _PROOF_TOOLS = {
     "Go": ("go", "Go test"),
     "Java": ("mvn", "Maven Surefire"),
     "Kotlin": ("mvn", "Maven Surefire"),
-    "PHP": ("php", "PHPUnit"),
+    "PHP": ("phpunit", "PHPUnit"),
     "Ruby": ("ruby", "Minitest"),
     "Rust": ("cargo", "Cargo with a tracked Cargo.lock"),
     "Swift": ("swift", "SwiftPM XCTest"),

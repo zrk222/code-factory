@@ -292,7 +292,9 @@ def _step_source_names(
     root: Path, paths: object, source_hashes: dict[str, str]
 ) -> list[str]:
     if not isinstance(paths, list) or not 1 <= len(paths) <= _MAX_STEP_PATHS:
-        raise AuditTraceError("each trace step needs 1 to 10 source paths")
+        raise AuditTraceError(
+            f"each trace step needs 1 to {_MAX_STEP_PATHS} source paths"
+        )
     names = [_workspace_path(root, raw)[0] for raw in paths]
     if any(name not in source_hashes for name in names):
         raise AuditTraceError(

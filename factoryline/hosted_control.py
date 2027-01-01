@@ -1817,7 +1817,7 @@ _POSTGRES_TEST = "tests/test_hosted_postgres.py"
 _ISOLATION_PINS = {
     _POSTGRES_TEST: "acdf9cbb63589e2002f46f5ef6210ef56f10ed5109431260eacd33e6f5c32e07",
     "tests/test_hosted_control.py": "b237b0f04807d77b012370dc0fd15b66ea4e2e46b3d2681dbdd5852a7fd7f572",
-    "tests/test_meta_connector_api.py": "561449e4730dd263bd80568ede5b703c11bf3ad819f1b4d3925a2f79659bdc30",
+    "tests/test_meta_connector_api.py": "55db095560b168998a9bc606f6b966a73ecf96aff2ce384eb8e96d8b19da0d40",
 }
 
 
