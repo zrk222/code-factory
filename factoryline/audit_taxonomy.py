@@ -565,23 +565,27 @@ _HANDOFF = {"static_analysis": _FIX, "test_oracle": _FIX, "independent_review": 
 
 def audit_taxonomy() -> dict[str, Any]:
     """Return a detached, content-hashed canonical taxonomy document."""
-    role_index: dict[str, dict[str, Any]] = {}
+    role_index, seen = {}, set()
     for row in _DOMAINS:
-        for role in {row["specialist_role"], _HANDOFF.get(row["category"])} - {None}:
+        key, category = row["measurement_id"], row["category"]
+        owner = row["specialist_role"]
+        delegate = _HANDOFF.get(category)
+        routes = (owner, delegate) if category in _HANDOFF else (owner,)
+        if key in seen or not key or owner == delegate or not all(routes):
+            raise ValueError(f"invalid specialist routing for {key}")
+        seen.add(key)
+        for role in routes:
             entry = role_index.setdefault(
-                role,
-                {"specialist_role": role, "measurement_ids": [], "categories": []},
+                role, {"specialist_role": role, "measurement_ids": [], "categories": []}
             )
-            entry["measurement_ids"].append(row["measurement_id"])
-            if row["category"] not in entry["categories"]:
-                entry["categories"].append(row["category"])
+            entry["measurement_ids"].append(key)
+            if category not in entry["categories"]:
+                entry["categories"].append(category)
     core = {
         "schema": AUDIT_TAXONOMY_SCHEMA,
         "measurement_states": list(MEASUREMENT_STATES),
         "domains": [dict(row) for row in _DOMAINS],
-        "specialist_roles": sorted(
-            role_index.values(), key=lambda row: row["specialist_role"]
-        ),
+        "specialist_roles": [role_index[key] for key in sorted(role_index)],
         "agent_usage_contract": deepcopy(_AGENT_USAGE_CONTRACT),
         "native_workers": deepcopy(_NATIVE_WORKERS),
         "native_worker_contract": deepcopy(_NATIVE_WORKER_CONTRACT),
@@ -604,21 +608,16 @@ def agent_taxonomy_context(specialist_role: str | None = None) -> dict[str, Any]
     ]
     if not selected_roles:
         raise ValueError(f"unknown CF/ForgeLine specialist role: {specialist_role}")
-    selected_ids = {
-        measurement_id
-        for role in selected_roles
-        for measurement_id in role["measurement_ids"]
-    }
-    return {
+    selected_ids = {key for role in selected_roles for key in role["measurement_ids"]}
+    domains = [d for d in taxonomy["domains"] if d["measurement_id"] in selected_ids]
+    context = {
         "schema": "factory.audit-agent-context.v1",
         "taxonomy_sha256": taxonomy["taxonomy_sha256"],
         "requested_specialist_role": specialist_role,
         "role_resolution_state": "RESOLVED_FROM_CANONICAL_REGISTRY",
         "identity_scope": "Role routing is not an authentication claim.",
         "specialist_roles": selected_roles,
-        "domains": [
-            row for row in taxonomy["domains"] if row["measurement_id"] in selected_ids
-        ],
+        "domains": domains,
         "measurement_states": taxonomy["measurement_states"],
         "agent_usage_contract": taxonomy["agent_usage_contract"],
         "native_workers": taxonomy["native_workers"],
@@ -637,6 +636,14 @@ def agent_taxonomy_context(specialist_role: str | None = None) -> dict[str, Any]
             "may_claim_independent_review": False,
         },
     }
+    if specialist_role:
+        context["assignments"] = {
+            d["measurement_id"]: "PRIMARY"
+            if d["specialist_role"] == specialist_role
+            else "HANDOFF"
+            for d in domains
+        }
+    return context
 
 
 def domain_definition(measurement_id: str) -> dict[str, str] | None:
@@ -652,13 +659,6 @@ _AGENT_USAGE_CONTRACT["native_harness"] = _AGENT_USAGE_PACK["native_harness"]
 _AGENT_USAGE_CONTRACT["native_test_probes"] = _AGENT_USAGE_PACK["native_test_probes"]
 
 
-_ACTION_REFERENCE_FIELDS = {
-    "action": "action_ref",
-    "evidence": "evidence_ref",
-    "denominator": "denominator_ref",
-    "completion": "completion_ref",
-    "stop": "stop_ref",
-}
 _ACTION_REFERENCE_TEMPLATES = {
     "action": "taxonomy://{taxonomy_sha256}/domains/{measurement_id}/next_action",
     "evidence": "taxonomy://{taxonomy_sha256}/domains/{measurement_id}/required_evidence",
@@ -666,6 +666,7 @@ _ACTION_REFERENCE_TEMPLATES = {
     "completion": "code://factory.audit-action/completion",
     "stop": "code://factory.audit-action/stop",
 }
+_ACTION_REFERENCE_FIELDS = {key: f"{key}_ref" for key in _ACTION_REFERENCE_TEMPLATES}
 _BENCHMARK_REFERENCE_TEMPLATES = {
     "denominator": "#/measurements/seeded_scanner_benchmark/case_count",
 }

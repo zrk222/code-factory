@@ -6,6 +6,7 @@ Read-only local artifacts; enabling Junie/MCP remains a JetBrains user action.
 from __future__ import annotations
 
 
+from copy import deepcopy
 from hashlib import sha256
 from importlib.resources import files
 import json
@@ -502,12 +503,15 @@ def junie_taxonomy(root: Path | str) -> dict[str, object]:
     """Return the complete read-only taxonomy Junie can discover through MCP."""
     workspace = _workspace(root)
     pack = _pack()
-    return _taxonomy(workspace, pack, _manifest(workspace, pack))
+    snapshot = audit_taxonomy()
+    manifest = _manifest(workspace, pack, snapshot)
+    return _taxonomy(workspace, pack, deepcopy(manifest), snapshot)
 
 
-def _taxonomy(workspace: Path, pack: dict, manifest: dict) -> dict[str, object]:
+def _taxonomy(
+    workspace: Path, pack: dict, manifest: dict, canonical_audit_taxonomy: dict
+) -> dict[str, object]:
     stages = [dict(stage, tools=list(stage["tools"])) for stage in _STAGES]
-    canonical_audit_taxonomy = audit_taxonomy()
     core = {
         "schema": TAXONOMY_SCHEMA,
         "marker": "JUNIE_FACTORYLINE_TAXONOMY_READY",
@@ -615,16 +619,20 @@ def junie_manifest(root: Path | str) -> dict[str, object]:
     """
     workspace = _workspace(root)
     pack = _pack()
-    return _manifest(workspace, pack)
+    return _manifest(workspace, pack, audit_taxonomy())
 
 
 def _manifest(
-    workspace: Path, pack: dict, mcp: bytes | None = None
+    workspace: Path,
+    pack: dict,
+    canonical_audit_taxonomy: dict,
+    rendered: tuple[bytes, bytes, bytes] | None = None,
 ) -> dict[str, object]:
-    guidance = _guidance(pack)
-    mcp = _junie_mcp_bytes(workspace) if mcp is None else mcp
-    subagent = _junie_proof_agent_bytes(pack)
-    canonical_audit_taxonomy = audit_taxonomy()
+    guidance, mcp, subagent = rendered or (
+        _guidance(pack),
+        _junie_mcp_bytes(workspace),
+        _junie_proof_agent_bytes(pack),
+    )
     core: dict[str, object] = {
         "schema": MANIFEST_SCHEMA,
         "marker": "JUNIE_FACTORYLINE_MANIFEST_READY",
@@ -798,6 +806,9 @@ def install_junie_factoryline_pack(
             f"existing {SUBAGENT_PATH} differs; no overwrite was performed",
             "JUNIE_PACK_CONFLICT",
         )
+    snapshot = audit_taxonomy()
+    manifest = _manifest(workspace, pack, snapshot, (agents, mcp, subagent))
+    taxonomy = _taxonomy(workspace, pack, manifest, snapshot)
     changed_agents = _write_if_needed(agents_target, agents)
     changed_mcp = _write_if_needed(mcp_target, mcp)
     changed_subagent = _write_if_needed(subagent_target, subagent)
@@ -806,7 +817,6 @@ def install_junie_factoryline_pack(
         if changed_agents or changed_mcp or changed_subagent
         else "already_current"
     )
-    manifest = _manifest(workspace, pack, mcp)
     return {
         "schema": INSTALL_SCHEMA,
         "marker": "JUNIE_FACTORYLINE_PACK_INSTALLED",
@@ -820,7 +830,7 @@ def install_junie_factoryline_pack(
             "subagent": {"path": SUBAGENT_PATH, "sha256": sha256(subagent).hexdigest()},
         },
         "manifest": {"schema": MANIFEST_SCHEMA, "sha256": manifest["manifest_sha256"]},
-        "taxonomy_sha256": _taxonomy(workspace, pack, manifest)["taxonomy_sha256"],
+        "taxonomy_sha256": taxonomy["taxonomy_sha256"],
         "authority": dict(_AUTHORITY),
         "next_action": "In JetBrains, enable the project code-factory MCP server and, if supported by this Junie build, the read-only factoryline-proof subagent. Ask Junie to call factory.junie_taxonomy before a scoped mission. FactoryLine did not enable or contact Junie.",
     }

@@ -2,22 +2,25 @@
 
 from __future__ import annotations
 
-from . import canonical_json_bytes as _canonical
-
 import hashlib
+import stat
+from collections import Counter
+from copy import deepcopy
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .audit_trace import AuditTraceError, build_audit_trace
+from . import canonical_json_bytes as _canonical
 from . import review_policy_path
+from .audit_trace import AuditTraceError, build_audit_trace
 from .audit_taxonomy import (
+    MEASUREMENT_STATES,
     audit_domain_ids,
     audit_taxonomy,
     normalize_measurement_state as _measurement_state,
-    resolve_agent_action_reference,
     validate_measurement_ledger,
 )
 from .benchmark_lab import run_public_benchmark
+from .protocol import polyglot_language
 from .runtime_coverage import read_runtime_coverage_report
 from . import canonical_sha as _hash
 
@@ -133,14 +136,17 @@ def _changed_paths(root: Path, arguments: object) -> list[str]:
     if not isinstance(supplied, list) or not 1 <= len(supplied) <= MAX_CHANGED_PATHS:
         raise JunieReviewError("changed_paths must contain 1 to 20 paths")
     workspace = root.resolve()
+    identities: set[tuple[int, int] | Path] = set()
     result: list[str] = []
     for raw in supplied:
         if not isinstance(raw, str) or not raw or len(raw) > 512:
             raise JunieReviewError("each changelist path must be 1 to 512 characters")
         relative = PurePosixPath(raw)
         if (
-            relative.as_posix() != raw
+            not relative.parts
+            or relative.as_posix() != raw
             or raw.startswith("/")
+            or "\\" in raw
             or ":" in relative.parts[0]
             or any(part in {"", ".", ".."} for part in relative.parts)
         ):
@@ -152,19 +158,29 @@ def _changed_paths(root: Path, arguments: object) -> list[str]:
             target.relative_to(workspace)
         except ValueError as exc:
             raise JunieReviewError("a changelist path escapes the workspace") from exc
-        if not target.is_file():
+        try:
+            info = target.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            raise JunieReviewError(
+                "every changelist path must name an existing regular file"
+            ) from None
+        if not stat.S_ISREG(info.st_mode):
             raise JunieReviewError(
                 "every changelist path must name an existing regular file"
             )
+        identities.add((info.st_dev, info.st_ino) if info.st_ino else target)
         result.append(relative.as_posix())
-    if len(result) != len(set(result)):
+    if len(result) != len(identities):
         raise JunieReviewError("changelist paths must be unique")
     return result
 
 
 def _steps(
-    trace_inputs: dict[str, str], paths: list[str], gaps: list[dict[str, Any]]
+    trace_inputs: dict[str, str],
+    path_hashes: dict[str, str],
+    gaps: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
+    paths = list(path_hashes)
     references = [
         (
             "changed-paths",
@@ -188,30 +204,43 @@ def _steps(
             "guard": guard,
             "decision": decision if state == "PASS" else f"RETAIN_{state}",
             "state": state,
-            "source_paths": paths,
+            "source_paths": paths if step_id == "changed-paths" else paths[:1],
         }
         for step_id, digest, guard, decision, state in references
     ]
-    source_paths = paths[:10]
     for gap in gaps:
         gap_state = gap["trace_state"]
+        affected = gap["affected_paths"]
+        digest = _hash(
+            {
+                "gap": {
+                    key: value for key, value in gap.items() if key != "trace_state"
+                },
+                "sources": {path: path_hashes[path] for path in affected},
+            }
+        )
         result.append(
             {
                 "step_id": f"gap-{gap['id']}",
-                "input": f"sha256:{_hash({key: value for key, value in gap.items() if key != 'trace_state'})}",
+                "input": f"sha256:{digest}",
                 "guard": f"GAP_{gap['id'].upper()}",
                 "decision": f"REPORT_{gap_state}",
                 "state": gap_state,
-                "source_paths": source_paths,
+                # Trace steps require a source. Keep one reference here because
+                # the digest covers every affected file and the initial step
+                # carries the full changelist and its hashes.
+                "source_paths": (affected or paths)[:1],
             }
         )
     return result
 
 
 def _known_gaps(
-    root: Path, paths: list[str], coverage: dict[str, Any]
+    root: Path, inventory: _PathInventory, coverage: dict[str, Any]
 ) -> list[dict[str, Any]]:
     """Return explicit, actionable audit limits for the current changed paths."""
+    paths = inventory.changed
+    languages = inventory.languages
     manifest = root / (review_policy_path(root) or "review-audits.json")
     manifest_digest = None
     manifest_status = "MISSING"
@@ -230,14 +259,10 @@ def _known_gaps(
     except OSError:
         manifest_present = False
         manifest_status = "UNREADABLE"
-    non_python = [
-        path
-        for path in paths
-        if _language(path) in _SECURITY_LANGUAGES and _language(path) != "python"
-    ]
-    python_paths = [path for path in paths if _language(path) == "python"]
-    test_candidate_paths = [path for path in paths if _is_test_path(path)]
-    unclassified_paths = [path for path in paths if _language(path) == "other"]
+    non_python = [path for path in inventory.sources if languages[path] != "python"]
+    python_paths = [path for path in paths if languages[path] == "python"]
+    test_candidate_paths = inventory.tests
+    unclassified_paths = [path for path in paths if languages[path] == "other"]
     runtime_state = coverage.get("state")
     if runtime_state == "BOUND_UNAUTHENTICATED":
         runtime_trace_state = "INCOMPLETE"
@@ -245,38 +270,19 @@ def _known_gaps(
         runtime_trace_state = runtime_state
     else:
         runtime_trace_state = "UNBOUND"
-    dependency_paths = [
-        path for path in paths if PurePosixPath(path).name.lower() in _DEPENDENCY_FILES
-    ]
-    configuration_paths = [
-        path
-        for path in paths
-        if _language(path) in _CONFIG_LANGUAGES
-        or any(
-            part.lower()
-            in {
-                "config",
-                "configuration",
-                "infra",
-                "infrastructure",
-                "deploy",
-                "k8s",
-                "helm",
-            }
-            for part in PurePosixPath(path).parts
-        )
-    ]
+    dependency_paths = inventory.dependencies
+    configuration_paths = inventory.configuration
     migration_paths = [
         path
         for path in paths
         if any(
-            part.lower() in {"migration", "migrations", "alembic", "versions"}
-            for part in PurePosixPath(path).parts
+            part in {"migration", "migrations", "alembic", "versions"}
+            for part in inventory.parts[path]
         )
         or (
-            PurePosixPath(path).suffix.lower() == ".sql"
+            inventory.suffixes[path] == ".sql"
             and any(
-                token in PurePosixPath(path).name.lower()
+                token in inventory.names[path]
                 for token in ("migration", "schema", "ddl")
             )
         )
@@ -284,32 +290,33 @@ def _known_gaps(
     api_paths = [
         path
         for path in paths
-        if PurePosixPath(path).name.lower() in _API_CONTRACT_NAMES
-        or PurePosixPath(path).suffix.lower() in {".proto", ".graphql", ".gql"}
+        if inventory.names[path] in _API_CONTRACT_NAMES
+        or inventory.suffixes[path] in {".proto", ".graphql", ".gql"}
     ]
     ui_paths = [
         path
         for path in paths
-        if _language(path)
+        if languages[path]
         in {"javascript", "typescript", "vue", "svelte", "html", "css"}
         or any(
-            part.lower() in {"ui", "web", "frontend", "mobile", "views", "components"}
-            for part in PurePosixPath(path).parts
+            part in {"ui", "web", "frontend", "mobile", "views", "components"}
+            for part in inventory.parts[path]
         )
     ]
     workflow_paths = [
         path
         for path in paths
         if "/.github/workflows/" in f"/{path.lower()}"
-        or PurePosixPath(path).name.lower()
+        or inventory.names[path]
         in {"gitlab-ci.yml", "jenkinsfile", "azure-pipelines.yml"}
     ]
-    source_paths = [path for path in paths if _language(path) in _SOURCE_LANGUAGES]
+    source_paths = inventory.sources
+    ci_paths = list(dict.fromkeys(workflow_paths + source_paths))
     prompt_paths = [
         path
         for path in paths
         if any(
-            token in PurePosixPath(path).name.lower()
+            token in inventory.names[path]
             for token in ("prompt", "instruction", "agent", "skill", "policy")
         )
     ]
@@ -499,13 +506,11 @@ def _known_gaps(
         },
         {
             "id": "ci_architecture_and_artifact_provenance",
-            "status": "NOT_RUN"
-            if workflow_paths or source_paths
-            else "NOT_TRIGGERED_BY_CHANGELIST",
-            "trace_state": "NOT_RUN" if workflow_paths or source_paths else "UNBOUND",
-            "candidate_path_denominator": len(workflow_paths) + len(source_paths),
+            "status": "NOT_RUN" if ci_paths else "NOT_TRIGGERED_BY_CHANGELIST",
+            "trace_state": "NOT_RUN" if ci_paths else "UNBOUND",
+            "candidate_path_denominator": len(ci_paths),
             "candidate_paths_executed": 0,
-            "affected_paths": list(dict.fromkeys(workflow_paths + source_paths)),
+            "affected_paths": ci_paths,
             "action": "Run architecture policy and clean-runner CI; capture reproducible build inputs and authenticated artifact provenance for this exact candidate.",
         },
         {
@@ -545,10 +550,10 @@ def _public_benchmark_measurement() -> dict[str, Any]:
     """Measure bundled scanner quality without presenting fixtures as target evidence."""
     try:
         receipt = run_public_benchmark()
-    except (OSError, TypeError, ValueError, RuntimeError) as exc:
+    except (OSError, TypeError, ValueError, RuntimeError):
         return {
             "state": "INCOMPLETE",
-            "reason": str(exc)[:200],
+            "reason": "The bundled benchmark could not run. Check its local installation.",
             "scope": "bundled FactoryLine Python AST scanner only; not the reviewed project",
         }
     categories = {}
@@ -599,9 +604,8 @@ def _public_benchmark_measurement() -> dict[str, Any]:
 
 
 def _coverage_details(
-    root: Path, paths: list[str], trace: dict[str, Any]
+    snapshot: dict[str, Any], paths: list[str], trace: dict[str, Any]
 ) -> dict[str, Any]:
-    snapshot = read_runtime_coverage_report(root, include_files=True)
     binding = trace["runtime_coverage"]
     if (
         binding["state"] != "BOUND_UNAUTHENTICATED"
@@ -614,11 +618,9 @@ def _coverage_details(
             "state": status
             if status in {"NOT_RUN", "INCOMPLETE", "FAIL"}
             else "UNBOUND",
-            "reason": str(
-                snapshot.get("receipt_reason")
-                or snapshot.get("reason")
-                or "Coverage receipt does not bind to the traced candidate."
-            )[:240],
+            "reason": "No local run receipt is available."
+            if snapshot.get("receipt_status") == "MISSING"
+            else "Coverage receipt does not bind to the traced candidate.",
             "report_sha256": snapshot.get("source_sha256"),
             "receipt_sha256": snapshot.get("receipt_sha256"),
             "receipt_status": snapshot.get("receipt_status"),
@@ -677,80 +679,122 @@ def _coverage_details(
     }
 
 
-def _language(path: str) -> str:
-    suffix = PurePosixPath(path).suffix.lower()
-    filename = PurePosixPath(path).name.lower()
+_REVIEW_SUFFIXES = {
+    ".py": "python",
+    ".c": "c",
+    ".h": "c_header",
+    ".m": "objc",
+    ".mm": "objc",
+    ".sql": "sql",
+    ".tf": "terraform",
+    ".tfvars": "terraform",
+    ".hcl": "hcl",
+    ".gradle": "gradle",
+    ".scala": "scala",
+    ".sc": "scala",
+    ".dart": "dart",
+    ".vue": "vue",
+    ".svelte": "svelte",
+    ".html": "html",
+    ".css": "css",
+    ".scss": "css",
+    ".less": "css",
+    ".xml": "xml",
+    ".json": "json",
+    ".toml": "toml",
+    ".ini": "ini",
+    ".properties": "properties",
+    ".proto": "protobuf",
+    ".graphql": "graphql",
+    ".gql": "graphql",
+    ".md": "documentation",
+    ".mdx": "documentation",
+    ".ipynb": "notebook",
+    ".yml": "yaml",
+    ".yaml": "yaml",
+}
+_CONFIG_PARTS = frozenset(
+    {"config", "configuration", "infra", "infrastructure", "deploy", "k8s", "helm"}
+)
+
+
+def _language(path: str | PurePosixPath) -> str:
+    relative = path if isinstance(path, PurePosixPath) else PurePosixPath(path)
+    suffix = relative.suffix.lower()
+    filename = relative.name.lower()
     if filename == "dockerfile" or filename.startswith("dockerfile."):
         return "dockerfile"
     if filename == "makefile" or filename.startswith("makefile."):
         return "makefile"
-    if suffix == ".kts" and "gradle" in filename:
+    if filename.endswith(".gradle.kts"):
         return "gradle_kotlin"
-    return {
-        ".py": "python",
-        ".js": "javascript",
-        ".jsx": "javascript",
-        ".mjs": "javascript",
-        ".cjs": "javascript",
-        ".ts": "typescript",
-        ".tsx": "typescript",
-        ".java": "java",
-        ".kt": "kotlin",
-        ".kts": "kotlin",
-        ".go": "go",
-        ".rs": "rust",
-        ".cs": "csharp",
-        ".c": "c",
-        ".h": "c_header",
-        ".cc": "cpp",
-        ".cpp": "cpp",
-        ".hpp": "cpp",
-        ".m": "objc",
-        ".mm": "objc",
-        ".swift": "swift",
-        ".rb": "ruby",
-        ".php": "php",
-        ".sql": "sql",
-        ".sh": "shell",
-        ".bash": "shell",
-        ".tf": "terraform",
-        ".tfvars": "terraform",
-        ".hcl": "hcl",
-        ".gradle": "gradle",
-        ".scala": "scala",
-        ".sc": "scala",
-        ".dart": "dart",
-        ".vue": "vue",
-        ".svelte": "svelte",
-        ".html": "html",
-        ".css": "css",
-        ".scss": "css",
-        ".less": "css",
-        ".xml": "xml",
-        ".json": "json",
-        ".toml": "toml",
-        ".ini": "ini",
-        ".properties": "properties",
-        ".proto": "protobuf",
-        ".graphql": "graphql",
-        ".gql": "graphql",
-        ".md": "documentation",
-        ".mdx": "documentation",
-        ".ipynb": "notebook",
-        ".yml": "yaml",
-        ".yaml": "yaml",
-    }.get(suffix, "other")
+    if not suffix:
+        return "other"
+    if suffix in _REVIEW_SUFFIXES:
+        return _REVIEW_SUFFIXES[suffix]
+    family = polyglot_language(filename)
+    return "cpp" if family == "c_cpp" else family or "other"
+
+
+def _script_label(file: PurePosixPath, raw: bytes, label: str) -> str:
+    if label != "other" or file.suffix or not raw.startswith(b"#!"):
+        return label
+    from .runtime_audit_process import source_language
+
+    language = source_language(file.name, raw)
+    if language == "powershell":
+        return "shell"
+    return language if language in _SOURCE_LANGUAGES else label
+
+
+class _PathInventory:
+    """Keep labels and digests for one request. Never retain source bytes."""
+
+    def __init__(self, paths: list[str], *, workspace: Path | None = None) -> None:
+        self.changed = paths
+        files = {path: PurePosixPath(path) for path in paths}
+        self.hashes: dict[str, str] = {}
+        self.languages = {}
+        for path, file in files.items():
+            label = _language(file)
+            if workspace is not None:
+                raw = (workspace / file).read_bytes()
+                self.hashes[path] = hashlib.sha256(raw).hexdigest()
+                label = _script_label(file, raw, label)
+            self.languages[path] = label
+        self.names = {path: file.name.lower() for path, file in files.items()}
+        self.suffixes = {path: file.suffix.lower() for path, file in files.items()}
+        self.parts = {
+            path: tuple(part.lower() for part in file.parts)
+            for path, file in files.items()
+        }
+        self.tests = [
+            path for path in paths if _is_test_path(self.names[path], self.parts[path])
+        ]
+        self.sources = [
+            path for path in paths if self.languages[path] in _SOURCE_LANGUAGES
+        ]
+        self.dependencies = [
+            path for path in paths if self.names[path] in _DEPENDENCY_FILES
+        ]
+        self.configuration = [
+            path
+            for path in paths
+            if self.languages[path] in _CONFIG_LANGUAGES
+            or not _CONFIG_PARTS.isdisjoint(self.parts[path])
+        ]
 
 
 def _measurements(
-    paths: list[str],
+    inventory: _PathInventory,
     coverage: dict[str, Any],
     gaps: list[dict[str, Any]],
     trace: dict[str, Any],
 ) -> dict[str, Any]:
+    paths = inventory.changed
     language_counts: dict[str, int] = {}
     for path in paths:
-        language = _language(path)
+        language = inventory.languages[path]
         language_counts[language] = language_counts.get(language, 0) + 1
     python_count = language_counts.get("python", 0)
     modules = coverage.get("modules", [])
@@ -758,7 +802,7 @@ def _measurements(
     runtime_supported = [
         path
         for path in paths
-        if path.startswith("factoryline/") and _language(path) == "python"
+        if path.startswith("factoryline/") and inventory.languages[path] == "python"
     ]
     runtime_bound = coverage.get("state") == "BOUND_UNAUTHENTICATED"
     matched_modules = (
@@ -772,35 +816,16 @@ def _measurements(
     )
     statement = _aggregate_runtime_measure(matched_modules, "statements")
     branch = _aggregate_runtime_measure(matched_modules, "branches")
-    test_paths = [path for path in paths if _is_test_path(path)]
-    source_paths = [path for path in paths if _language(path) in _SOURCE_LANGUAGES]
+    test_paths = inventory.tests
+    source_paths = inventory.sources
     unsupported_languages = sorted(
         language
         for language in language_counts
         if language in _SOURCE_LANGUAGES and language != "python"
     )
     unclassified_path_count = language_counts.get("other", 0)
-    dependency_paths = [
-        path for path in paths if PurePosixPath(path).name.lower() in _DEPENDENCY_FILES
-    ]
-    configuration_paths = [
-        path
-        for path in paths
-        if _language(path) in _CONFIG_LANGUAGES
-        or any(
-            part.lower()
-            in {
-                "config",
-                "configuration",
-                "infra",
-                "infrastructure",
-                "deploy",
-                "k8s",
-                "helm",
-            }
-            for part in PurePosixPath(path).parts
-        )
-    ]
+    dependency_paths = inventory.dependencies
+    configuration_paths = inventory.configuration
     gap_counts: dict[str, int] = {}
     for gap in gaps:
         status = str(gap["status"])
@@ -1190,10 +1215,7 @@ def _aggregate_runtime_measure(
     }
 
 
-def _is_test_path(path: str) -> bool:
-    relative = PurePosixPath(path)
-    lowered = [part.lower() for part in relative.parts]
-    filename = relative.name.lower()
+def _is_test_path(filename: str, lowered: tuple[str, ...]) -> bool:
     return (
         any(part in {"test", "tests", "spec", "specs", "__tests__"} for part in lowered)
         or filename.startswith(("test_", "spec_"))
@@ -1216,15 +1238,17 @@ def _assert_trace_snapshot(
     trace: dict[str, Any], path_hashes: dict[str, str], runtime_snapshot: dict[str, Any]
 ) -> None:
     runtime_state = _state_for(runtime_snapshot)
+    binding = trace["runtime_coverage"]
+    matched = runtime_snapshot.get("receipt_status") == "MATCHED_UNAUTHENTICATED"
     if (
         trace["changed_files"] != path_hashes
         or _trace_runtime_state(trace) != runtime_state
+        or (binding["state"] == "BOUND_UNAUTHENTICATED") != matched
         or (
-            runtime_state == "PASS"
+            matched
             and (
-                trace["runtime_coverage"].get("report_sha256")
-                != runtime_snapshot.get("source_sha256")
-                or trace["runtime_coverage"].get("receipt_sha256")
+                binding.get("report_sha256") != runtime_snapshot.get("source_sha256")
+                or binding.get("receipt_sha256")
                 != runtime_snapshot.get("receipt_sha256")
             )
         )
@@ -1236,17 +1260,12 @@ def _assert_trace_snapshot(
 
 
 def _build_review_trace(
-    workspace: Path, paths: list[str]
+    workspace: Path, inventory: _PathInventory, runtime_snapshot: dict[str, Any]
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    paths = inventory.changed
     try:
-        path_hashes = {
-            path: hashlib.sha256(
-                (workspace / Path(*PurePosixPath(path).parts)).read_bytes()
-            ).hexdigest()
-            for path in paths
-        }
-        runtime_snapshot = read_runtime_coverage_report(workspace)
-        gaps = _known_gaps(workspace, paths, runtime_snapshot)
+        path_hashes = inventory.hashes
+        gaps = _known_gaps(workspace, inventory, runtime_snapshot)
         digest = (
             runtime_snapshot.get("receipt_sha256")
             or runtime_snapshot.get("source_sha256")
@@ -1263,20 +1282,17 @@ def _build_review_trace(
                     "runtime": _hash({"digest": digest}),
                     "runtime_state": _state_for(runtime_snapshot),
                 },
-                paths,
+                path_hashes,
                 gaps,
             ),
         )
         _assert_trace_snapshot(trace, path_hashes, runtime_snapshot)
         return trace, gaps
-    except AuditTraceError as exc:
-        raise JunieReviewError(str(exc), "JUNIE_REVIEW_TRACE_INCOMPLETE") from exc
-    except (OSError, TypeError, ValueError) as exc:
-        if isinstance(exc, JunieReviewError):
-            raise
+    except AuditTraceError:
         raise JunieReviewError(
-            str(exc)[:240], "JUNIE_REVIEW_EVIDENCE_UNAVAILABLE"
-        ) from exc
+            "Review trace incomplete. Check the changelist and local Git state.",
+            "JUNIE_REVIEW_TRACE_INCOMPLETE",
+        ) from None
 
 
 def _action_execution_contract() -> dict[str, Any]:
@@ -1286,7 +1302,10 @@ def _action_execution_contract() -> dict[str, Any]:
 
 
 def _review_measurements(
-    workspace: Path, paths: list[str], trace: dict[str, Any], gaps: list[dict[str, Any]]
+    runtime_snapshot: dict[str, Any],
+    paths: _PathInventory,
+    trace: dict[str, Any],
+    gaps: list[dict[str, Any]],
 ) -> tuple[
     dict[str, Any],
     dict[str, Any],
@@ -1295,7 +1314,7 @@ def _review_measurements(
     str,
     dict[str, Any],
 ]:
-    coverage = _coverage_details(workspace, paths, trace)
+    coverage = _coverage_details(runtime_snapshot, paths.changed, trace)
     graph = trace["graph_impact"]
     evidence_state = (
         "BOUND_UNAUTHENTICATED"
@@ -1309,12 +1328,12 @@ def _review_measurements(
             "trace_sha256": trace["trace_sha256"],
         }
     )
-    taxonomy_sha256 = audit_taxonomy()["taxonomy_sha256"]
+    taxonomy = audit_taxonomy()
     measurements = _measurements(paths, coverage, gaps, trace)
     measurements["candidate_sha256"] = candidate_sha256
-    measurements["taxonomy_sha256"] = taxonomy_sha256
+    measurements["taxonomy_sha256"] = taxonomy["taxonomy_sha256"]
     candidate = {**trace["candidate"], "candidate_sha256": candidate_sha256}
-    agent_actions = _agent_actions(measurements)
+    agent_actions = _agent_actions(measurements, taxonomy)
     contract = _action_execution_contract()
     measurements["measurement_sha256"] = _hash(
         {
@@ -1330,7 +1349,7 @@ def _review_measurements(
         }
     )
     measurements["completeness"] = _measurement_completeness(
-        measurements, agent_actions, candidate, contract, trace
+        measurements, agent_actions, candidate, contract, trace, taxonomy
     )
     return coverage, candidate, agent_actions, contract, evidence_state, measurements
 
@@ -1385,16 +1404,55 @@ def _review_result(
     }
 
 
+def _check_report_inventory(report: dict[str, Any], inventory: _PathInventory) -> None:
+    """Check the final projection against the original inputs without another read."""
+    candidate = report["measurements"]["candidate"]
+    expected = [
+        {"path": path, "sha256": inventory.hashes[path]} for path in inventory.changed
+    ]
+    if (
+        report["changed_files"] != expected
+        or report["trace"]["changed_files"] != inventory.hashes
+        or candidate["changed_path_count"] != len(expected)
+        or candidate["language_path_counts"]
+        != dict(Counter(inventory.languages.values()))
+        or candidate["source_path_count"] != len(inventory.sources)
+    ):
+        raise JunieReviewError(
+            "Report files or language counts changed during review.",
+            "JUNIE_REVIEW_INVENTORY_MISMATCH",
+        )
+
+
 def build_junie_review(root: Path | str, arguments: object) -> dict[str, Any]:
     """Bind JetBrains-supplied changed paths to read-only graph and runtime evidence."""
-    workspace, paths = _review_workspace_paths(root, arguments)
-    trace, gaps = _build_review_trace(workspace, paths)
-    coverage, candidate, actions, contract, state, measurements = _review_measurements(
-        workspace, paths, trace, gaps
-    )
-    result = _review_result(
-        paths, trace, gaps, coverage, candidate, actions, contract, state, measurements
-    )
+    try:
+        workspace, paths = _review_workspace_paths(root, arguments)
+        inventory = _PathInventory(paths, workspace=workspace)
+        runtime = read_runtime_coverage_report(workspace, include_files=True)
+        trace, gaps = _build_review_trace(workspace, inventory, runtime)
+        coverage, candidate, actions, contract, state, measurements = (
+            _review_measurements(runtime, inventory, trace, gaps)
+        )
+        result = _review_result(
+            paths,
+            trace,
+            gaps,
+            coverage,
+            candidate,
+            actions,
+            contract,
+            state,
+            measurements,
+        )
+        _check_report_inventory(result, inventory)
+    except JunieReviewError:
+        raise
+    except (OSError, TypeError, ValueError, RuntimeError):
+        raise JunieReviewError(
+            "Review evidence unavailable. Check file access and local coverage data.",
+            "JUNIE_REVIEW_EVIDENCE_UNAVAILABLE",
+        ) from None
     if len(_canonical(result)) > MAX_RESPONSE_BYTES:
         raise JunieReviewError(
             "review response exceeds the 64 KiB response limit",
@@ -1456,8 +1514,10 @@ def _action_structure_error(action: dict[str, Any]) -> str | None:
         "execution_profile",
         "runner_state",
     )
-    if not all(action.get(key) for key in required):
+    if not all(isinstance(action.get(key), str) and action[key] for key in required):
         return "agent action is incomplete or lacks a candidate-bound work item"
+    if action["measurement_state"] not in MEASUREMENT_STATES:
+        return "agent action has an unknown measurement state"
     if action.get("applicability_state") not in {
         "APPLICABLE",
         "NOT_APPLICABLE",
@@ -1475,10 +1535,10 @@ def _action_role_error(
     action: dict[str, Any], measurement_ids: set[str], roles: dict[str, set[str]]
 ) -> str | None:
     measurement_id = action.get("measurement_id")
-    if measurement_id not in measurement_ids:
+    if not isinstance(measurement_id, str) or measurement_id not in measurement_ids:
         return "agent action references an unknown taxonomy ID"
     role = action.get("specialist_role")
-    if role not in roles:
+    if not isinstance(role, str) or role not in roles:
         return "agent action references an unknown specialist role"
     if (
         action.get("benchmark_action_index") is None
@@ -1504,38 +1564,49 @@ def _resolved_action_types_valid(resolved: dict[str, Any]) -> bool:
     return all(isinstance(resolved.get(key), kind) for key, kind in expected.items())
 
 
-def _action_reference_error(
-    action: dict[str, Any], context: dict[str, Any], taxonomy: dict[str, Any]
-) -> str | None:
-    try:
-        resolved = {
-            field: resolve_agent_action_reference(context, action, field, taxonomy)
-            for field in ("action", "evidence", "denominator", "completion", "stop")
-        }
-    except (IndexError, KeyError, TypeError, ValueError) as exc:
-        return f"agent action reference does not resolve: {exc}"
-    if not _resolved_action_types_valid(resolved):
-        return "agent action reference resolves to an invalid value type"
-    return None
-
-
 def _validate_agent_actions(
     actions: list[dict[str, Any]],
     context: dict[str, Any],
     taxonomy: dict[str, Any],
     measurement_ids: set[str],
 ) -> list[str]:
+    from .agent_contract import _resolve_report_actions
+
+    # Take one private copy. A caller may reuse or edit its report on the next request.
+    try:
+        snapshot, routes = deepcopy((context, taxonomy))
+        if actions != snapshot["agent_actions"]:
+            return ["agent actions differ from the report"]
+        resolved = _resolve_report_actions(snapshot, routes)
+        return _routing_errors(
+            snapshot["agent_actions"], resolved, routes, measurement_ids
+        )
+    except (LookupError, TypeError, ValueError, RuntimeError) as exc:
+        return [f"agent action reference does not resolve: {exc}"]
+
+
+def _routing_errors(
+    actions: list[dict], resolved: list[dict], taxonomy: dict, measurement_ids: set[str]
+) -> list[str]:
     action_ids: set[str] = set()
     roles = {
         role["specialist_role"]: set(role["measurement_ids"])
         for role in taxonomy["specialist_roles"]
     }
-    for action in actions:
+    for action, fields in zip(actions, resolved, strict=True):
         error = _action_id_error(action, action_ids) or _action_structure_error(action)
         error = error or _action_role_error(action, measurement_ids, roles)
-        error = error or _action_reference_error(action, context, taxonomy)
         if error:
             return [error]
+        if not _resolved_action_types_valid(fields):
+            return ["agent action reference resolves to an invalid value type"]
+        state = (
+            "BLOCKED"
+            if action.get("benchmark_action_index") is not None
+            else fields["denominator"]["measurement_state"]
+        )
+        if action["measurement_state"] != state:
+            return ["agent action state differs from the source measurement"]
     return []
 
 
@@ -1545,13 +1616,15 @@ def _measurement_completeness(
     candidate: dict[str, Any],
     action_execution_contract: dict[str, Any],
     trace: dict[str, Any],
+    taxonomy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     measurement_ids = set(audit_domain_ids())
     rows = measurements.get("audit_lane_coverage", {})
     structural_errors = validate_measurement_ledger(
         {key: rows.get(key) for key in measurement_ids}
     )
-    taxonomy = audit_taxonomy()
+    if taxonomy is None:
+        taxonomy = audit_taxonomy()
     if (
         not isinstance(measurements.get("candidate_sha256"), str)
         or len(measurements["candidate_sha256"]) != 64
@@ -1570,7 +1643,11 @@ def _measurement_completeness(
     structural_errors.extend(
         _validate_agent_actions(agent_actions, context, taxonomy, measurement_ids)
     )
-    action_measurements = {action.get("measurement_id") for action in agent_actions}
+    action_measurements = {
+        row["measurement_id"]
+        for row in agent_actions
+        if isinstance(row, dict) and isinstance(row.get("measurement_id"), str)
+    }
     missing_actions = {
         item["measurement_id"] for item in unresolved
     } - action_measurements
@@ -1580,7 +1657,8 @@ def _measurement_completeness(
             + ", ".join(sorted(missing_actions))
         )
     benchmark = measurements.get("seeded_scanner_benchmark", {})
-    if benchmark.get("state") != "MEASURED" or not benchmark.get("case_count"):
+    count = benchmark.get("case_count") if isinstance(benchmark, dict) else None
+    if type(count) is not int or count <= 0 or benchmark.get("state") != "MEASURED":
         structural_errors.append("seeded scanner benchmark lacks measured cases")
     return {
         "state": "COMPLETE"
@@ -1589,40 +1667,47 @@ def _measurement_completeness(
         "required_measurement_count": len(audit_domain_ids()),
         "unresolved_count": len(unresolved),
         "unresolved": unresolved,
-        "structural_errors": structural_errors,
+        "structural_errors": list(
+            dict.fromkeys(
+                "agent action reference does not resolve"
+                if message.startswith("agent action reference does not resolve:")
+                else message
+                for message in structural_errors
+            )
+        ),
         "agent_action_count": len(agent_actions),
         "interpretation": "A complete ledger requires taxonomy parity, explicit denominators or evidenced unknowns, a valid benchmark record, and an agent work item for each unresolved applicable measurement.",
     }
 
 
-def _agent_actions(measurements: dict[str, Any]) -> list[dict[str, Any]]:
+def _agent_actions(
+    measurements: dict[str, Any], taxonomy: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
     """Create one taxonomy-routed agent task for every unresolved measurement."""
-    from .audit_taxonomy import domain_definition
-
     rows = measurements.get("audit_lane_coverage", {})
     actions = []
-    for measurement_id in audit_domain_ids():
+    for domain in (taxonomy if taxonomy is not None else audit_taxonomy())["domains"]:
+        measurement_id = domain["measurement_id"]
         measurement = rows.get(measurement_id)
         if not isinstance(measurement, dict):
             continue
         state = measurement.get("measurement_state") or _measurement_state(
             str(measurement.get("state", "NOT_RUN"))
         )
-        domain = domain_definition(measurement_id) or {}
         if state in {"MEASURED", "NOT_APPLICABLE"}:
-            if measurement_id != "seeded_scanner_benchmark":
+            if measurement_id != "seeded_scanner_benchmark" or state != "MEASURED":
                 continue
             benchmark_actions = measurement.get("agent_actions", [])
-            for index, row in enumerate(benchmark_actions):
-                role = row.get(
-                    "agent_role",
-                    domain.get("specialist_role", "specialty_ai_evaluation_agent"),
-                )
+            for index, row in enumerate(
+                benchmark_actions if isinstance(benchmark_actions, list) else []
+            ):
+                if not isinstance(row, dict):
+                    continue
                 actions.append(
                     {
                         "measurement_id": measurement_id,
                         "benchmark_action_index": index,
-                        "specialist_role": role,
+                        "specialist_role": row.get("agent_role"),
                         "priority": row.get("priority", "P2"),
                         "measurement_state": "BLOCKED",
                         "applicability_state": "APPLICABLE",
@@ -1632,7 +1717,7 @@ def _agent_actions(measurements: dict[str, Any]) -> list[dict[str, Any]]:
                     }
                 )
             continue
-        role = domain.get("specialist_role", "audit_orchestrator_agent")
+        role = domain["specialist_role"]
         priority = (
             "P1"
             if domain.get("category")
