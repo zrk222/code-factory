@@ -107,6 +107,31 @@ def _normalize_findings(rows: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _adapter_command(
+    adapter_path: Path,
+    ws: Path,
+    selected: list[str],
+    sarif: bool,
+    max_files: int,
+) -> tuple[list[str], str | None]:
+    """Build the adapter argv and the stdin inventory for a file audit."""
+    cmd = [sys.executable, str(adapter_path), "audit", "--root", str(ws)]
+    if sarif:
+        cmd.append("--sarif")
+    if max_files and int(max_files) > 0:
+        cmd.extend(["--max-files", str(int(max_files))])
+    if not selected:
+        return cmd, None
+    stdin_payload = json.dumps(
+        {
+            "schema": "factory.deep-adapter-input.v1",
+            "inventory": {"files": [{"path": p} for p in selected]},
+        }
+    )
+    cmd.append("--stdin-inventory")
+    return cmd, stdin_payload
+
+
 def audit_files(
     workspace: Path,
     paths: list[str] | None = None,
@@ -133,20 +158,7 @@ def audit_files(
             "detail": DETAIL_UNAVAILABLE,
         }
     selected = [str(p) for p in (paths or []) if isinstance(p, str) and p.strip()]
-    cmd = [sys.executable, str(adapter_path), "audit", "--root", str(ws)]
-    if sarif:
-        cmd.append("--sarif")
-    if max_files and int(max_files) > 0:
-        cmd.extend(["--max-files", str(int(max_files))])
-    stdin_payload = None
-    if selected:
-        stdin_payload = json.dumps(
-            {
-                "schema": "factory.deep-adapter-input.v1",
-                "inventory": {"files": [{"path": p} for p in selected]},
-            }
-        )
-        cmd.append("--stdin-inventory")
+    cmd, stdin_payload = _adapter_command(adapter_path, ws, selected, sarif, max_files)
     env = {k: v for k, v in os.environ.items() if k not in {"FACTORY_REDTEAM_KEY"}}
     try:
         proc = subprocess.run(

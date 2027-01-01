@@ -1247,84 +1247,84 @@ def _render(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _dispatch_cli(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
-    cmd = args.redteam_cmd
-    if cmd == "wire":
-        return wire(
-            workspace, url=args.url or DEFAULT_URL, key=args.key, key_file=args.key_file
-        ), 0
-    if cmd == "status":
-        res = status(workspace)
-        return res, 0 if res["wired"] else 2
-    if cmd == "doctor":
-        res = doctor(workspace, args.url, args.timeout, args.allow_remote)
-        return res, _EXIT.get(res["state"], 2)
-    if cmd == "audit-files":
-        file_audit = import_module(".redteam_file_audit", __package__)
-        res = file_audit.audit_files(
+def _cli_audit_files(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
+    """`redteam audit-files`: local classified-data audit via the adapter."""
+    file_audit = import_module(".redteam_file_audit", __package__)
+    res = file_audit.audit_files(
+        workspace,
+        args.paths,
+        adapter=args.adapter,
+        timeout=args.timeout,
+        sarif=args.sarif,
+        max_files=args.max_files,
+    )
+    return res, file_audit.exit_code(res.get("state", ""))
+
+
+def _cli_deep_scan(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
+    """`redteam deep-scan`: a deep dynamic profile run against a target."""
+    deep = import_module(".redteam_deep_scan", __package__)
+    res = deep.deep_scan(
+        workspace,
+        args.target,
+        profile=args.profile,
+        engagement_name=args.engagement_name,
+        token=args.token,
+        url=args.url,
+        timeout=args.timeout,
+        allow_remote=args.allow_remote,
+        max_wait=args.max_wait,
+        save=args.save,
+    )
+    return res, deep.exit_code(res.get("state", ""))
+
+
+def _cli_engage(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
+    """`redteam engage create|abort|status`: scope and lifecycle of an engagement."""
+    common = {
+        "url": args.url,
+        "timeout": args.timeout,
+        "allow_remote": args.allow_remote,
+        "operator": True,
+    }
+    if args.engage_cmd == "create":
+        res = invoke(
             workspace,
-            args.paths,
-            adapter=args.adapter,
-            timeout=args.timeout,
-            sarif=args.sarif,
-            max_files=args.max_files,
+            "engage_create",
+            {
+                "name": args.name,
+                "in_scope_hosts": args.host,
+                "aggression": args.aggression,
+                "notes": args.notes,
+            },
+            **common,
         )
-        return res, file_audit.exit_code(res.get("state", ""))
-    if cmd == "deep-scan":
-        deep = import_module(".redteam_deep_scan", __package__)
-        res = deep.deep_scan(
+    elif args.engage_cmd == "abort":
+        res = invoke(
             workspace,
-            args.target,
-            profile=args.profile,
-            engagement_name=args.engagement_name,
-            token=args.token,
-            url=args.url,
-            timeout=args.timeout,
-            allow_remote=args.allow_remote,
-            max_wait=args.max_wait,
-            save=args.save,
+            "engage_abort",
+            {"engagement_id": args.engagement_id, "reason": args.reason},
+            **common,
         )
-        return res, deep.exit_code(res.get("state", ""))
-    if cmd == "engage":
-        common = {
-            "url": args.url,
-            "timeout": args.timeout,
-            "allow_remote": args.allow_remote,
-            "operator": True,
-        }
-        if args.engage_cmd == "create":
-            res = invoke(
-                workspace,
-                "engage_create",
-                {
-                    "name": args.name,
-                    "in_scope_hosts": args.host,
-                    "aggression": args.aggression,
-                    "notes": args.notes,
-                },
-                **common,
-            )
-        elif args.engage_cmd == "abort":
-            res = invoke(
-                workspace,
-                "engage_abort",
-                {"engagement_id": args.engagement_id, "reason": args.reason},
-                **common,
-            )
-        else:
-            res = invoke(
-                workspace,
-                "engage_run_status",
-                {"engagement_id": args.engagement_id},
-                **common,
-            )
-        return res, _EXIT.get(res.get("state"), 2)
+    else:
+        res = invoke(
+            workspace,
+            "engage_run_status",
+            {"engagement_id": args.engagement_id},
+            **common,
+        )
+    return res, _EXIT.get(res.get("state"), 2)
+
+
+def _cli_job_command(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
+    """`redteam call|submit|jobs|drop-zone|report`: the job and report surface."""
     common = {
         "url": args.url,
         "timeout": args.timeout,
         "allow_remote": args.allow_remote,
         "operator": True,  # a person typed this command and its target
     }
+    cmd = args.redteam_cmd
     if cmd == "call":
         res = invoke(workspace, args.tool, _parse_args_json(args.args), **common)
     elif cmd == "submit":
@@ -1351,6 +1351,34 @@ def _dispatch_cli(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
             **common,
         )
     return res, _EXIT.get(res["state"], 2)
+
+
+def _dispatch_cli(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
+    """Route one `factory redteam` command to its handler."""
+    cmd = args.redteam_cmd
+    if cmd == "wire":
+        return (
+            wire(
+                workspace,
+                url=args.url or DEFAULT_URL,
+                key=args.key,
+                key_file=args.key_file,
+            ),
+            0,
+        )
+    if cmd == "status":
+        res = status(workspace)
+        return res, 0 if res["wired"] else 2
+    if cmd == "doctor":
+        res = doctor(workspace, args.url, args.timeout, args.allow_remote)
+        return res, _EXIT.get(res["state"], 2)
+    if cmd == "audit-files":
+        return _cli_audit_files(args, workspace)
+    if cmd == "deep-scan":
+        return _cli_deep_scan(args, workspace)
+    if cmd == "engage":
+        return _cli_engage(args, workspace)
+    return _cli_job_command(args, workspace)
 
 
 def _report_exit(result: dict[str, Any]) -> int:

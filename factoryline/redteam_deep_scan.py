@@ -172,6 +172,142 @@ def _sarif(target: str, findings: list[dict]) -> dict:
     }
 
 
+def _lane_error(tool: str, state: str, detail: Any, job_id: str = "") -> dict:
+    """A lane row describing why this probe produced no findings."""
+    row: dict[str, Any] = {"tool": tool, "state": state, "detail": detail}
+    if job_id:
+        row["job_id"] = job_id
+    return row
+
+
+def _lane_payload(
+    workspace: Path,
+    tool: str,
+    args: dict,
+    common: dict,
+    max_wait: float,
+) -> tuple[str, dict | None, dict | None]:
+    """Run one lane. Returns (job_id, payload, error_row)."""
+    submitted = rb.invoke(
+        workspace,
+        "job_submit",
+        {"tool": tool, "args": args, "wait_s": int(max(0, min(max_wait, 120)))},
+        **common,
+    )
+    sub = submitted.get("result") if submitted.get("state") == "OK" else None
+    if not isinstance(sub, dict):
+        return (
+            "",
+            None,
+            _lane_error(tool, "unavailable", submitted.get("state") or "submit_failed"),
+        )
+    job_id = str(sub.get("job_id") or "")
+    payload = sub.get("report") if isinstance(sub.get("report"), dict) else None
+    if payload is None:
+        report = rb.fetch_report(
+            workspace,
+            job_id,
+            wait=True,
+            poll_interval=0.2,
+            max_wait=max_wait,
+            **common,
+        )
+        payload = report.get("result") if report.get("state") == "OK" else None
+        if not isinstance(payload, dict):
+            return (
+                job_id,
+                None,
+                _lane_error(
+                    tool, "incomplete", report.get("state") or "report_failed", job_id
+                ),
+            )
+    if str(payload.get("state", "")).upper() in (
+        "QUEUED",
+        "RUNNING",
+        "UNKNOWN",
+        "FAILED",
+    ):
+        return (
+            job_id,
+            None,
+            _lane_error(
+                tool,
+                str(payload.get("state")).lower(),
+                payload.get("detail") or payload.get("error"),
+                job_id,
+            ),
+        )
+    return job_id, payload, None
+
+
+def _merge_findings(findings: list[dict], seen_ids: set[str], rows: list[dict]) -> None:
+    """Append findings not already collected (deduped across lanes)."""
+    for row in rows:
+        if row["finding_id"] not in seen_ids:
+            seen_ids.add(row["finding_id"])
+            findings.append(row)
+
+
+def _collect_lanes(
+    workspace: Path,
+    profile: str,
+    target: str,
+    host: str,
+    token: str,
+    common: dict,
+    max_wait: float,
+) -> tuple[list[dict], list[dict], bool]:
+    """Run every probe in the profile and collect findings + lane rows."""
+    lanes: list[dict] = []
+    findings: list[dict] = []
+    seen_ids: set[str] = set()
+    incomplete = False
+    for tool in _PROFILE_TOOLS[profile]:
+        if tool == "jwt_attack" and not token:
+            continue
+        args = _lane_arguments(tool, target, host, token)
+        job_id, payload, error_row = _lane_payload(
+            workspace, tool, args, common, max_wait
+        )
+        if error_row is not None:
+            lanes.append(error_row)
+            incomplete = True
+            continue
+        rows = _norm_findings(tool, payload.get("findings"))
+        _merge_findings(findings, seen_ids, rows)
+        lanes.append(
+            {
+                "tool": tool,
+                "job_id": job_id,
+                "state": "ok",
+                "findings": len(rows),
+                "tier": payload.get("tier"),
+            }
+        )
+    return lanes, findings, incomplete
+
+
+def _write_artifacts(workspace: Path, result: dict) -> None:
+    """Write the JSON + SARIF artifacts for a saved deep scan."""
+    try:
+        ws = Path(workspace).resolve()
+        out_dir = ws / ".factory" / "redteam"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        json_path = out_dir / f"deep-scan-{stamp}.json"
+        sarif_path = out_dir / f"deep-scan-{stamp}.sarif"
+        json_path.write_text(
+            json.dumps(result, indent=2, default=str), encoding="utf-8"
+        )
+        sarif_path.write_text(json.dumps(result["sarif"], indent=2), encoding="utf-8")
+        result["artifacts"] = {
+            "json": json_path.relative_to(ws).as_posix(),
+            "sarif": sarif_path.relative_to(ws).as_posix(),
+        }
+    except OSError as exc:
+        result["artifacts"] = {"error": str(exc)[:160]}
+
+
 def deep_scan(
     workspace: Path,
     target: str,
@@ -235,85 +371,9 @@ def deep_scan(
     if eng.get("state") == "OK" and isinstance(eng.get("result"), dict):
         engagement_id = str(eng["result"].get("engagement_id") or "")
 
-    lanes: list[dict] = []
-    findings: list[dict] = []
-    incomplete = False
-    seen_ids: set[str] = set()
-    for tool in _PROFILE_TOOLS[profile]:
-        args = _lane_arguments(tool, target, host, token)
-        if tool == "jwt_attack" and not token:
-            continue
-        submitted = rb.invoke(
-            workspace,
-            "job_submit",
-            {"tool": tool, "args": args, "wait_s": int(max(0, min(max_wait, 120)))},
-            **common,
-        )
-        if submitted.get("state") != "OK" or not isinstance(
-            submitted.get("result"), dict
-        ):
-            lanes.append(
-                {
-                    "tool": tool,
-                    "state": "unavailable",
-                    "detail": submitted.get("state", "submit_failed"),
-                }
-            )
-            incomplete = True
-            continue
-        sub = submitted["result"]
-        job_id = str(sub.get("job_id") or "")
-        payload = sub.get("report") if isinstance(sub.get("report"), dict) else None
-        if payload is None:
-            report = rb.fetch_report(
-                workspace,
-                job_id,
-                wait=True,
-                poll_interval=0.2,
-                max_wait=max_wait,
-                **common,
-            )
-            if report.get("state") != "OK" or not isinstance(
-                report.get("result"), dict
-            ):
-                lanes.append(
-                    {
-                        "tool": tool,
-                        "job_id": job_id,
-                        "state": "incomplete",
-                        "detail": report.get("state", "report_failed"),
-                    }
-                )
-                incomplete = True
-                continue
-            payload = report["result"]
-        if payload.get("state") in ("QUEUED", "RUNNING", "UNKNOWN", "FAILED"):
-            lanes.append(
-                {
-                    "tool": tool,
-                    "job_id": job_id,
-                    "state": str(payload.get("state")).lower(),
-                    "detail": payload.get("detail") or payload.get("error"),
-                }
-            )
-            incomplete = True
-            continue
-        rows = _norm_findings(tool, payload.get("findings"))
-        for row in rows:
-            if row["finding_id"] in seen_ids:
-                continue
-            seen_ids.add(row["finding_id"])
-            findings.append(row)
-        lanes.append(
-            {
-                "tool": tool,
-                "job_id": job_id,
-                "state": "ok",
-                "findings": len(rows),
-                "tier": payload.get("tier"),
-            }
-        )
-
+    lanes, findings, incomplete = _collect_lanes(
+        workspace, profile, target, host, token, common, max_wait
+    )
     findings.sort(
         key=lambda r: (
             _SEV_ORDER.get(r["severity"], 9),
@@ -352,25 +412,7 @@ def deep_scan(
         ),
     }
     if save:
-        try:
-            ws = Path(workspace).resolve()
-            out_dir = ws / ".factory" / "redteam"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            stamp = time.strftime("%Y%m%d-%H%M%S")
-            json_path = out_dir / f"deep-scan-{stamp}.json"
-            sarif_path = out_dir / f"deep-scan-{stamp}.sarif"
-            json_path.write_text(
-                json.dumps(result, indent=2, default=str), encoding="utf-8"
-            )
-            sarif_path.write_text(
-                json.dumps(result["sarif"], indent=2), encoding="utf-8"
-            )
-            result["artifacts"] = {
-                "json": json_path.relative_to(ws).as_posix(),
-                "sarif": sarif_path.relative_to(ws).as_posix(),
-            }
-        except OSError as exc:
-            result["artifacts"] = {"error": str(exc)[:160]}
+        _write_artifacts(workspace, result)
     return result
 
 
