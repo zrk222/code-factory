@@ -14127,7 +14127,19 @@ def test_cache_prep_waits_for_analysis_and_drained_local_workers(
         future.set_result((321, "tag", []))
         return future
 
-    pool = _Namespace_refactor(submit=submit, shutdown=lambda **k: None)
+    retired = []
+    pool = _Namespace_refactor(
+        submit=submit, shutdown=lambda **k: retired.append("local")
+    )
+
+    def single_slot(count, *, mp_context):
+        assert retired == ["local"]
+        assert count == 1 and mp_context.get_start_method() == "spawn"
+        return _Namespace_refactor(
+            submit=submit, shutdown=lambda **k: retired.append("cache")
+        )
+
+    monkeypatch.setattr(lane, "ProcessPoolExecutor", single_slot)
     monkeypatch.setattr(budget, "_SPAWN_POOL", _Namespace_refactor(_max_workers=1))
     monkeypatch.setattr(
         budget, "cpu_kernel_profile", lambda: {"io_bound": 8, "process_pool": 6}
@@ -14141,12 +14153,14 @@ def test_cache_prep_waits_for_analysis_and_drained_local_workers(
 
     def ready(timeout):
         assert calls == [lane._local_sensor_batch] * 5
+        assert retired == ["local"] and state.pool is None
         return True
 
     if not ready_first:
         monkeypatch.setattr(state.analysis, "wait", ready)
     state.run(iter(range(1, 6)), (), cache)
     assert calls == [lane._local_sensor_batch] * 5 + [budget.prepare_file_cache]
+    assert retired == ["local", "cache"] and state.pool is None
     calls.clear()
     state = lane._SensorWindow(pool, 4, lane.time.monotonic() + 60, None)
     state.analysis.set()
@@ -14162,6 +14176,38 @@ def test_cache_prep_waits_for_analysis_and_drained_local_workers(
     state.cancel.set()
     state.prime(cache, set())
     assert not calls
+
+
+def test_drained_window_does_not_restart_after_close(tmp_path, monkeypatch):
+    from factoryline import capability_evidence as lane, worker_budget as budget
+
+    events = []
+    worker = _Namespace_refactor(shutdown=lambda **kw: events.append("retired"))
+    window = lane._SensorWindow(worker, 4, lane.time.monotonic() + 60, events.append)
+
+    def locate(root):
+        window.cancel.set()
+        window.stop_once()
+        return root / "unused"
+
+    monkeypatch.setattr(budget, "optimal_worker_count", lambda *a, **k: 8)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", None)
+    monkeypatch.setattr(
+        lane, "ProcessPoolExecutor", lambda *a, **k: events.append("new")
+    )
+    window.analysis.set()
+    window.run(iter(()), (), (budget, tmp_path, locate, object()))
+    assert events == ["retired"]
+    assert window.cancel.is_set() and window.pool is None
+
+
+def test_cache_worker_fingerprint_preserves_sequence_order_and_sorts_sets():
+    from factoryline.capability_evidence import _stable_const_repr as encode
+
+    assert encode([2, 1]) == "list([\"('int', 2)\", \"('int', 1)\"])"
+    assert encode({2, 1}) == "set([\"('int', 1)\", \"('int', 2)\"])"
+    assert encode({"key": object()}) is None
+    assert encode((object(),)) is None
 
 
 def test_retire_only_exclusive_pool_during_concurrent_borrow(monkeypatch):
