@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "factoryline-assembly"
+version = "0.1.0"
+description = "Read-only Code Factory audit assembly adapter"
+requires-python = ">=3.11"
+dependencies = ["factoryline-core==0.1.0"]
+
+[tool.uv.sources]
+factoryline-core = { workspace = true }
+
+[tool.setuptools]
+packages = ["factory_assembly"]
+
+[project.entry-points."factory.plugins"]
+assembly = "factory_assembly:next_step"

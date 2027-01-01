@@ -22,6 +22,19 @@ provider, alter intent, approve a gate, or publish a release. Four UTF-8 bytes
 per token is used only to estimate a budget; it is not a provider usage or
 savings measurement.
 
+## Send less context to the model
+
+Use `factory efficiency select --manifest request.json --brief --out packet.json`
+to send the selected excerpts once and keep the full evidence on disk.
+`pack` supports the same output. The brief preserves roles, order, truncation
+and digest-only markers. The full packet retains file hashes, routing traces
+and candidate lists. Verify the full packet with `factory efficiency verify
+packet.json`. The brief is read-only and cannot stand in for that evidence.
+
+Use `--json` when a consumer expects the full packet. Smaller serialized
+output reduces the bytes supplied to an agent. Only measured, equivalent
+runs can establish provider token savings.
+
 ## CLI
 
 ```powershell
@@ -45,11 +58,45 @@ sealed request; `MISSING` is not a release failure. The feature preserves the
 existing seven-reader Mission Control performance baseline.
 
 `select` accepts a bounded list of explicit candidates with declared evidence
-roles. It ranks candidates against task terms and changed paths, records hashes
-and omission reasons, and can require paths or roles. The score and rationale
-are unverified heuristics; source verification establishes integrity, not that
-the ranking is optimal. Python sources add bounded
-AST summaries (definitions and line ranges, imports, calls, identifiers, and
+roles. Required paths come first and also satisfy their declared roles. Changed
+files follow. For optional files, CF first looks for an explicit Python
+`from` import, a direct call to that name or alias after the import, and a
+unique matching definition in a declared module. A matching path gets
+`why_selected: changed_import_call`. Its `trace` records the caller and target
+hashes, import, call and definition lines, and a SHA-256 fingerprint. Verification
+rebuilds the trace from the current sources. The fingerprint binds those bytes
+and locations. It cannot establish that the call ran.
+
+Other files are ranked by task terms. An unbound call name can break a tie
+when a single declared module defines it. Ambiguous imports, detected shadowing
+and attribute calls receive no direct-import boost. Remaining ties use path order.
+No routing hint opens an undeclared file or increases the context budget.
+
+### Secondary review
+
+The native scanner uses its own captured source index. A context selection
+does not limit scan coverage or grant a finding. For secondary review,
+the Python producer binds the candidate revision, location, finding, query,
+source inventory, dependency hashes, source excerpts and five review slots
+in a `factory.retrieval-transport.v2` trace. Local JavaScript intake checks
+the fingerprint before review. An identical line elsewhere in the file
+cannot replace the original reference. Older v1 records remain readable
+without a trace claim. The digest detects drift, not who produced the packet.
+A retrieval hint never resolves an unknown or counts as a verified trace edge.
+
+Successful `pack` and `select` runs use compact UTF-8 JSON with one trailing
+line feed for saved packets and `--json` output. The text summary shows the
+selected count, candidate count and a command to verify the cached original.
+Use `--out` to save the current response including its cache-hit metadata.
+Verification still accepts earlier indented JSON within the size limit.
+
+Both the cache and an explicit output
+file have the same 1,000,000-byte limit as the verifier. This includes metadata
+for omitted candidates. If a packet exceeds that limit, split the candidate
+list or reduce its size. Each file is replaced only after writing succeeds.
+A later output failure can leave the cache and its usage counter updated.
+
+Python sources add bounded AST summaries (definitions and line ranges, imports, calls, identifiers, and
 shared-identifier references to other candidates). These are syntactic evidence
 only, not a resolved call graph or runtime proof. The selection score and
 rationale are heuristic metadata and are explicitly marked unverified. AST

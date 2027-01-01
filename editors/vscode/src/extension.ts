@@ -5,11 +5,13 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { receiptHtml } from "./receipt";
 import { meterHtml, savingsHtml } from "./meter";
-import { factoryExecutable, factoryStudioUrl, isFeatureName } from "./runner";
+import { factoryExecutable, factoryStudioUrl, isFeatureName, persistedIntentStatus, validIntentPath } from "./runner";
 import { createUnapprovedRequirementProofDraft, findRequirementEvidence, MAX_TEST_DECLARATIONS_PER_DOCUMENT, MAX_TEST_PROOF_DOCUMENT_BYTES, MAX_TEST_PROOF_DOCUMENT_CHARS, readTestProofManifest, requirementIds, requirementProofManifestPath, testDeclarations, testProofId } from "./requirement";
 import { GITHUB_REPOSITORY_URL, shouldOfferGitHubStar, starPromptKey } from "./star_prompt";
+import { featureOutcome, DECISION_BOARD_URL, decisionBoardMessage, decisionBoardPromptKey, shouldOfferDecisionBoard } from "./decision_board";
 import { registerEvidence } from "./evidence";
 import { registerScanOnSave } from "./scan_on_save";
+import { nativeLiveHost, registerLivePanel } from "./live";
 import { runCommand } from "@factoryline/proof-client";
 
 const output = vscode.window.createOutputChannel("FactoryLine");
@@ -187,9 +189,17 @@ function requireTrustedWorkspace(): string | undefined {
   return root;
 }
 
-async function runFactory(root: string, args: string[]): Promise<string> {
-  const configuredCommand = vscode.workspace.getConfiguration("factoryline").get<string>("command", "factory");
-  const command = factoryExecutable(configuredCommand);
+async function runFactory(root: string, args: string[], selectedCommand?: string): Promise<string> {
+  const result = await executeFactory(root, args, selectedCommand);
+  if (result.state !== "OBSERVED" &&
+      !(selectedCommand && result.state === "FAILED" && (result.exitCode === 1 || result.exitCode === 3))) {
+    throw new Error(`FactoryLine ${result.state.toLowerCase()} (exit ${result.exitCode ?? "unavailable"}).`);
+  }
+  return result.stdout;
+}
+
+function executeFactory(root: string, args: string[], selectedCommand?: string) {
+  const command = selectedCommand ?? factoryExecutable(vscode.workspace.getConfiguration("factoryline").get<string>("command", "factory"));
   output.clear();
   output.appendLine(`$ ${command} ${args.join(" ")}`);
   output.show(true);
@@ -197,9 +207,7 @@ async function runFactory(root: string, args: string[]): Promise<string> {
     const controller = new AbortController();
     const cancel = token.onCancellationRequested(() => controller.abort());
     try {
-      const result = await runCommand(command, args, { root, signal: controller.signal, timeoutMs: 30 * 60 * 1000, onOutput: text => output.append(text) });
-      if (result.state !== "OBSERVED") throw new Error(`FactoryLine ${result.state.toLowerCase()} (exit ${result.exitCode ?? "unavailable"}).`);
-      return result.stdout;
+      return await runCommand(command, args, { root, liveHost: nativeLiveHost(), signal: controller.signal, timeoutMs: 30 * 60 * 1000, onOutput: text => output.append(text) });
     } finally { cancel.dispose(); }
   });
 }
@@ -218,6 +226,31 @@ async function offerGitHubStar(context: vscode.ExtensionContext): Promise<void> 
   );
   if (choice === "Star Code Factory") {
     await vscode.env.openExternal(vscode.Uri.parse(GITHUB_REPOSITORY_URL));
+  }
+}
+
+let decisionBoardPending = false;
+
+async function reportBlocked(context: vscode.ExtensionContext, blocking: number): Promise<void> {
+  const installedVersion = String(context.extension.packageJSON.version);
+  const key = decisionBoardPromptKey();
+  const fallback = "FactoryLine blocked this run. See the FactoryLine output channel.";
+  if (decisionBoardPending || !shouldOfferDecisionBoard(blocking, context.globalState.get<string>(key), installedVersion)) {
+    void vscode.window.showErrorMessage(fallback);
+    return;
+  }
+  decisionBoardPending = true;
+  try {
+    await context.globalState.update(key, installedVersion);
+  } catch {
+    void vscode.window.showErrorMessage(fallback);
+    return;
+  } finally {
+    decisionBoardPending = false;
+  }
+  const choice = await vscode.window.showErrorMessage(decisionBoardMessage(blocking), "Open SUDHI", "Not now");
+  if (choice === "Open SUDHI") {
+    await vscode.env.openExternal(vscode.Uri.parse(DECISION_BOARD_URL));
   }
 }
 
@@ -267,8 +300,12 @@ async function showReceipt(file: string): Promise<void> {
     await vscode.window.showTextDocument(vscode.Uri.file(file));
     return;
   }
-  const panel = vscode.window.createWebviewPanel("factorylineReceipt", `FactoryLine Receipt: ${path.basename(file)}`, vscode.ViewColumn.Beside, { enableScripts: false });
-  panel.webview.html = receiptHtml(parsed, path.basename(file));
+  renderReceipt(parsed, path.basename(file));
+}
+
+function renderReceipt(parsed: unknown, title: string): void {
+  const panel = vscode.window.createWebviewPanel("factorylineReceipt", `FactoryLine Receipt: ${title}`, vscode.ViewColumn.Beside, { enableScripts: false });
+  panel.webview.html = receiptHtml(parsed, title);
 }
 
 async function openLatestReceipt(): Promise<void> {
@@ -323,13 +360,16 @@ async function runFeature(context: vscode.ExtensionContext, command: "assemble" 
   if (!feature) {
     return;
   }
-  const before = new Set(await receiptFiles(root));
+  const args = [command, feature, "--root", root];
+  if (command === "verify") args.push("--json");
   try {
-    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `FactoryLine ${command}: ${feature}` }, () => runFactory(root, [command, feature, "--root", root]));
-    const latest = (await receiptFiles(root)).find((file) => !before.has(file)) ?? (await receiptFiles(root))[0];
-    if (latest) {
-      await showReceipt(latest);
+    const result = await executeFactory(root, args);
+    const outcome = featureOutcome(command, feature, result);
+    if (!outcome) {
+      throw new Error(`FactoryLine ${command} returned no matching result (${result.state}, exit ${result.exitCode ?? "unavailable"}).`);
     }
+    renderReceipt(outcome.report, `${command}: ${feature}`);
+    if (!outcome.success) return await reportBlocked(context, outcome.blockers);
     void vscode.window.showInformationMessage(`FactoryLine ${command} completed for ${feature}.`);
     await offerGitHubStar(context);
   } catch (error) {
@@ -359,6 +399,118 @@ async function continueAssembly(context: vscode.ExtensionContext): Promise<void>
     await offerGitHubStar(context);
   } catch (error) {
     void vscode.window.showErrorMessage(`${error instanceof Error ? error.message : String(error)} See the FactoryLine output channel.`);
+  }
+}
+
+function registerPersistedIntent(context: vscode.ExtensionContext): void {
+  const action = "factoryline.continuePersisted";
+  const key = (root: string) => `factoryline.continuation:${root}`;
+  const saved = (root: string) => context.workspaceState?.get<{
+    feature: string;
+    snapshot?: ReturnType<typeof persistedIntentStatus>;
+  }>(key(root));
+  const localTrusted = () => vscode.workspace.isTrusted && !vscode.env?.remoteName;
+  const commandFor = () => factoryExecutable(vscode.workspace.getConfiguration("factoryline")
+    .inspect<string>("command")?.globalValue ?? "factory");
+  const status = vscode.window.createStatusBarItem?.(vscode.StatusBarAlignment.Left, 24);
+  const argsFor = (root: string, feature: string) => ["continue", feature, "--root", root];
+  let busy = false;
+
+  async function read(root: string, feature: string, command: string) {
+    try {
+      const result = await runCommand(command, [...argsFor(root, feature), "--intent-status", "--json"],
+        { root, timeoutMs: 5000, maxBytes: 16 * 1024 });
+      return persistedIntentStatus(result.state === "OBSERVED" ? result.stdout : "", feature);
+    } catch {
+      return persistedIntentStatus("", feature);
+    }
+  }
+
+  function paintStatus(): void {
+    if (!status) return;
+    const root = workspaceRoot();
+    const tracked = root && localTrusted() ? saved(root) : undefined;
+    if (!tracked || typeof tracked.feature !== "string" || !isFeatureName(tracked.feature)) {
+      status.hide();
+      return;
+    }
+    const snapshot = tracked.snapshot;
+    status.text = `$(history) CF ${tracked.feature} · Last checked: ${snapshot?.label ?? "Unknown"}`;
+    status.tooltip = [snapshot?.detail, "Select to check the current local intent."].filter(Boolean).join(" ");
+    status.show();
+  }
+
+  async function manage(): Promise<void> {
+    if (busy) return;
+    if (!localTrusted()) {
+      void vscode.window.showWarningMessage("Persisted intent requires a trusted workspace in a local editor window.");
+      return;
+    }
+    busy = true;
+    try {
+      const active = workspaceRoot();
+      const selected = active ? undefined : (await vscode.window.showWorkspaceFolderPick())?.uri;
+      const folder = active ?? (selected?.scheme === "file" ? selected.fsPath : undefined);
+      if (!folder) return;
+      const feature = await vscode.window.showInputBox({
+        prompt: "Feature to track in this workspace",
+        value: saved(folder)?.feature,
+        validateInput: value => isFeatureName(value) ? undefined : "Use letters, digits, hyphens, and underscores.",
+      });
+      if (!feature || !isFeatureName(feature) || !localTrusted()) return;
+      const command = commandFor();
+      const current = await read(folder, feature, command);
+      await context.workspaceState.update(key(folder), { feature, snapshot: current });
+      paintStatus();
+      const choice = await vscode.window.showQuickPick([
+        { label: "Track status only", description: current.label, detail: current.detail, value: "status" },
+        { label: "Resume pinned intent", description: "Continue to the next checkpoint", value: "resume" },
+        ...(!current.existing ? [{ label: "Set up a local package", value: "setup" }] : []),
+      ], { title: `FactoryLine intent · ${feature}` });
+      if (!choice || choice.value === "status") return;
+      const args = [...argsFor(folder, feature), "--persist-intent", "--json"];
+      if (choice.value === "setup") {
+        for (const [label, flag] of [["release contract", "--release-contract"], ["package", "--package"]]) {
+          const input = await vscode.window.showInputBox({
+            prompt: `Workspace-relative ${label} path`,
+            validateInput: value => validIntentPath(value) ? undefined : "Enter a path inside this workspace.",
+          });
+          if (input === undefined || !validIntentPath(input)) return;
+          args.push(`${flag}=${input}`);
+        }
+      }
+      const confirm = await vscode.window.showWarningMessage(
+        `Continue ${feature} in ${folder} to the next local checkpoint?`,
+        { modal: true, detail: "FactoryLine may run local Assembly stages. Complete human approval and release handoffs separately." },
+        "Continue locally",
+      );
+      if (confirm !== "Continue locally" || !localTrusted() || command !== commandFor()) return;
+      await runFactory(folder, args, command);
+      const after = await read(folder, feature, command);
+      await context.workspaceState.update(key(folder), { feature, snapshot: after });
+      void vscode.window.showInformationMessage(`FactoryLine ${feature}: ${after.label}. ${after.detail ?? "See the FactoryLine output channel."}`);
+    } catch (error) {
+      void vscode.window.showErrorMessage(`${error instanceof Error ? error.message : String(error)} See the FactoryLine output channel.`);
+    } finally {
+      busy = false;
+      paintStatus();
+    }
+  }
+
+  context.subscriptions.push(vscode.commands.registerCommand(action, manage));
+  if (status) {
+    status.command = action;
+    let editorRoot = workspaceRoot();
+    const editor = vscode.window.onDidChangeActiveTextEditor?.(() => {
+      const root = workspaceRoot();
+      if (root !== editorRoot) {
+        editorRoot = root;
+        paintStatus();
+      }
+    });
+    context.subscriptions.push(status, vscode.workspace.onDidGrantWorkspaceTrust(paintStatus));
+    if (editor) context.subscriptions.push(editor);
+    paintStatus();
   }
 }
 
@@ -507,6 +659,8 @@ async function openFactoryStudio(view: StudioView = "studio"): Promise<void> {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  registerLivePanel(context);
+  registerPersistedIntent(context);
   registerEvidence(context);
   registerScanOnSave(context);
   vscode.workspace.textDocuments.forEach(document => refreshTestProofDiagnostics(document));

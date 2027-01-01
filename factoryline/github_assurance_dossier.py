@@ -20,12 +20,16 @@ from .github_proof_review import (
 )
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _sha
-from . import CodedError
+from .graph_lineage import (
+    GITHUB_ASSURANCE_DOSSIER_SCHEMA as GITHUB_ASSURANCE_DOSSIER_SCHEMA,
+    GitHubAssuranceDossierError as GitHubAssuranceDossierError,
+    render_assurance_dossier as _render_markdown,
+    validate_assurance_dossier as _validate_assurance_dossier,
+)
 
 
 GITHUB_POLICY_SNAPSHOT_SCHEMA = "factory.github_policy_snapshot.v1"
 GITHUB_ASSURANCE_EXCEPTION_SCHEMA = "factory.github_assurance_exception.v1"
-GITHUB_ASSURANCE_DOSSIER_SCHEMA = "factory.github_assurance_dossier.v1"
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 _HEAD = re.compile(r"^[0-9a-f]{40}$")
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@/-]{0,127}$")
@@ -45,10 +49,6 @@ AUTHORITY = {
     "merge": False,
     "policy_write": False,
 }
-
-
-class GitHubAssuranceDossierError(CodedError):
-    """A supplied policy, exception, or review cannot support a dossier."""
 
 
 def _reject(code: str, message: str) -> None:
@@ -531,62 +531,6 @@ def _review(value: object) -> dict[str, Any]:
     return validate_github_proof_review_payload(value)
 
 
-def _render_markdown(core: dict[str, Any]) -> str:
-    findings = (
-        "\n".join(
-            f"- **{item['severity']}** `{item['id']}` - {item['message']}"
-            for item in core["drift"]["findings"]
-        )
-        or "- None."
-    )
-    exceptions = (
-        "\n".join(
-            f"- `{item['id']}` approved by `{item['approved_by']}`, expires `{item['expires_at']}`"
-            for item in core["exceptions"]
-        )
-        or "- None."
-    )
-    disabled = ", ".join(
-        key.replace("_", " ")
-        for key, enabled in sorted(core["authority"].items())
-        if not enabled
-    )
-    return "\n".join(
-        [
-            "# FactoryLine Merge Evidence Dossier",
-            "",
-            f"Commit: `{core['head_sha']}`",
-            f"Dossier SHA-256: `{core['dossier_sha256']}`",
-            "",
-            "## Policy comparison",
-            "",
-            f"Current snapshot: `{core['policy']['current_sha256']}`",
-            f"Baseline snapshot: `{core['policy'].get('baseline_sha256', 'not supplied')}`",
-            "",
-            "## Policy drift",
-            "",
-            findings,
-            "",
-            "## Accepted exceptions",
-            "",
-            exceptions,
-            "",
-            "## Next human action",
-            "",
-            f"- `{core['next_action']['action']}` - {core['next_action']['reason']}",
-            "",
-            "## Authority boundary",
-            "",
-            f"Advisory evidence only. This dossier has no {disabled} authority. It does not fetch or prove the live GitHub configuration, change a rule, approve, merge, sign, or modify source.",
-            "",
-            "```mermaid",
-            core["mermaid"].rstrip(),
-            "```",
-            "",
-        ]
-    )
-
-
 def _policy_context(
     current_policy: object, baseline_policy: object | None
 ) -> tuple[dict[str, Any], str, list[dict[str, str]], str | None]:
@@ -763,34 +707,6 @@ def build_assurance_dossier(
     dossier_sha = _sha(core)
     rendered_core = {**core, "dossier_sha256": dossier_sha}
     return {**rendered_core, "dossier_markdown": _render_markdown(rendered_core)}
-
-
-def _validate_assurance_dossier(value: object) -> dict[str, Any]:
-    if (
-        not isinstance(value, dict)
-        or value.get("schema") != GITHUB_ASSURANCE_DOSSIER_SCHEMA
-    ):
-        _reject(
-            "GITHUB_ASSURANCE_INPUT_INVALID",
-            "a factory.github_assurance_dossier.v1 payload is required",
-        )
-    core = {
-        key: item
-        for key, item in value.items()
-        if key not in {"dossier_sha256", "dossier_markdown", "artifacts"}
-    }
-    if value.get("dossier_sha256") != _sha(core):
-        _reject(
-            "GITHUB_ASSURANCE_INPUT_INVALID",
-            "dossier SHA-256 does not match canonical facts",
-        )
-    expected = _render_markdown({**core, "dossier_sha256": value["dossier_sha256"]})
-    if value.get("dossier_markdown") != expected:
-        _reject(
-            "GITHUB_ASSURANCE_INPUT_INVALID",
-            "dossier markdown does not match canonical facts",
-        )
-    return value
 
 
 def write_assurance_dossier_artifacts(dossier: object, out_dir: Path) -> dict[str, Any]:

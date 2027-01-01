@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assertStructuralParity, javaStructuralFixture, rustStructuralFixture, verifyJavaLegacyTls, verifyGoBuildOptions, verifyGoPeerCertificate, verifyStructuralBundle } from './verify_codeql_structural.mjs';
-import { verifyRuleMutation } from './semgrep_mutation_controls.mjs';
+import { retryableThreadFailure, verifyRuleMutation } from './semgrep_mutation_controls.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const jsonHash = value => hash(JSON.stringify(value));
@@ -150,6 +150,23 @@ export function compiledStructure(receipt, load, commit, language) {
   return { structural_repeats: runs.length, source_sha256: sourceHashes(files) };
 }
 
+// Only explicitly planted controls may be missing. A registered replay passes no exceptions.
+export function verifyPhpScope(coverage, measured, excluded = [], unsupported = []) {
+  const scope = coverage.source_accounting;
+  const missing = [...excluded, ...unsupported].sort();
+  const required = [...measured, ...missing].sort();
+  assert.equal(new Set(required).size, required.length);
+  assert.deepEqual(scope.required_paths, required);
+  assert.deepEqual(scope.measured_paths, [...measured].sort());
+  assert.deepEqual(scope.policy_excluded_paths ?? [], excluded);
+  assert.deepEqual(scope.missing_paths, missing);
+  assert.equal(scope.state, missing.length ? 'INCOMPLETE' : 'COMPLETE');
+  if (missing.length) {
+    assert.equal(coverage.complete, false);
+    assert.ok(coverage.errors.includes('NATIVE_SOURCE_ACCOUNTING_REQUIRED'));
+  }
+}
+
 function phpInterfile(receipt, load, commit) {
   assert.equal(receipt.candidate_commit, commit);
   sourcePins({ [`${profiles}/semgrep-php-interfile.json`]: receipt.profile_sha256 }, []);
@@ -162,15 +179,10 @@ function phpInterfile(receipt, load, commit) {
   assert.equal(bundle.candidate_sha256, candidate);
   assert.equal(coverage.fallback, false);
   assert.deepEqual(coverage.sources, sourceHashes(files));
-  assert.equal(coverage.source_accounting.state, 'COMPLETE');
-  assert.deepEqual(coverage.source_accounting.measured_paths, paths);
-  assert.deepEqual(coverage.source_accounting.policy_excluded_paths, excluded);
+  verifyPhpScope(coverage, paths, excluded);
   const mixed = load('.mixed.adapter.json', receipt.blade_scope.sha256).artifacts['coverage.json'];
-  assert.equal(mixed.complete, false);
-  assert.equal(mixed.source_accounting.state, 'INCOMPLETE');
-  assert.deepEqual(mixed.source_accounting.measured_paths, paths);
-  assert.deepEqual(mixed.source_accounting.policy_excluded_paths, excluded);
-  assert.deepEqual(mixed.source_accounting.missing_paths, ['tests/view.blade.php']);
+  verifyPhpScope(mixed, paths, excluded, ['tests/view.blade.php']);
+  assert.deepEqual(receipt.blade_scope.missing_paths, mixed.source_accounting.missing_paths);
   const findings = {};
   for (const name of ['interfile', 'disabled', 'safe']) {
     const native = load(`.${name}.json`, receipt.controls[name].sha256);
@@ -203,6 +215,10 @@ function patternControls(receipt, load) {
   const baseline = load('.sarif', receipt.native_sarif_sha256);
   assert.deepEqual(receipt.detector_mutations.map(control => control.disabled_rule_id), receipt.native_rule_ids);
   for (const [index, control] of receipt.detector_mutations.entries()) {
+    if (control.resource_retry) {
+      const original = load(`.mutation-${index}-resource.sarif`, control.resource_retry.native_sarif_sha256);
+      assert(retryableThreadFailure(original), 'Invalid native retry evidence');
+    }
     const mutated = load(`.mutation-${index}.sarif`, control.native_sarif_sha256);
     const checked = verifyRuleMutation(baseline, mutated, control.disabled_rule_id);
     assert.deepEqual(checked, Object.fromEntries(Object.keys(checked).map(key => [key, control[key]])));

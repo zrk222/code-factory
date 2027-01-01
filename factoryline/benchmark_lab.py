@@ -1,8 +1,4 @@
-"""Manifest-bound real-defect benchmark evaluation for senior review.
-
-This adapter evaluates results from an external test engine. It never claims to
-have generated a defect corpus or executed the replay commands itself.
-"""
+"""Evaluate external observations or run the separate public seeded corpus."""
 
 from __future__ import annotations
 
@@ -15,13 +11,21 @@ from typing import Any
 from urllib.parse import urlparse
 from importlib.metadata import PackageNotFoundError, version
 
+from . import read_bounded
+from .contract import load_json_object
 from .runtime_audit_common import (
     canonical_bytes,
     exact_keys,
     reject_secret_material,
     require_digest,
 )
-from . import PrefixedCodedError
+from .run_metrics import (
+    BenchmarkError as BenchmarkError,
+    classification_metrics as _public_metrics,
+    _wilson as _wilson,
+    run_launch_benchmark as run_launch_benchmark,
+)
+from functools import partial
 
 
 SCHEMA = "factory.defect-benchmark.v1"
@@ -35,10 +39,6 @@ CATEGORIES = (
     "test_oracle_strength",
 )
 CLEAN_FINDING = "NO_FINDING"
-
-
-class BenchmarkError(PrefixedCodedError):
-    """Stable, fail-closed benchmark contract/result error."""
 
 
 def _nonempty(value: object, field: str, maximum: int = 512) -> str:
@@ -104,23 +104,19 @@ def _validate_case(case: object, index: int, seen: set[str]) -> dict[str, Any]:
         raise BenchmarkError(
             "E_BENCHMARK_CATEGORY", f"unsupported category for {case_id}"
         )
+    digests = {
+        key: require_digest(case.get(key), f"case[{index}].{key}")
+        for key in ("source_sha256", "buggy_sha256", "fixed_sha256")
+    }
     return {
         "id": case_id,
         "category": category,
         "source": _validate_source(case.get("source")),
-        "source_sha256": require_digest(
-            case.get("source_sha256"), f"case[{index}].source_sha256"
-        ),
+        **digests,
         "expected_finding": _nonempty(
             case.get("expected_finding"), f"case[{index}].expected_finding", 512
         ),
         "replay_argv": _argv(case.get("replay_argv"), f"case[{index}].replay_argv"),
-        "buggy_sha256": require_digest(
-            case.get("buggy_sha256"), f"case[{index}].buggy_sha256"
-        ),
-        "fixed_sha256": require_digest(
-            case.get("fixed_sha256"), f"case[{index}].fixed_sha256"
-        ),
     }
 
 
@@ -201,7 +197,9 @@ def _evaluate_case(
     correct = buggy_correct and fixed_correct
     metric = totals[case["category"]]
     metric.update(
-        cases=metric["cases"] + 1, correct_cases=metric["correct_cases"] + int(correct)
+        cases=metric["cases"] + 1,
+        correct_cases=metric["correct_cases"] + int(correct),
+        fixed_residuals=metric["fixed_residuals"] + int(not fixed_correct),
     )
     key = "tn" if clean else "tp"
     metric[key] += int(buggy_correct)
@@ -219,17 +217,44 @@ def _evaluate_case(
     }
 
 
+def _ratio(count: int, denominator: int) -> float | None:
+    return count / denominator if denominator else None
+
+
+def _rate_summary(name: str, count: int, denominator: int, rate: str) -> dict[str, Any]:
+    return {name: count, "denominator": denominator, rate: _ratio(count, denominator)}
+
+
 def _metrics(totals: dict[str, dict[str, int]]) -> dict[str, Any]:
-    result = {}
-    for category, metric in totals.items():
-        recall_den = metric["tp"] + metric["fn"]
-        precision_den = metric["tp"] + metric["fp"]
-        result[category] = {
-            **metric,
-            "recall": metric["tp"] / recall_den if recall_den else None,
-            "precision": metric["tp"] / precision_den if precision_den else None,
-        }
-    return result
+    overall = {
+        k: sum(r[k] for r in totals.values()) for k in next(iter(totals.values()))
+    }
+    all_counts = totals | {"overall": overall}
+    return {category: _metric(counts) for category, counts in all_counts.items()}
+
+
+def _metric(counts: dict[str, int]) -> dict[str, Any]:
+    cases = counts["cases"]
+    detection = counts.copy()
+    del detection["fixed_residuals"]
+    detection["recall"] = _ratio(counts["tp"], counts["tp"] + counts["fn"])
+    detection["precision"] = _ratio(counts["tp"], counts["tp"] + counts["fp"])
+    return {
+        **detection,
+        "detection": detection,
+        "pair": _rate_summary(
+            "pass_count", counts["correct_cases"], cases, "pass_rate"
+        ),
+        "fixed_side": _rate_summary(
+            "residual_count", counts["fixed_residuals"], cases, "residual_rate"
+        ),
+        "control_fpr": _rate_summary(
+            "false_positive_count",
+            counts["fp"],
+            counts["tn"] + counts["fp"],
+            "rate",
+        ),
+    }
 
 
 def evaluate_benchmark(
@@ -249,15 +274,9 @@ def evaluate_benchmark(
             "E_BENCHMARK_RESULT",
             f"case observations differ; missing={missing}, extra={extra}",
         )
-    rows = []
-    totals = {
-        category: {"cases": 0, "correct_cases": 0, "tp": 0, "fn": 0, "tn": 0, "fp": 0}
-        for category in CATEGORIES
-    }
-    rows = [
-        _evaluate_case(case, observations[case["id"]], totals)
-        for case in contract["cases"]
-    ]
+    metric_keys = ("cases", "correct_cases", "fixed_residuals", "tp", "fn", "tn", "fp")
+    totals = {category: dict.fromkeys(metric_keys, 0) for category in CATEGORIES}
+    rows = [_evaluate_case(c, observations[c["id"]], totals) for c in contract["cases"]]
     metrics = _metrics(totals)
     core = {
         "schema": "factory.defect-benchmark-receipt.v1",
@@ -265,10 +284,17 @@ def evaluate_benchmark(
         "benchmark": contract,
         "cases": rows,
         "metrics": metrics,
+        "metrics_scope": {
+            "detection": "buggy",
+            "pair": "both pass",
+            "fixed_side": "fixed flags",
+            "control_fpr": "buggy clean controls",
+        },
+        "observation_provenance": "supplied; execution not verified",
         "decision": "PASS" if all(row["correct"] for row in rows) else "BLOCKED",
         "authority": "none",
         "release_approval": False,
-        "claim_boundary": "Evaluates supplied replay observations; does not execute commands or prove production readiness.",
+        "claim_boundary": "Supplied observations only; replay not executed.",
     }
     receipt = {
         **core,
@@ -283,92 +309,75 @@ def evaluate_benchmark(
 
 def load_benchmark_json(path: Path) -> dict[str, Any]:
     """Load one bounded benchmark JSON object for a review-only CLI input."""
+    return load_json_object(path, BenchmarkError, "E_BENCHMARK_JSON")
+
+
+def _public_cases(corpus: Path):
     try:
-        value = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise BenchmarkError("E_BENCHMARK_JSON", str(exc)) from exc
-    if not isinstance(value, dict):
-        raise BenchmarkError("E_BENCHMARK_JSON", "JSON must be an object")
-    return value
-
-
-def _wilson(successes: int, trials: int) -> list[float] | None:
-    """Return a two-sided 95% Wilson interval, or None without observations."""
-    if not trials:
-        return None
-    z = 1.96
-    p = successes / trials
-    d = 1 + z * z / trials
-    center = (p + z * z / (2 * trials)) / d
-    radius = z * ((p * (1 - p) / trials + z * z / (4 * trials * trials)) ** 0.5) / d
-    return [round(max(0, center - radius), 6), round(min(1, center + radius), 6)]
-
-
-def _public_cases(corpus: Path, payload: bytes | None = None) -> tuple[dict, list]:
-    try:
-        raw = payload if payload is not None else corpus.read_bytes()
-        data = json.loads(raw.decode("utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        with corpus.open("rb") as stream:
+            raw = read_bounded(stream, 16 << 20)
+        if len(raw) > 16 << 20:
+            raise ValueError("corpus exceeds 16 MiB")
+        data = json.loads(raw.decode())
+    except (OSError, ValueError, RecursionError) as exc:
         raise BenchmarkError("E_BENCHMARK_CORPUS", str(exc)) from exc
     cases = data.get("cases") if isinstance(data, dict) else None
     if not isinstance(cases, list) or not cases:
         raise BenchmarkError("E_BENCHMARK_CORPUS", "corpus requires cases")
-    return data, cases
+    if len({_public_case(c, i)[0] for i, c in enumerate(cases)}) != len(cases):
+        raise BenchmarkError("E_BENCHMARK_CORPUS", "duplicate case id")
+    return data, cases, hashlib.sha256(raw).hexdigest()
 
 
 def _public_case(case: object, index: int) -> tuple[str, str]:
     if not isinstance(case, dict) or case.get("category") not in CATEGORIES:
         raise BenchmarkError("E_BENCHMARK_CORPUS", f"invalid case {index}")
     cid = case.get("id")
-    if not isinstance(cid, str) or not cid:
+    if not isinstance(cid, str) or not cid or cid.strip() != cid:
         raise BenchmarkError("E_BENCHMARK_CORPUS", f"invalid case id {index}")
     if not all(
-        isinstance(case.get(key), str)
+        isinstance(case.get(key), str) and case[key].strip()
         for key in ("source", "fixed_source", "expected_finding")
     ):
         raise BenchmarkError("E_BENCHMARK_CORPUS", f"invalid source in case {index}")
     return cid, case["category"]
 
 
-def _public_pair(
-    root: Path, case: dict, index: int, scanner
-) -> tuple[list, list, list]:
+def _public_pair(root, case, index, scanner):
     observed, hashes, sources = [], [], []
     for label, source in (("buggy", case["source"]), ("fixed", case["fixed_source"])):
-        path = root / f"test_{index}_{label}.py"
-        path.write_text(source, encoding="utf-8")
-        digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        # Isolate each side so its counterpart cannot leak into the result.
+        workspace = root / f"{index}_{label}"
+        workspace.mkdir()
+        path = workspace / f"test_{index}_{label}.py"
+        payload = source.encode("utf-8")
+        path.write_bytes(payload)
+        digest = hashlib.sha256(payload).hexdigest()
         hashes.append(digest)
-        result = scanner(root)
-        observed.append(
-            sorted({f["code"] for f in result["findings"] if f["path"] == path.name})
-        )
+        result = scanner(workspace)
+        binding = dict(path=path.name, sha256=digest, bytes=len(payload))
+        findings = result.get("findings")
+        if (
+            result.get("audit_coverage", {}).get("complete") is not True
+            or result.get("sources") != [binding]
+            or not isinstance(findings, list)
+        ):
+            raise BenchmarkError("E_BENCHMARK_RESULT", f"incomplete {index} {label}")
+        codes = set()
+        for row in findings:
+            if not isinstance(row, dict) or row.get("path") != path.name:
+                raise BenchmarkError("E_BENCHMARK_RESULT", "unbound finding")
+            codes.add(_nonempty(row.get("code"), "code"))
+        observed.append(sorted(codes))
         sources.append({"case": case["id"], "side": label, "sha256": digest})
     return observed, hashes, sources
 
 
-def _public_metrics(counts: dict[str, int]) -> dict[str, Any]:
-    rden, pden = counts["tp"] + counts["fn"], counts["tp"] + counts["fp"]
-    return {
-        **counts,
-        "n_positive": rden,
-        "n_predicted_positive": pden,
-        "n_negative": counts["tn"] + counts["fp"],
-        "recall": counts["tp"] / rden if rden else None,
-        "recall_ci95_wilson": _wilson(counts["tp"], rden),
-        "precision": counts["tp"] / pden if pden else None,
-        "precision_ci95_wilson": _wilson(counts["tp"], pden),
-    }
-
-
 def _public_observations(cases: list, totals: dict) -> tuple[list, list]:
-    from functools import partial
     from .review_audits import security_scan
 
     rows, sources = [], []
-    # A tenant boundary is a declared requirement, not something inferred from
-    # a method name. Apply one fixed contract to every buggy and clean input;
-    # the scanner never receives a case label or its expected finding.
+    # Use one tenant contract for both sides. Keep labels out of the scanner.
     scanner = partial(
         security_scan,
         tenant_read_calls=("db.get",),
@@ -376,7 +385,7 @@ def _public_observations(cases: list, totals: dict) -> tuple[list, list]:
     )
     with tempfile.TemporaryDirectory(prefix="factory-public-benchmark-") as tmp:
         for index, case in enumerate(cases):
-            cid, cat = _public_case(case, index)
+            cid, cat = case["id"], case["category"]
             pair, hashes, bindings = _public_pair(Path(tmp), case, index, scanner)
             sources.extend(bindings)
             clean = case["expected_finding"] == CLEAN_FINDING
@@ -404,54 +413,40 @@ def _public_observations(cases: list, totals: dict) -> tuple[list, list]:
 def _public_agent_actions(
     rows: list[dict[str, Any]], corpus_sha256: str
 ) -> list[dict[str, Any]]:
-    actions = []
-    for row in rows:
-        if row["buggy_correct"] and row["fixed_clean"]:
-            continue
-        miss_kind = (
-            "false negative"
-            if not row["buggy_correct"]
-            else "fixed-case false positive"
-        )
-        high_risk = row["category"] in {"tenant_isolation", "test_oracle_strength"}
-        actions.append(
-            {
-                "id": f"benchmark-{row['id']}",
-                "priority": "P1" if high_risk else "P2",
-                "agent_role": "specialty_ai_security_reviewer"
-                if row["category"] in {"tenant_isolation", "stateful_invariant"}
-                else "specialty_ai_test_reviewer",
-                "category": row["category"],
-                "action": f"Investigate the measured {miss_kind} for seeded case {row['id']}; improve detection or reduce the false alarm without changing the public case labels.",
-                "evidence_to_attach": "Candidate scanner rule/source hash, case and corpus hashes, observed finding codes, and a rerun receipt showing buggy/fixed discrimination.",
-                "case_sha256": row["buggy_sha256"],
-                "corpus_sha256": corpus_sha256,
-                "stop_condition": "Keep the benchmark BLOCKED while a required seeded case is missed or a fixed control is falsely flagged.",
-            }
-        )
-    return actions
+    return [
+        {
+            "id": f"benchmark-{row['id']}",
+            "priority": "P1"
+            if row["category"] in {"tenant_isolation", "test_oracle_strength"}
+            else "P2",
+            "agent_role": "specialty_ai_security_reviewer"
+            if row["category"] in {"tenant_isolation", "stateful_invariant"}
+            else "specialty_ai_test_reviewer",
+            "category": row["category"],
+            "action": f"Review seeded case {row['id']} and rerun with unchanged labels.",
+            "evidence_to_attach": "Scanner, case and corpus hashes, findings and rerun receipt.",
+            "case_sha256": row["buggy_sha256"],
+            "corpus_sha256": corpus_sha256,
+            "stop_condition": "Block on misses or false positives.",
+        }
+        for row in rows
+        if not (row["buggy_correct"] and row["fixed_clean"])
+    ]
 
 
 def run_public_benchmark(corpus: Path | None = None) -> dict[str, Any]:
-    """Run the seeded public corpus through review_audits.security_scan.
-
-    Corpus truth is hand-labeled and public. The isolated source snippets are
-    temporary inputs; the production scanner is the only observation engine.
-    """
+    """Scan the public seeded corpus with review_audits.security_scan."""
     corpus = corpus or Path(__file__).parent / "data" / "public_defect_corpus.json"
-    corpus_bytes = Path(corpus).read_bytes()
-    corpus_sha256 = hashlib.sha256(corpus_bytes).hexdigest()
-    data, cases = _public_cases(Path(corpus), corpus_bytes)
+    data, cases, corpus_sha256 = _public_cases(Path(corpus))
     totals = {c: {"tp": 0, "fp": 0, "tn": 0, "fn": 0} for c in CATEGORIES}
     rows, sources = _public_observations(cases, totals)
     metrics = {cat: _public_metrics(counts) for cat, counts in totals.items()}
-    overall = {
-        key: sum(m[key] for m in totals.values()) for key in ("tp", "fp", "tn", "fn")
-    }
-    metrics["overall"] = _public_metrics(overall)
+    metrics["overall"] = _public_metrics(
+        {k: sum(m[k] for m in totals.values()) for k in ("tp", "fp", "tn", "fn")}
+    )
     measured_unsupported_behaviors = {
         category: {
-            "state": "MEASURED",
+            "state": "MEASURED" if metrics[category]["n_positive"] else "UNMEASURED",
             "positive_cases": metrics[category]["n_positive"],
             "true_positives": metrics[category]["tp"],
             "false_negatives": metrics[category]["fn"],
@@ -483,7 +478,7 @@ def run_public_benchmark(corpus: Path | None = None) -> dict[str, Any]:
                     (Path(__file__).parent / name).read_bytes()
                 ).hexdigest(),
             }
-            for name in ("review_audits.py", "benchmark_lab.py")
+            for name in ("review_audits.py", "benchmark_lab.py", "run_metrics.py")
         ],
         "python": platform.python_version(),
         "platform": platform.platform(),
@@ -498,7 +493,7 @@ def run_public_benchmark(corpus: Path | None = None) -> dict[str, Any]:
         else "BLOCKED",
         "authority": "none",
         "release_approval": False,
-        "claim_boundary": "Public hand-labeled seeded Python AST cases; not independently held out, runtime, or production validation. The configured db.get binding is syntax-only and cannot establish tenant identity or isolation. Results are per-category counts for these cases only.",
+        "claim_boundary": "Public hand-labeled seeded Python AST cases; not independently held out, runtime, or production validation. The db.get binding is syntax-only; tenant identity and isolation are unverified. Counts are per category for these cases.",
     }
     core["receipt_sha256"] = hashlib.sha256(canonical_bytes(core)).hexdigest()
     return core
@@ -506,8 +501,14 @@ def run_public_benchmark(corpus: Path | None = None) -> dict[str, Any]:
 
 def main() -> int:
     """Print a measured run of the built-in public seeded corpus."""
-    print(json.dumps(run_public_benchmark(), indent=2, sort_keys=True))
-    return 0
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--launch", action="store_true", help="Score Launch Check")
+    launch = parser.parse_args().launch
+    receipt = run_launch_benchmark() if launch else run_public_benchmark()
+    print(json.dumps(receipt, indent=2, sort_keys=True))
+    return int(receipt["decision"] != "PASS")
 
 
 if __name__ == "__main__":

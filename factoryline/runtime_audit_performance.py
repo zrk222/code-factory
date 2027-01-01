@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from hashlib import sha256
-from math import ceil
+from math import ceil, fsum
 from pathlib import Path
 from statistics import median
 from typing import Any
 
+from . import compat_sha
 from .runtime_audit_common import (
     canonical_bytes,
     exact_keys,
@@ -19,6 +21,10 @@ from .runtime_audit_common import (
     require_str,
 )
 from .runtime_audit_policy import validate_lane_policy
+import os
+import re
+import sys
+import time
 
 AUTHORITATIVE = {"human_confirmed", "trusted_source", "observed_production"}
 ORIGINS = AUTHORITATIVE | {"agent_proposed"}
@@ -693,7 +699,7 @@ def _trace_cohort_metrics(rows: list[dict[str, Any]]) -> dict[str, float]:
     return {
         "success_rate": sum(row["outcome"] == "PASS" for row in rows) / count,
         "abstention_rate": sum(row["outcome"] == "ABSTAIN" for row in rows) / count,
-        "cost_usd_mean": sum(row["cost_usd"] for row in rows) / count,
+        "cost_usd_mean": fsum(row["cost_usd"] for row in rows) / count,
         "latency_ms_p95": latency[ceil(0.95 * count) - 1],
     }
 
@@ -730,22 +736,28 @@ def _trace_threshold_key(item: dict[str, Any]) -> tuple[str, str]:
     return item["category"], item["metric"]
 
 
+def _trace_groups(cohort):
+    groups = {}
+    for row in cohort.values():
+        groups.setdefault(row["category"], []).append(row)
+    return groups
+
+
 def _trace_regression_rows(baseline, candidate, thresholds):
-    categories = sorted({row["category"] for row in baseline.values()})
-    expected = {
-        (category, metric) for category in categories for metric in _TRACE_METRICS
-    }
+    groups = _trace_groups(baseline)
+    expected = {(category, metric) for category in groups for metric in _TRACE_METRICS}
     if {_trace_threshold_key(item) for item in thresholds} != expected:
         raise ValueError("policy must cover every category and mandatory metric")
+    base_metrics = {key: _trace_cohort_metrics(rows) for key, rows in groups.items()}
+    candidate_metrics = {
+        key: _trace_cohort_metrics(rows)
+        for key, rows in _trace_groups(candidate).items()
+    }
     observations = []
     for item in thresholds:
         category, metric = item["category"], item["metric"]
-        before = _trace_cohort_metrics(
-            [row for row in baseline.values() if row["category"] == category]
-        )[metric]
-        after = _trace_cohort_metrics(
-            [row for row in candidate.values() if row["category"] == category]
-        )[metric]
+        before = base_metrics[category][metric]
+        after = candidate_metrics[category][metric]
         regression = before - after if item["operator"] == "gte" else after - before
         passed = _comparison(after, item["operator"], item["limit"]) and (
             regression <= item["max_regression"]
@@ -760,9 +772,7 @@ def _trace_regression_rows(baseline, candidate, thresholds):
                 "limit": item["limit"],
                 "max_regression": item["max_regression"],
                 "state": "PASS" if passed else "FAIL",
-                "paired_cases": sum(
-                    row["category"] == category for row in baseline.values()
-                ),
+                "paired_cases": len(groups[category]),
             }
         )
     return observations
@@ -818,7 +828,124 @@ def evaluate_trace_regression(
             if result["state"] == "FAIL"
             else []
         )
-    except (AnalysisEvidenceError, ValueError, TypeError, KeyError):
+    except (AnalysisEvidenceError, ValueError, TypeError, KeyError, OverflowError):
         pass
     result["receipt_sha256"] = sha256(canonical_bytes(result)).hexdigest()
     return result
+
+
+# The timed child loads the actual console entrypoint. Keep measurement setup
+# outside the product process apart from one exit-time memory sample.
+_SCAN_PROCESS = """
+import atexit, sys
+def peak():
+    if sys.platform == "win32":
+        import ctypes as c
+        # PROCESS_MEMORY_COUNTERS starts with two DWORDs then PeakWorkingSetSize.
+        counters = (c.c_uint32 * 20)()
+        if not c.windll.psapi.GetProcessMemoryInfo(c.c_void_p(-1), c.byref(counters), c.sizeof(counters)):
+            raise c.WinError()
+        size = c.c_size_t.from_buffer(counters, 8).value
+    else:
+        import resource
+        size = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        if sys.platform != "darwin":
+            size *= 1024
+    print("CF_PEAK_BYTES", size, sys.version.split()[0], file=sys.stderr)
+atexit.register(peak)
+from factoryline.cli_bootstrap import main
+sys.exit(main(['scan','--root',sys.argv[1],'--static-only','--json']))
+"""
+
+
+def generate_scan_corpus(root: Path, count: int) -> None:
+    """Generate benign synthetic pricing modules only in a new directory."""
+    if not 1 <= count <= 2000:
+        raise ValueError("expected 1 to 2000 files")
+    root.mkdir()
+    for index in range(count):
+        source = "".join(
+            f"def amount_{j}(units: int) -> int:\n    subtotal = units * {index + j + 1}\n    return max(0, subtotal)\n\n"
+            for j in range(10)
+        )
+        (root / f"prices_{index}.py").write_bytes(source.encode())
+
+
+def _cold_output_digest(report: dict[str, Any]) -> str:
+    """Validate the receipt before excluding clock and pool counts from parity."""
+    core = dict(report)
+    receipt = core.pop("run_receipt_sha256", None)
+    timing = core.get("timing")
+    if not isinstance(timing, dict) or timing.get("python_files_reused") != 0:
+        raise ValueError("missing timing or unexpected cache reuse in cold scan")
+    # Workspace scans attach these fields outside the timed receipt.
+    sealed = {k: v for k, v in core.items() if k not in ("gate", "fast_checks")}
+    if compat_sha(sealed) != receipt:
+        raise ValueError("invalid timed scan receipt")
+    if core.get("fast_checks", {}).get("patterns", {}).get("cache_hits", 0) != 0:
+        raise ValueError("unexpected pattern cache reuse in cold scan")
+    core["timing"] = {
+        k: v
+        for k, v in timing.items()
+        if k
+        not in (
+            "elapsed_ms",
+            "python_ms",
+            "other_ms",
+            "pattern_slots",
+            "pattern_processes",
+        )
+    }
+    return compat_sha(core)
+
+
+def _cold_scan(root: Path, workers: int) -> dict[str, Any]:
+    import subprocess
+
+    start = time.perf_counter()
+    run = subprocess.run(
+        [sys.executable, "-c", _SCAN_PROCESS, str(root)],
+        env={
+            **os.environ,
+            "FACTORY_SCAN_WORKERS": str(workers),
+            "FACTORY_SCAN_CACHE_DIR": "0",
+        },
+        capture_output=True,
+        check=True,
+        timeout=90,
+    )
+    seconds = time.perf_counter() - start
+    peak = re.search(rb"^CF_PEAK_BYTES (\d+) ([\d.]+)\r?$", run.stderr, re.M)
+    report = json.loads(run.stdout)
+    coverage = report["static_security"]["audit_coverage"]
+    if not peak or int(peak[1]) <= 0 or coverage["complete"] is not True:
+        raise ValueError("missing peak RSS or incomplete static coverage")
+    return dict(
+        seconds=seconds,
+        digest=_cold_output_digest(report),
+        peak=int(peak[1]),
+        version=peak[2].decode(),
+        state=report["state"],
+        audited=coverage["files_audited"],
+    )
+
+
+def _scan_measurement() -> int:
+    """Generate synthetic input or measure isolated cold scans."""
+
+    if sys.argv[1:2] == ["--generate"]:
+        generate_scan_corpus(Path(sys.argv[2]), int(sys.argv[3]))
+        return 0
+    if sys.argv[1:2] == ["--measure"]:
+        _, _, root, runs, workers = sys.argv
+        if int(runs) < 1 or int(workers) < 0:
+            raise ValueError("invalid trial or worker count")
+        print(
+            json.dumps([_cold_scan(Path(root), int(workers)) for _ in range(int(runs))])
+        )
+        return 0
+    raise ValueError("expected --generate or --measure")
+
+
+if __name__ == "__main__":
+    raise SystemExit(_scan_measurement())

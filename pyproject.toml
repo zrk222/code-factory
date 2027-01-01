@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "factoryline-code-factory"
-version = "0.52.6"
-description = "Local evidence for AI-built code with configured native security workers, SARIF review, signed claims and human-owned release decisions."
+version = "0.56.8"
+description = "Audit code locally, challenge tests and assemble features with security checks, SARIF review and evidence tied to each change."
 authors = [
   { name = "Richard Katz" },
   { email = "rkatz22@gmail.com" },
@@ -14,7 +14,7 @@ maintainers = [
   { name = "Richard Katz" },
   { email = "rkatz22@gmail.com" },
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 keywords = [
@@ -51,14 +51,13 @@ classifiers = [
   "Intended Audience :: Developers",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Topic :: Software Development :: Build Tools",
   "Topic :: Software Development :: Quality Assurance",
 ]
 dependencies = [
-  "cryptography>=42,<50",
+  "cryptography>=51.0.1,<52",
   "httpx>=0.28,<1",
   "PyYAML>=6,<7",
   "sqlglot==30.23.0",
@@ -73,7 +72,20 @@ Issues = "https://github.com/zrk222/code-factory/issues"
 Changelog = "https://github.com/zrk222/code-factory/releases"
 
 [project.optional-dependencies]
+precision = [
+  "numpy>=1.26,<3",
+  "z3-solver>=4.13,<5",
+  # Both 4.15.8.0 and 4.16.0.0 ship ARM-only dylibs in Intel macOS wheels.
+  "z3-solver==4.15.4.0; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+]
+auto-audit = ["watchfiles>=1.1,<2"]
 factory = [
+  "code-factory-1-spec==0.6.1",
+  "code-factory-2-forge==0.10.10",
+  "code-factory-3-compile==0.6.1",
+  "code-factory-4-design==0.9.1",
+]
+assembly = [
   "code-factory-1-spec==0.6.1",
   "code-factory-2-forge==0.10.10",
   "code-factory-3-compile==0.6.1",
@@ -82,9 +94,14 @@ factory = [
 issues = ["keyring>=25,<26", "truststore>=0.10,<1"]
 blade = ["tree-sitter==0.27.0; python_version >= '3.11'"]
 dev = [
+  "numpy>=1.26,<3",
+  "z3-solver>=4.13,<5",
+  "z3-solver==4.15.4.0; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+  "code-factory-1-spec==0.6.1",
   "psycopg[binary]>=3.2,<4",
   "reportlab>=4,<5",
-  "Pillow==12.3.0",
+  "Pillow==13.0.0; python_version >= '3.11'",
+  "Pillow==12.3.0; python_version < '3.11'",
   "setuptools>=77,<83",
   "hypothesis>=6.135,<7",
   "jsonschema==4.26.0",
@@ -104,7 +121,7 @@ compat = [
 ]
 pdf = ["reportlab>=4,<5"]
 sigstore = ["sigstore>=4.4,<5"]
-enterprise = ["cryptography>=42,<50"]
+enterprise = ["cryptography>=51.0.1,<52"]
 hosted = [
   "gunicorn>=23,<24; platform_system != 'Windows'",
   "psycopg[binary]>=3.2,<4",
@@ -169,13 +186,42 @@ indent-style = "space"
 
 [project.scripts]
 factory = "factoryline.cli_bootstrap:main"
+factory-live = "factoryline.cli_bootstrap:live_main"
+factoryd = "factoryline.cli_studio:factoryd"
+
+[project.entry-points.pytest11]
+code_factory = "factoryline.cli_first_lap"
+
+[tool.uv.workspace]
+members = ["factoryline/factory_core", "packages/factory-mcp", "packages/factory-assembly", "packages/factory-ui"]
+
+[tool.importlinter]
+root_packages = ["factory_core", "factory_mcp", "factory_assembly", "factory_ui"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Core runs with the standard library alone"
+type = "forbidden"
+source_modules = ["factory_core"]
+forbidden_modules = ["factory_assembly", "factory_mcp", "factory_ui", "factoryline", "integrations"]
+
+[[tool.importlinter.contracts]]
+name = "Standalone adapters cannot import the host or integrations"
+type = "forbidden"
+source_modules = ["factory_assembly", "factory_mcp", "factory_ui"]
+forbidden_modules = ["factoryline", "integrations"]
+
+[[tool.importlinter.contracts]]
+name = "Adapters only depend on Core"
+type = "independence"
+modules = ["factory_assembly", "factory_mcp", "factory_ui"]
 
 [tool.setuptools]
-packages = ["factoryline", "factoryline.builtin_packs", "factoryline.security_sensors"]
+packages = ["factoryline", "factoryline.factory_core", "factoryline.builtin_packs", "factoryline.security_sensors"]
 include-package-data = false
 
 [tool.setuptools.package-data]
-factoryline = ["builtin_packs/**/*.json", "builtin_packs/**/*.yaml", "data/*.json", "data/janitor/specs/janitor-rotation.yml", "data/janitor/goldens/janitor_rotation/cases.jsonl", "hosted_console.html", "graph_ops.html", "studio_audit.js", "studio_janitor.html", "studio_activity.html", "studio_live.html"]
+factoryline = ["builtin_packs/**/*.json", "builtin_packs/**/*.yaml", "data/*.json", "data/cf-plan-intake/SKILL.md", "data/cf-plan-intake/agents/openai.yaml", "data/janitor/specs/janitor-rotation.yml", "data/janitor/goldens/janitor_rotation/cases.jsonl", "hosted_console.html", "graph_ops.html", "studio_audit.js", "mutation_registry.html", "mutation_proof.mjs", "studio_janitor.html", "studio_activity.html", "studio_live.html", "studio_integrations.html", "antigravity_live.html", "appforge_gallery.html"]
 
 [tool.setuptools.exclude-package-data]
 factoryline = ["**/__pycache__/*", "**/*.py[cod]"]
@@ -185,9 +231,18 @@ factoryline = ["**/__pycache__/*", "**/*.py[cod]"]
 "share/code-factory/deep-adapters" = ["deploy/deep-adapters/README.md"]
 "share/code-factory/evaluation" = ["scripts/evaluate_jev.mjs", "scripts/jev_evidence.mjs"]
 "share/code-factory/recall" = ["scripts/recall_observer.mjs", "scripts/recall_harness.mjs", "scripts/recall_coverage.mjs", "scripts/recall_losses.mjs", "scripts/lead_hunter_cli.mjs", "scripts/lead_hunter.mjs", "scripts/hunt_sources.mjs", "scripts/lead_router_cli.mjs", "scripts/lead_router.mjs", "scripts/sink_coverage_cli.mjs", "scripts/sink_coverage.mjs"]
-"share/code-factory/deploy/deep-adapters/rules" = ["deploy/deep-adapters/rules/semgrep-sink-coverage.yml"]
+"share/code-factory/deploy/deep-adapters/rules" = ["deploy/deep-adapters/rules/semgrep-sink-coverage.yml", "deploy/deep-adapters/rules/semgrep-pattern-limited.yml"]
 "share/code-factory/deploy/deep-adapters/profiles" = ["deploy/deep-adapters/profiles/semgrep-sink-coverage.json"]
-"share/code-factory/deploy/deep-adapters/hunter" = ["deploy/deep-adapters/hunter/hunter.md"]
+"share/code-factory/deploy/deep-adapters/hunter" = [
+  "deploy/deep-adapters/hunter/hunter.md",
+  "deploy/deep-adapters/hunter/confirm.md",
+  "deploy/deep-adapters/hunter/falsify.md",
+]
 "share/code-factory/skills/factory-specline" = ["skills/factory-specline/SKILL.md"]
 "share/code-factory/skills/factory-prestige" = ["skills/factory-prestige/SKILL.md"]
-"share/code-factory/t3" = ["t3.json", "scripts/t3_checkpoint_projection.mjs"]
+"share/code-factory/antigravity" = ["plugins/code-factory-antigravity/plugin.json", "plugins/code-factory-antigravity/mcp_config.json", "plugins/code-factory-antigravity/hooks.json"]
+"share/code-factory/antigravity/hooks" = ["plugins/code-factory-antigravity/hooks/cf_hook.py"]
+"share/code-factory/antigravity/rules" = ["plugins/code-factory-antigravity/rules/AGENTS.md"]
+"share/code-factory/antigravity/skills/cf-audit" = ["plugins/code-factory-antigravity/skills/cf-audit/SKILL.md"]
+"share/code-factory/antigravity/assets" = ["plugins/code-factory-antigravity/assets/logo.svg"]
+"share/code-factory/t3" = ["t3.json", "scripts/t3_checkpoint_projection.mjs", "scripts/cf-proof.ts"]

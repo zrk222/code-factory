@@ -21,7 +21,7 @@ whether to run the local command and what to do with its evidence.
 
 | Review concern / user impact | FactoryLine response | Proof or reference |
 | --- | --- | --- |
-| SaaS login, payment, and feature access can silently disagree across providers. | **SaaS Reality** offers explicit **Verify SaaS journey** and **View SaaS status** controls. Verification uses workspace-local contract/evidence JSON and writes a hash-bound local receipt covering OAuth/OIDC issuer/audience, tenant/role binding, checkout, verified webhook, entitlement, access, and revocation. Unknowns block green. It never contacts a provider or handles credentials. | `factoryline/saas_proof.py`; `tests/test_saas_proof.py`; `FactoryLineCommands.saasVerify`; `FactoryLineCommands.saasStatus`; `FactoryLineCoreTest`; `docs/SAAS_PROOF.md`. |
+| SaaS login, payment, and feature access can silently disagree across providers. | **SaaS Reality** offers explicit **Verify SaaS journey** and **View SaaS status** controls. Verification uses workspace-local contract/evidence JSON and writes a hash-bound local receipt covering OAuth/OIDC issuer/audience, tenant/role binding, checkout, verified webhook, entitlement, access, and revocation. Unknowns block green. It never contacts a provider or handles credentials. | `factoryline/saas_proof.py`; `tests/test_e2e_proof.py`; `FactoryLineCommands.saasVerify`; `FactoryLineCommands.saasStatus`; `FactoryLineCoreTest`; `docs/SAAS_PROOF.md`. |
 | A slow or frozen-feeling IDE leads to guesswork and risky cache or setting changes. | **Guardian Core** is the first FactoryLine tab. It records at most 20 in-memory aggregate samples over a short local window: heap use, process CPU when available, indexing state, and EDT delay. It exposes an observation timeline and navigation-only review routes. | `FactoryLineGuardian.kt`; `FactoryLineCoreTest.guardian*`; `docs/JETBRAINS_GUARDIAN_CORE.md`. |
 | A plugin can overstate performance or blame another plugin without evidence. | Guardian reports thresholds and transitions only. It never identifies root cause, ranks plugins, predicts duration, changes heap/caches/indexes/settings, or applies a fix. | Guardian assessment copy and tests; `docs/JETBRAINS_GUARDIAN_CORE.md`. |
 | AI-authored or teammate code can look complete while its tests prove little. | Existing **Proof Review**, **Intent Ledger**, **Index Continuity**, and **Workspace Advisor** routes keep review facts separate from a human decision. Guardian opens their tabs; it does not run a CLI command from those routes. | `FactoryLineToolWindow.kt`, `FactoryLineActions.kt`, `plugin.xml`; route unit test in `FactoryLineCoreTest`. |
@@ -53,8 +53,8 @@ needed for this review path.
 
 The paths above describe the original release evidence. After test-module consolidation, current test locations are:
 
-- `tests/test_jetbrains_handshake.py` → `tests/test_codex_metadata.py`
-- `tests/test_judgment.py` → `tests/test_first_lap.py`
+- `tests/test_jetbrains_handshake.py` → `tests/test_change_review.py`
+- `tests/test_judgment.py` → `tests/test_adoption_guide.py`
 
 ## Archived reviewer updates
 
@@ -82,7 +82,7 @@ provider, or MCP account is needed. The plugin remains local and human-led.
 
 The paths above describe the original release evidence. After test-module consolidation, current test locations are:
 
-- `tests/test_jetbrains_handshake.py` → `tests/test_codex_metadata.py`
+- `tests/test_jetbrains_handshake.py` → `tests/test_change_review.py`
 - `tests/test_mcp_setup.py` → `tests/test_mcp.py`
 
 # FactoryLine 0.8.22 — reviewer summary

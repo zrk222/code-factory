@@ -11,6 +11,7 @@ from factoryline.pytest_readiness import probe_attribute_removal
 from factoryline.pytest_readiness import probe_typecheck_transfer
 from factoryline.pytest_readiness import _challenge_environment_digest
 import pytest
+from conftest import run_script
 
 
 def test_challenge_environment_requires_exact_supervisor_runtime_paths(tmp_path):
@@ -213,56 +214,55 @@ def test_typecheck_probe_observes_strict_callable_argument_transfer(tmp_path):
     assert result["source_unchanged"] is True
 
 
-def test_typecheck_probe_observes_dict_item_transfer(tmp_path):
-    source = (
-        "from collections.abc import Callable\n"
-        "class Result:\n    pass\n"
-        "def test_transfer() -> None:\n"
-        "    def handler(\n        value: Result,\n    ) -> Result:\n"
-        "        return Result()\n"
-        '    handlers: dict[str, Callable[[Result], Result]] = {"x": handler}\n'
-    )
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2", "case_3", "case_4", "case_5"),
+    [
+        pytest.param(
+            "from collections.abc import Callable\n"
+            "class Result:\n    pass\n"
+            "def test_transfer() -> None:\n"
+            "    def handler(\n        value: Result,\n    ) -> Result:\n"
+            "        return Result()\n"
+            '    handlers: dict[str, Callable[[Result], Result]] = {"x": handler}\n',
+            6,
+            9,
+            "dict-item",
+            "expected_diagnostic",
+            9,
+            id="test_typecheck_probe_observes_dict_item_transfer",
+        ),
+        pytest.param(
+            "from collections.abc import Callable\n"
+            "class Result:\n    pass\n"
+            "def test_transfer() -> None:\n"
+            "    def handler() -> Result:\n        return Result()\n"
+            '    handlers: dict[str, Callable[[], Result]] = {"x": handler}\n',
+            5,
+            7,
+            "object",
+            "mutation_type",
+            7,
+            id="test_typecheck_probe_widens_return_annotation_to_object",
+        ),
+    ],
+)
+def test_typecheck_probe(case_0, case_1, case_2, case_3, case_4, case_5, tmp_path):
+    source = case_0
     (tmp_path / "typecheck.ini").write_text("[mypy]\nstrict = True\n", encoding="utf-8")
     (tmp_path / "test_transfer.py").write_text(source, encoding="utf-8")
 
     result = probe_typecheck_transfer(
         tmp_path,
         "test_transfer.py::test_transfer",
-        6,
-        9,
+        case_1,
+        case_2,
         "typecheck.ini",
     )
 
     assert result["status"] == "OBSERVED"
-    assert result["expected_diagnostic"] == "dict-item"
+    assert result[case_4] == case_3
     assert result["challenge"]["diagnostics"] == [
-        {"path": "test_transfer.py", "line": 9, "code": "dict-item"}
-    ]
-
-
-def test_typecheck_probe_widens_return_annotation_to_object(tmp_path):
-    source = (
-        "from collections.abc import Callable\n"
-        "class Result:\n    pass\n"
-        "def test_transfer() -> None:\n"
-        "    def handler() -> Result:\n        return Result()\n"
-        '    handlers: dict[str, Callable[[], Result]] = {"x": handler}\n'
-    )
-    (tmp_path / "typecheck.ini").write_text("[mypy]\nstrict = True\n", encoding="utf-8")
-    (tmp_path / "test_transfer.py").write_text(source, encoding="utf-8")
-
-    result = probe_typecheck_transfer(
-        tmp_path,
-        "test_transfer.py::test_transfer",
-        5,
-        7,
-        "typecheck.ini",
-    )
-
-    assert result["status"] == "OBSERVED"
-    assert result["mutation_type"] == "object"
-    assert result["challenge"]["diagnostics"] == [
-        {"path": "test_transfer.py", "line": 7, "code": "dict-item"}
+        {"path": "test_transfer.py", "line": case_5, "code": "dict-item"}
     ]
 
 
@@ -1283,13 +1283,30 @@ def test_assertion_probe_main_reports_only_actual_observation(
     assert __import__("json").loads(capsys.readouterr().out)["status"] == status
 
 
-def test_call_probe_cli_selects_distinct_kind_and_schema(monkeypatch, capsys):
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2"),
+    [
+        pytest.param(
+            "factory.call-propagation-probe.v1",
+            "probe_call_propagation",
+            "call",
+            id="test_call_probe_cli_selects_distinct_kind_and_schema",
+        ),
+        pytest.param(
+            "factory.attribute-removal-probe.v1",
+            "probe_attribute_removal",
+            "attribute",
+            id="test_attribute_probe_cli_selects_distinct_kind_and_schema",
+        ),
+    ],
+)
+def test_call_probe_cli_selects_distinct_kind_and_schema_cases(
+    case_0, case_1, case_2, monkeypatch, capsys
+):
     from factoryline import pytest_readiness
 
-    result = {"schema": "factory.call-propagation-probe.v1", "status": "OBSERVED"}
-    monkeypatch.setattr(
-        pytest_readiness, "probe_call_propagation", lambda *a, **k: result
-    )
+    result = {"schema": case_0, "status": "OBSERVED"}
+    monkeypatch.setattr(pytest_readiness, case_1, lambda *a, **k: result)
 
     assert (
         pytest_readiness.main(
@@ -1301,7 +1318,7 @@ def test_call_probe_cli_selects_distinct_kind_and_schema(monkeypatch, capsys):
                 "--line",
                 "2",
                 "--kind",
-                "call",
+                case_2,
             ]
         )
         == 0
@@ -1365,35 +1382,6 @@ def test_typecheck_resolves_explicit_top_level_callback_transfer(tmp_path):
     assert result["challenge"]["diagnostics"] == [
         {"path": "test_transfer.py", "line": transfer, "code": "arg-type"}
     ]
-
-
-def test_attribute_probe_cli_selects_distinct_kind_and_schema(monkeypatch, capsys):
-    from factoryline import pytest_readiness
-
-    result = {
-        "schema": "factory.attribute-removal-probe.v1",
-        "status": "OBSERVED",
-    }
-    monkeypatch.setattr(
-        pytest_readiness, "probe_attribute_removal", lambda *a, **k: result
-    )
-
-    assert (
-        pytest_readiness.main(
-            [
-                "--root",
-                ".",
-                "--nodeid",
-                "test_case.py::test_case",
-                "--line",
-                "2",
-                "--kind",
-                "attribute",
-            ]
-        )
-        == 0
-    )
-    assert __import__("json").loads(capsys.readouterr().out) == result
 
 
 def test_attribute_probe_cli_runs_baseline_and_native_mutation(tmp_path, capsys):
@@ -1522,8 +1510,7 @@ def test_mutation_failure_visible_matches_full_frame_identity(tmp_path):
     from factoryline.pytest_readiness import _mutation_failure_visible
 
     path = tmp_path / "case.py"
-    namespace = {}
-    exec(compile("def target():\n    assert False\n", str(path), "exec"), namespace)
+    namespace = vars(run_script("def target():\n    assert False\n", path))
     with pytest.raises(AssertionError) as caught:
         namespace["target"]()
 
@@ -2058,8 +2045,7 @@ def test_challenge_frame_identity_comprehension_lambda_qualname(tmp_path):
         "def make():\n    return [lambda: 7 for item in range(1)][0]\n",
         encoding="utf-8",
     )
-    namespace = {}
-    exec(compile(source.read_text(encoding="utf-8"), str(source), "exec"), namespace)
+    namespace = vars(run_script(source.read_text(encoding="utf-8"), source))
     actual_code = namespace["make"]().__code__
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
     manifest = {"test_case.py": digest}
@@ -2133,8 +2119,7 @@ def test_challenge_compiled_frame_names_follow_runtime_comprehension_scopes(
         "    return [lambda: 6 for _ in (0,)][0]\n",
         encoding="utf-8",
     )
-    namespace = {}
-    exec(compile(source.read_text(encoding="utf-8"), str(source), "exec"), namespace)
+    namespace = vars(run_script(source.read_text(encoding="utf-8"), source))
     functions = [
         namespace["module_values"][0],
         namespace["Container"].values.pop(),

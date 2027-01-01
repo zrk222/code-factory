@@ -1,6 +1,8 @@
 package app.factoryline.intellij
 
 import com.intellij.ide.BrowserUtil
+import com.intellij.openapi.components.service
+import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
@@ -703,6 +705,31 @@ object FactoryLineController {
             override fun onSuccess() {
                 if (result.exitCode == 0 && !result.timedOut) {
                     FactoryLinePanels.show(project, MeterSummary.fromJson(result.output))
+                } else {
+                    FactoryLinePanels.show(project, result)
+                }
+            }
+        })
+    }
+
+    fun openLive(project: Project) {
+        if (!TrustedProjects.isProjectTrusted(project)) return
+        project.service<FactoryLineLivePanel>().reopenLoaded { attachLive(project) }
+    }
+
+    private fun attachLive(project: Project) {
+        if (!FactoryLineExecutionConfirmation.confirm(project, "Open Code Factory Live")) return
+        ProgressManager.getInstance().run(object : Task.Backgroundable(project, "Code Factory Live", true) {
+            private lateinit var result: CommandResult
+            override fun run(indicator: com.intellij.openapi.progress.ProgressIndicator) {
+                result = FactoryLineRunner.live(project)
+            }
+
+            override fun onSuccess() {
+                if (project.isDisposed || !TrustedProjects.isProjectTrusted(project)) return
+                val link = StudioUrl.activity(result.output)
+                if (!result.timedOut && result.exitCode == 0 && link != null) {
+                    if (!project.service<FactoryLineLivePanel>().show(link)) BrowserUtil.browse(link)
                 } else {
                     FactoryLinePanels.show(project, result)
                 }

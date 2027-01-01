@@ -152,14 +152,30 @@ def _manifest_structure_errors(manifest: dict[str, Any], root: Path) -> list[str
     return []
 
 
+_SUB_MANIFEST_SCHEMAS = {
+    "generator/adapter.json": "factory.pack.generator.v1",
+    "validators/manifest.json": "factory.pack.validators.v1",
+    "goldens/manifest.json": "factory.pack.goldens.v1",
+    "canaries/manifest.json": "factory.pack.canaries.v1",
+    "ux-states/manifest.json": "factory.pack.ux-states.v1",
+    "migration-policy.json": "factory.pack.migration-policy.v1",
+}
+
+
+def _sub_manifest_schema_errors(documents: dict[str, dict[str, Any]]) -> list[str]:
+    return [
+        f"{relative} schema must be {schema}"
+        for relative, schema in _SUB_MANIFEST_SCHEMAS.items()
+        if documents[relative].get("schema") != schema
+    ]
+
+
 def _manifest_content_errors(manifest: dict[str, Any], root: Path) -> list[str]:
-    errors: list[str] = []
-    generator = _load_json(root / "generator" / "adapter.json")
-    validators = _load_json(root / "validators" / "manifest.json")
-    goldens = _load_json(root / "goldens" / "manifest.json")
-    canaries = _load_json(root / "canaries" / "manifest.json")
-    ux = _load_json(root / "ux-states" / "manifest.json")
-    migration = _load_json(root / "migration-policy.json")
+    documents = {
+        relative: _load_json(root / relative) for relative in _SUB_MANIFEST_SCHEMAS
+    }
+    errors = _sub_manifest_schema_errors(documents)
+    generator, validators, goldens, canaries, ux, migration = documents.values()
     if generator.get("adapter") != manifest.get("generator_adapter"):
         errors.append("generator adapter does not match pack.yaml")
     if not validators.get("validators"):
@@ -361,7 +377,7 @@ def validate_pack(
 
 
 def builtin_packs() -> list[dict[str, Any]]:
-    """Return validated metadata for every capability pack shipped with Code Factory."""
+    """Return parsed pack.yaml metadata for each shipped pack; validate_pack() verifies one."""
     result = []
     if not BUILTIN_ROOT.is_dir():
         raise CapabilityPackError(

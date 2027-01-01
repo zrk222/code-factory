@@ -16,25 +16,53 @@ import re
 import stat
 import tempfile
 import time
-import copy
 
-from .lifecycle_ledger import lifecycle_projection
-from .operations_control import operations_control_projection
-from .oracle_firewall import oracle_firewall_projection
-from .repair_loop import repair_loop_projection
-from .runtime_audit import runtime_audit_status
-from .deep_audit import deep_audit_status
+from importlib import import_module
+
 from .protocol import MissionControlState
-from .release_integrity import release_integrity
-from .supply_chain import supply_chain_status
-from .context_efficiency import context_efficiency_status
-from .intake_parameters import intake_parameters_status
-from .audit_action_refs import _security_scan_report_candidate_payload
+
+from .audit_action_refs import (
+    _security_scan_report_candidate_payload,
+    _bind_security_scan_collection_observation,
+    _capture_security_scan_collection,
+    _security_scan_hash,
+    security_scan_pytest_collection_snapshot as security_scan_pytest_collection_snapshot,
+)
 from .runtime_audit_common import (
     _stable_read_identity,
     canonical_bytes,
     parse_json_bytes,
     _stat_identity,
+)
+
+
+def _deferred_reader(module: str, name: str):
+    """The daily start screen only reads security receipts; load full readers on use."""
+
+    def read(root):
+        return getattr(import_module(f".{module}", __package__), name)(root)
+
+    read.__name__ = read.__qualname__ = name
+    return read
+
+
+lifecycle_projection = _deferred_reader("lifecycle_ledger", "lifecycle_projection")
+operations_control_projection = _deferred_reader(
+    "operations_control", "operations_control_projection"
+)
+oracle_firewall_projection = _deferred_reader(
+    "oracle_firewall", "oracle_firewall_projection"
+)
+repair_loop_projection = _deferred_reader("repair_loop", "repair_loop_projection")
+runtime_audit_status = _deferred_reader("runtime_audit", "runtime_audit_status")
+deep_audit_status = _deferred_reader("deep_audit", "deep_audit_status")
+release_integrity = _deferred_reader("release_integrity", "release_integrity")
+supply_chain_status = _deferred_reader("supply_chain", "supply_chain_status")
+context_efficiency_status = _deferred_reader(
+    "context_efficiency", "context_efficiency_status"
+)
+intake_parameters_status = _deferred_reader(
+    "intake_parameters", "intake_parameters_status"
 )
 
 
@@ -82,6 +110,7 @@ def project_daily_action(
             "plan_id": plan.get("plan_id"),
             "assurance_level": plan.get("assurance_level"),
             "manifest_sha256": manifest_sha256,
+            "manifest_binding": "SUPPLIED_DIGEST_ONLY",
             "changed_paths_sha256": plan.get("changed_paths_sha256"),
             "plan_sha256": plan.get("plan_sha256"),
         },
@@ -89,7 +118,7 @@ def project_daily_action(
         "blockers": {key: value for key, value in blockers.items() if value},
         "primary_action": {"id": action[0], "label": action[1], "command": None},
         "authority": dict(AUTHORITY),
-        "claim_boundary": "A schedule is a plan only; global completeness and execution are not established.",
+        "claim_boundary": "A supplied manifest digest is not source verification; plans do not establish execution.",
     }
 
 
@@ -122,19 +151,20 @@ def _daily_primary_action(state, blockers, audit_state, counts, schedule):
     return "select_task_checks", "Select task checks"
 
 
+def _quoted(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
 def _daily_read_command(root, schedule_path):
     if root is None:
         return None
 
-    def quote(value):
-        return "'" + str(value).replace("'", "''") + "'"
-
     route = (
         "mission-control status"
         if schedule_path is None
-        else f"home --schedule {quote(schedule_path)}"
+        else f"home --schedule {_quoted(schedule_path)}"
     )
-    return f"factory {route} --root {quote(Path(root).resolve())} --json"
+    return f"factory {route} --root {_quoted(Path(root).resolve())} --json"
 
 
 def _daily_schedule_projection(schedule):
@@ -215,9 +245,47 @@ def read_daily_action(root: Path, schedule: str | None = None) -> dict[str, Any]
         return incomplete_daily_action(root)
 
 
+def _daily_action_lines(
+    action: dict[str, Any], root: Path, bricks: tuple[int, int], proof: dict[str, int]
+) -> list[str]:
+    """Plain start-screen lines for scripts and agents, without internal paths."""
+
+    def words(value: Any) -> str:
+        return str(value or "unknown").replace("_", " ").lower()
+
+    primary = action.get("primary_action") or {}
+    if primary.get("id") == "inspect_evidence_gaps" and not any(proof.values()):
+        # A new workspace has no evidence to inspect: offer the first useful command.
+        primary = {
+            "label": "See whether one of your tests catches a real break",
+            "command": f"factory first-proof --mine --root {_quoted(Path(root).resolve())}",
+        }
+    lines = [
+        f"Code Factory: {Path(root).resolve().name}",
+        f"next     : {primary.get('label') or 'Review the latest evidence'}",
+    ]
+    if primary.get("command"):
+        lines.append(f"run      : {primary['command']}")
+    evidence = words(action.get("evidence_state")).removeprefix("evidence ")
+    lines.append(
+        f"state    : evidence {evidence}; audit {words(action.get('audit_state'))}"
+    )
+    if blockers := action.get("blockers"):
+        listed = ", ".join(f"{count} {words(name)}" for name, count in blockers.items())
+        lines.append(f"blockers : {listed}")
+    if bricks[0]:
+        lines.append(f"bricks   : {bricks[0]} of {bricks[1]} installed")
+    else:
+        lines.append("Core ready. Companion tools are optional for local checks.")
+    if any(proof.values()):
+        counts = (f"{n} {words(name)}" for name, n in proof.items() if n)
+        lines.append("proof    : " + ", ".join(counts))
+    return lines
+
+
 def daily_schedule_plan(root: Path, supplied_path: str | Path) -> dict[str, Any]:
     """Load an explicitly selected, workspace-contained manifest and plan only."""
-    from .incremental_scheduler import plan_incremental, validate_schedule_manifest
+    from .proof_reuse import plan_incremental, validate_schedule_manifest
 
     try:
         workspace = Path(root).resolve()
@@ -368,17 +436,6 @@ def _fingerprint(value: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _security_scan_hash(value: Any, *, ensure_ascii: bool) -> str:
-    encoded = json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=ensure_ascii,
-        allow_nan=False,
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
-
-
 def _security_scan_add_binding(
     rows: dict[str, dict[str, Any]], row: Any, role: str
 ) -> None:
@@ -457,27 +514,6 @@ def _security_scan_report_error(report: Any) -> str | None:
     return None
 
 
-def security_scan_pytest_collection_snapshot(
-    root: Path, *, security_only: bool = False
-) -> dict[str, Any]:
-    """Capture effective pytest collection settings without executing project code."""
-    from .review_audits import _pytest_collection_config
-
-    patterns, identity = _pytest_collection_config(
-        Path(root).resolve(), allow_unknown=security_only
-    )
-    return {**identity, "patterns": sorted(patterns)}
-
-
-def _capture_security_scan_collection(root, security_only):
-    try:
-        return security_scan_pytest_collection_snapshot(
-            root, security_only=security_only
-        )
-    except Exception:
-        return None
-
-
 def prepare_security_scan_receipt_report(
     root: Path,
     report: dict[str, Any],
@@ -536,128 +572,6 @@ def prepare_security_scan_receipt_report(
         report, before_collection, after
     )
     return review_audits._seal_security_scan(prepared)
-
-
-def _bind_security_scan_collection_observation(
-    report,
-    before,
-    after,
-    *,
-    scan_identity=None,
-    final=None,
-    final_checked=False,
-    strict_transaction=False,
-):
-    """Bind collection observations into a report before its independent seal."""
-    prepared = copy.deepcopy(report)
-    oracle = prepared.get("oracle_context")
-    if not isinstance(oracle, dict):
-        raise ValueError("security scan oracle context is malformed")
-    if scan_identity is None:
-        scan_identity = oracle.get("static_pytest_collection")
-    scan_matches = not strict_transaction or (
-        isinstance(scan_identity, dict)
-        and isinstance(before, dict)
-        and {key: value for key, value in before.items() if key != "patterns"}
-        == scan_identity
-    )
-    previous = oracle.get("pytest_collection")
-    prior_state = previous.get("capture_state") if isinstance(previous, dict) else None
-    prior_drift = prior_state == "changed_during_scan"
-    diverged = (
-        prior_drift
-        or isinstance(before, dict)
-        and isinstance(after, dict)
-        and before != after
-        or strict_transaction
-        and isinstance(before, dict)
-        and isinstance(scan_identity, dict)
-        and not scan_matches
-        or final_checked
-        and isinstance(final, dict)
-        and isinstance(after, dict)
-        and final != after
-    )
-    stable = (
-        isinstance(before, dict)
-        and isinstance(after, dict)
-        and before == after
-        and scan_matches
-        and (not strict_transaction or isinstance(scan_identity, dict))
-        and (not final_checked or isinstance(final, dict) and final == after)
-        and not prior_drift
-    )
-    capture_state = (
-        "stable_pre_post"
-        if stable
-        else "changed_during_scan"
-        if diverged
-        else "collection_unresolved"
-    )
-    collection = {
-        **(after if isinstance(after, dict) else {}),
-        "capture_state": capture_state,
-        "capture_observations": {
-            "before": before,
-            **({"scan": scan_identity} if strict_transaction else {}),
-            "post_scan": after,
-        },
-    }
-    if final_checked:
-        collection["capture_observations"]["final"] = final
-    oracle["pytest_collection"] = collection
-    configs = oracle.get("configuration_sources")
-    if not isinstance(configs, list):
-        raise ValueError("security scan configuration manifest is malformed")
-    observed = (after, final) if final_checked else (after,)
-    for item in observed:
-        if (
-            isinstance(item, dict)
-            and isinstance(item.get("path"), str)
-            and isinstance(item.get("sha256"), str)
-            and type(item.get("bytes")) is int
-        ):
-            row = {
-                "path": item["path"],
-                "sha256": item.get("sha256"),
-                "bytes": item.get("bytes"),
-            }
-            existing_index = next(
-                (
-                    index
-                    for index, existing in enumerate(configs)
-                    if isinstance(existing, dict)
-                    and existing.get("path") == row["path"]
-                ),
-                None,
-            )
-            if existing_index is None:
-                configs.append(row)
-            else:
-                configs[existing_index] = row
-            configs.sort(key=lambda item: item.get("path", ""))
-    if not stable:
-        coverage = prepared.get("audit_coverage")
-        source_limit_blocked = (
-            oracle.get("mode") == "not_assessed_source_limit"
-            or isinstance(coverage, dict)
-            and coverage.get("measurement_state") == "blocked"
-        )
-        if prepared.get("state") != "BLOCKED" or not source_limit_blocked:
-            prepared["state"] = "INCOMPLETE"
-        reason = (
-            "Pytest collection configuration changed during the scan; rerun before relying on coverage."
-            if diverged
-            else "Pytest collection configuration could not be verified; rerun before relying on coverage."
-        )
-        prepared["action_summary"] = (
-            str(prepared.get("action_summary", "")) + " " + reason
-        ).strip()
-    prepared["source_manifest_sha256"] = _security_scan_hash(
-        {"sources": prepared.get("sources", []), "oracle_context": oracle},
-        ensure_ascii=False,
-    )
-    return prepared
 
 
 def _security_scan_receipt_directory(root: Path, *, create: bool) -> Path:

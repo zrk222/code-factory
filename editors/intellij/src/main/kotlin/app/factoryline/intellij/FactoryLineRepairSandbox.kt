@@ -713,7 +713,7 @@ class FactoryLineRepairSandboxPanel(private val project: Project) : JPanel(Borde
         val config = """
             {
               "mcpServers": {
-                "factoryline": {
+                "code-factory": {
                   "command": "${escaped(command)}",
                   "args": ["mcp", "serve", "--root", "${escaped(root)}"]
                 }

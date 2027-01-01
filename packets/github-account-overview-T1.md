@@ -1,4 +1,4 @@
-# TASK PACKET T1 — github-account-overview
+# TASK PACKET T1 â€” github-account-overview
 <!-- One session. Finish, verify, stop. Context resets after this. -->
 
 ## Your single task
@@ -7,7 +7,7 @@ Implement the bounded, sanitized GET-only provider snapshot and negative/boundar
 ## Slice (you may only create/modify files here + tests)
 factoryline
 
-## Files in scope (R_f — read nothing else except context/PROGRESS.md)
+## Files in scope (R_f â€” read nothing else except context/PROGRESS.md)
 - factoryline/github_account_overview.py
 - tests/test_github_account_overview.py
 
@@ -22,7 +22,7 @@ factoryline
 - Authentication contract: only the existing `gh auth` session for the host parsed from `origin`; never call `gh auth token`, read token files, or accept a token parameter.
 - Provider contract: use GitHub REST HTTP GET via `gh api --method GET`, no shell. Independent identity, repository, pull/issue, Actions, release, and ruleset reads run concurrently with at most six workers. Fetch default-branch protection after repository metadata.
 
-### Acceptance (verbatim — do not reinterpret)
+### Acceptance (verbatim â€” do not reinterpret)
 ```gherkin
 Scenario: read an authenticated repository overview
   Given a workspace with a valid GitHub origin and connected gh session
@@ -40,8 +40,9 @@ Scenario: report disconnected or unresolved sources
   Given `cli_state` is `MISSING`, `authentication_state` is `DISCONNECTED`, or `origin_state` is `UNRESOLVED`
   When an overview is requested
   Then REQ_GHOV_08, REQ_GHOV_11, REQ_GHOV_12, and REQ_GHOV_13 yield explicit unavailable states
+```
 
 ## CONSTITUTION DIGEST: one task only; read ONLY listed files; tests ship with code; never touch skeleton/; never add deps without ADR; never leave stubs; decision logic goes to the factory, not inline; stop and ask on ambiguity.
 
 ## Definition of done
-Run: `rtk proxy python -m pytest tests/test_github_account_overview.py -q` — must pass. Then STOP and report the diff summary.
+Run: `rtk proxy python -m pytest tests/test_github_account_overview.py -q` â€” must pass. Then STOP and report the diff summary.

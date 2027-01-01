@@ -1363,3 +1363,68 @@ def test_django_selected_consumer_materializes_guard_roots(monkeypatch):
     assert all(
         expected in roots_by_tree[id(trees[path])] for path in (url_path, view_path)
     )
+
+
+def test_security_effect_audit_is_independent_and_cache_bound(monkeypatch):
+    import ast
+    from pathlib import Path
+    import pytest
+    from factoryline import credential_endpoint_admission as admission
+    from factoryline import runtime_audit_integrity as runtime
+    from factoryline import security_effect_audit as owner
+    from factoryline import semantic_credential_sensor as sensor
+
+    tree = ast.parse(Path(owner.__file__).read_bytes())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            assert node.level == 0 and not node.module.startswith("factoryline")
+        if isinstance(node, ast.Import):
+            assert all(not alias.name.startswith("factoryline") for alias in node.names)
+    assert owner.SECURITY_EFFECT_CONTRACTS is admission.SECURITY_EFFECT_CONTRACTS
+    assert owner.SECURITY_EFFECT_CONTRACTS is sensor.SECURITY_EFFECT_CONTRACTS
+    with pytest.raises(TypeError):
+        owner._YAML_TYPED_CONSUMER_SLOTS["yaml.load"] = ("Loader", 0)
+    assert owner._yaml_load_signature_shape in runtime.credential_validation_helpers()
+
+    def replacement(call):
+        return False
+
+    replacement.__module__ = owner.__name__
+    monkeypatch.setattr(owner, "_yaml_load_signature_shape", replacement)
+    assert replacement in runtime.credential_validation_helpers()
+    assert not sensor.yaml_load_call_signature(
+        ast.parse("yaml.load(data)").body[0].value
+    )
+
+
+def test_yaml_effect_owner_and_sensor_bindings_invalidate_warm_proof(
+    tmp_path, monkeypatch
+):
+    import ast
+    from factoryline import review_audits, review_integrity, runtime_audit_integrity
+    from factoryline import (
+        security_configuration as config,
+        security_effect_audit as effects,
+    )
+    from factoryline import semantic_credential_sensor as sensor
+
+    tree = ast.parse("import yaml\nyaml.load(data, Loader=yaml.SafeLoader)")
+    review_integrity.bind_security_call_scopes(tree)
+    aliases = review_audits._security_aliases(list(ast.walk(tree)))
+    call = tree.body[1].value
+    key = review_audits._oracle_context_cache_key
+    before = key(tmp_path, [], {})
+    assert config.yaml_safe_loader(call, aliases)
+    with monkeypatch.context() as patch:
+
+        def refuse(call):
+            return False
+
+        patch.setattr(sensor, "yaml_load_call_signature", refuse)
+        assert not config.yaml_safe_loader(call, aliases)
+        assert refuse in runtime_audit_integrity.credential_validation_helpers()
+        assert key(tmp_path, [], {}) != before
+    with monkeypatch.context() as patch:
+        patch.setattr(effects, "_YAML_TYPED_CONSUMER_SLOTS", {})
+        assert key(tmp_path, [], {}) != before
+    assert key(tmp_path, [], {}) == before

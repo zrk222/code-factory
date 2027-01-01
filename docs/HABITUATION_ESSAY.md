@@ -75,7 +75,7 @@ eyes—not a louder AI verdict.
 ## Try it, challenge it, improve it
 
 The feature is local-first and deliberately conservative. Read the
-[habituation release notes](RELEASE_NOTES_0.26.0.md), inspect the
+[habituation release notes](RELEASE_HISTORY_0.24.0-0.46.7.md#docs-release-notes-0-26-0-md), inspect the
 [proof and policy boundary](VERIFY_POLICY.md), or run it against a small,
 non-sensitive review sample. If its assumptions are wrong for your team, that is
 the useful feedback: the goal is a falsifiable safety control, not a story about

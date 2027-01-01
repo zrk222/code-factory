@@ -61,11 +61,66 @@ This candidate guidance is not evidence of installation, registry publication
 or a replacement of immutable public `0.48.1` packages. Required CI and versioned
 distribution gates remain separate.
 
+### RED-TEAM · 25-tool MCP security suite
+
+Use the optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) in the separate CLI to retrieve a brief and compare redacted reports in Graph Ops. Keep the service key out of prompts.
+
+**Free basic audit and two free deep reports per agent key.** This powerful suite stays private to limit misuse. Authorized reviews only. [See access options](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge).
+
+## Connect tickets to local proof
+
+Open **Factory Studio → Integrations** and choose the tracker for this project.
+Each user signs in with their own account. Keep credentials out of Studio forms.
+
+- **Linear** — Start Studio with the `issues` extra, choose **Connect Linear**,
+  then approve the requested permissions. **Load teams and completed states**
+  lists destinations from that workspace. Select a team and its completed
+  state or enter the IDs manually if the list is incomplete.
+- **Jira Cloud** — Install [Atlassian CLI](https://developer.atlassian.com/cloud/acli/guides/how-to-get-started/)
+  on the host outside the project. Choose **Connect Jira**, finish sign-in
+  in the browser and paste the issue URL, for example
+  `https://your-team.atlassian.net/browse/APP-123`. The active site must
+  match before lookup. Import checks the returned site, ID and issue key.
+  Browser sign-in supports reading and local drafting only.
+- **Managed Jira sync** — On a managed host, the operator can configure
+  `FACTORY_JIRA_SITE` with the exact HTTPS site and supply private
+  `FACTORY_JIRA_EMAIL` and `FACTORY_JIRA_TOKEN` values. Restart Studio
+  after changing the environment. **Check local setup** checks configuration
+  only. Import a known ticket to verify access.
+
+The Jira browser path also works from the project terminal.
+
+```console
+factory issues connect --provider jira --web
+factory issues import --provider jira --web --site https://your-team.atlassian.net --issue APP-123 --json
+```
+
+### Review the evidence
+
+- **Import issue** fetches one ticket by key and saves its untrusted contents in
+  a local receipt. Enter reviewed criteria, one per line, to get a local draft
+  command. Supply the matching workflow contract and observations. A missing
+  mapping blocks the draft. Importing alone gives no authority to write.
+- **Preview sync** checks a clean Git branch and reports proposed tracking,
+  proposed closure checks and items for review. It uses the existing Python
+  static gate. The ticket import is separate from branch-wide issue tracking.
+- **Copy preview command** repeats the exact target in the terminal. Review
+  the local receipt before adding `--apply`. A fresh proof and matching remote
+  evidence are required to close a ticket. Preview never publishes a comment,
+  creates a ticket or closes one.
+
+Changing the target clears the displayed receipt. The CLI also supports a
+specific trusted test with First Proof, as described below.
+
 ## Connect your own Linear workspace
 
 The source candidate uses a public Code Factory OAuth application, so every CF
 user can authorize their own workspace. No owner account or shared API token is
 required. Install CF with the `issues` extra to enable secure OS-vault storage.
+Open `factory studio`, then choose **Integrations → Linear**. Enter a connection
+name and choose **Connect Linear**. Complete the consent screen in your browser.
+Enable **Request permission to create issues and update their status during approved syncs** if
+you plan to apply syncs. Use a separate connection name for a separate grant.
 
 ```console
 factory issues connect --connection work
@@ -78,8 +133,9 @@ factory issues disconnect --connection work
 
 Connect opens Linear's own consent screen using PKCE S256. Each connection pins
 the consenting user and workspace; tokens stay in that local user's secure OS
-credential vault. Only read and comment creation are requested. No client secret
-is embedded. Named connections permit separate workspaces without sharing
+credential vault. The default grant requests read and comment creation. To
+authorize status changes from CLI, add `--enable-sync` to `factory issues connect`.
+The OAuth client is public. Named connections permit separate workspaces without sharing
 credentials; refresh preserves identity pins and disconnect confirms revocation.
 The fixed loopback callback closes after completion or timeout.
 
@@ -93,16 +149,68 @@ remote readback. Uncertain writes and more than 100 comments stop safely.
 Jira Cloud and automation may use explicit `--expert-token` mode with private
 `FACTORY_JIRA_EMAIL`/`FACTORY_JIRA_TOKEN` or `FACTORY_LINEAR_TOKEN`. Jira import
 also requires `--site https://your-team.atlassian.net`. An existing Linear OAuth
-access token uses `FACTORY_LINEAR_AUTH=oauth`. No issue is automatically closed;
-a ticket never authorizes code execution, repair or release.
+access token uses `FACTORY_LINEAR_AUTH=oauth`. A ticket never authorizes code
+execution, repair or release.
+
+Give a local agent the bundled
+[Linear agent profile](../factoryline/data/linear-agent-profile.json) and the
+approved connection name. Run `factory issues manifest --json` to print the
+installed profile. It describes CLI argument arrays the agent can run under
+the same OS user. Factory resolves the grant at execution time.
+The agent can check the saved connection and preview evidence sync for the
+supplied team and completed-state UUIDs.
+
+```console
+factory issues status --connection work --json
+factory issues sync --connection work --team TEAM_UUID --completed-state STATE_UUID --json
+factory issues sync --connection work --team TEAM_UUID --completed-state STATE_UUID --apply --json
+```
+
+Replace `TEAM_UUID` and `STATE_UUID` with IDs from the intended Linear team.
+Review the preview before approving an apply. Applying requires the optional
+`issues:create` scope, which covers creation and updates. The sync can create
+tracked findings and transition previously tracked issues when evidence clears.
+`CONNECTED` means the local vault holds a grant. Use `sync_enabled` to check
+the write permission. `PREVIEW` reports local findings, `APPLIED` reports the
+verified actions in the receipt, and `INCOMPLETE` calls for review before retrying.
+An item marked `PROFILE_REVIEW_REQUIRED` keeps its existing issue binding.
+Review it against the current proof profile before changing the ticket. If the
+opening evidence was removed from the issue description, restore the original
+finding ID and opening receipt block before retrying sync.
+Use the receipt's gate, commit and proof hash to identify what was checked.
+The default is a local Python static scan. For an explicitly approved test,
+add `--test FILE::NAME --python PATH_TO_PROJECT_PYTHON` to the preview and
+apply commands. Use a trusted project interpreter with pytest installed.
 
 The public OAuth app is registered. Live Windows consent, OS-vault storage,
 refresh rotation, identity verification and issue import have been exercised in
 one workspace. A separate customer workspace and live comment publication remain
 unverified; fixture tests do not prove those flows.
-New-issue creation, background synchronization and Linear agent sessions remain
-follow-on work. A user's ChatGPT Linear connection is separate from CF's product
-authorization and is not distributed to other users.
+A user's ChatGPT Linear connection is separate from CF's product authorization.
+
+### Sync to GitHub Issues or Jira Cloud
+
+Use a GitHub personal access token with Issues read and write access to the
+selected repository, or a Jira Cloud API token with access to the selected
+project. Set `FACTORY_GITHUB_TOKEN` for GitHub, or `FACTORY_JIRA_EMAIL` and
+`FACTORY_JIRA_TOKEN` for Jira, through your secret manager. The profile contains
+only the variable names. Factory excludes these tracker credentials from its
+native proof subprocesses.
+
+```console
+factory issues manifest --provider github --json
+factory issues sync --provider github --expert-token --project OWNER/REPO --json
+factory issues manifest --provider jira --json
+factory issues sync --provider jira --expert-token --site https://TEAM.atlassian.net --project PROJECT --issue-type TYPE_ID --completed-state TRANSITION_ID --json
+```
+
+For Jira, choose a transition into the project's Done category and an issue type
+that accepts summary, description and labels. Preview uses read-only requests
+to verify the project's identity. For an approved apply, repeat the preview
+command with `--apply` using the same account. Factory binds each issue to its
+opening proof and verifies a fresh proof comment before changing its state.
+An interrupted create is reconciled through its delivery key. If the provider
+has yet to index the ticket, the receipt remains incomplete until it can be found.
 
 ## Assembly process evidence (source candidate)
 

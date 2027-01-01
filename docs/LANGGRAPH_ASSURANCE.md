@@ -147,3 +147,59 @@ and local-first. A future optional team service can add authenticated GitHub-App
 delivery, organization policy administration, retention, SSO/RBAC, and a
 multi-repository evidence ledger. Those service features are not active,
 required, or implied by a local parity receipt.
+
+## Observe a native StateGraph run
+
+Use the runtime observer with a synchronous, caller-owned LangGraph 1.x StateGraph and checkpointer. The graph must expose the v1 task and checkpoint stream with JSON-object state and task updates. Runtime receipts identify observations as local and in-process. Production provenance requires independent evidence.
+
+```python
+from factoryline.langgraph_assurance import (
+    evaluate_langgraph_runs,
+    freeze_langgraph_evaluation,
+    observe_langgraph_run,
+    replay_langgraph_runs,
+)
+
+plan = freeze_langgraph_evaluation(
+    root,
+    "evaluation.json",
+    graph_id="support-fixture",
+    candidate_sha256=candidate_digest,
+    namespace="local-repeat-v1",
+    runs={"reference": "reference.json", "resumed": "resumed.json"},
+    expected_nodes=["score"],
+    expected_output_sha256=expected_canonical_state_digest,
+)
+# Retain plan["plan_sha256"] independently before starting the runs.
+
+config = {"configurable": {"thread_id": "reference"}, "recursion_limit": 8}
+stream = graph.stream(
+    initial_state, config, stream_mode=["tasks", "checkpoints"], version="v1"
+)
+observe_langgraph_run(
+    root,
+    "reference.json",
+    graph_id="support-fixture",
+    run_id="reference",
+    candidate_sha256=candidate_digest,
+    namespace="local-repeat-v1",
+    stream=stream,
+    max_events=64,
+    max_seconds=5,
+)
+
+# Supply the resumed graph stream using the saved checkpoint config as the
+# second run. LangGraph accepts None as input to resume a static breakpoint.
+replay = replay_langgraph_runs(
+    root, "reference.json", "resumed.json", expected_nodes=["score"]
+)
+evaluation = evaluate_langgraph_runs(
+    root, "evaluation.json", plan_sha256=plan["plan_sha256"]
+)
+```
+
+The expected output digest is lowercase SHA-256 over the UTF-8 bytes produced by Factory's `canonical_json_bytes` for the expected final state. The cohort checks terminal checkpoint, exact output digest, and exact node order for every registered run. Counts distinguish pass, fail, missing and invalid. Precision is null because exact replay success has no labeled true-positive and false-positive denominator. Hold the plan digest outside the run producer's control if independent enrollment matters. The local seals are content hashes.
+
+The observer associates completed tasks with the next checkpoint's actual state and records candidate-bound lineage using the existing transition recorder. Checkpoints include IDs, step numbers, and state and namespace hashes. Concurrent writes to a shared state key, task failures, dynamic interrupts, and stream payloads the observer cannot attribute fail closed. A new observation requires unused output paths. Only a completed supported capture yields a run receipt. The graph owns its checkpoint persistence and side effects. The observer retains no raw graph state, prompts, task outputs or tool output in its files. Use static node and state-key identifiers.
+
+Event and elapsed-time bounds are cooperative. The observer checks between stream events and rejects an over-budget observation. Set LangGraph's recursion limit and configure timeouts for application nodes and tools in the caller. A stalled node or tool cannot be preempted by this in-process observer. Offline replay and evaluation consume workspace-relative sealed files and have no graph, tool or checkpoint execution authority. The existing `factory langgraph replay-verify` accepts both original and candidate-bound lineage files.

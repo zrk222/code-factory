@@ -34,6 +34,10 @@ def stateful(bad):
     traces = []
     for _ in range(2):
         with database() as db:
+            if not {"amount"} <= {
+                row[1] for row in db.execute("PRAGMA table_info(orders)")
+            }:
+                raise AssertionError("orders schema missing required columns")
             db.execute("UPDATE orders SET amount=amount+1")
             db.execute("UPDATE orders SET amount=amount-?", (3 if bad else 1,))
             traces.append(db.execute("SELECT amount FROM orders").fetchone()[0])
@@ -195,6 +199,8 @@ def recovery(bad):
 
 def compatibility(bad):
     with database() as db:
+        if not {"id"} <= {row[1] for row in db.execute("PRAGMA table_info(orders)")}:
+            raise AssertionError("orders schema missing required columns")
         row = db.execute("SELECT id FROM orders").fetchone()
         response = {"id": str(row[0]) if bad else row[0]}
     db.close()
@@ -219,13 +225,17 @@ def compatibility(bad):
     )
 
 
-def schema(db):
+def schema(db: sqlite3.Connection):
     return digest(db.execute("SELECT sql FROM sqlite_master ORDER BY name").fetchall())
 
 
 def migration(bad):
     db = database()
     before = schema(db)
+    if not {"id", "amount"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(orders)")
+    }:
+        raise AssertionError("orders schema missing required columns")
     count = db.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
     start = time.monotonic()
     db.execute("BEGIN IMMEDIATE")
@@ -233,10 +243,18 @@ def migration(bad):
     db.execute("ALTER TABLE orders ADD COLUMN note TEXT")
     db.rollback()
     recovered = schema(db) == before
+    if not {"id", "amount"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(orders)")
+    }:
+        raise AssertionError("orders schema missing required columns after rollback")
     db.execute("BEGIN IMMEDIATE")
     db.execute("ALTER TABLE orders ADD COLUMN note TEXT")
     db.commit()
     after = schema(db)
+    if not {"id", "amount", "note"} <= {
+        row[1] for row in db.execute("PRAGMA table_info(orders)")
+    }:
+        raise AssertionError("orders schema missing required columns")
     old = db.execute("SELECT id FROM orders").fetchone() is not None
     new = db.execute("SELECT note FROM orders").fetchone() == (None,)
     if bad:
@@ -276,6 +294,8 @@ def measured_run(delay):
     samples, latencies, cpus = [], [], []
     failures = 0
     db = database()
+    if not {"amount"} <= {row[1] for row in db.execute("PRAGMA table_info(orders)")}:
+        raise AssertionError("orders schema missing required columns")
     start = time.perf_counter()
     for _ in range(10):
         tick = time.perf_counter()

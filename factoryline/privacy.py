@@ -93,25 +93,29 @@ def verify_merkle_disclosure(disclosure: dict[str, Any]) -> bool:
     return current == disclosure.get("root")
 
 
-def bbs_status() -> dict[str, Any]:
-    """Report the bounded status of optional BBS selective-disclosure support."""
+def _optional_backend_status(
+    module: str, schema: str, error_code: str, error_message: str
+) -> dict[str, Any]:
     try:
-        __import__("bbs")
+        __import__(module)
     except ImportError:
         return {
-            "schema": "factory.bbs.status.v1",
+            "schema": schema,
             "available": False,
             "verdict": "UNAVAILABLE",
-            "error": {
-                "code": "E_BBS_UNAVAILABLE",
-                "message": "install and configure a reviewed BBS backend before issuing credentials",
-            },
+            "error": {"code": error_code, "message": error_message},
         }
-    return {
-        "schema": "factory.bbs.status.v1",
-        "available": True,
-        "verdict": "BACKEND_PRESENT",
-    }
+    return {"schema": schema, "available": True, "verdict": "BACKEND_PRESENT"}
+
+
+def bbs_status() -> dict[str, Any]:
+    """Report the bounded status of optional BBS selective-disclosure support."""
+    return _optional_backend_status(
+        "bbs",
+        "factory.bbs.status.v1",
+        "E_BBS_UNAVAILABLE",
+        "install and configure a reviewed BBS backend before issuing credentials",
+    )
 
 
 def issue_bbs_credential(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -127,20 +131,9 @@ def issue_bbs_credential(*args: Any, **kwargs: Any) -> dict[str, Any]:
 
 def zkvm_pilot_status() -> dict[str, Any]:
     """Report the non-production status and constraints of the zkVM pilot."""
-    try:
-        __import__("factory_zkvm_backend")
-    except ImportError:
-        return {
-            "schema": "factory.zkvm.pilot.v1",
-            "available": False,
-            "verdict": "UNAVAILABLE",
-            "error": {
-                "code": "E_ZKVM_UNAVAILABLE",
-                "message": "zkVM pilot backend is not installed",
-            },
-        }
-    return {
-        "schema": "factory.zkvm.pilot.v1",
-        "available": True,
-        "verdict": "BACKEND_PRESENT",
-    }
+    return _optional_backend_status(
+        "factory_zkvm_backend",
+        "factory.zkvm.pilot.v1",
+        "E_ZKVM_UNAVAILABLE",
+        "zkVM pilot backend is not installed",
+    )

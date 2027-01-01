@@ -51,10 +51,14 @@ def test_source_role_verifier_sources_rejects_workspace_drift(tmp_path):
 
 
 def test_native_workspace_retains_complete_endpoint_role_across_resume(tmp_path):
+    from factoryline import credential_endpoint_admission as admission
     from factoryline.deep_audit_io import full_repository_scan
 
     _write(tmp_path)
+    # An earlier test can mask a change in scanner identity on first use.
+    admission._PROTOCOL_CATALOG_CACHE.clear()
     first = full_repository_scan(tmp_path, context_profile="workspace-v2")
+    assert admission._PROTOCOL_CATALOG_CACHE
     resumed = full_repository_scan(
         tmp_path, context_profile="workspace-v2", resume=True
     )
@@ -876,20 +880,23 @@ def _finding_key(tmp_path):
     return (tmp_path.resolve() / "common.py", 3, "REGISTER_INVALID_PASSWORD")
 
 
-def test_json_witness_requires_unaliased_test_client(tmp_path):
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            "client = app_client\n    response = await client.post",
+            id="test_json_witness_requires_unaliased_test_client",
+        ),
+        pytest.param(
+            "app_client = supplied\n    response = await app_client.post",
+            id="test_json_witness_rejects_test_client_rebinding",
+        ),
+    ],
+)
+def test_json_witness_re(case_0, tmp_path):
     source = _JSON_TEST.replace(
         "response = await app_client.post",
-        "client = app_client\n    response = await client.post",
-    )
-    graph = _json_enum_graph(tmp_path, test_source=source)
-    assert graph.complete
-    assert _finding_key(tmp_path) not in graph.witnesses()
-
-
-def test_json_witness_rejects_test_client_rebinding(tmp_path):
-    source = _JSON_TEST.replace(
-        "response = await app_client.post",
-        "app_client = supplied\n    response = await app_client.post",
+        case_0,
     )
     graph = _json_enum_graph(tmp_path, test_source=source)
     assert graph.complete

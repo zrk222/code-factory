@@ -7,9 +7,9 @@ include PUBLICATION_GUIDE.md
 include factory.topology.json
 include mcp/server.json
 include factoryline/studio_audit.js
-recursive-include docs *.md *.gif *.png *.svg *.json
-recursive-exclude docs *.gif *.png
-recursive-exclude docs/evidence recall-evaluation-*.json
+recursive-include docs *.md *.svg *.json
+# Keep the historical benchmark answer key in Git only.
+exclude docs/evidence/label-key-exposed-20261125.json
 recursive-include editors *.md *.svg
 recursive-include plugins *
 recursive-include factoryline/builtin_packs *
@@ -18,6 +18,7 @@ recursive-include deploy/deep-adapters/profiles *.json
 include deploy/deep-adapters/README.md
 include deploy/deep-adapters/tests/blade-runtime/composer.json deploy/deep-adapters/tests/blade-runtime/composer.lock deploy/deep-adapters/tests/blade-runtime/verify-blade-runtime.php
 include scripts/recall_observer.mjs scripts/recall_harness.mjs scripts/recall_coverage.mjs scripts/recall_losses.mjs
+prune editors/antigravity/node_modules
 prune editors/vscode/node_modules
 prune editors/vscode/dist
 prune editors/intellij/.gradle
@@ -27,4 +28,3 @@ prune editors/intellij/build
 prune plugins/code-factory-opencode/node_modules
 prune plugins/code-factory-opencode/dist
 prune plugins/code-factory-opencode/.npm
-global-exclude *.py[cod]

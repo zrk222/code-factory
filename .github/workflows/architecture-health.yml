@@ -6,6 +6,9 @@ on:
       - "architecture-policy.json"
       - "architecture-boundaries.json"
       - "factoryline/**/*.py"
+      - "factoryline/factory_core/pyproject.toml"
+      - "packages/**"
+      - "pyproject.toml"
       - "**.md"
       - "evidence/self-audit/**"
       - "docs/evidence/**"
@@ -16,6 +19,9 @@ on:
       - "architecture-policy.json"
       - "architecture-boundaries.json"
       - "factoryline/**/*.py"
+      - "factoryline/factory_core/pyproject.toml"
+      - "packages/**"
+      - "pyproject.toml"
       - "**.md"
       - "evidence/self-audit/**"
       - "docs/evidence/**"
@@ -23,6 +29,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   architecture-health:
@@ -54,6 +64,51 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
+      - name: Check standalone audit imports and install the four wheels offline
+        run: |
+          set -euo pipefail
+          env_dir="$RUNNER_TEMP/cf-boundaries"
+          python -m venv "$env_dir"
+          "$env_dir/bin/python" -m pip install import-linter==2.5.2 uv==0.12.5
+          PYTHONPATH="factoryline:packages/factory-mcp:packages/factory-ui:packages/factory-assembly" "$env_dir/bin/lint-imports" --no-cache
+          # Setuptools writes build/lib beside workspace packages. Build the
+          # same commit outside the tree measured by the architecture guard.
+          git worktree add --detach "$env_dir/source" HEAD
+          (cd "$env_dir/source" && "$env_dir/bin/uv" build --all-packages --wheel --out-dir "$env_dir/dist")
+          test ! -e factoryline/factory_core/build/lib
+          for name in core mcp ui assembly; do
+            python -m pip install --no-index --find-links "$env_dir/dist" --target "$env_dir/$name" "factoryline-$name"
+          done
+          PYTHONPATH="$env_dir/ui" "$env_dir/ui/bin/factory-audit-ui" | grep -F 'OFF'
+          echo '{"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"factory.audit_status"}}' |
+            PYTHONPATH="$env_dir/mcp" "$env_dir/mcp/bin/factory-audit-mcp" |
+            python -c 'import json,sys; assert json.load(sys.stdin)["result"]["structuredContent"]["state"]=="OFF"'
+          "$env_dir/bin/python" -I -S - "$env_dir" <<'PY'
+          import sys
+          from pathlib import Path
+          from subprocess import run
+          base = Path(sys.argv[1])
+          cases = {
+              "core": "from factory_core.contracts import auto_audit_status; assert auto_audit_status('.')['state']=='OFF'",
+              "mcp": "from factory_mcp import respond; assert 'result' in respond('.', {'jsonrpc':'2.0','method':'tools/list','id':1})",
+              "ui": "from factory_ui import summary; assert 'OFF' in summary('.')",
+              "assembly": "from importlib.metadata import entry_points; plugin, = entry_points(group='factory.plugins',name='assembly'); assert plugin.load()('.', 'payment')['command'] is None",
+          }
+          for name, test in cases.items():
+              run([sys.executable, "-I", "-S", "-c", "import sys; sys.path.insert(0,sys.argv[1]); " + test, str(base/name)], check=True)
+          PY
+      - name: Install the main wheel from a local wheelhouse and run a staged check
+        run: |
+          set -euo pipefail
+          clean="$RUNNER_TEMP/cf-clean"
+          python -m pip wheel -w "$clean/wheels" "$RUNNER_TEMP"/cf-boundaries/dist/factoryline_code_factory-*.whl
+          python -m venv "$clean/env"
+          "$clean/env/bin/python" -m pip install --no-index --find-links "$clean/wheels" factoryline-code-factory
+          git init -q "$clean/app"
+          cd "$clean/app"
+          echo 'answer = 42' > sample.py
+          git add sample.py
+          "$clean/env/bin/factory" check --staged
       - name: Install Code Factory runtime dependencies
         run: python -m pip install -e .
       - name: Install pinned ForgeLine reassessment runtime
@@ -64,13 +119,24 @@ jobs:
       - name: Install the pinned TypeScript AST parser
         run: npm install --no-save --no-package-lock typescript@5.9.3
       - name: Enforce architecture budgets
-        run: python -m factoryline.cli architecture health --root . --json
+        shell: bash
+        env:
+          REVIEW_BASE: ${{ github.event.pull_request.base.sha || 'HEAD^' }}
+        run: |
+          set -euo pipefail
+          if ! git diff --quiet "$REVIEW_BASE" HEAD -- ':(top,glob)factoryline/**/*.py'; then
+            snapshot=$(mktemp -d)
+            git archive "$REVIEW_BASE" -- ':(top,glob)factoryline/**/*.py' | tar -x -C "$snapshot"
+            export FACTORY_MODULE_BASELINE="$snapshot/factoryline"
+          fi
+          python -m factoryline.cli architecture health --root . --json
       - name: Detect historical evidence rewrites and release-review conflicts
+        id: governance
         env:
           REVIEW_BASE: ${{ github.event.pull_request.base.sha || 'HEAD^' }}
         run: python -m factoryline.cli audit governance --root . --base "$REVIEW_BASE" --json
       - name: Diagnose reassessment mismatch without changing the receipt
-        if: failure()
+        if: ${{ failure() && steps.governance.outcome == 'failure' }}
         shell: bash
         run: |
           python - <<'PY'

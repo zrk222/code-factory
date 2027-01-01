@@ -88,8 +88,10 @@ syntax, not application semantics. Review every proposed change.
 
 `lib/Engine.php` owns scanning, `lib/php-rules.php` the rule catalogue,
 `phprt.php` CLI/fixes, `report.php` Markdown output. `tests.php` checks the seeded
-`samples/vuln.php`, safe controls and fix syntax. The sample is intentionally
-vulnerable and must never be served or executed as an application.
+`../../tests/fixtures/php-redteam/vuln.php`, safe controls and fix syntax. The
+sample is intentionally vulnerable and must never be served or executed as an
+application. Framework controls are kept alongside it in the same test-only
+fixture directory.
 
 Earlier PR notes reported runs on DVWA and phpseclib. Those are historical,
 exposed observations, not fresh accuracy benchmarks or evidence for this revision.

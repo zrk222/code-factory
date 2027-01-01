@@ -20,8 +20,8 @@
     "paid_from": "2027-01-01",
     "model": "freemium",
     "founding_proof_pro": {
-      "monthly_price_usd": 5.95,
-      "annual_price_usd": 60.0,
+      "monthly_price_usd": 12.95,
+      "annual_price_usd": 139.95,
       "status": "grandfathered_early_adopter_offer_not_active"
     },
     "proof_pro": {

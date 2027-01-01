@@ -1,8 +1,18 @@
 """Bounded, source-local recognizers for concrete ineffective test oracles."""
 
 from __future__ import annotations
+import configparser
+import shlex
+import hashlib
 
 import ast
+from contextlib import contextmanager
+
+from . import review_integrity as ri, test_callback_closure as callbacks
+from hashlib import sha256
+from pathlib import Path
+from . import review_integrity as integrity
+from .import_context import structural_ast_fingerprint
 
 _BUILTIN_RANGE_CALL = object()
 
@@ -970,8 +980,6 @@ def _module_mock_imports(module):
 
 
 def _captured_mock_owner_is_exclusive(module):
-    from hashlib import sha256
-
     context = getattr(module, "_security_oracle_context", {})
     capability_paths = context.get("mock_provider_capability_paths")
     root, sources = module._security_source_context
@@ -2276,8 +2284,6 @@ def inert_test_body(node):
 
 
 def _source_profile_tree(profile, context):
-    from pathlib import Path
-
     captured = context.get("_security_source_context")
     if not isinstance(captured, tuple) or len(captured) != 2:
         return None
@@ -2446,8 +2452,6 @@ def _source_test_call_values_closed(call, node):
 
 
 def _source_callback_profile(source, symbol, tree, audit):
-    from . import review_integrity as integrity
-
     classes = [
         item
         for item in tree.body
@@ -2655,11 +2659,55 @@ def _source_callback_suite(
     return True
 
 
-def source_callback_snapshot_state(snapshots, fingerprints):
+@contextmanager
+def callback_batch(snapshots, fingerprints, security_only):
+    """Reuse captured path decisions within this dispatch only, then verify them."""
+    if security_only:
+        yield ()
+        return
+    paths = {}
+    limit = len(snapshots) + 1
+
+    def resolve(path):
+        key = str(path)
+        if key in paths:
+            return paths[key][1]
+        result = path.resolve()
+        if path.is_absolute() and len(paths) < limit:
+            paths[key] = path, result
+        return result
+
+    state = source_callback_snapshot_state(snapshots, fingerprints, resolve)
+    try:
+        yield (*state, resolve)
+    finally:
+        _recheck_callback_paths(paths)
+
+
+def _recheck_callback_paths(paths):
+    from .atomic_review_audit import ReviewAuditError
+    from .worker_budget import _SCAN_STATS
+
+    current = False
+    try:
+        current = all(
+            str(path.resolve()) == str(saved) for path, saved in paths.values()
+        )
+    except (OSError, RuntimeError) as exc:
+        raise ReviewAuditError("Callback path changed during scan") from exc
+    finally:
+        if not current and (kept := (_SCAN_STATS.get() or {}).get("second_pass")):
+            kept.forget()
+    if not current:
+        raise ReviewAuditError("Callback path changed during scan")
+
+
+def source_callback_snapshot_state(snapshots, fingerprints, resolve=None):
     """Retain captured callback trees with their source fingerprints."""
+    resolve = resolve or Path.resolve
     return (
         {
-            path.resolve(): (tree, fingerprints.get(path))
+            resolve(path): (tree, fingerprints.get(path))
             for path, tree in snapshots.items()
         },
         {},
@@ -2667,9 +2715,6 @@ def source_callback_snapshot_state(snapshots, fingerprints):
 
 
 def _source_profile_import_bound(node, local, profile):
-    from pathlib import Path
-    from hashlib import sha256
-
     if profile.get("call_method") != "__call__":
         return False
     module = getattr(node, "_oracle_module", None)
@@ -2896,11 +2941,15 @@ def _source_class_methods(node, allowed):
     return {item.name: item for item in functions}
 
 
-def source_callback_snapshot_context(captured_imports, root, index, summaries=None):
+def source_callback_snapshot_context(
+    captured_imports, root, index, summaries=None, resolve=None
+):
     """Rebuild callback context using the captured in-workspace imports."""
-    from pathlib import Path
 
-    root = Path(root).resolve()
+    if not captured_imports:
+        return {"callback_invokers": {}, "_callback_source_trees": {}}
+    resolve = resolve or Path.resolve
+    root = resolve(Path(root))
     imports = {}
     for local, value in captured_imports.items():
         if (
@@ -2909,18 +2958,18 @@ def source_callback_snapshot_context(captured_imports, root, index, summaries=No
             or not isinstance(value[0], str)
         ):
             continue
-        source = (root / value[0]).resolve()
+        source = resolve(root / value[0])
         if source in index and source.is_relative_to(root):
             imports[local] = (source, value[1])
-    trees = {path: row[0] for path, row in index.items()}
+    trees = {source: index[source][0] for source, _ in imports.values()}
     invokers = source_callback_invokers(imports, trees, summaries)
     return {
         "callback_invokers": invokers,
         "_callback_source_trees": {
-            Path(profile["source"]).resolve().as_posix(): index[
-                Path(profile["source"]).resolve()
-            ]
-            for profile in invokers.values()
+            source.as_posix(): index[source]
+            for source in (
+                resolve(Path(profile["source"])) for profile in invokers.values()
+            )
         },
     }
 
@@ -2978,9 +3027,6 @@ def _source_virtual_call_binds(call, target, caller, audit):
 
 
 def _source_profile_identity_closed(tree, raw, snapshot_fingerprint, profile):
-    from hashlib import sha256
-    from .import_context import structural_ast_fingerprint
-
     digest = structural_ast_fingerprint(tree)
     return (
         isinstance(raw, bytes)
@@ -3292,7 +3338,6 @@ def _source_virtual_test_shape(
 
 def source_callback_flow_summary(function, methods, aliases, depth=0, active=()):
     """Summarize a closed source callback flow without executing source methods."""
-    from . import review_integrity as integrity
 
     if (
         depth >= 4
@@ -3514,7 +3559,6 @@ def _source_callback_target_closed(callback, sites, aliases, audit, context):
         callback, aliases, set(context.get("helpers", ()))
     ):
         return False
-    from . import review_integrity as integrity
 
     try:
         for site in sites:
@@ -4010,6 +4054,8 @@ INERT_BODY_HELPERS = (
     source_callback_invokers,
     source_callback_snapshot_context,
     source_callback_snapshot_state,
+    callback_batch,
+    _recheck_callback_paths,
     _source_arguments,
     _source_formals_unique,
     _source_method_signature_closed,
@@ -4466,3 +4512,1014 @@ def imported_testcase_subclasses(tree, imports, snapshots, testcase_info) -> set
                 derived.add(name)
                 changed = True
     return derived
+
+
+def uninvoked_click_callback(test, aliases, helper_names):
+    """Apply the callback check only to source-closed Click command callbacks with meaningful assertions and no provider escape."""
+    from . import review_audits as audits
+
+    def eligible(callback):
+        return callbacks._default_click_command(
+            callback, aliases, audits
+        ) and audits._meaningful_local_assertion(
+            callback,
+            audits._scope_security_aliases(aliases, callback),
+            helper_names,
+        )
+
+    eligible_ids = {
+        id(child)
+        for child in test.body
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and eligible(child)
+    }
+    if not eligible_ids:
+        return None
+    module = getattr(test, "_oracle_module", None)
+    if module is None or ri._click_provider_escapes(module, aliases):
+        return None
+    return callbacks.uninvoked_callback_reason(
+        test,
+        lambda callback: id(callback) in eligible_ids,
+        lambda callback: id(callback) in eligible_ids,
+    )
+
+
+def _registry_kind(test, register, registry, callback, functions):
+    if isinstance(register, ast.AsyncFunctionDef):
+        return "empty"
+    if _registry_rebound_identity_decorator(test, register, callback, functions):
+        return "empty"
+    body = [stmt for stmt in register.body if not ri._is_docstring(stmt)]
+    param = register.args.args[0].arg
+    if (
+        len(body) == 1
+        and isinstance(body[0], ast.Return)
+        and isinstance(body[0].value, ast.Name)
+        and body[0].value.id == param
+    ):
+        return "empty"
+    if ri._callback_registration_body(register, registry):
+        if len(callback.decorator_list) > 1:
+            return "noop"
+        return "callback"
+    append = body[0].value if len(body) == 2 and isinstance(body[0], ast.Expr) else None
+    if (
+        isinstance(append, ast.Call)
+        and isinstance(append.func, ast.Attribute)
+        and append.func.attr == "append"
+        and isinstance(append.func.value, ast.Name)
+        and append.func.value.id == registry
+        and len(append.args) == 1
+        and not append.keywords
+        and ri._registry_noop_lambda(append.args[0])
+        and isinstance(body[1], ast.Return)
+        and isinstance(body[1].value, ast.Name)
+        and body[1].value.id == param
+    ):
+        return "noop"
+
+
+def _registry_rebound_identity_decorator(test, register, callback, functions):
+    if len(functions) != 2 or len(callback.decorator_list) != 1:
+        return False
+    body = [stmt for stmt in test.body if not ri._is_docstring(stmt)]
+    return (
+        len(body) >= 4
+        and body[0] is not register
+        and body[1] is register
+        and isinstance(body[2], ast.Assign)
+        and len(body[2].targets) == 1
+        and isinstance(body[2].targets[0], ast.Name)
+        and body[2].targets[0].id == register.name
+        and ri._registry_identity_lambda(body[2].value, register.args.args[0].arg)
+        and body[3] is callback
+        and isinstance(callback.decorator_list[0], ast.Name)
+        and callback.decorator_list[0].id == register.name
+    )
+
+
+def _registry_callback_has_no_freevars(test, callback):
+    try:
+        module = ast.Module(body=[test], type_ignores=[])
+        code = compile(module, "<callback-closure-proof>", "exec")
+    except (MemoryError, RecursionError, SyntaxError, TypeError, ValueError):
+        return False
+    pending = [code]
+    matches = []
+    while pending:
+        current = pending.pop()
+        pending.extend(
+            value for value in current.co_consts if isinstance(value, type(code))
+        )
+        if current.co_name == callback.name:
+            matches.append(current)
+    return len(matches) == 1 and not matches[0].co_freevars
+
+
+def _registry_callback_code_compatible(test, callback):
+    args = callback.args if isinstance(callback, ast.FunctionDef) else None
+    return bool(
+        args
+        and len(args.args) == 1
+        and not any(
+            (
+                args.posonlyargs,
+                args.kwonlyargs,
+                args.defaults,
+                args.kw_defaults,
+                args.vararg,
+                args.kwarg,
+            )
+        )
+        and not any(
+            isinstance(node, (ast.Yield, ast.YieldFrom, ast.Await))
+            for node in ri._lexical_nodes(callback)
+        )
+        and _registry_callback_has_no_freevars(test, callback)
+    )
+
+
+def _registry_noop_code_assignment(stmt, target, test, callback):
+    return bool(
+        isinstance(stmt, ast.Assign)
+        and len(stmt.targets) == 1
+        and isinstance(stmt.targets[0], ast.Attribute)
+        and stmt.targets[0].attr == "__code__"
+        and isinstance(stmt.targets[0].value, ast.Name)
+        and stmt.targets[0].value.id == target
+        and isinstance(stmt.value, ast.Attribute)
+        and stmt.value.attr == "__code__"
+        and isinstance(stmt.value.value, ast.Lambda)
+        and ri._registry_noop_lambda(stmt.value.value)
+        and _registry_callback_code_compatible(test, callback)
+    )
+
+
+def _registry_callback_never_executes_or_asserts(callback):
+    if isinstance(callback, ast.AsyncFunctionDef) or any(
+        isinstance(node, (ast.Yield, ast.YieldFrom))
+        for node in ri._lexical_nodes(callback)
+    ):
+        return True
+    body = [stmt for stmt in callback.body if not ri._is_docstring(stmt)]
+    return bool(
+        len(body) == 1
+        and isinstance(body[0], ast.If)
+        and isinstance(body[0].test, ast.Constant)
+        and body[0].test.value is False
+        and not body[0].orelse
+        and len(body[0].body) == 1
+        and isinstance(body[0].body[0], ast.Assert)
+        or len(body) == 2
+        and isinstance(body[0], ast.Return)
+        and body[0].value is None
+        and isinstance(body[1], ast.Assert)
+    )
+
+
+def _registry_early_return(stmt):
+    return bool(
+        isinstance(stmt, ast.If)
+        and isinstance(stmt.test, ast.Constant)
+        and stmt.test.value is True
+        and len(stmt.body) == 1
+        and isinstance(stmt.body[0], ast.Return)
+        and stmt.body[0].value is None
+        and not stmt.orelse
+    )
+
+
+def _registry_update(stmt, registry, aliases, state, reserved, callback, test):
+    if (
+        isinstance(stmt, ast.Assign)
+        and len(stmt.targets) == 1
+        and isinstance(stmt.targets[0], ast.Name)
+    ):
+        name = stmt.targets[0].id
+        if (
+            name == registry
+            and isinstance(stmt.value, ast.List)
+            and not stmt.value.elts
+        ):
+            return "empty" if len(aliases) == 1 else None
+        if isinstance(stmt.value, ast.Name) and stmt.value.id in aliases:
+            if name in reserved and name != registry:
+                return None
+            aliases.add(name)
+            return state
+        return None
+    if (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Call)
+        and isinstance(stmt.value.func, ast.Attribute)
+        and stmt.value.func.attr == "clear"
+        and isinstance(stmt.value.func.value, ast.Name)
+        and stmt.value.func.value.id in aliases
+        and not stmt.value.args
+        and not stmt.value.keywords
+    ):
+        return "empty"
+    if _registry_noop_code_assignment(stmt, callback.name, test, callback):
+        return state if state == "empty" else "noop"
+    return state if isinstance(stmt, ast.Pass) else None
+
+
+def _registry_call(stmt, target):
+    if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
+        return None
+    call = stmt.value
+    return (
+        call
+        if isinstance(call.func, ast.Name)
+        and call.func.id == target
+        and len(call.args) == 1
+        and isinstance(call.args[0], ast.Constant)
+        and not call.keywords
+        else None
+    )
+
+
+def _registry_body_prefix(test, initial, register, callback, functions):
+    body = [stmt for stmt in test.body if not ri._is_docstring(stmt)]
+    wrappers = [fn for fn in functions if fn not in (register, callback)]
+    rebound = _registry_rebound_identity_decorator(test, register, callback, functions)
+    prefix = [initial, register]
+    if rebound:
+        prefix.extend((body[2], callback))
+    else:
+        prefix.extend((*wrappers, callback))
+    if body[: len(prefix)] != prefix:
+        return None
+    return body, wrappers, rebound
+
+
+def _registry_skip_definition(
+    stmt, initial, register, callback, wrappers, rebound, body
+):
+    return bool(
+        stmt in (initial, register, callback, *wrappers)
+        or rebound
+        and stmt is body[2]
+        or ri._is_docstring(stmt)
+    )
+
+
+def _registry_loop_inert(test, stmt, registry, aliases, reserved, state, callback):
+    guarded = isinstance(stmt, ast.Try)
+    loop = stmt.body[0] if guarded and len(stmt.body) == 1 else stmt
+    if (
+        not isinstance(loop, ast.For)
+        or loop.orelse
+        or not isinstance(loop.target, ast.Name)
+    ):
+        return False
+    target = loop.target.id
+    if target in reserved or target in aliases:
+        return False
+    if guarded and (
+        stmt.orelse
+        or stmt.finalbody
+        or len(stmt.handlers) != 1
+        or not isinstance(stmt.handlers[0].type, ast.Name)
+        or stmt.handlers[0].type.id != "AssertionError"
+        or stmt.handlers[0].name is not None
+        or not all(isinstance(node, ast.Pass) for node in stmt.handlers[0].body)
+    ):
+        return False
+    known_iter = (
+        isinstance(loop.iter, ast.List)
+        and not loop.iter.elts
+        or (isinstance(loop.iter, ast.Name) and loop.iter.id in aliases)
+    )
+    if not known_iter:
+        return False
+    if not loop.body:
+        return True
+    if (
+        len(loop.body) == 3
+        and isinstance(loop.body[0], ast.Assign)
+        and len(loop.body[0].targets) == 1
+        and isinstance(loop.body[0].targets[0], ast.Name)
+        and loop.body[0].targets[0].id not in reserved | aliases | {target}
+        and isinstance(loop.body[0].value, ast.Name)
+        and loop.body[0].value.id == target
+        and _registry_noop_code_assignment(
+            loop.body[1], loop.body[0].targets[0].id, test, callback
+        )
+        and _registry_call(loop.body[2], target) is not None
+    ):
+        return True
+    if isinstance(loop.body[0], ast.Break):
+        return (
+            len(loop.body) == 1
+            or len(loop.body) == 2
+            and _registry_call(loop.body[1], target) is not None
+        )
+    dead = loop.body[0]
+    if (
+        len(loop.body) == 1
+        and isinstance(dead, ast.If)
+        and isinstance(dead.test, ast.Constant)
+        and dead.test.value is False
+        and not dead.orelse
+        and len(dead.body) == 1
+        and _registry_call(dead.body[0], target)
+    ):
+        return True
+    call = _registry_call(loop.body[-1], target)
+    if call is None:
+        return False
+    rebound = (
+        len(loop.body) == 2
+        and isinstance(loop.body[0], ast.Assign)
+        and len(loop.body[0].targets) == 1
+        and isinstance(loop.body[0].targets[0], ast.Name)
+        and loop.body[0].targets[0].id == target
+        and ri._registry_noop_lambda(loop.body[0].value)
+    )
+    canonical = len(loop.body) == 1 or rebound
+    empty = isinstance(loop.iter, ast.List) or state == "empty"
+    caught = (
+        guarded
+        and isinstance(loop.iter, ast.Name)
+        and loop.iter.id == registry
+        and state == "callback"
+        and ri._registry_swallowed_assertion(test, callback, call)
+    )
+    return bool(
+        canonical
+        and (
+            empty
+            or rebound
+            or state == "noop"
+            or caught
+            or state == "callback"
+            and _registry_callback_never_executes_or_asserts(callback)
+        )
+    )
+
+
+def inert_registered_callback_body(test):
+    """Prove inertness only for a bounded, closed local callback registry."""
+    context = ri._callback_registry_context(
+        test, {}, closed=True, inert_kind=_registry_kind
+    )
+    if context is None:
+        return False
+    initial, registry, register, callbacks, functions, state = context
+    callback = callbacks[0]
+    owned = {registry, register.name, callback.name, register.args.args[0].arg}
+    if (
+        len(owned) != 4
+        or getattr(register, "type_params", ())
+        or getattr(callback, "type_params", ())
+    ):
+        return False
+    prefix = _registry_body_prefix(test, initial, register, callback, functions)
+    if prefix is None:
+        return False
+    body, wrappers, rebound = prefix
+    reserved = owned
+    aliases = {registry}
+    for stmt in test.body:
+        if _registry_skip_definition(
+            stmt, initial, register, callback, wrappers, rebound, body
+        ):
+            continue
+        if isinstance(stmt, ast.Return) and stmt.value is None:
+            return True
+        if _registry_early_return(stmt):
+            return True
+        updated = _registry_update(
+            stmt, registry, aliases, state, reserved, callback, test
+        )
+        if updated is not None:
+            state = updated
+            continue
+        if not _registry_loop_inert(
+            test, stmt, registry, aliases, reserved, state, callback
+        ):
+            return False
+    return True
+
+
+_REGISTRY_LOCAL_HELPERS = (
+    _registry_kind,
+    _registry_rebound_identity_decorator,
+    _registry_callback_has_no_freevars,
+    _registry_callback_code_compatible,
+    _registry_noop_code_assignment,
+    _registry_callback_never_executes_or_asserts,
+    _registry_early_return,
+    _registry_body_prefix,
+    _registry_skip_definition,
+    _registry_update,
+    _registry_call,
+    _registry_loop_inert,
+)
+
+
+def obviously_empty_test_body(node: ast.AST) -> bool:
+    """Combine inert-test, registered-callback, and source-proven unittest checks to identify an obviously empty test body."""
+    from .type_intent_hollow import source_proven_unittest_vacuity
+
+    return (
+        inert_test_body(node)
+        or inert_registered_callback_body(node)
+        or source_proven_unittest_vacuity(node)
+    )
+
+
+def _click_provider_escapes(module, aliases):
+    roots = {name for name, value in aliases.items() if value == "click"}
+    commands = {name for name, value in aliases.items() if value == "click.command"}
+    if not roots:
+        return True
+    nodes = tuple(ast.walk(module))
+    calls = {node.func for node in nodes if isinstance(node, ast.Call)}
+    parents = {child: node for node in nodes for child in ast.iter_child_nodes(node)}
+
+    return any(
+        callbacks._click_provider_node_escapes(node, roots, commands, calls, parents)
+        for node in nodes
+    )
+
+
+def import_smoke_oracle(node: ast.AST) -> bool:
+    """Recognize import-availability/export smoke tests, not semantic coverage."""
+    if not (
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name.startswith("test_import_")
+    ):
+        return False
+    body = _oracle_body(node)
+    return bool(body) and all(
+        isinstance(statement, ast.Import)
+        or (
+            isinstance(statement, ast.ImportFrom)
+            and all(alias.name != "*" for alias in statement.names)
+        )
+        for statement in body
+    )
+
+
+def _oracle_body(node: ast.AST) -> list[ast.stmt]:
+    body = list(node.body)
+    if body and ri._is_docstring(body[0]):
+        body.pop(0)
+    return body
+
+
+def _structural_oracle_context(
+    tree: ast.Module, imports: dict, snapshots: dict
+) -> dict:
+    """Summarize direct bindings and visible local module behavior for test oracles."""
+    module_imports, rebound = {}, set()
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            module_imports.update(
+                {a.asname or a.name.split(".")[0]: a.name for a in stmt.names}
+            )
+        elif isinstance(stmt, ast.ImportFrom):
+            module_imports.update(
+                {
+                    a.asname or a.name: stmt.module or ""
+                    for a in stmt.names
+                    if a.name != "*"
+                }
+            )
+        else:
+            rebound.update(_oracle_bound_names(stmt))
+    dynamic, classes = set(), {}
+    for alias, (source, symbol) in imports.items():
+        module = snapshots.get(source)
+        body = getattr(module, "body", ())
+        if any(
+            isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and n.name == "__getattr__"
+            for n in body
+        ):
+            dynamic.add(alias)
+        if symbol and any(
+            isinstance(n, ast.ClassDef) and n.name == symbol for n in body
+        ):
+            classes[alias] = symbol
+    return {
+        "module_imports": module_imports,
+        "module_rebindings": rebound,
+        "dynamic_getattr_modules": dynamic,
+        "class_imports": classes,
+        "source_classes": set(classes),
+    }
+
+
+def _attribute_chain_root(node: ast.AST) -> str | None:
+    while isinstance(node, ast.Attribute):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def _attribute_access_oracle(node: ast.AST, context: dict) -> bool:
+    """Credit only pure reads from a direct, non-mock module import."""
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    params = {
+        a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
+    }
+    params.update(a.arg for a in (node.args.vararg, node.args.kwarg) if a)
+    body = _oracle_body(node)
+    reads = [s for s in body if isinstance(s, ast.Expr)]
+    if not reads or not all(
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Attribute)
+        and all(
+            not isinstance(part, ast.Call) or (not part.args and not part.keywords)
+            for part in ast.walk(stmt.value)
+        )
+        for stmt in reads
+    ):
+        return False
+    imports = context.get("module_imports", {})
+    bound = context.get("module_rebindings", set())
+    roots = {_attribute_chain_root(s.value) for s in reads}
+    body_bindings = set().union(*(_oracle_bound_names(stmt) for stmt in body))
+    if (
+        not roots
+        or None in roots
+        or roots & params
+        or roots & bound
+        or roots & body_bindings
+    ):
+        return False
+    for root in roots:
+        imported = imports.get(root, "")
+        if not imported or imported.startswith(("unittest.mock", "mock")):
+            return False
+        if root in context.get("dynamic_getattr_modules", set()):
+            return False
+    return all(
+        (isinstance(s, ast.Expr) and isinstance(s.value, ast.Attribute))
+        or isinstance(s, ast.Import)
+        or (isinstance(s, ast.ImportFrom) and all(a.name != "*" for a in s.names))
+        for s in body
+    )
+
+
+def _typed_stub_parts(body: list[ast.stmt]):
+    defs = [
+        s
+        for s in body
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    ]
+    if not defs or body[: len(defs)] != defs:
+        return None
+    functions = [d for d in defs if not isinstance(d, ast.ClassDef)]
+    classes = [d for d in defs if isinstance(d, ast.ClassDef)]
+    return (
+        (defs, functions, classes)
+        if functions and all(_annotated_stub(fn) for fn in functions)
+        else None
+    )
+
+
+def _typed_stub_decorators_known(functions: list, context: dict) -> bool:
+    imports = context.get("module_imports", {})
+    return all(
+        isinstance(d, ast.Name)
+        and d.id == "asynccontextmanager"
+        and imports.get(d.id) == "contextlib"
+        for fn in functions
+        for d in fn.decorator_list
+    )
+
+
+def _typed_class_imports(node: ast.AST, context: dict) -> dict:
+    params = {
+        a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
+    }
+    params.update(a.arg for a in (node.args.vararg, node.args.kwarg) if a)
+    rebound = context.get("module_rebindings", set())
+    return {
+        name: symbol
+        for name, symbol in context.get("class_imports", {}).items()
+        if name not in params and name not in rebound
+    }
+
+
+def _typed_classes_safe(classes: list, imported: dict) -> bool:
+    for cls in classes:
+        if (
+            cls.decorator_list
+            or cls.keywords
+            or any(
+                not _stub_statement(s)
+                for s in cls.body
+                if not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))
+            )
+        ):
+            return False
+        if any(
+            not isinstance(base, ast.Name) or base.id not in imported
+            for base in cls.bases
+        ):
+            return False
+        if any(
+            isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) for s in cls.body
+        ):
+            return False
+    return True
+
+
+def _typed_call_passes_stub(call: ast.Call, names: set[str]) -> bool:
+    if any(
+        isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in names
+        for n in ast.walk(call)
+    ):
+        return False
+    passed = {
+        n.id
+        for part in (*call.args, *(k.value for k in call.keywords))
+        for n in ast.walk(part)
+        if isinstance(n, ast.Name)
+    }
+    return bool(passed & names)
+
+
+def _typed_call_is_source_bound(
+    call: ast.Call, classes: list, imported: dict, local: set, params: set
+) -> bool:
+    name = call.func.id if isinstance(call.func, ast.Name) else None
+    if name in params:
+        return False
+    subclasses = {
+        cls.name
+        for cls in classes
+        if cls.bases
+        and not cls.decorator_list
+        and not cls.keywords
+        and all(
+            isinstance(base, ast.Name) and base.id in imported for base in cls.bases
+        )
+    }
+    return name in subclasses or name in imported and name not in local
+
+
+def _typed_calls_trusted(
+    calls: list,
+    names: set[str],
+    classes: list,
+    imported: dict,
+    body: list,
+    node: ast.AST,
+) -> bool:
+    if not calls:
+        return False
+    params = {
+        a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
+    }
+    params.update(a.arg for a in (node.args.vararg, node.args.kwarg) if a)
+    local = set().union(*(_oracle_bound_names(stmt) for stmt in body))
+    trusted = False
+    for stmt in calls:
+        if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
+            return False
+        call = stmt.value
+        if not _typed_call_passes_stub(call, names):
+            return False
+        trusted |= _typed_call_is_source_bound(call, classes, imported, local, params)
+    return trusted
+
+
+def annotated_callable_oracle(node: ast.AST, context: dict) -> bool:
+    """Identify typed-stub construction only when the callee class is source-bound."""
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    body = _oracle_body(node)
+    parts = _typed_stub_parts(body)
+    if not parts:
+        return False
+    defs, functions, classes = parts
+    imported = _typed_class_imports(node, context)
+    return (
+        _typed_stub_decorators_known(functions, context)
+        and _typed_classes_safe(classes, imported)
+        and _typed_calls_trusted(
+            body[len(defs) :],
+            {fn.name for fn in functions},
+            classes,
+            imported,
+            body,
+            node,
+        )
+    )
+
+
+def structural_oracle_status(node: ast.AST, context: dict) -> str | None:
+    """Return the proven structural test behavior, or None when evidence is insufficient."""
+    if import_smoke_oracle(node):
+        return "import"
+    if _attribute_access_oracle(node, context):
+        return "attribute"
+    from .review_audits import type_intent_hollow
+
+    if annotated_callable_oracle(node, context):
+        return "typed"
+    if type_intent_hollow.negative_type_expectation(node, context):
+        return "negative_typed"
+    return None
+
+
+def structural_oracle_finding(
+    node: ast.AST, relative: str, context: dict
+) -> dict | bool | None:
+    """Map a structural oracle to an exemption or an explicitly unverified finding."""
+    if context.get("codspeed_benchmark") and _benchmark_has_work(node, context):
+        from .review_audits import _security_finding
+
+        return _security_finding(
+            "QUALITY_BENCHMARK_NOT_VERIFIED",
+            relative,
+            node,
+            "Declared CodSpeed workload; no performance measurement or functional oracle was verified.",
+            "INFO",
+            symbol=node.name,
+            state="INCOMPLETE",
+            benchmark="NOT_VERIFIED",
+        )
+    status = structural_oracle_status(node, context)
+    if status in {"import", "attribute"}:
+        return True
+    if status in {"typed", "negative_typed"}:
+        from .review_audits import _security_finding
+
+        return _security_finding(
+            "QUALITY_TYPECHECK_NOT_VERIFIED",
+            relative,
+            node,
+            (
+                "Declared static-type expectation; no type-checker receipt was verified."
+                if status == "negative_typed"
+                else "Source-bound API construction passed; no type-checker receipt was verified."
+            ),
+            "INFO",
+            symbol=node.name,
+            state="INCOMPLETE",
+            typecheck="NOT_VERIFIED",
+        )
+    return None
+
+
+def _benchmark_has_work(node, context):
+    unsupported = (
+        ast.If,
+        ast.While,
+        ast.Try,
+        ast.With,
+        ast.AsyncWith,
+        ast.AsyncFor,
+        ast.Match,
+        ast.GeneratorExp,
+        ast.ListComp,
+        ast.SetComp,
+        ast.DictComp,
+        ast.BoolOp,
+        ast.IfExp,
+        ast.Return,
+        ast.Raise,
+        ast.Break,
+        ast.Continue,
+        ast.Yield,
+        ast.YieldFrom,
+        ast.Await,
+    )
+    lexical = list(ri._lexical_nodes(node))
+    if any(isinstance(n, unsupported) for n in lexical):
+        return False
+    if any(
+        isinstance(n, ast.For) and not _benchmark_loop_nonempty(n, node, context)
+        for n in lexical
+    ):
+        return False
+    nodes = list(ri._reachable_scope_nodes(_oracle_body(node)))
+    if any(isinstance(n, ast.Assert) for n in nodes):
+        return False
+    for statement in nodes:
+        if isinstance(statement, ast.ClassDef) and statement.decorator_list:
+            return True
+        if isinstance(statement, (ast.Call, ast.Attribute, ast.Compare, ast.BinOp)):
+            return True
+    return False
+
+
+def _benchmark_loop_nonempty(loop, test, context):
+    blocked = _benchmark_rebindings(test)
+    value = loop.iter
+    if isinstance(value, (ast.List, ast.Tuple)):
+        return bool(value.elts) and not any(
+            isinstance(item, ast.Starred) for item in value.elts
+        )
+    if not (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Name)
+        and value.func.id == "range"
+        and len(value.args) == 1
+        and not value.keywords
+    ):
+        return False
+    constants = context.get("benchmark_constants", {})
+    if not constants.get("__range_builtin__") or "range" in blocked:
+        return False
+    argument = value.args[0]
+    if isinstance(argument, ast.Constant):
+        bound = argument.value
+    elif isinstance(argument, ast.Name):
+        if argument.id in blocked:
+            return False
+        bound = constants.get(argument.id)
+    else:
+        return False
+    return type(bound) is int and 0 < bound <= 10_000_000
+
+
+def _benchmark_rebindings(test):
+    names = {
+        a.arg for a in (*test.args.posonlyargs, *test.args.args, *test.args.kwonlyargs)
+    }
+    names.update(a.arg for a in (test.args.vararg, test.args.kwarg) if a)
+    names.update(name for stmt in test.body for name in _oracle_bound_names(stmt))
+    return names
+
+
+def _module_benchmark_marker(tree):
+    imports = {
+        a.asname or a.name: a.name
+        for n in tree.body
+        if isinstance(n, ast.Import)
+        for a in n.names
+    }
+    marks = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in n.targets)
+    ]
+    if len(marks) != 1 or len(marks[0].targets) != 1:
+        return False
+    value = marks[0].value
+    value = value.func if isinstance(value, ast.Call) else value
+    name = ri._name(value)
+    head = name.split(".", 1)[0]
+    if (
+        imports.get(head) != "pytest"
+        or ri._resolve(value, imports) != "pytest.mark.benchmark"
+    ):
+        return False
+    return not any(
+        head in _oracle_bound_names(n) or "pytestmark" in _oracle_bound_names(n)
+        for n in tree.body
+        if n is not marks[0] and not isinstance(n, ast.Import)
+    )
+
+
+def _configured_benchmark_targets(config, root, files):
+    targets = set()
+    for section in config.sections():
+        if not section.startswith("testenv"):
+            continue
+        for line in config.get(section, "commands", fallback="").splitlines():
+            if not line.strip().startswith("pytest "):
+                continue
+            argv = shlex.split(line)
+            if not argv or argv[0] != "pytest" or "--codspeed" not in argv:
+                continue
+            targets.update(p for p in files if p.relative_to(root).as_posix() in argv)
+    return targets
+
+
+def benchmark_configuration(root, files, read_bytes, limit):
+    """Bind exact CodSpeed argv targets; malformed or missing inputs grant nothing."""
+    identity = {"path": "tox.ini", "state": "missing"}
+    try:
+        data = read_bytes(root, "tox.ini")
+        if len(data) > limit:
+            return set(), [], {"path": "tox.ini", "state": "oversized"}, False
+        binding = {
+            "path": "tox.ini",
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "bytes": len(data),
+        }
+        config = configparser.ConfigParser(interpolation=None)
+        config.read_string(data.decode("utf-8"))
+        targets = _configured_benchmark_targets(config, root, files)
+        return targets, [binding], binding, True
+    except FileNotFoundError:
+        return set(), [], identity, True
+    except ri.RuntimeAuditError as exc:
+        return (
+            set(),
+            [],
+            {**identity, "state": exc.code},
+            exc.code == "E_SOURCE_MISSING",
+        )
+    except (OSError, UnicodeError, ValueError, configparser.Error) as exc:
+        return set(), [], {**identity, "state": type(exc).__name__}, False
+
+
+def oracle_configuration(root, files, typecheck_inputs, read_bytes, limit):
+    """Combine bounded type-checker and benchmark configuration identities."""
+    types, bindings, identity, cacheable = typecheck_inputs(root, files)
+    from .context_efficiency import application_profile_configuration
+
+    application_bindings, application_identity, application_valid = (
+        application_profile_configuration(root, read_bytes, limit)
+    )
+    benchmarks, added, config, valid = benchmark_configuration(
+        root, files, read_bytes, limit
+    )
+    return (
+        types,
+        bindings + added + application_bindings,
+        {
+            "typecheck": identity,
+            "benchmark": config,
+            "application_profiles": application_identity,
+        },
+        cacheable and valid and application_valid,
+        benchmarks,
+    )
+
+
+def bind_benchmark_context(contexts, snapshots, benchmark_sources):
+    """Bind module markers and immutable loop bounds without running project code."""
+    for path, context in contexts.items():
+        context["codspeed_benchmark"] = (
+            path in benchmark_sources and _module_benchmark_marker(snapshots[path])
+        )
+        tree = snapshots[path]
+        names = [_oracle_bound_names(stmt) for stmt in tree.body]
+        constants = {
+            stmt.targets[0].id: stmt.value.value
+            for stmt in tree.body
+            if isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+            and isinstance(stmt.value, ast.Constant)
+            and type(stmt.value.value) is int
+            and sum(stmt.targets[0].id in row for row in names) == 1
+        }
+        constants["__range_builtin__"] = not any("range" in row for row in names)
+        context["benchmark_constants"] = constants
+
+
+def _stub_statement(stmt: ast.stmt) -> bool:
+    if isinstance(stmt, ast.Pass) or ri._is_docstring(stmt):
+        return True
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+        return stmt.value.value is Ellipsis or isinstance(stmt.value.value, str)
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Yield):
+        return (
+            stmt.value.value is None
+            or isinstance(stmt.value.value, ast.Constant)
+            and stmt.value.value.value is None
+        )
+    if isinstance(stmt, ast.Raise) and stmt.exc is not None:
+        exc = stmt.exc.func if isinstance(stmt.exc, ast.Call) else stmt.exc
+        return isinstance(exc, ast.Name) and exc.id == "NotImplementedError"
+    return False
+
+
+def _annotated_stub(fn: ast.AST) -> bool:
+    args = [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]
+    args += [a for a in (fn.args.vararg, fn.args.kwarg) if a]
+    return (
+        fn.returns is not None
+        and all(a.annotation is not None for a in args)
+        and all(_stub_statement(s) for s in fn.body)
+    )
+
+
+def _oracle_bound_names(statement: ast.AST) -> set[str]:
+    from .review_audits import _body_nodes, _bound_names
+
+    names = _bound_names(statement)
+    for child in _body_nodes(statement):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(child.name)
+        if isinstance(child, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef)):
+            for default in [*child.args.defaults, *child.args.kw_defaults]:
+                if default is not None:
+                    names.update(_oracle_bound_names(default))
+    return names
+
+
+CALLBACK_HELPERS = (
+    *callbacks.CACHE_HELPERS,
+    _click_provider_escapes,
+    ri._click_provider_escapes,
+    uninvoked_click_callback,
+    inert_registered_callback_body,
+    obviously_empty_test_body,
+    *_REGISTRY_LOCAL_HELPERS,
+    *ri._CALLBACK_REGISTRY_HELPERS,
+)

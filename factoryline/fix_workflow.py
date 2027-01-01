@@ -13,10 +13,15 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .contract import load_json_object
 from .runtime_audit_common import canonical_bytes
 from .senior_assurance import SeniorAssuranceError, compare_repair, failure_brief
 from . import is_sha256_hex as _is_digest
 from . import PrefixedCodedError
+import ast
+import hashlib
+import importlib
+import tempfile
 
 SCHEMA = "factory.fix-workflow.v1"
 INTERVENTION_SCHEMA = "factory.behavioral-intervention-summary.v1"
@@ -747,10 +752,221 @@ def run_fix_workflow(
 
 def load_fix_json(path: Path) -> dict[str, Any]:
     """Load one bounded repair-comparison manifest from JSON."""
+    return load_json_object(path, FixWorkflowError, "E_FIX_JSON")
+
+
+_VERIFIED_FIX_SCHEMA = "factory.verified-fix-proposals.v1"
+_FIX_MAX_FILE_BYTES = 256 * 1024
+
+
+def _safe_fix_file(root: Path, rel: str) -> Path | None:
+    if not rel or Path(rel).anchor or ":" in rel or ".." in Path(rel).parts:
+        return None
     try:
-        value = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise FixWorkflowError("E_FIX_JSON", str(exc)) from exc
-    if not isinstance(value, dict):
-        raise FixWorkflowError("E_FIX_JSON", "JSON must be an object")
-    return value
+        resolved = (root / rel).resolve(strict=True)
+        if resolved != root / rel:
+            return None
+        info = resolved.lstat()
+        reparse = getattr(info, "st_file_attributes", 0) & 0x400
+        if (
+            not resolved.is_relative_to(root.resolve())
+            or not resolved.is_file()
+            or info.st_size > _FIX_MAX_FILE_BYTES
+            or reparse
+        ):
+            return None
+        return resolved
+    except (OSError, ValueError):
+        return None
+
+
+def _verify_fix_in_sandbox(
+    rel: str, original_text: str, patched_text: str, code: str, line_no: int
+) -> dict[str, Any]:
+    from . import review_audits as audit
+
+    try:
+        ast.parse(patched_text)
+    except SyntaxError as exc:
+        return {
+            "verified": False,
+            "reason": f"Patched syntax invalid: {exc.msg}",
+            "before_count": None,
+            "after_count": None,
+        }
+    with tempfile.TemporaryDirectory(prefix="cf-fix-verify-") as td:
+        before_dir, after_dir = Path(td) / "before", Path(td) / "after"
+        for base, text in ((before_dir, original_text), (after_dir, patched_text)):
+            dest = base / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(text, encoding="utf-8")
+        r_before = audit.security_scan(before_dir, cache_enabled=False)
+        r_after = audit.security_scan(after_dir, cache_enabled=False)
+    f_before, f_after = r_before.get("findings", []), r_after.get("findings", [])
+
+    def locations(rows):
+        return {(f.get("code"), f.get("line")) for f in rows}
+
+    before, after = locations(f_before), locations(f_after)
+    new_codes = sorted(
+        c
+        for c in ({f.get("code") for f in f_after} - {f.get("code") for f in f_before})
+        if c
+    )
+    verified = (code, line_no) in before - after and after < before
+    return {
+        "verified": verified,
+        "reason": "Target finding eliminated with zero new findings in isolated sandbox."
+        if verified
+        else "Sandbox verification did not cleanly eliminate the target finding.",
+        "before_count": len(f_before),
+        "after_count": len(f_after),
+        "before_audit_sha256": r_before.get("audit_sha256"),
+        "after_audit_sha256": r_after.get("audit_sha256"),
+        "new_codes": new_codes,
+    }
+
+
+def _build_single_fix_proposal(
+    root: Path, finding: dict[str, Any], *, verify: bool
+) -> dict[str, Any] | None:
+    import difflib
+
+    rel = finding.get("path")
+    code, line_no = str(finding.get("code") or ""), finding.get("line")
+    if not isinstance(rel, str) or not isinstance(line_no, int) or line_no < 1:
+        return None
+    target = _safe_fix_file(root, rel)
+    if target is None:
+        return None
+    try:
+        original_text = target.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    from .repair_loop import safe_fix_source
+
+    patched_text, applied = safe_fix_source(original_text, [finding])
+    if not applied or patched_text == original_text:
+        return None
+    lines = original_text.splitlines(keepends=True)
+    patched_lines = patched_text.splitlines(keepends=True)
+    rationale = "Review the changed line with factory scan --fix. Use factory undo to reverse an applied fix."
+    diff = "".join(
+        difflib.unified_diff(
+            lines, patched_lines, fromfile=f"a/{rel}", tofile=f"b/{rel}", n=0
+        )
+    )
+    proof = (
+        _verify_fix_in_sandbox(rel, original_text, patched_text, code, line_no)
+        if verify
+        else {"verified": False, "reason": "Sandbox verification skipped."}
+    )
+    body = {
+        "path": rel,
+        "line": line_no,
+        "code": code,
+        "rationale": rationale,
+        "diff": diff,
+        "original_sha256": hashlib.sha256(original_text.encode("utf-8")).hexdigest(),
+        "patched_sha256": hashlib.sha256(patched_text.encode("utf-8")).hexdigest(),
+        "sandbox_proof": proof,
+        "verified": bool(proof.get("verified")),
+    }
+    return {**body, "proposal_sha256": _sha(body)}
+
+
+def propose_verified_fixes(
+    root: Path,
+    findings: list[dict[str, Any]],
+    *,
+    verify: bool = True,
+    max_proposals: int = 8,
+) -> dict[str, Any]:
+    """Generate read-only mechanical fix proposals proven in an isolated sandbox."""
+    workspace, proposals, seen = Path(root).resolve(), [], set()
+    limit = max(1, min(int(max_proposals), 16))
+    for f in findings:
+        if len(proposals) >= limit or not isinstance(f, dict):
+            continue
+        key = (
+            str(f.get("path") or ""),
+            int(f.get("line") or 0),
+            str(f.get("code") or ""),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        item = _build_single_fix_proposal(workspace, f, verify=verify)
+        if item is not None:
+            proposals.append(item)
+    auth = {
+        "auto_apply": False,
+        "requires_human_approval": True,
+        "workspace_modified": False,
+        "publish": False,
+        "deploy": False,
+    }
+    return {
+        "schema": _VERIFIED_FIX_SCHEMA,
+        "proposals": proposals,
+        "total_proposals": len(proposals),
+        "verified_count": sum(1 for p in proposals if p.get("verified")),
+        "authority": auth,
+    }
+
+
+def _preview_findings(root, paths):
+    from . import review_audits as audit
+
+    with tempfile.TemporaryDirectory(prefix="cf-preview-") as td:
+        for rel in paths:
+            source = _safe_fix_file(root, rel)
+            if source is None:
+                return None
+            dest = Path(td) / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(source.read_bytes())
+        report = audit.security_scan(Path(td), max_files=64, cache_enabled=False)
+    rows = report.get("findings", [])
+    if any(row.get("code") == "SECURITY_AUDIT_INCOMPLETE" for row in rows):
+        return None
+    return [row for row in rows if row.get("path") in paths]
+
+
+def live_verified_fixes(
+    root: Path, paths: list[str], diff_scope: str
+) -> dict[str, Any]:
+    """Preview a bounded working-copy selection, never a partial repository scan."""
+    targets = sorted({p for p in paths if p.lower().endswith(".py")})
+    rows = None
+    if diff_scope in {"staged", "working_tree"} and len(targets) <= 64:
+        try:
+            rows = _preview_findings(root.resolve(), targets) if targets else []
+        except (OSError, ValueError):
+            rows = None
+    res = propose_verified_fixes(root, rows or [], max_proposals=6)
+    res.update(diff_scope=diff_scope, incomplete=rows is None)
+    return res
+
+
+def live_launch_check_bundle(root: Path) -> dict[str, Any]:
+    """Return read-only plain-English Launch Check + optional starter smoke preview."""
+
+    ab = importlib.import_module("factoryline.app_builder")
+    run_fn = getattr(ab, "run_no_test_launch_check", None)
+    smoke_fn = getattr(ab, "generate_starter_smoke_tests", None)
+    if callable(run_fn):
+        report = run_fn(root)
+        smoke = (
+            smoke_fn(root, launch_report=report)
+            if callable(smoke_fn) and report.get("no_tests_detected")
+            else None
+        )
+    else:
+        rb = importlib.import_module("factoryline.redteam_bridge")
+        report, smoke = rb.standalone_launch_check(root), None
+    return {
+        "schema": "factory.live-launch-check.v1",
+        "report": report,
+        "starter_smoke": smoke,
+    }

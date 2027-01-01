@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+from contextlib import nullcontext
 from pathlib import Path
 import textwrap
 
@@ -1040,65 +1041,95 @@ def test_aiohttp_request_clone_tuple_redirect_flow(tmp_path, source, expected):
         assert finding["facts"]["cwe"] == "CWE-601"
 
 
-def test_aiohttp_clone_summary_rejects_competing_success_return(tmp_path):
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2"),
+    [
+        pytest.param(
+            "    return True, copied\n    return False, source\n",
+            "    if bypass:\n        return bypass, source\n    return True, copied\n",
+            "redirect_competing_return.py",
+            id="test_aiohttp_clone_summary_rejects_competing_success_return",
+        ),
+        pytest.param(
+            "    copied = source.clone(rel_url=target)\n",
+            "    copied = source.clone(rel_url=target)\n    copied = source\n",
+            "redirect_rebound_clone.py",
+            id="test_aiohttp_clone_summary_rejects_rebound_clone_value",
+        ),
+        pytest.param(
+            "        if matched:\n            raise redirect_class(",
+            "        raise redirect_class(",
+            "redirect_control.py",
+            id="test_aiohttp_normalized_candidate_without_success_guard_is_not_cleared",
+        ),
+    ],
+)
+def test_aiohttp_clone_summary_rejects_competing_success_return_cases(
+    case_0, case_1, case_2, tmp_path
+):
     source = _redirect_flow_source(sanitize=True).replace(
-        "    return True, copied\n    return False, source\n",
-        "    if bypass:\n        return bypass, source\n    return True, copied\n",
+        case_0,
+        case_1,
     )
-    compile(source, "redirect_competing_return.py", "exec")
+    compile(source, case_2, "exec")
     (tmp_path / "app.py").write_text(source, encoding="utf-8")
     report = security_scan(tmp_path, cache_enabled=False)
     assert report["finding_counts"]["SECURITY_OPEN_REDIRECT"] == 1
 
 
-def test_aiohttp_clone_summary_rejects_rebound_clone_value(tmp_path):
-    source = _redirect_flow_source(sanitize=True).replace(
-        "    copied = source.clone(rel_url=target)\n",
-        "    copied = source.clone(rel_url=target)\n    copied = source\n",
-    )
-    compile(source, "redirect_rebound_clone.py", "exec")
-    (tmp_path / "app.py").write_text(source, encoding="utf-8")
-    report = security_scan(tmp_path, cache_enabled=False)
-    assert report["finding_counts"]["SECURITY_OPEN_REDIRECT"] == 1
-
-
-def test_aiohttp_clone_summary_rejects_unknown_success_request_slot(tmp_path):
-    source = (
-        _redirect_flow_source(sanitize=True)
-        .replace(
-            "async def resolve(source: Request, target):",
-            "async def resolve(source: Request, target, bypass=False):",
-        )
-        .replace(
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2", "case_3", "case_4", "case_5"),
+    [
+        pytest.param(
             "    return True, copied\n    return False, source\n",
             "    alias = source\n"
             "    if bypass:\n"
             "        return True, alias\n"
             "    return True, copied\n"
             "    return False, source\n",
-        )
-    )
-    compile(source, "redirect_unknown_success_slot.py", "exec")
-    (tmp_path / "app.py").write_text(source, encoding="utf-8")
-    report = security_scan(tmp_path, cache_enabled=False)
-    assert report["finding_counts"]["SECURITY_OPEN_REDIRECT"] == 1
-
-
-def test_aiohttp_second_clone_call_does_not_clear_aliased_first_tuple(tmp_path):
-    source = (
-        _redirect_flow_source(sanitize=True)
-        .replace(
+            "redirect_unknown_success_slot.py",
+            "async def resolve(source: Request, target):",
+            "async def resolve(source: Request, target, bypass=False):",
+            True,
+            id="test_aiohttp_clone_summary_rejects_unknown_success_request_slot",
+        ),
+        pytest.param(
+            "raise redirect_class(clone.raw_path + query)",
+            "raise redirect_class(old_clone.raw_path + query)",
+            "redirect_reused_tuple_guard.py",
             "        matched, clone = await resolve(request, candidate)\n",
             "        matched, clone = await resolve(request, original)\n"
             "        old_clone = clone\n"
             "        matched, clone = await resolve(request, candidate)\n",
+            True,
+            id="test_aiohttp_second_clone_call_does_not_clear_aliased_first_tuple",
+        ),
+        pytest.param(
+            "await resolve(request, candidate)",
+            "await resolve(source=request, target=candidate)",
+            "redirect_keyword_only.py",
+            "async def resolve(source: Request, target):",
+            "async def resolve(*, source: Request, target):",
+            False,
+            id="test_aiohttp_clone_helper_supports_keyword_only_path_argument",
+        ),
+    ],
+)
+def test_aiohttp_clone_summary_rejects_unknown_success_request_slot_cases(
+    case_0, case_1, case_2, case_3, case_4, case_5, tmp_path
+):
+    source = (
+        _redirect_flow_source(sanitize=case_5)
+        .replace(
+            case_3,
+            case_4,
         )
         .replace(
-            "raise redirect_class(clone.raw_path + query)",
-            "raise redirect_class(old_clone.raw_path + query)",
+            case_0,
+            case_1,
         )
     )
-    compile(source, "redirect_reused_tuple_guard.py", "exec")
+    compile(source, case_2, "exec")
     (tmp_path / "app.py").write_text(source, encoding="utf-8")
     report = security_scan(tmp_path, cache_enabled=False)
     assert report["finding_counts"]["SECURITY_OPEN_REDIRECT"] == 1
@@ -1128,24 +1159,6 @@ def test_aiohttp_redirect_flow_handles_expression_iterables(tmp_path, loop):
         f"    {loop}",
     )
     compile(source, "redirect_expression_loop.py", "exec")
-    (tmp_path / "app.py").write_text(source, encoding="utf-8")
-    report = security_scan(tmp_path, cache_enabled=False)
-    assert report["finding_counts"]["SECURITY_OPEN_REDIRECT"] == 1
-
-
-def test_aiohttp_clone_helper_supports_keyword_only_path_argument(tmp_path):
-    source = (
-        _redirect_flow_source(sanitize=False)
-        .replace(
-            "async def resolve(source: Request, target):",
-            "async def resolve(*, source: Request, target):",
-        )
-        .replace(
-            "await resolve(request, candidate)",
-            "await resolve(source=request, target=candidate)",
-        )
-    )
-    compile(source, "redirect_keyword_only.py", "exec")
     (tmp_path / "app.py").write_text(source, encoding="utf-8")
     report = security_scan(tmp_path, cache_enabled=False)
     assert report["finding_counts"]["SECURITY_OPEN_REDIRECT"] == 1
@@ -1243,17 +1256,6 @@ def test_aiohttp_redirect_alias_flags_full_url_despite_path_only_rewrite(tmp_pat
         "    target = re.sub('^//+', '/', target)\n"
         "    raise Found(target)\n"
     )
-    (tmp_path / "app.py").write_text(source, encoding="utf-8")
-    report = security_scan(tmp_path, cache_enabled=False)
-    assert report["finding_counts"]["SECURITY_OPEN_REDIRECT"] == 1
-
-
-def test_aiohttp_normalized_candidate_without_success_guard_is_not_cleared(tmp_path):
-    source = _redirect_flow_source(sanitize=True).replace(
-        "        if matched:\n            raise redirect_class(",
-        "        raise redirect_class(",
-    )
-    compile(source, "redirect_control.py", "exec")
     (tmp_path / "app.py").write_text(source, encoding="utf-8")
     report = security_scan(tmp_path, cache_enabled=False)
     assert report["finding_counts"]["SECURITY_OPEN_REDIRECT"] == 1
@@ -1519,6 +1521,22 @@ def test_security_flow_cache_preserves_per_call_alias_state(monkeypatch):
     assert security_call_name(calls[1], {"pickle": "pickle"}) == "reader"
     assert security_call_name(calls[0], {"pickle": "pickle"}) == "pickle.loads"
     assert len(visits) == len(set(visits)) == 2
+
+
+def test_flow_cache_reuses_equal_bindings_and_detects_in_place_edits():
+    import ast
+
+    from factoryline.review_integrity import _security_flow_scope_snapshots
+
+    scope = ast.parse("pass")
+    aliases = {"one": "first", "two": "second"}
+    first = _security_flow_scope_snapshots(scope, aliases)
+    reordered = dict(reversed(aliases.items()))
+    assert _security_flow_scope_snapshots(scope, reordered) is first
+    aliases["one"] = "changed"
+    assert _security_flow_scope_snapshots(scope, aliases) is not first
+    assert _security_flow_scope_snapshots(scope, reordered) is first
+    assert _security_flow_scope_snapshots(ast.parse("pass"), reordered) is not first
 
 
 @pytest.mark.parametrize(
@@ -2735,13 +2753,36 @@ def test_nested_helper_completion_keeps_opaque_inputs_unknown(source, completion
     assert inert_test_completion(test)[0] == completion
 
 
-def test_security_scan_does_not_credit_nested_helper_before_definition(tmp_path):
-    (tmp_path / "test_behavior.py").write_text(
-        "def test_behavior():\n    bar()\n    def bar():\n        assert compute() == 4\n"
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNKNOWN_TEST_ORACLE": 1
-    }
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2"),
+    [
+        pytest.param(
+            "def test_behavior():\n    bar()\n    def bar():\n        assert compute() == 4\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            "test_behavior.py",
+            id="test_security_scan_does_not_credit_nested_helper_before_definition",
+        ),
+        pytest.param(
+            "def assert_ok():\n    assert compute() == 4\n"
+            "def test_behavior():\n    def assert_ok():\n        pass\n"
+            "    def foo():\n        assert_ok()\n    foo()\n",
+            "QUALITY_HOLLOW_TEST",
+            "test_behavior.py",
+            id="test_security_scan_nested_helper_shadows_module_oracle",
+        ),
+        pytest.param(
+            "def test_behavior():\n    errors = []\n    assert errors == []\n",
+            "QUALITY_HOLLOW_TEST",
+            "test_case.py",
+            id="test_unmodified_container_constant_assertion_remains_hollow",
+        ),
+    ],
+)
+def test_security_scan_does_not_credit_nested_helper_before_definition_cases(
+    case_0, case_1, case_2, tmp_path
+):
+    (tmp_path / case_2).write_text(case_0)
+    assert security_scan(tmp_path)["finding_counts"] == {case_1: 1}
 
 
 @pytest.mark.parametrize(
@@ -3017,15 +3058,6 @@ def test_unbacked_mock_annotations_remain_unknown(tmp_path, source):
     }
 
 
-def test_security_scan_nested_helper_shadows_module_oracle(tmp_path):
-    (tmp_path / "test_behavior.py").write_text(
-        "def assert_ok():\n    assert compute() == 4\n"
-        "def test_behavior():\n    def assert_ok():\n        pass\n"
-        "    def foo():\n        assert_ok()\n    foo()\n"
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
-
-
 @pytest.mark.parametrize(
     "case",
     json.loads(
@@ -3096,13 +3128,36 @@ def test_security_scan_keeps_self_checks_and_swallowed_failures_flagged(tmp_path
     assert security_scan(tmp_path)["findings"]
 
 
-def test_url_reserved_character_assignment_is_not_reported_as_a_secret(tmp_path):
-    (tmp_path / "test_url_charset.py").write_text(
-        'USER = PASSWORD = "%!*\'();:@&=+$,/?#[] "\n', encoding="utf-8"
-    )
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2", "case_3"),
+    [
+        pytest.param(
+            'USER = PASSWORD = "%!*\'();:@&=+$,/?#[] "\n',
+            "test_url_charset.py",
+            "SECURITY_HARDCODED_SECRET",
+            "code",
+            id="test_url_reserved_character_assignment_is_not_reported_as_a_secret",
+        ),
+        pytest.param(
+            "def test_import_after_use():\n"
+            "    local_value = Factory()\n"
+            "    pickled = pickle.dumps(local_value)\n"
+            "    restored = pickle.loads(pickled)\n"
+            "    import pickle\n"
+            "    assert restored\n",
+            "test_pickle.py",
+            "INFO",
+            "severity",
+            id="test_security_scan_does_not_credit_pickle_import_after_use",
+        ),
+    ],
+)
+def test_url_reserved_character_assignment_is_not_reported_as_a_secret_cases(
+    case_0, case_1, case_2, case_3, tmp_path
+):
+    (tmp_path / case_1).write_text(case_0, encoding="utf-8")
     assert not any(
-        finding["code"] == "SECURITY_HARDCODED_SECRET"
-        for finding in security_scan(tmp_path)["findings"]
+        finding[case_3] == case_2 for finding in security_scan(tmp_path)["findings"]
     )
 
 
@@ -3388,38 +3443,198 @@ def test_assigned_sync_function_call_helper_attributes_direct_targets():
     assert not assigned_sync_function_call(decorated_call, decorated_scope, decorated)
 
 
-def test_mock_assertion_spelling_on_fake_object_is_not_an_oracle(tmp_path):
-    (tmp_path / "test_fake.py").write_text(
-        "class Fake:\n    def assert_called_once_with(self, *args):\n        pass\n"
-        "def test_behavior():\n    send = Fake()\n"
-        "    perform(send)\n    send.assert_called_once_with('payload')\n",
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2", "case_3"),
+    [
+        pytest.param(
+            "class Fake:\n    def assert_called_once_with(self, *args):\n        pass\n"
+            "def test_behavior():\n    send = Fake()\n"
+            "    perform(send)\n    send.assert_called_once_with('payload')\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            1,
+            "test_fake.py",
+            id="test_mock_assertion_spelling_on_fake_object_is_not_an_oracle",
+        ),
+        pytest.param(
+            "from unittest.mock import Mock\n"
+            "def test_behavior():\n"
+            "    send = Mock()\n"
+            "    assert send.assert_called_once\n",
+            "QUALITY_WEAK_TEST_ORACLE",
+            1,
+            "test_mock_attribute.py",
+            id="test_uncalled_mock_assertion_attribute_is_a_weak_oracle",
+        ),
+        pytest.param(
+            "from unittest.mock import Mock\n"
+            "def test_behavior():\n"
+            "    send = Mock()\n"
+            "    send.assert_called_once\n",
+            "QUALITY_HOLLOW_TEST",
+            1,
+            "test_mock_attribute.py",
+            id="test_standalone_uncalled_mock_assertion_attribute_stays_hollow",
+        ),
+        pytest.param(
+            "import pytest\nclass Fake:\n"
+            "    def assert_called_once_with(self, *args):\n        pass\n"
+            "@pytest.fixture\ndef legacy_term_mock():\n    return Fake()\n"
+            "def test_behavior(legacy_term_mock):\n    perform(legacy_term_mock)\n"
+            "    legacy_term_mock.write_text.assert_called_once_with('payload')\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            1,
+            "test_fake_fixture.py",
+            id="test_source_fixture_returning_fake_does_not_prove_mock",
+        ),
+        pytest.param(
+            "from unittest.mock import Mock\n"
+            "def test_behavior():\n    send = Mock()\n"
+            "    send.configure_mock(assert_called_once_with=lambda *args: None)\n"
+            "    perform(send)\n    send.assert_called_once_with('payload')\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            1,
+            "test_mock_configure.py",
+            id="test_mock_configure_mock_cannot_replace_assertion_method",
+        ),
+        pytest.param(
+            "from unittest.mock import Mock\nsend = Mock()\n"
+            "class Fake:\n    def assert_called_once_with(self, *args):\n        pass\n"
+            "def test_behavior(send=Fake()):\n"
+            "    perform(send)\n    send.assert_called_once_with('payload')\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            1,
+            "test_fake.py",
+            id="test_module_mock_provenance_is_shadowed_by_local_fake",
+        ),
+        pytest.param(
+            "async def test_behavior():\n"
+            "    async def check():\n        assert compute() == 3\n"
+            "    check()\n    assert compute() == 4\n",
+            "QUALITY_UNAWAITED_COROUTINE",
+            1,
+            "test_case.py",
+            id="test_unawaited_local_async_test_helper_is_reported_even_with_other_assertion",
+        ),
+        pytest.param(
+            "async def check():\n    assert compute()\n"
+            "async def test_behavior():\n"
+            "    [check for check in helpers]\n"
+            "    identity = lambda check: check\n"
+            "    check()\n    assert compute()\n",
+            "QUALITY_UNAWAITED_COROUTINE",
+            1,
+            "test_case.py",
+            id="test_unawaited_module_async_test_helper_survives_comprehension_and_lambda_scopes",
+        ),
+        pytest.param(
+            "class TestCases:\n"
+            "    def test_behavior(self):\n        assert compute() == 3\n"
+            "    def test_behavior(self):\n        assert compute() == 4\n",
+            "QUALITY_SHADOWED_TEST",
+            1,
+            "test_case.py",
+            id="test_shadowed_duplicate_class_test_is_reported",
+        ),
+        pytest.param(
+            "import warnings\n"
+            "def test_warning():\n"
+            "    with warnings.catch_warnings():\n"
+            "        warnings.simplefilter('error', UserWarning)\n"
+            "        try:\n"
+            "            warnings.warn('expected', UserWarning)\n"
+            "        except UserWarning:\n"
+            "            pass\n"
+            "        compute()\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            1,
+            "test_case.py",
+            id="test_security_scan_does_not_credit_unrelated_call_after_swallowed_warning",
+        ),
+        pytest.param(
+            "def test_behavior():\n    return\n    raise AssertionError('unreachable')\n",
+            "QUALITY_HOLLOW_TEST",
+            1,
+            "test_case.py",
+            id="test_security_scan_ignores_manual_raise_after_unconditional_return",
+        ),
+        pytest.param(
+            "def noop():\n    pass\n"
+            "def test_behavior():\n"
+            "    try:\n        noop()\n        raise ValueError()\n"
+            "    except ValueError:\n        pass\n"
+            "    else:\n        raise RuntimeError\n",
+            "QUALITY_HOLLOW_TEST",
+            1,
+            "test_case.py",
+            id="test_security_scan_rejects_unrelated_call_before_expected_exception_raise",
+        ),
+        pytest.param(
+            "def test_behavior():\n"
+            "    try:\n        assert compute() == 4\n"
+            "    finally:\n        return None\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            1,
+            "test_case.py",
+            id="test_security_scan_detects_assertion_suppressed_in_finally",
+        ),
+        pytest.param(
+            "def test_behavior():\n"
+            "    try:\n"
+            "        if condition:\n            assert compute() == 4\n"
+            "    except Exception:\n        pass\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            1,
+            "test_case.py",
+            id="test_security_scan_does_not_trust_assertion_caught_in_nested_try",
+        ),
+        pytest.param(
+            "from builtins import Exception as Ignore\n"
+            "def test_alias():\n"
+            "    try:\n        assert compute() == 4\n"
+            "    except Ignore:\n        pass\n\n"
+            "def test_finally():\n"
+            "    try:\n        assert compute() == 4\n"
+            "    finally:\n        return\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            2,
+            "test_case.py",
+            id="test_security_scan_rejects_builtin_exception_alias_and_finally_return",
+        ),
+        pytest.param(
+            "def test_security_invariant(benchmark):\n"
+            "    benchmark(lambda: dangerous_operation())\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            1,
+            "test_case.py",
+            id="test_security_scan_does_not_skip_untyped_benchmark_named_security_test",
+        ),
+        pytest.param(
+            "def test_behavior(benchmark):\n    pass\n",
+            "QUALITY_HOLLOW_TEST",
+            1,
+            "test_case.py",
+            id="test_security_scan_does_not_exempt_untyped_benchmark_parameter_alone",
+        ),
+        pytest.param(
+            "import click\nfrom click.testing import CliRunner\ndef test_behavior():\n"
+            "    runner = CliRunner()\n    @click.command()\n    def cli():\n"
+            "        result = runner.invoke(cli, catch_exceptions=False)\n"
+            "        assert result.output == 'value'\n",
+            "QUALITY_WEAK_TEST_ORACLE",
+            1,
+            "test_case.py",
+            id="test_security_scan_keeps_uninvoked_command_with_recursive_invoke_hollow",
+        ),
+    ],
+)
+def test_mock_assertion_spelling_on_fake_object_is_not_an_oracle_cases(
+    case_0, case_1, case_2, case_3, tmp_path
+):
+    (tmp_path / case_3).write_text(
+        case_0,
         encoding="utf-8",
     )
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNKNOWN_TEST_ORACLE": 1
-    }
-
-
-def test_uncalled_mock_assertion_attribute_is_a_weak_oracle(tmp_path):
-    (tmp_path / "test_mock_attribute.py").write_text(
-        "from unittest.mock import Mock\n"
-        "def test_behavior():\n"
-        "    send = Mock()\n"
-        "    assert send.assert_called_once\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {"QUALITY_WEAK_TEST_ORACLE": 1}
-
-
-def test_standalone_uncalled_mock_assertion_attribute_stays_hollow(tmp_path):
-    (tmp_path / "test_mock_attribute.py").write_text(
-        "from unittest.mock import Mock\n"
-        "def test_behavior():\n"
-        "    send = Mock()\n"
-        "    send.assert_called_once\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
+    assert security_scan(tmp_path)["finding_counts"] == {case_1: case_2}
 
 
 def test_uninvoked_mock_assertion_is_reported_alongside_real_assertion(tmp_path):
@@ -3678,20 +3893,6 @@ def test_mock_fixture_child_replacement_is_not_an_oracle(tmp_path, mutation, rec
     }
 
 
-def test_source_fixture_returning_fake_does_not_prove_mock(tmp_path):
-    (tmp_path / "test_fake_fixture.py").write_text(
-        "import pytest\nclass Fake:\n"
-        "    def assert_called_once_with(self, *args):\n        pass\n"
-        "@pytest.fixture\ndef legacy_term_mock():\n    return Fake()\n"
-        "def test_behavior(legacy_term_mock):\n    perform(legacy_term_mock)\n"
-        "    legacy_term_mock.write_text.assert_called_once_with('payload')\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNKNOWN_TEST_ORACLE": 1
-    }
-
-
 @pytest.mark.parametrize(
     "decorator",
     [
@@ -3872,19 +4073,6 @@ def test_mock_context_patch_rejects_shadow_or_replacement(tmp_path, source):
     }
 
 
-def test_mock_configure_mock_cannot_replace_assertion_method(tmp_path):
-    (tmp_path / "test_mock_configure.py").write_text(
-        "from unittest.mock import Mock\n"
-        "def test_behavior():\n    send = Mock()\n"
-        "    send.configure_mock(assert_called_once_with=lambda *args: None)\n"
-        "    perform(send)\n    send.assert_called_once_with('payload')\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNKNOWN_TEST_ORACLE": 1
-    }
-
-
 @pytest.mark.parametrize(
     ("mutation", "expected"),
     [
@@ -3957,19 +4145,6 @@ def test_mock_provenance_rejects_same_line_mutation_and_escape(tmp_path, source)
     }
 
 
-def test_module_mock_provenance_is_shadowed_by_local_fake(tmp_path):
-    (tmp_path / "test_fake.py").write_text(
-        "from unittest.mock import Mock\nsend = Mock()\n"
-        "class Fake:\n    def assert_called_once_with(self, *args):\n        pass\n"
-        "def test_behavior(send=Fake()):\n"
-        "    perform(send)\n    send.assert_called_once_with('payload')\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNKNOWN_TEST_ORACLE": 1
-    }
-
-
 @pytest.mark.parametrize("invoke", ["check(42)", "return check(42)"])
 def test_callback_oracle_follows_setup_and_return(tmp_path, invoke):
     (tmp_path / "test_case.py").write_text(
@@ -4031,36 +4206,6 @@ def test_execution_findings_resolves_module_helpers_without_sync_credit():
     assert [(item["code"], item["line"]) for item in findings] == [
         ("QUALITY_UNAWAITED_COROUTINE", 2)
     ]
-
-
-def test_unawaited_local_async_test_helper_is_reported_even_with_other_assertion(
-    tmp_path,
-):
-    (tmp_path / "test_case.py").write_text(
-        "async def test_behavior():\n"
-        "    async def check():\n        assert compute() == 3\n"
-        "    check()\n    assert compute() == 4\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNAWAITED_COROUTINE": 1
-    }
-
-
-def test_unawaited_module_async_test_helper_survives_comprehension_and_lambda_scopes(
-    tmp_path,
-):
-    (tmp_path / "test_case.py").write_text(
-        "async def check():\n    assert compute()\n"
-        "async def test_behavior():\n"
-        "    [check for check in helpers]\n"
-        "    identity = lambda check: check\n"
-        "    check()\n    assert compute()\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNAWAITED_COROUTINE": 1
-    }
 
 
 @pytest.mark.parametrize(
@@ -4189,16 +4334,6 @@ def test_shadowed_duplicate_module_test_reports_only_shadow_and_final_binding(
         "QUALITY_SHADOWED_TEST": 1,
         "QUALITY_HOLLOW_TEST": 1,
     }
-
-
-def test_shadowed_duplicate_class_test_is_reported(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "class TestCases:\n"
-        "    def test_behavior(self):\n        assert compute() == 3\n"
-        "    def test_behavior(self):\n        assert compute() == 4\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {"QUALITY_SHADOWED_TEST": 1}
 
 
 @pytest.mark.parametrize(
@@ -4765,21 +4900,6 @@ def test_security_scan_keeps_uncertain_local_pickle_bytes_blocked(tmp_path, body
     assert all(finding["severity"] == "HIGH" for finding in unsafe)
 
 
-def test_security_scan_does_not_credit_pickle_import_after_use(tmp_path):
-    (tmp_path / "test_pickle.py").write_text(
-        "def test_import_after_use():\n"
-        "    local_value = Factory()\n"
-        "    pickled = pickle.dumps(local_value)\n"
-        "    restored = pickle.loads(pickled)\n"
-        "    import pickle\n"
-        "    assert restored\n",
-        encoding="utf-8",
-    )
-    assert not any(
-        finding["severity"] == "INFO" for finding in security_scan(tmp_path)["findings"]
-    )
-
-
 def test_security_scan_keeps_local_pickle_outside_test_source_unverified(tmp_path):
     source_dir = tmp_path / "src"
     source_dir.mkdir()
@@ -4931,6 +5051,168 @@ def test_security_scan_finds_bounded_request_to_sink_flows(tmp_path, source, exp
 
 
 @pytest.mark.parametrize(
+    ("import_line", "annotation", "receiver", "expected"),
+    [
+        ("import sqlite3 as db", "db.Connection", "handle", 1),
+        ("from psycopg import Connection as DB", "DB", "handle", 1),
+        ("import psycopg as db", "db.Cursor", "handle", 1),
+        (
+            "from mysql.connector.connection import MySQLConnection",
+            "MySQLConnection",
+            "handle.cursor()",
+            1,
+        ),
+        ("from mysql.connector.cursor import MySQLCursor", "MySQLCursor", "handle", 1),
+        ("import sqlite3", "object", "handle", 0),
+    ],
+)
+def test_security_scan_sql_parameter_handles(
+    tmp_path, import_line, annotation, receiver, expected
+):
+    source = (
+        f"{import_line}\n"
+        f"def lookup(handle: {annotation}, name):\n"
+        f"    {receiver}.execute(f'SELECT name FROM records WHERE name = {{name}}')\n"
+        f"    {receiver}.execute('SELECT name FROM records WHERE name = %s', (name,))\n"
+    )
+    (tmp_path / "app.py").write_text(source, encoding="utf-8")
+    findings = security_scan(tmp_path, cache_enabled=False)["findings"]
+    assert sum(row["code"] == "SECURITY_SQL_INJECTION" for row in findings) == expected
+
+
+@pytest.mark.parametrize(
+    ("argument", "receiver", "setup", "expected"),
+    [
+        ("db.connect(':memory:')", "handle", "", 1),
+        ("db.connect(':memory:').cursor()", "handle", "", 1),
+        ("conn", "handle", "    conn = db.connect(':memory:')\n", 1),
+        ("conn", "handle.cursor()", "    conn = db.connect(':memory:')\n", 1),
+        (
+            "conn",
+            "handle",
+            "    conn = db.connect(':memory:')\n    conn = object()\n",
+            0,
+        ),
+        (
+            "conn",
+            "handle",
+            "    conn = db.connect(':memory:')\n    lookup = lambda *args: None\n",
+            0,
+        ),
+        ("object()", "handle", "", 0),
+    ],
+)
+def test_security_scan_sql_handle_from_local_caller(
+    tmp_path, argument, receiver, setup, expected
+):
+    source = (
+        "import sqlite3 as db\n"
+        "def lookup(handle, name):\n"
+        f"    {receiver}.execute(f'SELECT name FROM records WHERE name = {{name}}')\n"
+        f"    {receiver}.execute('SELECT name FROM records WHERE name = ?', (name,))\n"
+        "def caller(name):\n"
+        f"{setup}"
+        f"    lookup({argument}, name)\n"
+    )
+    (tmp_path / "app.py").write_text(source, encoding="utf-8")
+    findings = security_scan(tmp_path, cache_enabled=False)["findings"]
+    assert sum(row["code"] == "SECURITY_SQL_INJECTION" for row in findings) == expected
+
+
+def test_record_sql_parameter_call_deduplicates_and_replays_only_one_hop():
+    import ast
+    from factoryline import import_context as context, review_integrity as flow
+
+    tree = ast.parse(
+        "def lookup(handle, name):\n"
+        "    handle.execute(f'SELECT name FROM records WHERE name = {name}')\n"
+        "def caller(conn, name):\n"
+        "    lookup(handle=conn, name=name)\n"
+    )
+    flow.bind_security_call_scopes(tree)
+    target, caller = tree.body
+    helpers = {}
+    for _ in range(2):
+        context.record_sql_parameter_call(
+            flow,
+            caller.body[0].value,
+            {},
+            {("sql-connection", "sqlite3", "conn")},
+            set(),
+            helpers,
+        )
+    assert helpers == {target: {(("sql-connection", "sqlite3", "handle"),)}}
+
+    seen = []
+
+    def analyze(path, scope, aliases, known, injected):
+        seen.append(scope)
+        known[caller] = {injected}
+        return context.sql_scope_source_sink_findings(
+            flow, path, scope, aliases, known, injected
+        )
+
+    rows = context.replay_sql_parameter_calls("app.py", {}, helpers, analyze)
+    assert [(row["code"], row["line"]) for row in rows] == [
+        ("SECURITY_SQL_INJECTION", 2)
+    ]
+    assert caller in helpers and seen == [target]
+
+
+def test_security_scan_sql_handle_from_keyword_caller_keeps_receiver_identity(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "import sqlite3 as db\n"
+        "def lookup(other, *, handle, name):\n"
+        "    handle.execute(f'SELECT name FROM records WHERE name = {name}')\n"
+        "    other.execute(f'SELECT name FROM records WHERE name = {name}')\n"
+        "    handle = other\n"
+        "    handle.execute(f'SELECT name FROM records WHERE name = {name}')\n"
+        "def caller(name):\n"
+        "    lookup(object(), handle=db.connect(':memory:'), name=name)\n",
+        encoding="utf-8",
+    )
+    findings = security_scan(tmp_path, cache_enabled=False)["findings"]
+    assert [
+        row["line"] for row in findings if row["code"] == "SECURITY_SQL_INJECTION"
+    ] == [3]
+
+
+@pytest.mark.parametrize(
+    ("callee_prefix", "caller_prefix", "body", "expected"),
+    [
+        (
+            "",
+            "",
+            "    global lookup\n    lookup = lambda *args: None\n    lookup(db.connect(':memory:'), name)\n",
+            0,
+        ),
+        ("", "", "    global lookup\n    lookup(db.connect(':memory:'), name)\n", 1),
+        (
+            "",
+            "",
+            "    conn = db.connect(':memory:')\n    lookup(name=(conn := object()), handle=conn)\n",
+            0,
+        ),
+        ("async ", "", "    lookup(db.connect(':memory:'), name)\n", 0),
+        ("async ", "async ", "    await lookup(db.connect(':memory:'), name)\n", 1),
+    ],
+)
+def test_security_scan_sql_handle_caller_execution_boundaries(
+    tmp_path, callee_prefix, caller_prefix, body, expected
+):
+    (tmp_path / "app.py").write_text(
+        "import sqlite3 as db\n"
+        f"{callee_prefix}def lookup(handle, name):\n"
+        "    handle.execute(f'SELECT name FROM records WHERE name = {name}')\n"
+        f"{caller_prefix}def caller(name):\n"
+        f"{body}",
+        encoding="utf-8",
+    )
+    findings = security_scan(tmp_path, cache_enabled=False)["findings"]
+    assert sum(row["code"] == "SECURITY_SQL_INJECTION" for row in findings) == expected
+
+
+@pytest.mark.parametrize(
     "source",
     [
         "import mysql.connector\n"
@@ -5014,15 +5296,47 @@ def test_security_scan_source_flow_controls_keep_safety_distinctions(tmp_path, s
     )
 
 
-def test_security_scan_rejects_url_string_prefix_as_allowlist(tmp_path):
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            "from flask import request\n"
+            "import requests\n"
+            "def fetch():\n"
+            "    host = request.args.get('host')\n"
+            "    url = 'https://' + host + '/items'\n"
+            "    if url.startswith('https://example.test'):\n"
+            "        requests.get(url)\n",
+            id="test_security_scan_rejects_url_string_prefix_as_allowlist",
+        ),
+        pytest.param(
+            "from flask import request\n"
+            "import requests\n"
+            "import urllib.parse\n"
+            "def fetch():\n"
+            "    host = request.args.get('host')\n"
+            "    url = 'https://' + host + '/items'\n"
+            "    if urllib.parse.urlparse(url).hostname in {'api.example.test'}:\n"
+            "        url = 'https://' + request.args.get('other')\n"
+            "        requests.get(url)\n",
+            id="test_security_scan_does_not_suppress_url_rebound_inside_host_guard",
+        ),
+        pytest.param(
+            "from flask import request\n"
+            "import requests\n"
+            "import urllib.parse\n"
+            "def fetch():\n"
+            "    host = request.args.get('host')\n"
+            "    url = 'https://' + host + '/items'\n"
+            "    if urllib.parse.urlparse(url).hostname in {'api.example.test'}:\n"
+            "        dispatch(mutate(url), requests.get(url))\n",
+            id="test_security_scan_does_not_trust_nested_call_after_host_guard",
+        ),
+    ],
+)
+def test_security_scan(case_0, tmp_path):
     (tmp_path / "app.py").write_text(
-        "from flask import request\n"
-        "import requests\n"
-        "def fetch():\n"
-        "    host = request.args.get('host')\n"
-        "    url = 'https://' + host + '/items'\n"
-        "    if url.startswith('https://example.test'):\n"
-        "        requests.get(url)\n",
+        case_0,
         encoding="utf-8",
     )
     codes = {
@@ -5051,45 +5365,6 @@ def test_security_scan_does_not_trust_incomplete_host_guards(tmp_path, condition
         "    other = 'https://fixed.example.test/items'\n"
         f"    if {condition}:\n"
         "        requests.get(url)\n",
-        encoding="utf-8",
-    )
-    codes = {
-        finding["code"]
-        for finding in security_scan(tmp_path, cache_enabled=False)["findings"]
-    }
-    assert "SECURITY_SSRF" in codes
-
-
-def test_security_scan_does_not_suppress_url_rebound_inside_host_guard(tmp_path):
-    (tmp_path / "app.py").write_text(
-        "from flask import request\n"
-        "import requests\n"
-        "import urllib.parse\n"
-        "def fetch():\n"
-        "    host = request.args.get('host')\n"
-        "    url = 'https://' + host + '/items'\n"
-        "    if urllib.parse.urlparse(url).hostname in {'api.example.test'}:\n"
-        "        url = 'https://' + request.args.get('other')\n"
-        "        requests.get(url)\n",
-        encoding="utf-8",
-    )
-    codes = {
-        finding["code"]
-        for finding in security_scan(tmp_path, cache_enabled=False)["findings"]
-    }
-    assert "SECURITY_SSRF" in codes
-
-
-def test_security_scan_does_not_trust_nested_call_after_host_guard(tmp_path):
-    (tmp_path / "app.py").write_text(
-        "from flask import request\n"
-        "import requests\n"
-        "import urllib.parse\n"
-        "def fetch():\n"
-        "    host = request.args.get('host')\n"
-        "    url = 'https://' + host + '/items'\n"
-        "    if urllib.parse.urlparse(url).hostname in {'api.example.test'}:\n"
-        "        dispatch(mutate(url), requests.get(url))\n",
         encoding="utf-8",
     )
     codes = {
@@ -5387,6 +5662,113 @@ def workspace(root: Path, body: str = "require_auth()\nstore.delete()") -> Path:
     path = folder / "review-audits.json"
     path.write_text(json.dumps(policy), encoding="utf-8")
     return path
+
+
+def test_project_review_policy_reaches_scan_without_private_state(tmp_path):
+    from factoryline.repo_scan_lanes import _pattern_guard_path_lane
+
+    local = workspace(tmp_path)
+    project = local.rename(tmp_path / "review-audits.json")
+    local.parent.rmdir()
+    result = audit_code(tmp_path)
+    assert result == audit_code(tmp_path, project.name)
+    assert result["state"] == "no_structural_findings"
+    assert review_change(tmp_path, changed=["app.py"])["code_audits"] == result
+    assert _pattern_guard_path_lane(tmp_path, 1)["state"] == "PASS"
+    assert not local.parent.exists()
+    with pytest.raises(ReviewAuditError):
+        audit_code(tmp_path, ".factory/review-audits.json")
+    workspace(tmp_path, "store.delete()")
+    assert _pattern_guard_path_lane(tmp_path, 1)["state"] == "BLOCKED"
+    assert audit_code(tmp_path)["state"] == "findings"
+
+
+def test_staged_review_policy_uses_only_the_pinned_index(tmp_path):
+    import subprocess
+    import time
+    from factoryline import first_lap, repo_coordination, review_audits
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path)
+
+    git("init", "-q")
+    git("config", "core.autocrlf", "false")
+    name = "review-audits.json"
+    local = workspace(tmp_path)
+    local.rename(tmp_path / name)
+    git("add", "app.py", name)
+    deadline = time.monotonic() + 30
+    digest = hashlib.sha256(git("show", ":" + name)).hexdigest()
+    row = {
+        "omitted": 0,
+        "file_policy": {
+            "state": "OBSERVED",
+            "counts": {"json": 1},
+            "gaps": 0,
+            "leads": [],
+            "files": [{"path": name, "handling": "json", "sha256": digest}],
+        },
+        "text_integrity": {
+            "coverage": {"json": {"checked": 1, "matched": 1, "failed": 0}},
+            "omitted_count": 0,
+        },
+    }
+
+    def check():
+        raw = git(*repo_coordination._INDEX_DIFF)
+        scope = {
+            "captured": [{"path": name, "sha256": digest}],
+            "change_sha256": hashlib.sha256(raw).hexdigest(),
+        }
+        return first_lap.discharge_checked_markdown(
+            [".json"],
+            ["app.py", name],
+            row,
+            "warn",
+            {"staged_scope": scope},
+            (tmp_path, deadline),
+            review=review_audits,
+        )
+
+    workspace(tmp_path, "store.delete()")
+    assert check() == []
+    source = hashlib.sha256(git("show", ":app.py")).hexdigest()
+    assert row["review_policy_checks"]["sources"] == {"app.py": source}
+    git("add", "app.py")
+    workspace(tmp_path)
+    assert check() == [".json"]
+    assert "review_policy_checks" not in row
+    git("add", "app.py")
+    row["file_policy"]["files"][0]["sha256"] = "0" * 64
+    assert check() == [".json"]
+
+
+def test_default_policy_change_during_review_is_detected(tmp_path, monkeypatch):
+    from factoryline import review_audits
+
+    local = workspace(tmp_path)
+    shared = local.rename(tmp_path / "review-audits.json")
+    original = review_audits._run
+
+    def change_policy(*args):
+        local.write_bytes(shared.read_bytes())
+        return original(*args)
+
+    monkeypatch.setattr(review_audits, "_run", change_policy)
+    with pytest.raises(ReviewAuditError, match="selection changed"):
+        audit_code(tmp_path)
+    assert audit_code(tmp_path, shared.name)["state"] == "no_structural_findings"
+
+
+def test_broken_local_policy_cannot_fall_through_to_project(tmp_path):
+    from factoryline.repo_scan_lanes import _pattern_guard_path_lane
+
+    local = workspace(tmp_path)
+    local.rename(tmp_path / "review-audits.json")
+    local.write_text("{}", encoding="utf-8")
+    with pytest.raises(ReviewAuditError):
+        audit_code(tmp_path)
+    assert _pattern_guard_path_lane(tmp_path, 1)["state"] == "BLOCKED"
 
 
 def test_missing_peer_call_has_exact_peer_evidence(tmp_path):
@@ -5742,9 +6124,9 @@ def test_oracle_layout_reuses_structure_but_restores_annotations(monkeypatch):
     original = module._oracle_ancestor_map
     calls = []
 
-    def parents(*args):
+    def parents(*args, **kwargs):
         calls.append(None)
-        return original(*args)
+        return original(*args, **kwargs)
 
     monkeypatch.setattr(module, "_oracle_ancestor_map", parents)
     first = module._test_oracle_body_nodes(function, {"check": "pytest.fail"})
@@ -5768,6 +6150,175 @@ def test_oracle_layout_reuses_structure_but_restores_annotations(monkeypatch):
         assert child._oracle_parent is expected
         assert child._oracle_scope is function
     assert len(calls) == 1
+
+
+def test_oracle_helper_reuses_body_for_manual_failure_check(monkeypatch):
+    import ast
+    from factoryline import review_audits as audit
+
+    original = audit._test_oracle_body_nodes
+    calls = []
+
+    def counted(node, aliases):
+        calls.append(node.name)
+        return original(node, aliases)
+
+    monkeypatch.setattr(audit, "_test_oracle_body_nodes", counted)
+    for source, expected in (
+        ("raise AssertionError(n)", True),
+        ("return str(n)", False),
+        ("try: raise AssertionError(n)\n    except AssertionError: pass", False),
+    ):
+        calls.clear()
+        node = ast.parse(f"def verify(n):\n    {source}").body[0]
+        assert (
+            audit._helper_has_oracle(
+                {}, node, {}, set(), unittest_context=False, require_strong=True
+            )
+            is expected
+        )
+        assert calls == ["verify"]
+
+
+def test_helper_passes_scope_each_function_once_and_match_uncached(monkeypatch):
+    import ast
+    from collections import Counter
+
+    import factoryline.review_audits as module
+
+    source = (
+        "def check(value):\n    assert value == 1\n"
+        "def uses(value):\n    check(value)\n"
+        "def vacuous(value):\n    assert (value, 1)\n"
+        "def manual(value):\n    raise AssertionError(value)\n"
+        "def silent(value):\n    return value\n"
+    )
+
+    def run(memo=None):
+        tree = ast.parse(source)
+        for node in tree.body:
+            node._oracle_layout = None
+        kwargs = {} if memo is None else {"memo": memo}
+        aliases: dict[str, str] = {}
+        strong = module._local_assertion_helpers(tree, aliases, **kwargs)
+        weak = module._local_weak_assertion_helpers(
+            tree, aliases, strong_helpers=strong, **kwargs
+        )
+        return tree, strong, weak
+
+    _, expected_strong, expected_weak = run()
+    original, scoped = module._scope_security_aliases, []
+
+    def counted(table, node):
+        scoped.append(node)
+        return original(table, node)
+
+    monkeypatch.setattr(module, "_scope_security_aliases", counted)
+    memo = {}
+    tree, strong, weak = run(memo)
+    assert (strong, weak) == (expected_strong, expected_weak)
+    assert "uses" in strong and "vacuous" not in strong | weak
+    per_function = Counter(id(node) for node in scoped if node in tree.body)
+    assert set(per_function.values()) == {1}
+
+    replacement = {}
+    module._local_assertion_helpers(tree, replacement, memo=memo)
+    per_function = Counter(id(node) for node in scoped if node in tree.body)
+    assert set(per_function.values()) == {2}
+
+
+def test_import_projection_visits_only_reachable_helpers_and_keeps_full_results(
+    monkeypatch,
+):
+    import ast
+    from factoryline import review_audits as audit
+
+    source = """
+def check_edge(n): route(n)
+def route(n): leaf(n)
+def leaf(n): assert n == 0
+def check_weak(n): assert n is not None
+def check_cycle(n): cycle(n)
+def cycle(n): check_cycle(n)
+def verify_alias(n):
+    from . import delegated as call
+    call(n)
+def delegated(n): assert n == 42
+def unrelated(n): assert n == 7
+def unrelated_caller(n): unrelated(n)
+"""
+    full = ast.parse(source)
+    strong = audit._local_assertion_helpers(full, {})
+    weak = audit._local_weak_assertion_helpers(full, {}, strong_helpers=strong)
+    exported = {name for name in strong | weak if audit._is_oracle_helper_name(name)}
+    assert {"check_edge", "verify_alias"} <= strong
+    assert "check_weak" in weak and "check_cycle" not in exported
+    seen = set()
+    original = audit._helper_has_oracle
+
+    def track(memo, node, *args, **kwargs):
+        seen.add(node.name)
+        return original(memo, node, *args, **kwargs)
+
+    monkeypatch.setattr(audit, "_helper_has_oracle", track)
+    actual = audit._imported_oracle_helper_sets(
+        {"mod": ("lib", None)}, {"lib": ast.parse(source)}, {}
+    )
+    assert actual == tuple(
+        {f"mod.{name}" for name in names & exported} for names in (strong, weak)
+    )
+    assert {"route", "leaf", "delegated"} <= seen
+    assert not {"unrelated", "unrelated_caller"} & seen
+
+
+def test_import_helper_projection_keeps_exports_without_unneeded_body_walks(
+    monkeypatch,
+):
+    import ast
+    from factoryline import review_audits as audit
+
+    observed = []
+    original = audit._local_assertion_helpers
+
+    def track(tree, *args, **kwargs):
+        observed.append(tree)
+        return original(tree, *args, **kwargs)
+
+    monkeypatch.setattr(audit, "_local_assertion_helpers", track)
+    plain = ast.parse(
+        "from pytest import raises as fail_on\ndef utility(): assert True"
+    )
+    helpers = ast.parse("def verify_edge(n): check(n)\ndef check(n): assert n == 0")
+    snapshots = {"lib": plain, "checks": helpers}
+    strong, weak = audit._imported_oracle_helper_sets(
+        {"fail_on": ("lib", "fail_on"), "guard": ("checks", "verify_edge")},
+        snapshots,
+        {},
+    )
+    assert strong == {"fail_on", "guard"} and not weak
+    assert observed == [helpers]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "import pytest as guard",
+        "from pytest import raises as guard",
+        "if cond: guard = None",
+        "try: guard()\nexcept Exception as guard: pass",
+        "match item:\n    case {'guard': guard}: pass",
+        "guard = None\nfrom pytest import raises as guard",
+    ],
+)
+def test_oracle_alias_transfer_is_idempotent(statement):
+    import ast
+    from factoryline import review_audits as audit
+
+    body = "\n".join("    " + line for line in statement.splitlines())
+    node = ast.parse(f"def verify_edge(cond, item):\n{body}\n    guard()").body[0]
+    aliases = {"guard": "pytest.raises", "item": "pytest.warns"}
+    scoped = audit._scope_security_aliases(aliases, node)
+    assert audit._scope_security_aliases(scoped, node) == scoped
 
 
 def test_unenrolled_oracle_layout_is_not_cached_after_ast_changes():
@@ -5958,6 +6509,8 @@ def test_oracle_import_resolution_rejects_symlink_appearing_after_resolve(
     tmp_path, monkeypatch
 ):
     import ast
+    import os
+    import stat
     import factoryline.review_audits as module
 
     tests_dir = tmp_path / "tests"
@@ -5970,7 +6523,7 @@ def test_oracle_import_resolution_rejects_symlink_appearing_after_resolve(
     index = {helper.resolve(): helper}
     path_type = type(helper)
     original_resolve = path_type.resolve
-    original_is_symlink = path_type.is_symlink
+    original_lstat = os.lstat
     resolved_candidate = False
     symlink_checks = []
 
@@ -5981,18 +6534,19 @@ def test_oracle_import_resolution_rejects_symlink_appearing_after_resolve(
             resolved_candidate = True
         return resolved
 
-    def observed_is_symlink(path):
+    def observed_lstat(path, *args, **kwargs):
+        info = original_lstat(path, *args, **kwargs)
         if path == helper:
             symlink_checks.append(resolved_candidate)
             if resolved_candidate:
-                return True
-        return original_is_symlink(path)
+                return os.stat_result((stat.S_IFLNK | 0o777, *info[1:]))
+        return info
 
     monkeypatch.setattr(path_type, "resolve", observed_resolve)
-    monkeypatch.setattr(path_type, "is_symlink", observed_is_symlink)
+    monkeypatch.setattr(os, "lstat", observed_lstat)
     assert module._oracle_imports(tmp_path, caller, tree, index) == {}
     assert resolved_candidate
-    assert symlink_checks == [True]
+    assert symlink_checks == [False, True]
 
 
 def test_oracle_context_cache_reuses_only_context_and_preserves_report(tmp_path):
@@ -6177,6 +6731,31 @@ def test_security_scan_reuses_projected_source_bytes_on_cache_miss_and_hit(
     assert len(reads) == 3
 
 
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        ("send(x)", False),
+        ("obj.close()", False),
+        ("obj.execute(x)", True),
+        ("get().execute(sql=x)", True),
+    ],
+)
+def test_sql_scope_resolution_only_for_execute(monkeypatch, code, expected):
+    import ast
+    from factoryline import review_integrity as flow
+
+    visits = []
+
+    def record_scope(scope, aliases, statement):
+        visits.append(scope)
+        return aliases
+
+    monkeypatch.setattr(flow, "_security_scope_request_aliases", record_scope)
+    call = ast.parse(code, mode="eval").body
+    assert flow._security_unsafe_sql(call, "", {}, {}, {}, set(), set(), {}) is None
+    assert bool(visits) is expected
+
+
 def test_security_scan_falls_back_to_secure_reads_when_bytes_are_not_retained(
     tmp_path, monkeypatch
 ):
@@ -6202,16 +6781,12 @@ def test_security_scan_falls_back_to_secure_reads_when_bytes_are_not_retained(
     monkeypatch.setattr(module, "_oracle_source_inputs", discard_retained)
     actual = security_scan(tmp_path, cache_enabled=False)
 
-    assert expected["state"] == "CLEAN"
-    assert actual["state"] == "INCOMPLETE"
+    assert expected["state"] == actual["state"] == "CLEAN"
     assert actual["sources"] == expected["sources"]
     assert actual["findings"] == expected["findings"]
-    assert actual["database_context"]["status"] == "INCOMPLETE"
-    assert (
-        "database_python_source_retention_limit:app.py"
-        in actual["database_context"]["gaps"]
-    )
-    assert len(reads) == 5
+    assert actual["database_context"]["status"] == "NOT_APPLICABLE"
+    assert actual["database_context"]["gaps"] == []
+    assert len(reads) == 6  # one more: the database check reads it, then lets it go
 
 
 @pytest.mark.parametrize(
@@ -6358,6 +6933,201 @@ def test_security_cli_preserves_over_limit_report_in_receipt(
     )
     assert receipt["schema"] == "factory.security-scan-receipt.v1"
     assert receipt["report"] == result
+
+
+def test_supervised_scan_child_restores_gc_and_progress_on_error(monkeypatch):
+    import gc
+    import sys
+    from contextvars import copy_context
+    from factoryline import cli_bootstrap, cli_first_lap, worker_budget
+
+    callbacks = gc.callbacks.copy()
+    prefrozen = bool(gc.get_freeze_count())
+    stats = worker_budget._SCAN_STATS.get()
+    progress = worker_budget._SCAN_PROGRESS.get()
+
+    def fail(args, active):
+        assert worker_budget._SCAN_STATS.get() is active
+        assert worker_budget._SCAN_PROGRESS.get() is not progress
+        assert (
+            worker_budget._freeze_full_collection_survivors in gc.callbacks
+        ) is not prefrozen
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(sys, "argv", ["worker", "[{}, false]"])
+    monkeypatch.setattr(cli_first_lap, "_local_analysis", fail)
+
+    ctx = copy_context()
+    with pytest.raises(RuntimeError, match="stop here"):
+        ctx.run(cli_bootstrap._scan_worker)
+    assert gc.callbacks == callbacks
+    assert bool(gc.get_freeze_count()) is prefrozen
+    assert ctx.run(worker_budget._SCAN_STATS.get) is stats
+    assert ctx.run(worker_budget._SCAN_PROGRESS.get) is progress
+
+
+def test_scan_child_leaves_preexisting_frozen_heap_alone(monkeypatch):
+    import gc
+    from factoryline import worker_budget
+
+    callbacks = gc.callbacks.copy()
+    monkeypatch.setattr(gc, "get_freeze_count", lambda: 7)
+    monkeypatch.setattr(gc, "unfreeze", lambda: pytest.fail("caller owns frozen heap"))
+    assert worker_budget.run_scan_child(lambda: gc.callbacks.copy()) == callbacks
+
+
+def test_scan_progress_does_not_double_charge_completed_findings():
+    import io
+    import threading
+    from factoryline import assembly_process as ap
+
+    from factoryline.worker_budget import _ScanProgress
+
+    progress = _ScanProgress({"phase": "test"})
+    finding = {"code": "TEST", "path": "one.py", "line": 1}
+    events = (
+        {"file": "one.py", "audited": True, "findings": [finding]},
+        {"coverage": {"files_audited": 1}, "findings": [finding]},
+    )
+    lines = [b"CF_SCAN " + json.dumps(event).encode() + b"\n" for event in events]
+    failed = threading.Event()
+    ap._drain(
+        io.BytesIO(b"".join(lines)),
+        bytearray(),
+        failed,
+        max(map(len, lines)),
+        progress.observe,
+    )
+    assert not failed.is_set()
+    assert progress.partial(1, True)["static_security"]["findings"] == [finding]
+
+
+def test_supervised_scan_rejects_unbounded_input_and_console_scan_restores_budget():
+    from argparse import Namespace
+    from factoryline.worker_budget import _CONSOLE_BUDGET, console_scan, supervised_scan
+
+    for limit in (0, -1, float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="positive finite"):
+            supervised_scan(Namespace(time_budget=limit), {}, None, None)
+    assert console_scan(lambda _: _CONSOLE_BUDGET.get(), []) == 90
+    assert _CONSOLE_BUDGET.get() is None
+
+
+@pytest.mark.parametrize(
+    "exit_code,cleaned,reason",
+    [(1, True, "WORKER_EXIT"), (0, False, "CLEANUP_UNCONFIRMED")],
+)
+def test_scan_worker_failure_retains_provisional_progress_and_error(
+    tmp_path, monkeypatch, exit_code, cleaned, reason
+):
+    from argparse import Namespace
+    from factoryline import assembly_process as ap, compat_sha
+    from factoryline.cli_first_lap import _execute_scan_request
+
+    def crash(*_args, stderr_line, **_kwargs):
+        stderr_line(b'CF_SCAN {"total":12,"phase":"file analysis"}')
+        stderr_line(
+            b'CF_SCAN {"file":"one.py","audited":true,"findings":[{"code":"TEST","severity":"HIGH","path":"one.py","line":3}]}'
+        )
+        return dict(
+            ok=False,
+            reason=None,
+            exit_code=exit_code,
+            cleanup_confirmed=cleaned,
+            stdout=b"",
+            stderr=b"sensitive child output",
+        )
+
+    monkeypatch.setattr(ap, "run_cli_detailed", crash)
+    args = Namespace(
+        root=str(tmp_path), time_budget=10, worker_config=None, require_complete=False
+    )
+    report, code, completed = _execute_scan_request(args, False)
+    assert code == 2 and not completed
+    assert (report["state"], report["verdict"]) == ("INVALID", "INCOMPLETE")
+    assert "deadline" not in report
+    assert report["worker_failure"]["exit_code"] == exit_code
+    assert report["worker_failure"]["cleanup_confirmed"] is cleaned
+    static = report["static_security"]
+    coverage = static["audit_coverage"]
+    assert coverage["reason"] == reason and not coverage["complete"]
+    assert coverage["files_audited"] == 1 and coverage["files_remaining"] == 11
+    assert static["findings"][0]["code"] == "TEST"
+    assert "sensitive child output" not in str(report)
+    assert "file analysis" in report["message"]
+    assert report.pop("run_receipt_sha256") == compat_sha(report)
+
+
+def test_seal_deadline_drops_stale_identities_and_warns_of_uncertain_cleanup():
+    from factoryline import compat_sha
+    from factoryline.worker_budget import _ScanProgress, seal_deadline
+
+    stats = dict(phase="inventory", elapsed_ms=1000, python_files_reused=0)
+    partial = _ScanProgress(stats).partial(1, False)
+    partial.update(scan_sha256="stale", run_receipt_sha256="stale")
+    report = seal_deadline(partial, stats, compat_sha)
+    assert "unknown" in report["message"] and "cleanup" in report["message"]
+    assert "scan_sha256" not in report
+    assert report.pop("run_receipt_sha256") == compat_sha(report)
+
+
+def test_scan_time_budget_preserves_completed_files_and_stops_slow_worker(
+    tmp_path, monkeypatch
+):
+    import sys
+    import time
+    from argparse import Namespace
+    from factoryline import assembly_process as ap
+    from factoryline.cli_first_lap import _execute_scan_request
+
+    # Encode real scanner events before starting the one-second deadline. The
+    # child still sends them through stderr and must be stopped while sleeping.
+    import os
+    from factoryline.worker_budget import (
+        _SCAN_PROGRESS,
+        scan_progress,
+        scan_file_progress,
+    )
+
+    events = []
+    token = _SCAN_PROGRESS.set((os.getpid(), events.append))
+    try:
+        scan_progress(total=10, phase="Python analysis")
+        row = {"severity": "HIGH", "code": "TEST_RULE", "path": "first.py", "line": 1}
+        scan_file_progress("0", (None, [row], "audited"))
+    finally:
+        _SCAN_PROGRESS.reset(token)
+    stream = "".join("CF_SCAN " + json.dumps(event) + "\n" for event in events)
+    launcher = ap.run_cli_detailed
+    worker = f"import sys,time; print({stream!r}, file=sys.stderr, flush=True); time.sleep(30)"
+
+    def slow_scan(cli, argv, cwd, **kwargs):
+        return launcher(sys.executable, ["-I", "-S", "-c", worker], cwd, **kwargs)
+
+    monkeypatch.setattr(ap, "run_cli_detailed", slow_scan)
+    args = Namespace(
+        root=str(tmp_path), time_budget=1, worker_config=None, require_complete=False
+    )
+    start = time.monotonic()
+    report, code, completed = _execute_scan_request(args, False)
+    assert 0.9 <= time.monotonic() - start < 6
+    assert code == 5 and not completed and report["deadline"]["cleanup_confirmed"]
+    from factoryline import compat_sha
+
+    assert "scan_sha256" not in report
+    assert report["run_receipt_sha256"] == compat_sha(
+        {k: v for k, v in report.items() if k != "run_receipt_sha256"}
+    )
+    assert report["gate"]["decision"] == "BLOCKED" and report["gate"]["failing"] == 1
+    security = report["static_security"]
+    assert security["findings"][0]["path"] == "first.py"
+    assert security["audit_coverage"] == {
+        "reason": "DEADLINE",
+        "complete": False,
+        "files_discovered": 10,
+        "files_audited": 1,
+        "files_remaining": 9,
+    }
 
 
 @pytest.mark.parametrize("limit", [0, -1, True, "500", 2001])
@@ -6631,8 +7401,8 @@ def test_security_scan_rejects_concurrent_source_mutation(tmp_path, monkeypatch)
 
     original = module._security_scan_tree
 
-    def mutate(*args):
-        result = original(*args)
+    def mutate(*args, **kwargs):
+        result = original(*args, **kwargs)
         source.write_text("def ok():\n    return 2\n", encoding="utf-8")
         return result
 
@@ -6703,7 +7473,18 @@ def test_oracle_precision_reported_truth_and_reachability(tmp_path, body, expect
     (tmp_path / "test_case.py").write_text(
         "def test_behavior():\n    " + body + "\n", encoding="utf-8"
     )
-    result = security_scan(tmp_path, cache_enabled=False)
+    tuple_asserts = {
+        "assert (compute(), expected)",
+        "assert (*values, compute())",
+        "assert (*values,)",
+    }
+    warning = (
+        pytest.warns(SyntaxWarning, match="assertion is always true")
+        if body in tuple_asserts
+        else nullcontext()
+    )
+    with warning:
+        result = security_scan(tmp_path, cache_enabled=False)
     assert result["finding_counts"] == ({expected: 1} if expected else {})
     if expected:
         assert result["findings"][0]["facts"]["symbol"] == "test_behavior"
@@ -6996,6 +7777,30 @@ def test_oracle_builder_summarizes_imported_helpers_once_per_snapshot(
     }
 
 
+def test_strong_helper_stops_only_after_a_usable_assertion(monkeypatch):
+    import ast
+
+    import factoryline.review_audits as audit
+
+    function = ast.parse(
+        "def helper(value):\n"
+        "    assert True\n"
+        "    assert value is not None\n"
+        "    assert value == 42\n"
+        "    assert value == 43\n"
+    ).body[0]
+    examined = []
+    original = audit._weak_assertion_reason
+
+    def record(expression, aliases):
+        examined.append(expression.lineno)
+        return original(expression, aliases)
+
+    monkeypatch.setattr(audit, "_weak_assertion_reason", record)
+    assert audit._strong_local_assertion(function, {})
+    assert examined == [3, 4]
+
+
 def test_local_weak_helper_uses_supplied_strong_summary_without_recomputing(
     monkeypatch,
 ):
@@ -7068,12 +7873,224 @@ def test_oracle_builder_refreshes_helper_summary_for_changed_snapshot(tmp_path):
     assert strong_edge not in second_edge_keys
 
 
-def test_security_scan_accepts_local_helper_with_independent_assertion(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "def assert_expected(actual, expected):\n"
-        "    assert actual == expected\n\n"
-        "def test_behavior():\n"
-        "    assert_expected(compute_value(), 4)\n",
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "def assert_expected(actual, expected):\n"
+            "    assert actual == expected\n\n"
+            "def test_behavior():\n"
+            "    assert_expected(compute_value(), 4)\n",
+            "test_case.py",
+            id="test_security_scan_accepts_local_helper_with_independent_assertion",
+        ),
+        pytest.param(
+            "def test_expected(actual, expected):\n    assert actual == expected\n\n"
+            "def test_behavior():\n    test_expected(compute(), 4)\n",
+            "test_case.py",
+            id="test_security_scan_recognizes_test_named_assertion_helper",
+        ),
+        pytest.param(
+            "import warnings\n"
+            "def test_warning():\n"
+            "    with warnings.catch_warnings():\n"
+            "        warnings.simplefilter('error', UserWarning)\n"
+            "        emit_user_warning()\n",
+            "test_case.py",
+            id="test_security_scan_recognizes_assertion_hidden_by_warning_policy",
+        ),
+        pytest.param(
+            "def test_behavior():\n"
+            "    try:\n        assert compute() == 4\n"
+            "    except Exception:\n        raise\n",
+            "test_case.py",
+            id="test_security_scan_accepts_assertion_reraised_from_handler",
+        ),
+        pytest.param(
+            "import tenacity.asyncio as tasyncio\n"
+            "from tenacity import stop_after_attempt\n"
+            "@asynctest\n"
+            "async def test_reraise() -> None:\n"
+            "    class CustomError(Exception):\n        pass\n"
+            "    try:\n"
+            "        async for attempt in tasyncio.AsyncRetrying(\n"
+            "            stop=stop_after_attempt(1), reraise=True\n"
+            "        ):\n"
+            "            with attempt:\n                raise CustomError\n"
+            "    except CustomError:\n        pass\n"
+            "    else:\n        raise Exception\n",
+            "test_asyncio.py",
+            id="test_security_scan_accepts_tenacity_expected_exception_else_branch",
+        ),
+        pytest.param(
+            "import tenacity as t\n"
+            "import tenacity as other\n"
+            "from tenacity import stop_after_attempt\n"
+            "class CustomError(Exception):\n    pass\n"
+            "async def test_reraise():\n"
+            "    try:\n"
+            "        for attempt in t.Retrying(\n"
+            "            stop=stop_after_attempt(1), reraise=True\n"
+            "        ):\n"
+            "            with attempt:\n                raise CustomError\n"
+            "    except CustomError:\n        pass\n"
+            "    else:\n        raise Exception\n",
+            "test_retry.py",
+            id="test_security_scan_accepts_unmutated_equivalent_retry_module_imports",
+        ),
+        pytest.param(
+            "from tenacity import Retrying as retry_factory\n"
+            "from tenacity import stop_after_attempt\n"
+            "class CustomError(Exception):\n    pass\n"
+            "async def test_reraise():\n"
+            "    try:\n"
+            "        for attempt in retry_factory(\n"
+            "            stop=stop_after_attempt(1), reraise=True\n"
+            "        ):\n"
+            "            with attempt:\n                raise CustomError\n"
+            "    except CustomError:\n        pass\n"
+            "    else:\n        raise Exception\n",
+            "test_retry.py",
+            id="test_security_scan_accepts_closed_direct_retry_factory_import",
+        ),
+        pytest.param(
+            "class ExpectedError(Exception):\n    pass\n"
+            "class OtherError(Exception):\n    pass\n"
+            "def operation():\n    raise OtherError\n"
+            "def test_behavior():\n"
+            "    try:\n        operation()\n"
+            "    except ExpectedError:\n        pass\n"
+            "    else:\n        raise RuntimeError\n",
+            "test_case.py",
+            id="test_security_scan_keeps_unexpected_exception_propagation_effective",
+        ),
+        pytest.param(
+            "def test_behavior():\n"
+            "    try:\n        assert compute() == 4\n"
+            "    except (AssertionError, ValueError) as error:\n        raise error\n",
+            "test_case.py",
+            id="test_security_scan_accepts_tuple_handler_with_named_reraise",
+        ),
+        pytest.param(
+            "from pytest_codspeed import BenchmarkFixture\n"
+            "def test_speed(benchmark: BenchmarkFixture):\n"
+            "    benchmark(compute_value)\n",
+            "test_case.py",
+            id="test_security_scan_ignores_performance_benchmark_oracles",
+        ),
+        pytest.param(
+            "from pytest import mark as marks\n"
+            "@marks.benchmark(group='throughput')\n"
+            "def test_speed(benchmark):\n"
+            "    benchmark(compute_value)\n",
+            "test_case.py",
+            id="test_security_scan_ignores_call_form_benchmark_marker",
+        ),
+        pytest.param(
+            "from pytest_benchmark.fixture import BenchmarkFixture\n"
+            "def test_speed(benchmark: BenchmarkFixture):\n"
+            "    benchmark.pedantic(compute_value, iterations=5, rounds=2)\n",
+            "test_case.py",
+            id="test_security_scan_ignores_pedantic_benchmark_fixture",
+        ),
+        pytest.param(
+            "import pytest\n"
+            "@pytest.mark.benchmark(group='throughput')\n"
+            "def test_speed(benchmark):\n"
+            "    @benchmark\n"
+            "    def run():\n"
+            "        compute_value()\n",
+            "test_case.py",
+            id="test_security_scan_ignores_decorator_form_benchmark_with_marker",
+        ),
+        pytest.param(
+            "from pytest_benchmark.fixture import BenchmarkFixture\n"
+            "def test_speed(benchmark: BenchmarkFixture):\n"
+            "    @benchmark\n"
+            "    async def run():\n"
+            "        await compute_value()\n",
+            "test_case.py",
+            id="test_security_scan_ignores_decorator_form_benchmark_with_typed_fixture",
+        ),
+        pytest.param(
+            "import unittest\n"
+            "class Checks(unittest.TestCase):\n"
+            "    def test_behavior(self):\n"
+            "        self.assertIsInstance(load_value(), Result)\n",
+            "test_case.py",
+            id="test_security_scan_accepts_unittest_isinstance_assertion",
+        ),
+        pytest.param(
+            "import unittest\n"
+            "class ProjectTestCase(unittest.TestCase):\n"
+            "    pass\n\n"
+            "class Checks(ProjectTestCase):\n"
+            "    def test_behavior(self):\n"
+            "        self.assertEqual(load_value(), 4)\n",
+            "test_case.py",
+            id="test_security_scan_accepts_inherited_unittest_case_assertions",
+        ),
+        pytest.param(
+            "import pytest\n"
+            "@pytest.mark.skip(reason='requires external service')\n"
+            "def test_behavior():\n"
+            "    pass\n",
+            "test_case.py",
+            id="test_security_scan_ignores_explicitly_skipped_hollow_test",
+        ),
+        pytest.param(
+            "def test_behavior():\n"
+            "    assert result is not None\n"
+            "    assert result == expected\n",
+            "test_case.py",
+            id="test_security_scan_keeps_strong_oracle_when_weak_assertion_is_also_present",
+        ),
+        pytest.param(
+            "def test_expected_error():\n"
+            "    from pytest import raises as expect_error\n"
+            "    with expect_error(ValueError):\n"
+            "        compute()\n",
+            "test_case.py",
+            id="test_security_scan_accepts_test_scoped_pytest_raises_import",
+        ),
+        pytest.param(
+            "import contextlib\n"
+            "raises = contextlib.nullcontext\n"
+            "from pytest import raises\n"
+            "def test_expected_error():\n"
+            "    with raises(ValueError):\n"
+            "        compute()\n",
+            "test_case.py",
+            id="test_security_scan_restores_module_alias_after_later_pytest_import",
+        ),
+        pytest.param(
+            "from contextlib import nullcontext as expect_error\n"
+            "def test_expected_error():\n"
+            "    expect_error = nullcontext\n"
+            "    from pytest import raises as expect_error\n"
+            "    with expect_error(ValueError):\n"
+            "        compute()\n",
+            "test_case.py",
+            id="test_security_scan_restores_local_alias_after_later_pytest_import",
+        ),
+        pytest.param(
+            "from pytest import raises\n"
+            "def test_expected_error():\n"
+            "    def helper():\n"
+            "        raises = None\n"
+            "    values = [raises() for raises in callables]\n"
+            "    with raises(ValueError):\n"
+            "        compute()\n",
+            "test_case.py",
+            id="test_security_scan_keeps_pytest_alias_across_nested_local_bindings",
+        ),
+    ],
+)
+def test_security_scan_accepts_local_helper_with_independent_assertion_cases(
+    case_0, case_1, tmp_path
+):
+    (tmp_path / case_1).write_text(
+        case_0,
         encoding="utf-8",
     )
     assert security_scan(tmp_path)["findings"] == []
@@ -7096,16 +8113,64 @@ def test_security_scan_accepts_imported_helper_with_independent_assertion(tmp_pa
     assert result["oracle_context"]["resolved_edges"][0]["kind"] == "assertion_helper"
 
 
-def test_security_scan_rejects_imported_helper_that_swallows_assertion(tmp_path):
-    (tmp_path / "helpers.py").write_text(
-        "def assert_expected(actual, expected):\n"
-        "    try:\n        assert actual == expected\n"
-        "    except AssertionError:\n        return\n",
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2"),
+    [
+        pytest.param(
+            "def assert_expected(actual, expected):\n"
+            "    try:\n        assert actual == expected\n"
+            "    except AssertionError:\n        return\n",
+            "from helpers import assert_expected\n"
+            "def test_behavior():\n    assert_expected(compute(), 4)\n",
+            "helpers.py",
+            id="test_security_scan_rejects_imported_helper_that_swallows_assertion",
+        ),
+        pytest.param(
+            "def assert_expected(actual, expected):\n"
+            "    try:\n        assert actual == expected\n"
+            "    except AssertionError:\n"
+            "        try:\n            pass\n"
+            "        finally:\n            return\n",
+            "from helpers import assert_expected\n"
+            "def test_behavior():\n    assert_expected(compute(), 4)\n",
+            "helpers.py",
+            id="test_security_scan_rejects_assertion_swallowed_by_finally_return",
+        ),
+        pytest.param(
+            "def render(value):\n    assert value is not None\n    return value\n",
+            "from library import render\n"
+            "def test_behavior():\n"
+            "    render(compute_value())\n",
+            "library.py",
+            id="test_security_scan_does_not_trust_imported_production_function",
+        ),
+        pytest.param(
+            "import pytest\nfrom flask import Flask\n"
+            "@pytest.fixture\ndef app():\n"
+            "    app = Flask('test')\n"
+            "    app.testing = True\n"
+            "    app.config.update({'TESTING': False})\n"
+            "    yield app\n",
+            "def test_behavior(app):\n"
+            "    @app.route('/checked')\n"
+            "    def check():\n"
+            "        assert compute() == 42\n"
+            "    client = app.test_client()\n"
+            "    client.get('/checked')\n",
+            "conftest.py",
+            id="test_flask_fixture_rejects_positional_config_update",
+        ),
+    ],
+)
+def test_security_scan_rejects_imported_helper_that_swallows_assertion_cases(
+    case_0, case_1, case_2, tmp_path
+):
+    (tmp_path / case_2).write_text(
+        case_0,
         encoding="utf-8",
     )
     (tmp_path / "test_case.py").write_text(
-        "from helpers import assert_expected\n"
-        "def test_behavior():\n    assert_expected(compute(), 4)\n",
+        case_1,
         encoding="utf-8",
     )
     assert security_scan(tmp_path)["finding_counts"] == {
@@ -7113,35 +8178,48 @@ def test_security_scan_rejects_imported_helper_that_swallows_assertion(tmp_path)
     }
 
 
-def test_security_scan_recognizes_test_named_assertion_helper(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "def test_expected(actual, expected):\n    assert actual == expected\n\n"
-        "def test_behavior():\n    test_expected(compute(), 4)\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_recognizes_imported_test_named_assertion_helper(tmp_path):
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "def test_expected(actual, expected):\n    assert actual == expected\n",
+            "from helpers import test_expected\n"
+            "def test_behavior():\n    test_expected(compute(), 4)\n",
+            id="test_security_scan_recognizes_imported_test_named_assertion_helper",
+        ),
+        pytest.param(
+            "class SharedMixin:\n"
+            "    def test_shared(self):\n"
+            "        self.assertEqual(compute_value(), 4)\n",
+            "import unittest\n"
+            "from helpers import SharedMixin\n"
+            "class Case(unittest.TestCase, SharedMixin):\n"
+            "    pass\n",
+            id="test_security_scan_accepts_testcase_mixin_assertions",
+        ),
+        pytest.param(
+            "class SharedMixin:\n"
+            "    def test_shared(self):\n"
+            "        self.assertEqual(compute_value(), 4)\n",
+            "import unittest as ut\n"
+            "from helpers import SharedMixin\n"
+            "class Base(ut.TestCase):\n"
+            "    pass\n"
+            "class Case(Base, SharedMixin):\n"
+            "    pass\n",
+            id="test_security_scan_accepts_aliased_indirect_testcase_mixin",
+        ),
+    ],
+)
+def test_security_scan_recognizes_imported_test_named_assertion_helper_cases(
+    case_0, case_1, tmp_path
+):
     (tmp_path / "helpers.py").write_text(
-        "def test_expected(actual, expected):\n    assert actual == expected\n",
+        case_0,
         encoding="utf-8",
     )
     (tmp_path / "test_case.py").write_text(
-        "from helpers import test_expected\n"
-        "def test_behavior():\n    test_expected(compute(), 4)\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_recognizes_assertion_hidden_by_warning_policy(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "import warnings\n"
-        "def test_warning():\n"
-        "    with warnings.catch_warnings():\n"
-        "        warnings.simplefilter('error', UserWarning)\n"
-        "        emit_user_warning()\n",
+        case_1,
         encoding="utf-8",
     )
     assert security_scan(tmp_path)["findings"] == []
@@ -7171,32 +8249,6 @@ def test_security_scan_does_not_trust_inactive_warning_filter(
         encoding="utf-8",
     )
     assert security_scan(tmp_path)["finding_counts"] == {expected: 1}
-
-
-def test_security_scan_does_not_credit_unrelated_call_after_swallowed_warning(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "import warnings\n"
-        "def test_warning():\n"
-        "    with warnings.catch_warnings():\n"
-        "        warnings.simplefilter('error', UserWarning)\n"
-        "        try:\n"
-        "            warnings.warn('expected', UserWarning)\n"
-        "        except UserWarning:\n"
-        "            pass\n"
-        "        compute()\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNKNOWN_TEST_ORACLE": 1
-    }
-
-
-def test_security_scan_ignores_manual_raise_after_unconditional_return(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "def test_behavior():\n    return\n    raise AssertionError('unreachable')\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
 
 
 @pytest.mark.parametrize(
@@ -7260,35 +8312,6 @@ def test_security_scan_rejects_helper_swallowing_broad_assertion(tmp_path, handl
     assert security_scan(tmp_path)["finding_counts"] == {
         "QUALITY_UNKNOWN_TEST_ORACLE": 1
     }
-
-
-def test_security_scan_accepts_assertion_reraised_from_handler(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "def test_behavior():\n"
-        "    try:\n        assert compute() == 4\n"
-        "    except Exception:\n        raise\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_accepts_tenacity_expected_exception_else_branch(tmp_path):
-    (tmp_path / "test_asyncio.py").write_text(
-        "import tenacity.asyncio as tasyncio\n"
-        "from tenacity import stop_after_attempt\n"
-        "@asynctest\n"
-        "async def test_reraise() -> None:\n"
-        "    class CustomError(Exception):\n        pass\n"
-        "    try:\n"
-        "        async for attempt in tasyncio.AsyncRetrying(\n"
-        "            stop=stop_after_attempt(1), reraise=True\n"
-        "        ):\n"
-        "            with attempt:\n                raise CustomError\n"
-        "    except CustomError:\n        pass\n"
-        "    else:\n        raise Exception\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
 
 
 @pytest.mark.parametrize(
@@ -7433,45 +8456,6 @@ def test_security_scan_rejects_retry_module_mutation_through_equivalent_imports(
     }
 
 
-def test_security_scan_accepts_unmutated_equivalent_retry_module_imports(tmp_path):
-    (tmp_path / "test_retry.py").write_text(
-        "import tenacity as t\n"
-        "import tenacity as other\n"
-        "from tenacity import stop_after_attempt\n"
-        "class CustomError(Exception):\n    pass\n"
-        "async def test_reraise():\n"
-        "    try:\n"
-        "        for attempt in t.Retrying(\n"
-        "            stop=stop_after_attempt(1), reraise=True\n"
-        "        ):\n"
-        "            with attempt:\n                raise CustomError\n"
-        "    except CustomError:\n        pass\n"
-        "    else:\n        raise Exception\n",
-        encoding="utf-8",
-    )
-
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_accepts_closed_direct_retry_factory_import(tmp_path):
-    (tmp_path / "test_retry.py").write_text(
-        "from tenacity import Retrying as retry_factory\n"
-        "from tenacity import stop_after_attempt\n"
-        "class CustomError(Exception):\n    pass\n"
-        "async def test_reraise():\n"
-        "    try:\n"
-        "        for attempt in retry_factory(\n"
-        "            stop=stop_after_attempt(1), reraise=True\n"
-        "        ):\n"
-        "            with attempt:\n                raise CustomError\n"
-        "    except CustomError:\n        pass\n"
-        "    else:\n        raise Exception\n",
-        encoding="utf-8",
-    )
-
-    assert security_scan(tmp_path)["findings"] == []
-
-
 @pytest.mark.parametrize(
     "target,context,mutation",
     [
@@ -7552,32 +8536,6 @@ def test_security_scan_accepts_closed_retry_attempt_name_variants(
     )
 
     assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_keeps_unexpected_exception_propagation_effective(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "class ExpectedError(Exception):\n    pass\n"
-        "class OtherError(Exception):\n    pass\n"
-        "def operation():\n    raise OtherError\n"
-        "def test_behavior():\n"
-        "    try:\n        operation()\n"
-        "    except ExpectedError:\n        pass\n"
-        "    else:\n        raise RuntimeError\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_rejects_unrelated_call_before_expected_exception_raise(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "def noop():\n    pass\n"
-        "def test_behavior():\n"
-        "    try:\n        noop()\n        raise ValueError()\n"
-        "    except ValueError:\n        pass\n"
-        "    else:\n        raise RuntimeError\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
 
 
 @pytest.mark.parametrize(
@@ -7751,47 +8709,6 @@ def test_security_scan_detects_suppress_context_for_assertion(
     }
 
 
-def test_security_scan_detects_assertion_suppressed_in_finally(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "def test_behavior():\n"
-        "    try:\n        assert compute() == 4\n"
-        "    finally:\n        return None\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNKNOWN_TEST_ORACLE": 1
-    }
-
-
-def test_security_scan_accepts_tuple_handler_with_named_reraise(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "def test_behavior():\n"
-        "    try:\n        assert compute() == 4\n"
-        "    except (AssertionError, ValueError) as error:\n        raise error\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_rejects_assertion_swallowed_by_finally_return(tmp_path):
-    (tmp_path / "helpers.py").write_text(
-        "def assert_expected(actual, expected):\n"
-        "    try:\n        assert actual == expected\n"
-        "    except AssertionError:\n"
-        "        try:\n            pass\n"
-        "        finally:\n            return\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "test_case.py").write_text(
-        "from helpers import assert_expected\n"
-        "def test_behavior():\n    assert_expected(compute(), 4)\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNKNOWN_TEST_ORACLE": 1
-    }
-
-
 @pytest.mark.parametrize(
     "body",
     [
@@ -7823,35 +8740,6 @@ def test_security_scan_finds_hollow_inherited_test_in_helper_module(tmp_path):
     assert finding["facts"]["symbol"] == "test_inherited"
 
 
-def test_security_scan_does_not_trust_assertion_caught_in_nested_try(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "def test_behavior():\n"
-        "    try:\n"
-        "        if condition:\n            assert compute() == 4\n"
-        "    except Exception:\n        pass\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNKNOWN_TEST_ORACLE": 1
-    }
-
-
-def test_security_scan_rejects_builtin_exception_alias_and_finally_return(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "from builtins import Exception as Ignore\n"
-        "def test_alias():\n"
-        "    try:\n        assert compute() == 4\n"
-        "    except Ignore:\n        pass\n\n"
-        "def test_finally():\n"
-        "    try:\n        assert compute() == 4\n"
-        "    finally:\n        return\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNKNOWN_TEST_ORACLE": 2
-    }
-
-
 def test_security_scan_rejects_contextlib_suppress_and_unreachable_manual_raise(
     tmp_path,
 ):
@@ -7873,22 +8761,6 @@ def test_security_scan_rejects_contextlib_suppress_and_unreachable_manual_raise(
     }
 
 
-def test_security_scan_does_not_trust_imported_production_function(tmp_path):
-    (tmp_path / "library.py").write_text(
-        "def render(value):\n    assert value is not None\n    return value\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "test_case.py").write_text(
-        "from library import render\n"
-        "def test_behavior():\n"
-        "    render(compute_value())\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNKNOWN_TEST_ORACLE": 1
-    }
-
-
 def test_security_scan_does_not_trust_imported_noop_helper(tmp_path):
     (tmp_path / "helpers.py").write_text(
         "def assert_expected(actual, expected):\n    pass\n",
@@ -7905,42 +8777,6 @@ def test_security_scan_does_not_trust_imported_noop_helper(tmp_path):
         "QUALITY_UNKNOWN_TEST_ORACLE": 1,
         "QUALITY_EMPTY_IMPLEMENTATION": 1,
     }
-
-
-def test_security_scan_accepts_testcase_mixin_assertions(tmp_path):
-    (tmp_path / "helpers.py").write_text(
-        "class SharedMixin:\n"
-        "    def test_shared(self):\n"
-        "        self.assertEqual(compute_value(), 4)\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "test_case.py").write_text(
-        "import unittest\n"
-        "from helpers import SharedMixin\n"
-        "class Case(unittest.TestCase, SharedMixin):\n"
-        "    pass\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_accepts_aliased_indirect_testcase_mixin(tmp_path):
-    (tmp_path / "helpers.py").write_text(
-        "class SharedMixin:\n"
-        "    def test_shared(self):\n"
-        "        self.assertEqual(compute_value(), 4)\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "test_case.py").write_text(
-        "import unittest as ut\n"
-        "from helpers import SharedMixin\n"
-        "class Base(ut.TestCase):\n"
-        "    pass\n"
-        "class Case(Base, SharedMixin):\n"
-        "    pass\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
 
 
 def _write_imported_testcase_base(tmp_path, base_source):
@@ -8028,75 +8864,53 @@ def test_security_scan_resolves_relative_assertion_submodule_imports(tmp_path):
     assert security_scan(tmp_path)["findings"] == []
 
 
-def test_security_scan_does_not_trust_imported_weak_helper(tmp_path):
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2"),
+    [
+        pytest.param(
+            "def assert_present(value):\n    assert value is not None\n",
+            "from helpers import assert_present\n"
+            "def test_behavior():\n"
+            "    assert_present(compute_value())\n",
+            "QUALITY_WEAK_TEST_ORACLE",
+            id="test_security_scan_does_not_trust_imported_weak_helper",
+        ),
+        pytest.param(
+            "from contextlib import nullcontext as raises\n",
+            "from pytest import raises\n"
+            "from helpers import *\n"
+            "def test_behavior():\n"
+            "    with raises(ValueError):\n"
+            "        pass\n",
+            "QUALITY_HOLLOW_TEST",
+            id="test_security_scan_invalidates_oracle_alias_after_module_star_import",
+        ),
+        pytest.param(
+            "from contextlib import nullcontext as raises\n",
+            "from pytest import raises\n"
+            "if USE_HELPERS:\n"
+            "    from helpers import *\n"
+            "def test_behavior():\n"
+            "    with raises(ValueError):\n"
+            "        pass\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            id="test_security_scan_invalidates_oracle_alias_after_branch_star_import",
+        ),
+    ],
+)
+def test_security_scan_does_not_trust_imported_weak_helper_cases(
+    case_0, case_1, case_2, tmp_path
+):
     (tmp_path / "helpers.py").write_text(
-        "def assert_present(value):\n    assert value is not None\n",
+        case_0,
         encoding="utf-8",
     )
     (tmp_path / "test_case.py").write_text(
-        "from helpers import assert_present\n"
-        "def test_behavior():\n"
-        "    assert_present(compute_value())\n",
+        case_1,
         encoding="utf-8",
     )
     result = security_scan(tmp_path)
-    assert result["finding_counts"] == {"QUALITY_WEAK_TEST_ORACLE": 1}
-
-
-def test_security_scan_ignores_performance_benchmark_oracles(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "from pytest_codspeed import BenchmarkFixture\n"
-        "def test_speed(benchmark: BenchmarkFixture):\n"
-        "    benchmark(compute_value)\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_ignores_call_form_benchmark_marker(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "from pytest import mark as marks\n"
-        "@marks.benchmark(group='throughput')\n"
-        "def test_speed(benchmark):\n"
-        "    benchmark(compute_value)\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_ignores_pedantic_benchmark_fixture(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "from pytest_benchmark.fixture import BenchmarkFixture\n"
-        "def test_speed(benchmark: BenchmarkFixture):\n"
-        "    benchmark.pedantic(compute_value, iterations=5, rounds=2)\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_ignores_decorator_form_benchmark_with_marker(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "import pytest\n"
-        "@pytest.mark.benchmark(group='throughput')\n"
-        "def test_speed(benchmark):\n"
-        "    @benchmark\n"
-        "    def run():\n"
-        "        compute_value()\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_ignores_decorator_form_benchmark_with_typed_fixture(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "from pytest_benchmark.fixture import BenchmarkFixture\n"
-        "def test_speed(benchmark: BenchmarkFixture):\n"
-        "    @benchmark\n"
-        "    async def run():\n"
-        "        await compute_value()\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
+    assert result["finding_counts"] == {case_2: 1}
 
 
 @pytest.mark.parametrize(
@@ -8206,25 +9020,6 @@ def test_security_scan_preserves_benchmark_evaluation_order(tmp_path, body):
     assert security_scan(tmp_path)["findings"] == []
 
 
-def test_security_scan_does_not_skip_untyped_benchmark_named_security_test(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "def test_security_invariant(benchmark):\n"
-        "    benchmark(lambda: dangerous_operation())\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNKNOWN_TEST_ORACLE": 1
-    }
-
-
-def test_security_scan_does_not_exempt_untyped_benchmark_parameter_alone(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "def test_behavior(benchmark):\n    pass\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
-
-
 @pytest.mark.parametrize(
     "declaration",
     [
@@ -8266,88 +9061,102 @@ def test_security_scan_rejects_unrelated_benchmark_imports(tmp_path, imports):
     }
 
 
-def test_security_scan_rejects_noop_assertion_named_helper(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "def assert_nothing():\n"
-        "    pass\n\n"
-        "def test_behavior():\n"
-        "    assert_nothing()\n",
-        encoding="utf-8",
-    )
-    result = security_scan(tmp_path)
-    assert result["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
-
-
-def test_security_scan_does_not_trust_local_noop_unittest_named_method(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "class NoOp:\n"
-        "    def assertEqual(self, actual, expected):\n"
-        "        pass\n\n"
-        "def test_behavior():\n"
-        "    NoOp().assertEqual(load_value(), 4)\n",
-        encoding="utf-8",
-    )
-    result = security_scan(tmp_path)
-    assert result["finding_counts"] == {"QUALITY_UNKNOWN_TEST_ORACLE": 1}
-
-
-def test_security_scan_reports_unittest_non_null_only_oracle(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "import unittest\n"
-        "class Checks(unittest.TestCase):\n"
-        "    def test_behavior(self):\n"
-        "        self.assertIsNotNone(load_value())\n",
-        encoding="utf-8",
-    )
-    result = security_scan(tmp_path)
-    assert result["finding_counts"] == {"QUALITY_WEAK_TEST_ORACLE": 1}
-
-
-def test_security_scan_accepts_unittest_isinstance_assertion(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "import unittest\n"
-        "class Checks(unittest.TestCase):\n"
-        "    def test_behavior(self):\n"
-        "        self.assertIsInstance(load_value(), Result)\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_accepts_inherited_unittest_case_assertions(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "import unittest\n"
-        "class ProjectTestCase(unittest.TestCase):\n"
-        "    pass\n\n"
-        "class Checks(ProjectTestCase):\n"
-        "    def test_behavior(self):\n"
-        "        self.assertEqual(load_value(), 4)\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_ignores_explicitly_skipped_hollow_test(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "import pytest\n"
-        "@pytest.mark.skip(reason='requires external service')\n"
-        "def test_behavior():\n"
-        "    pass\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_keeps_strong_oracle_when_weak_assertion_is_also_present(
-    tmp_path,
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "def assert_nothing():\n"
+            "    pass\n\n"
+            "def test_behavior():\n"
+            "    assert_nothing()\n",
+            "QUALITY_HOLLOW_TEST",
+            id="test_security_scan_rejects_noop_assertion_named_helper",
+        ),
+        pytest.param(
+            "class NoOp:\n"
+            "    def assertEqual(self, actual, expected):\n"
+            "        pass\n\n"
+            "def test_behavior():\n"
+            "    NoOp().assertEqual(load_value(), 4)\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            id="test_security_scan_does_not_trust_local_noop_unittest_named_method",
+        ),
+        pytest.param(
+            "import unittest\n"
+            "class Checks(unittest.TestCase):\n"
+            "    def test_behavior(self):\n"
+            "        self.assertIsNotNone(load_value())\n",
+            "QUALITY_WEAK_TEST_ORACLE",
+            id="test_security_scan_reports_unittest_non_null_only_oracle",
+        ),
+        pytest.param(
+            "from pytest import raises as expect_error\n"
+            "import contextlib\n"
+            "def assert_expected():\n"
+            "    expect_error = contextlib.nullcontext\n"
+            "    with expect_error(ValueError):\n"
+            "        pass\n"
+            "def test_behavior():\n"
+            "    assert_expected()\n",
+            "QUALITY_HOLLOW_TEST",
+            id="test_security_scan_does_not_trust_helper_with_rebound_assertion_alias",
+        ),
+        pytest.param(
+            "from pytest import raises\n"
+            "def test_behavior():\n"
+            "    results = [raises(ValueError) for raises in factories]\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            id="test_security_scan_does_not_trust_assertion_alias_call_inside_comprehension",
+        ),
+        pytest.param(
+            "from pytest import raises as expect_error\n"
+            "import contextlib\n"
+            "def test_behavior():\n"
+            "    expect_error = contextlib.nullcontext\n"
+            "    with expect_error(ValueError):\n"
+            "        pass\n",
+            "QUALITY_HOLLOW_TEST",
+            id="test_security_scan_does_not_trust_rebound_pytest_raises_alias",
+        ),
+        pytest.param(
+            "from pytest import raises as expect_error\n"
+            "import contextlib\n"
+            "expect_error = contextlib.nullcontext\n"
+            "def test_behavior():\n"
+            "    with expect_error(ValueError):\n"
+            "        pass\n",
+            "QUALITY_HOLLOW_TEST",
+            id="test_security_scan_does_not_trust_module_rebound_pytest_alias",
+        ),
+        pytest.param(
+            "from contextlib import nullcontext as expect_error\n"
+            "def unrelated():\n"
+            "    from pytest import raises as expect_error\n"
+            "def test_behavior():\n"
+            "    with expect_error(ValueError):\n"
+            "        pass\n",
+            "QUALITY_HOLLOW_TEST",
+            id="test_security_scan_does_not_trust_imports_from_other_scopes",
+        ),
+        pytest.param(
+            "def test_behavior():\n"
+            "    def fail_on_read(*args):\n"
+            "        raise AssertionError('unexpected read')\n"
+            "    compute_value()\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            id="test_security_scan_does_not_trust_unused_assertion_callback",
+        ),
+    ],
+)
+def test_security_scan_rejects_noop_assertion_named_helper_cases(
+    case_0, case_1, tmp_path
 ):
     (tmp_path / "test_case.py").write_text(
-        "def test_behavior():\n"
-        "    assert result is not None\n"
-        "    assert result == expected\n",
+        case_0,
         encoding="utf-8",
     )
-    assert security_scan(tmp_path)["findings"] == []
+    result = security_scan(tmp_path)
+    assert result["finding_counts"] == {case_1: 1}
 
 
 def test_security_scan_tenant_contract_is_explicit_and_hash_bound(tmp_path):
@@ -8420,77 +9229,92 @@ def test_security_scan_accepts_tenant_parameter_copied_to_local_alias(tmp_path):
     assert result["state"] == "CLEAN"
 
 
-def test_security_scan_rejects_tenant_alias_rebound_before_read(tmp_path):
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            "def fetch(record_id, tenant_id):\n"
+            "    scope = tenant_id\n"
+            "    scope = request.args['tenant']\n"
+            "    return store.fetch(record_id, tenant_id=scope)\n",
+            id="test_security_scan_rejects_tenant_alias_rebound_before_read",
+        ),
+        pytest.param(
+            "def fetch(record_id, tenant_id, event):\n"
+            "    scope = tenant_id\n"
+            "    match event:\n"
+            "        case {'scope': scope}:\n"
+            "            pass\n"
+            "    return store.fetch(record_id, tenant_id=scope)\n",
+            id="test_security_scan_rejects_tenant_alias_shadowed_by_match_capture",
+        ),
+        pytest.param(
+            "def fetch(record_id, tenant_id):\n"
+            "    scope = tenant_id\n"
+            "    try:\n"
+            "        risky_operation()\n"
+            "    except ValueError as scope:\n"
+            "        return store.fetch(record_id, tenant_id=scope)\n",
+            id="test_security_scan_rejects_tenant_alias_shadowed_by_exception_capture",
+        ),
+    ],
+)
+def test_security_scan_rejects_tenant_alias(case_0, tmp_path):
     (tmp_path / "service.py").write_text(
-        "def fetch(record_id, tenant_id):\n"
-        "    scope = tenant_id\n"
-        "    scope = request.args['tenant']\n"
-        "    return store.fetch(record_id, tenant_id=scope)\n",
+        case_0,
         encoding="utf-8",
     )
     result = security_scan(tmp_path, tenant_read_calls=("store.fetch",))
     assert result["finding_counts"] == {"SECURITY_MISSING_TENANT_ISOLATION": 1}
 
 
-def test_security_scan_rejects_tenant_alias_shadowed_by_match_capture(tmp_path):
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2"),
+    [
+        pytest.param(
+            "from sqlalchemy.orm import Session\n"
+            "def fetch_user(user_id):\n"
+            "    return session.query(User).filter_by(id=user_id).first()\n",
+            0,
+            "SECURITY_TENANT_READ_UNDECLARED",
+            id="test_security_scan_does_not_assume_tenancy_for_sqlalchemy_reads",
+        ),
+        pytest.param(
+            "from django.db import models\n"
+            "def list_users():\n"
+            "    return User.objects.exclude(is_active=False)\n",
+            0,
+            "SECURITY_TENANT_READ_UNDECLARED",
+            id="test_security_scan_does_not_assume_tenancy_for_django_reads",
+        ),
+        pytest.param(
+            "from sqlmodel import Session, select\n"
+            "def list_users(session: Session):\n"
+            "    return session.exec(select(User))\n",
+            0,
+            "SECURITY_TENANT_READ_UNDECLARED",
+            id="test_security_scan_does_not_assume_tenancy_for_sqlmodel_reads",
+        ),
+        pytest.param(
+            "import httpx\n"
+            "if ENABLED:\n"
+            "    def configure(client=httpx.Client(verify=False)):\n"
+            "        return client\n",
+            1,
+            "SECURITY_TLS_VERIFY_DISABLED",
+            id="test_security_flow_indexes_conditional_function_default_at_parent_statement",
+        ),
+    ],
+)
+def test_security_scan_does_not_assume_tenancy_for_sqlalchemy_reads_cases(
+    case_0, case_1, case_2, tmp_path
+):
     (tmp_path / "service.py").write_text(
-        "def fetch(record_id, tenant_id, event):\n"
-        "    scope = tenant_id\n"
-        "    match event:\n"
-        "        case {'scope': scope}:\n"
-        "            pass\n"
-        "    return store.fetch(record_id, tenant_id=scope)\n",
-        encoding="utf-8",
-    )
-    result = security_scan(tmp_path, tenant_read_calls=("store.fetch",))
-    assert result["finding_counts"] == {"SECURITY_MISSING_TENANT_ISOLATION": 1}
-
-
-def test_security_scan_rejects_tenant_alias_shadowed_by_exception_capture(tmp_path):
-    (tmp_path / "service.py").write_text(
-        "def fetch(record_id, tenant_id):\n"
-        "    scope = tenant_id\n"
-        "    try:\n"
-        "        risky_operation()\n"
-        "    except ValueError as scope:\n"
-        "        return store.fetch(record_id, tenant_id=scope)\n",
-        encoding="utf-8",
-    )
-    result = security_scan(tmp_path, tenant_read_calls=("store.fetch",))
-    assert result["finding_counts"] == {"SECURITY_MISSING_TENANT_ISOLATION": 1}
-
-
-def test_security_scan_does_not_assume_tenancy_for_sqlalchemy_reads(tmp_path):
-    (tmp_path / "service.py").write_text(
-        "from sqlalchemy.orm import Session\n"
-        "def fetch_user(user_id):\n"
-        "    return session.query(User).filter_by(id=user_id).first()\n",
-        encoding="utf-8",
-    )
-    result = security_scan(tmp_path)
-    assert result["finding_counts"].get("SECURITY_TENANT_READ_UNDECLARED", 0) == 0
-
-
-def test_security_scan_does_not_assume_tenancy_for_django_reads(tmp_path):
-    (tmp_path / "service.py").write_text(
-        "from django.db import models\n"
-        "def list_users():\n"
-        "    return User.objects.exclude(is_active=False)\n",
-        encoding="utf-8",
-    )
-    result = security_scan(tmp_path)
-    assert result["finding_counts"].get("SECURITY_TENANT_READ_UNDECLARED", 0) == 0
-
-
-def test_security_scan_does_not_assume_tenancy_for_sqlmodel_reads(tmp_path):
-    (tmp_path / "service.py").write_text(
-        "from sqlmodel import Session, select\n"
-        "def list_users(session: Session):\n"
-        "    return session.exec(select(User))\n",
+        case_0,
         encoding="utf-8",
     )
     result = security_scan(tmp_path)
-    assert result["finding_counts"].get("SECURITY_TENANT_READ_UNDECLARED", 0) == 0
+    assert result["finding_counts"].get(case_2, 0) == case_1
 
 
 def test_empty_v1_tenant_policy_is_distinct_from_absent_policy(tmp_path):
@@ -8562,31 +9386,46 @@ def test_security_scan_flags_unlisted_read_when_tenant_policy_applies(tmp_path):
     assert result["finding_counts"]["SECURITY_TENANT_READ_UNDECLARED"] == 1
 
 
-def test_security_scan_rejects_declared_binding_to_wrong_function_parameter(tmp_path):
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "def fetch(record_id, workspace_key):\n"
+            "    return store.fetch(record_id, record_id)\n",
+            "store.fetch=position:1:workspace_key",
+            id="test_security_scan_rejects_declared_binding_to_wrong_function_parameter",
+        ),
+        pytest.param(
+            "def fetch(record_id, org_scope):\n"
+            "    org_scope = 'another-tenant'\n"
+            "    return store.fetch(record_id, tenant_id=org_scope)\n",
+            "store.fetch=keyword:tenant_id:org_scope",
+            id="test_security_scan_rejects_rebound_tenant_parameter",
+        ),
+        pytest.param(
+            "def fetch(scope, ids):\n"
+            "    cached = [scope := value for value in ids]\n"
+            "    return store.fetch(id, tenant_id=scope)\n",
+            "store.fetch=keyword:tenant_id:scope",
+            id="test_security_scan_rejects_outer_parameter_rebound_by_comprehension_walrus",
+        ),
+        pytest.param(
+            "def fetch(record_id, org_scope=None):\n"
+            "    return store.fetch(record_id, org_scope)\n",
+            "store.fetch=position:1:org_scope",
+            id="test_security_scan_rejects_optional_tenant_parameter",
+        ),
+    ],
+)
+def test_security_scan_rejects(case_0, case_1, tmp_path):
     (tmp_path / "service.py").write_text(
-        "def fetch(record_id, workspace_key):\n"
-        "    return store.fetch(record_id, record_id)\n",
+        case_0,
         encoding="utf-8",
     )
     result = security_scan(
         tmp_path,
         tenant_read_calls=("store.fetch",),
-        tenant_read_bindings=("store.fetch=position:1:workspace_key",),
-    )
-    assert result["finding_counts"] == {"SECURITY_MISSING_TENANT_ISOLATION": 1}
-
-
-def test_security_scan_rejects_rebound_tenant_parameter(tmp_path):
-    (tmp_path / "service.py").write_text(
-        "def fetch(record_id, org_scope):\n"
-        "    org_scope = 'another-tenant'\n"
-        "    return store.fetch(record_id, tenant_id=org_scope)\n",
-        encoding="utf-8",
-    )
-    result = security_scan(
-        tmp_path,
-        tenant_read_calls=("store.fetch",),
-        tenant_read_bindings=("store.fetch=keyword:tenant_id:org_scope",),
+        tenant_read_bindings=(case_1,),
     )
     assert result["finding_counts"] == {"SECURITY_MISSING_TENANT_ISOLATION": 1}
 
@@ -8615,23 +9454,6 @@ def test_security_scan_allows_comprehension_target_shadowing(tmp_path, comprehen
     assert result["state"] == "CLEAN"
 
 
-def test_security_scan_rejects_outer_parameter_rebound_by_comprehension_walrus(
-    tmp_path,
-):
-    (tmp_path / "service.py").write_text(
-        "def fetch(scope, ids):\n"
-        "    cached = [scope := value for value in ids]\n"
-        "    return store.fetch(id, tenant_id=scope)\n",
-        encoding="utf-8",
-    )
-    result = security_scan(
-        tmp_path,
-        tenant_read_calls=("store.fetch",),
-        tenant_read_bindings=("store.fetch=keyword:tenant_id:scope",),
-    )
-    assert result["finding_counts"] == {"SECURITY_MISSING_TENANT_ISOLATION": 1}
-
-
 def test_security_scan_rejects_multiple_bindings_for_one_read_call(tmp_path):
     with pytest.raises(ReviewAuditError, match="only one tenant argument binding"):
         security_scan(
@@ -8642,20 +9464,6 @@ def test_security_scan_rejects_multiple_bindings_for_one_read_call(tmp_path):
                 "store.fetch=position:0:record_id",
             ),
         )
-
-
-def test_security_scan_rejects_optional_tenant_parameter(tmp_path):
-    (tmp_path / "service.py").write_text(
-        "def fetch(record_id, org_scope=None):\n"
-        "    return store.fetch(record_id, org_scope)\n",
-        encoding="utf-8",
-    )
-    result = security_scan(
-        tmp_path,
-        tenant_read_calls=("store.fetch",),
-        tenant_read_bindings=("store.fetch=position:1:org_scope",),
-    )
-    assert result["finding_counts"] == {"SECURITY_MISSING_TENANT_ISOLATION": 1}
 
 
 def test_security_scan_rejects_unlisted_or_malformed_tenant_binding(tmp_path):
@@ -8691,161 +9499,6 @@ def test_security_scan_keeps_negative_callback_and_import_alias_controls(tmp_pat
     assert result["findings"][0]["facts"]["symbol"] == "test_no_read"
 
 
-def test_security_scan_accepts_test_scoped_pytest_raises_import(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "def test_expected_error():\n"
-        "    from pytest import raises as expect_error\n"
-        "    with expect_error(ValueError):\n"
-        "        compute()\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_restores_module_alias_after_later_pytest_import(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "import contextlib\n"
-        "raises = contextlib.nullcontext\n"
-        "from pytest import raises\n"
-        "def test_expected_error():\n"
-        "    with raises(ValueError):\n"
-        "        compute()\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_restores_local_alias_after_later_pytest_import(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "from contextlib import nullcontext as expect_error\n"
-        "def test_expected_error():\n"
-        "    expect_error = nullcontext\n"
-        "    from pytest import raises as expect_error\n"
-        "    with expect_error(ValueError):\n"
-        "        compute()\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_does_not_trust_helper_with_rebound_assertion_alias(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "from pytest import raises as expect_error\n"
-        "import contextlib\n"
-        "def assert_expected():\n"
-        "    expect_error = contextlib.nullcontext\n"
-        "    with expect_error(ValueError):\n"
-        "        pass\n"
-        "def test_behavior():\n"
-        "    assert_expected()\n",
-        encoding="utf-8",
-    )
-    result = security_scan(tmp_path)
-    assert result["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
-
-
-def test_security_scan_keeps_pytest_alias_across_nested_local_bindings(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "from pytest import raises\n"
-        "def test_expected_error():\n"
-        "    def helper():\n"
-        "        raises = None\n"
-        "    values = [raises() for raises in callables]\n"
-        "    with raises(ValueError):\n"
-        "        compute()\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["findings"] == []
-
-
-def test_security_scan_does_not_trust_assertion_alias_call_inside_comprehension(
-    tmp_path,
-):
-    (tmp_path / "test_case.py").write_text(
-        "from pytest import raises\n"
-        "def test_behavior():\n"
-        "    results = [raises(ValueError) for raises in factories]\n",
-        encoding="utf-8",
-    )
-    result = security_scan(tmp_path)
-    assert result["finding_counts"] == {"QUALITY_UNKNOWN_TEST_ORACLE": 1}
-
-
-def test_security_scan_does_not_trust_rebound_pytest_raises_alias(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "from pytest import raises as expect_error\n"
-        "import contextlib\n"
-        "def test_behavior():\n"
-        "    expect_error = contextlib.nullcontext\n"
-        "    with expect_error(ValueError):\n"
-        "        pass\n",
-        encoding="utf-8",
-    )
-    result = security_scan(tmp_path)
-    assert result["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
-
-
-def test_security_scan_does_not_trust_module_rebound_pytest_alias(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "from pytest import raises as expect_error\n"
-        "import contextlib\n"
-        "expect_error = contextlib.nullcontext\n"
-        "def test_behavior():\n"
-        "    with expect_error(ValueError):\n"
-        "        pass\n",
-        encoding="utf-8",
-    )
-    result = security_scan(tmp_path)
-    assert result["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
-
-
-def test_security_scan_does_not_trust_imports_from_other_scopes(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "from contextlib import nullcontext as expect_error\n"
-        "def unrelated():\n"
-        "    from pytest import raises as expect_error\n"
-        "def test_behavior():\n"
-        "    with expect_error(ValueError):\n"
-        "        pass\n",
-        encoding="utf-8",
-    )
-    result = security_scan(tmp_path)
-    assert result["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
-
-
-def test_security_scan_invalidates_oracle_alias_after_module_star_import(tmp_path):
-    (tmp_path / "helpers.py").write_text(
-        "from contextlib import nullcontext as raises\n", encoding="utf-8"
-    )
-    (tmp_path / "test_case.py").write_text(
-        "from pytest import raises\n"
-        "from helpers import *\n"
-        "def test_behavior():\n"
-        "    with raises(ValueError):\n"
-        "        pass\n",
-        encoding="utf-8",
-    )
-    result = security_scan(tmp_path)
-    assert result["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
-
-
-def test_security_scan_invalidates_oracle_alias_after_branch_star_import(tmp_path):
-    (tmp_path / "helpers.py").write_text(
-        "from contextlib import nullcontext as raises\n", encoding="utf-8"
-    )
-    (tmp_path / "test_case.py").write_text(
-        "from pytest import raises\n"
-        "if USE_HELPERS:\n"
-        "    from helpers import *\n"
-        "def test_behavior():\n"
-        "    with raises(ValueError):\n"
-        "        pass\n",
-        encoding="utf-8",
-    )
-    result = security_scan(tmp_path)
-    assert result["finding_counts"] == {"QUALITY_UNKNOWN_TEST_ORACLE": 1}
-
-
 @pytest.mark.parametrize(
     "binding",
     [
@@ -8860,18 +9513,6 @@ def test_security_scan_does_not_trust_captured_pytest_raises_alias(tmp_path, bin
         f"    {binding.replace(chr(10), chr(10) + '    ')}\n"
         "    with expect_error(ValueError):\n"
         "        pass\n",
-        encoding="utf-8",
-    )
-    result = security_scan(tmp_path)
-    assert result["finding_counts"] == {"QUALITY_UNKNOWN_TEST_ORACLE": 1}
-
-
-def test_security_scan_does_not_trust_unused_assertion_callback(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "def test_behavior():\n"
-        "    def fail_on_read(*args):\n"
-        "        raise AssertionError('unexpected read')\n"
-        "    compute_value()\n",
         encoding="utf-8",
     )
     result = security_scan(tmp_path)
@@ -9178,13 +9819,6 @@ def test_mutable_test_state_is_not_folded_across_calls(tmp_path, body):
     assert security_scan(tmp_path)["findings"] == []
 
 
-def test_unmodified_container_constant_assertion_remains_hollow(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "def test_behavior():\n    errors = []\n    assert errors == []\n"
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
-
-
 @pytest.mark.parametrize("nested", ["def", "async def"])
 def test_security_scan_does_not_collect_nested_test_named_helper(tmp_path, nested):
     (tmp_path / "test_case.py").write_text(
@@ -9418,17 +10052,6 @@ def test_security_scan_nearer_fixture_override_invalidates_click_runner(tmp_path
     assert security_scan(tmp_path)["finding_counts"] == {
         "QUALITY_UNKNOWN_TEST_ORACLE": 1
     }
-
-
-def test_security_scan_keeps_uninvoked_command_with_recursive_invoke_hollow(tmp_path):
-    (tmp_path / "test_case.py").write_text(
-        "import click\nfrom click.testing import CliRunner\ndef test_behavior():\n"
-        "    runner = CliRunner()\n    @click.command()\n    def cli():\n"
-        "        result = runner.invoke(cli, catch_exceptions=False)\n"
-        "        assert result.output == 'value'\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {"QUALITY_WEAK_TEST_ORACLE": 1}
 
 
 @pytest.mark.parametrize(
@@ -10615,9 +11238,11 @@ def test_signed_completion_only_cli_receipt_does_not_clear_unknown(
     assert captured_output.out, captured_output.err
     result = json.loads(captured_output.out)
     # Real exception failure proves invocation, not a matching output assertion.
-    assert code == (1 if command_prefix[0] == "audit" else 0)
+    assert code == (1 if command_prefix[0] == "audit" else 4)
     if command_prefix[0] == "scan":
         assert result["state"] == "INCOMPLETE"
+        assert result["gate"]["decision"] == "BLOCKED"
+        assert result["gate"]["reasons"] == ["incomplete_coverage"]
         result = result["static_security"]
     assert result["state"] == "INCOMPLETE"
     assert result["finding_counts"] == {"QUALITY_UNKNOWN_TEST_ORACLE": 1}
@@ -10803,30 +11428,6 @@ def test_source_resolved_async_callback_requires_escaping_await(
         encoding="utf-8",
     )
     assert security_scan(tmp_path)["finding_counts"] == expected
-
-
-def test_flask_fixture_rejects_positional_config_update(tmp_path):
-    (tmp_path / "conftest.py").write_text(
-        "import pytest\nfrom flask import Flask\n"
-        "@pytest.fixture\ndef app():\n"
-        "    app = Flask('test')\n"
-        "    app.testing = True\n"
-        "    app.config.update({'TESTING': False})\n"
-        "    yield app\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "test_case.py").write_text(
-        "def test_behavior(app):\n"
-        "    @app.route('/checked')\n"
-        "    def check():\n"
-        "        assert compute() == 42\n"
-        "    client = app.test_client()\n"
-        "    client.get('/checked')\n",
-        encoding="utf-8",
-    )
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNKNOWN_TEST_ORACLE": 1
-    }
 
 
 @pytest.mark.parametrize(
@@ -11173,20 +11774,6 @@ def test_session_tls_constructor_respects_import_execution_order(
     (tmp_path / "service.py").write_text(source)
     result = security_scan(tmp_path)
     assert result["finding_counts"].get("SECURITY_TLS_VERIFY_DISABLED", 0) == expected
-
-
-def test_security_flow_indexes_conditional_function_default_at_parent_statement(
-    tmp_path,
-):
-    (tmp_path / "service.py").write_text(
-        "import httpx\n"
-        "if ENABLED:\n"
-        "    def configure(client=httpx.Client(verify=False)):\n"
-        "        return client\n",
-        encoding="utf-8",
-    )
-    result = security_scan(tmp_path)
-    assert result["finding_counts"].get("SECURITY_TLS_VERIFY_DISABLED", 0) == 1
 
 
 def test_security_scan_reports_production_implementation_completeness(tmp_path):
@@ -11833,17 +12420,24 @@ def test_short_hardcoded_credentials_are_detected_without_disclosing_value(
 
 
 def test_published_key_examples_clear_only_standalone_format_matches(tmp_path):
+    # Construct test values at their format boundaries, never from real credentials.
+    example, inactive = (
+        "AKIA" + stem + "EXAMPLE" for stem in ("IOSFODNN7", "I44QH8DHB")
+    )
+    near_miss = example[:-1] + "F"
+    synthetic = f"AKIA{0x1234567890ABCDEF:016X}"
+    github = "ghp_" + ("0123456789abcdef" * 3)[:36]
     (tmp_path / "app.py").write_text(
-        'example = "AKIAIOSFODNN7EXAMPLE"\n'
-        'inactive_example = "AKIAI44QH8DHBEXAMPLE"\n'
-        'api_key = "AKIAIOSFODNN7EXAMPLE"\n'
-        'payload = "example: AKIAIOSFODNN7EXAMPLE"\n'
-        'unknown = "AKIAIOSFODNN7EXAMPLF"\n'
-        'fixture = "<p>AKIA1234567890ABCDEF</p>"\n'
-        'mixed = "AKIA1234567890ABCDEF and AKIAIOSFODNN7EXAMPLF"\n'
-        'suffix = "AKIA1234567890ABCDEF1"\n'
-        'prefix = "xAKIA1234567890ABCDEF"\n'
-        'mixed_providers = "AKIA1234567890ABCDEF ghp_0123456789abcdef0123456789abcdef0123"\n',
+        f'example = "{example}"\n'
+        f'inactive_example = "{inactive}"\n'
+        f'api_key = "{example}"\n'
+        f'payload = "example: {example}"\n'
+        f'unknown = "{near_miss}"\n'
+        f'fixture = "<p>{synthetic}</p>"\n'
+        f'mixed = "{synthetic} and {near_miss}"\n'
+        f'suffix = "{synthetic}1"\n'
+        f'prefix = "x{synthetic}"\n'
+        f'mixed_providers = "{synthetic} {github}"\n',
         encoding="utf-8",
     )
     result = security_scan(tmp_path, cache_enabled=False)
@@ -11955,6 +12549,9 @@ def test_non_secret_literal_findings_skip_canary_scope_walk(monkeypatch):
     assert intent_quality._literal_assignment_diagnostics("app.py", node, {}, []) == []
 
 
+_CANARY_ALPHABET = "abcdefghijklmnopqrstuvwxyz"
+
+
 @pytest.mark.parametrize(
     "source",
     [
@@ -11963,10 +12560,10 @@ def test_non_secret_literal_findings_skip_canary_scope_walk(monkeypatch):
         _command_canary_source("bearer abcdefghijklmnopqrstuvwxyz012345"),
         _command_canary_source("short-marker").replace("secret =", "SECRET_KEY ="),
         _command_canary_source("short-marker").replace("secret =", "API_KEY ="),
-        _command_canary_source("sk_live_abcdefghijklmnop1234"),
-        _command_canary_source("sk-proj-abcdefghijklmnop123456"),
+        _command_canary_source("sk_live_" + _CANARY_ALPHABET[:16] + "1234"),
+        _command_canary_source("sk-proj-" + _CANARY_ALPHABET[:16] + "123456"),
         _command_canary_source("AKIA1234567890ABCDEF"),
-        _command_canary_source("ghp_abcdefgh1234567890"),
+        _command_canary_source("ghp_" + _CANARY_ALPHABET[:8] + "1234567890"),
         _command_canary_source("short-marker", "print(secret)\n"),
         _command_canary_source("short-marker", "client.login(secret)\n"),
         _command_canary_source("short-marker", "headers = {'Authorization': secret}\n"),
@@ -12005,12 +12602,21 @@ def test_canary_sabotage_and_credential_values_keep_secret_findings(tmp_path, so
     )
 
 
+# Preserve the exact pre-wrap canary (92952d24) as the live test evolves.
+_CANARY_SOURCE = Path(__file__).parent / "fixtures" / "command-canary.txt"
+
+
+# Pair the historical caller with the exact v0.53.0 digest-only writer.
+# The concurrent production writer uses OS locks and a different I/O contract.
+_CANARY_RECORDER = _CANARY_SOURCE.with_name("command-canary-recorder.txt")
+
+
 def test_reported_command_canary_file_is_unchanged_and_scans_without_finding(
     tmp_path,
 ):
     import hashlib
 
-    original = Path(__file__).with_name("test_evidence_supply_line.py").read_bytes()
+    original = _CANARY_SOURCE.read_bytes()
     assert hashlib.sha256(
         _canary_lf_text(original.decode("utf-8")).encode("utf-8")
     ).hexdigest() == (
@@ -12020,8 +12626,12 @@ def test_reported_command_canary_file_is_unchanged_and_scans_without_finding(
     result = security_scan(tmp_path, cache_enabled=False)
     assert not _reported_canary_findings(result)
     script_relative = "plugins/code-factory-session-recorder/scripts/record_hook.py"
-    script_source = Path(__file__).parents[1] / script_relative
-    import hashlib
+    script_source = _CANARY_RECORDER
+    assert hashlib.sha256(
+        script_source.read_bytes().replace(b"\r\n", b"\n")
+    ).hexdigest() == (
+        "7727b002071eba3c674d463b5d4a9648f3fb1f5eb1a78c9878e43e0463786090"
+    )
 
     bound = {item["path"]: item["sha256"] for item in result["sources"]}
     assert (
@@ -12031,10 +12641,7 @@ def test_reported_command_canary_file_is_unchanged_and_scans_without_finding(
 
 def _write_reported_command_canary(tmp_path, original=None, recorder=None):
     """Copy the unchanged triggering test and its local recorder dependency."""
-    source = (
-        original
-        or Path(__file__).with_name("test_evidence_supply_line.py").read_bytes()
-    )
+    source = original or _CANARY_SOURCE.read_bytes()
     destination = tmp_path / "tests" / "test_evidence_supply_line.py"
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(source)
@@ -12047,15 +12654,7 @@ def _write_reported_command_canary(tmp_path, original=None, recorder=None):
     )
     consumer.parent.mkdir(parents=True, exist_ok=True)
     consumer.write_bytes(
-        recorder
-        if recorder is not None
-        else (
-            Path(__file__).parents[1]
-            / "plugins"
-            / "code-factory-session-recorder"
-            / "scripts"
-            / "record_hook.py"
-        ).read_bytes()
+        recorder if recorder is not None else _CANARY_RECORDER.read_bytes()
     )
     return consumer
 
@@ -12078,14 +12677,8 @@ def _canary_lf_text(value):
 
 @pytest.fixture(scope="module")
 def clean_readback_control(tmp_path_factory):
-    original = Path(__file__).with_name("test_evidence_supply_line.py").read_bytes()
-    recorder = (
-        Path(__file__).parents[1]
-        / "plugins"
-        / "code-factory-session-recorder"
-        / "scripts"
-        / "record_hook.py"
-    ).read_bytes()
+    original = _CANARY_SOURCE.read_bytes()
+    recorder = _CANARY_RECORDER.read_bytes()
     control_root = tmp_path_factory.mktemp("readback-control")
     normalized = _canary_lf_text(recorder.decode("utf-8")).encode("utf-8")
     for index, control in enumerate(dict.fromkeys((recorder, normalized))):
@@ -12145,8 +12738,23 @@ def test_changed_readback_environment_or_escaping_source_path_keeps_finding(
     assert _reported_canary_findings(security_scan(tmp_path, cache_enabled=False))
 
 
+def test_canary_does_not_grant_digest_only_trust_to_concurrent_writer(tmp_path):
+    """An unfamiliar I/O path must still surface the synthetic credential."""
+    import hashlib
+
+    script = "plugins/code-factory-session-recorder/scripts/record_hook.py"
+    live = (Path(__file__).parents[1] / script).read_bytes()
+    _write_reported_command_canary(tmp_path, recorder=live)
+    result = security_scan(tmp_path, cache_enabled=False)
+    assert _reported_canary_findings(result)
+    assert any(
+        row["path"] == script and row["sha256"] == hashlib.sha256(live).hexdigest()
+        for row in result["sources"]
+    )
+
+
 def test_missing_or_malicious_local_recorder_keeps_original_finding(tmp_path):
-    original = Path(__file__).with_name("test_evidence_supply_line.py").read_bytes()
+    original = _CANARY_SOURCE.read_bytes()
     test_path = tmp_path / "tests" / "test_evidence_supply_line.py"
     test_path.parent.mkdir(parents=True)
     test_path.write_bytes(original)
@@ -12368,14 +12976,8 @@ def test_reported_canary_fixture_and_mutation_are_newline_portable(tmp_path, new
     """Keep raw fixture bytes while checking equivalent LF/CRLF source forms."""
     import ast
 
-    original = Path(__file__).with_name("test_evidence_supply_line.py").read_bytes()
-    recorder = (
-        Path(__file__).parents[1]
-        / "plugins"
-        / "code-factory-session-recorder"
-        / "scripts"
-        / "record_hook.py"
-    ).read_bytes()
+    original = _CANARY_SOURCE.read_bytes()
+    recorder = _CANARY_RECORDER.read_bytes()
     canonical = _canary_lf_text(original.decode("utf-8"))
     fixture = canonical.replace("\n", newline).encode("utf-8")
     suffix = "crlf" if "\r" in newline else "lf"
@@ -12566,6 +13168,23 @@ def test_implementation_findings_respects_only_declared_contract_lines():
     assert contract_findings == []
 
 
+@pytest.mark.parametrize(
+    "owner",
+    ["security_effect_audit", "context_protocol_audit", "pytest_collection_audit"],
+)
+def test_static_cache_tracks_ast_helper_owners(tmp_path, monkeypatch, owner):
+    from factoryline import audit_action_refs as refs
+
+    monkeypatch.setattr(refs, "__file__", str(tmp_path / "audit_action_refs.py"))
+    path = tmp_path / f"{owner}.py"
+    digests = set()
+    for change in ("first", "changed"):
+        path.write_text(change, encoding="utf-8")
+        monkeypatch.setattr(refs, "_STATIC_SCAN_ENGINE_DIGEST", None)
+        digests.add(refs._static_scan_engine_digest())
+    assert len(digests) == 2
+
+
 def test_project_contract_helpers_includes_every_resolver_used_for_cache_identity():
     from factoryline.intent_quality import (
         bind_project_contracts,
@@ -12614,6 +13233,70 @@ def test_bind_project_contracts_emits_edge_for_stable_local_override(tmp_path):
             "strength": "declared_override",
         }
     ]
+
+
+@pytest.mark.parametrize(
+    ("guard", "raises", "expected"),
+    [
+        ("self.closed", "ValueError('closed')", True),
+        ("invalid", "AssertionError('invalid')", True),
+        ("False", "ValueError('never')", False),
+        ("self", "ValueError('always')", False),
+        ("self.closed", "NotImplementedError()", False),
+        ("self.closed", "UnknownError()", False),
+    ],
+)
+def test_guard_only_override_contract(tmp_path, guard, raises, expected):
+    import ast
+
+    from factoryline.intent_quality import bind_project_contracts
+
+    base = tmp_path / "base.py"
+    implementation = tmp_path / "impl.py"
+    sources = {
+        base: "class Adapter:\n    def validate(self, invalid):\n        raise NotImplementedError\n",
+        implementation: (
+            "from base import Adapter\n"
+            "class Concrete(Adapter):\n"
+            "    def validate(self, invalid):\n"
+            f"        if {guard}:\n            raise {raises}\n"
+        ),
+    }
+    for path, source in sources.items():
+        path.write_text(source, encoding="utf-8")
+    snapshots = {path: ast.parse(source) for path, source in sources.items()}
+    contexts = {path: {} for path in snapshots}
+    edges = []
+    bind_project_contracts(tmp_path, snapshots, contexts, edges)
+    assert bool(contexts[base].get("implementation_contract_lines")) is expected
+    assert bool(edges) is expected
+
+
+@pytest.mark.parametrize(
+    ("prefix", "handler", "expected"),
+    [
+        ("", "raise", False),
+        ("import sys as state\n", "error = state.exc_info()[1]\nraise", False),
+        ("from sys import exc_info\n", "error = exc_info()\nraise", False),
+        ("", "error = state.exc_info()[1]\nraise", True),
+        (
+            "import sys as state\nstate = fake\n",
+            "error = state.exc_info()[1]\nraise",
+            True,
+        ),
+        ("import sys\n", "error = sys.exc_info()[1]\nreturn\nraise", True),
+        ("", "if recover():\n    return\nraise", True),
+        ("", "raise ValueError()", True),
+        ("", "pass", True),
+    ],
+)
+def test_bare_except_retains_unproven_reraise(tmp_path, prefix, handler, expected):
+    source = prefix + "def run():\n    try:\n        execute()\n    except:\n"
+    source += textwrap.indent(handler, "        ") + "\n"
+    (tmp_path / "service.py").write_text(source, encoding="utf-8")
+    result = security_scan(tmp_path, cache_enabled=False)
+    rows = [f for f in result["findings"] if f["code"] == "QUALITY_BARE_EXCEPT"]
+    assert bool(rows) is expected
 
 
 def test_bound_snapshots_parses_only_hash_matching_source_bytes(tmp_path):
@@ -12881,6 +13564,58 @@ def test_protocol_observation_scanner_dependency_change_invalidates_cache(tmp_pa
     assert original["status"] == "WEAK_PROTOCOL"
     assert changed["status"] == "UNKNOWN"
     assert original["dependencies"] != changed["dependencies"]
+
+
+def test_protocol_observation_scanner_reuses_only_invocation_local_facts(
+    tmp_path, monkeypatch
+):
+    import ast
+
+    from factoryline import context_protocol_audit as protocol
+    from factoryline import review_audits as audit
+
+    model = _protocol_integration_workspace(tmp_path)
+    path = tmp_path / "tests" / "test_protocol.py"
+    path.write_text(path.read_text() + "    repr(Widget())\n", encoding="utf-8")
+
+    def snapshots():
+        trees = {}
+        for source in (model, path):
+            raw = source.read_bytes()
+            tree = ast.parse(raw)
+            tree._oracle_source_sha256 = hashlib.sha256(raw).hexdigest()
+            trees[source] = tree
+        return trees
+
+    trees = snapshots()
+    test = trees[path].body[-1]
+    dumps, aliases = [], []
+    original_dump, original_aliases = ast.dump, audit._module_security_aliases
+
+    def observe_dump(node, *args, **kwargs):
+        if node is test:
+            dumps.append(node)
+        return original_dump(node, *args, **kwargs)
+
+    def observe_aliases(tree):
+        aliases.append(tree)
+        return original_aliases(tree)
+
+    monkeypatch.setattr(ast, "dump", observe_dump)
+    monkeypatch.setattr(audit, "_module_security_aliases", observe_aliases)
+    first = protocol.protocol_call_context(tmp_path, list(trees), trees)
+    summaries = first["tests/test_protocol.py"]["summaries"]
+    assert len(summaries) == 2
+    assert summaries[0]["status"] == "WEAK_PROTOCOL"
+    assert dumps == [test]
+    assert len(aliases) == len(set(aliases))
+
+    model.write_text(
+        model.read_text().replace("f'{self.value}'", "'constant'"), encoding="utf-8"
+    )
+    trees = snapshots()
+    second = protocol.protocol_call_context(tmp_path, list(trees), trees)
+    assert second["tests/test_protocol.py"]["summaries"][0]["status"] == "UNKNOWN"
 
 
 def test_protocol_observation_scanner_producer_change_invalidates_cache(
@@ -14602,10 +15337,11 @@ def test_jwt_operation_contract_allows_repeated_closed_token_reads():
         "    jwt.decode(token, secret)\n"
         "    jwt.decode(token, secret, options={'verify_signature': False})\n"
     )
-    assert (
-        _jwt_crypto_operation_witness(same_key.body[0], "secret", "jwt", same_key, {})
-        is not None
+    witness = _jwt_crypto_operation_witness(
+        same_key.body[0], "secret", "jwt", same_key, {}
     )
+    assert witness["kind"] == "roundtrip"
+    assert [call.lineno for call in witness["calls"]] == [4, 5, 6]
 
     mismatched_key = ast.parse(
         "def test_case(jwt):\n"
@@ -14616,12 +15352,11 @@ def test_jwt_operation_contract_allows_repeated_closed_token_reads():
         "    jwt.decode(token, secret)\n"
         "    jwt.decode(token, bad_secret)\n"
     )
-    assert (
-        _jwt_crypto_operation_witness(
-            mismatched_key.body[0], "secret", "jwt", mismatched_key, {}
-        )
-        is not None
+    witness = _jwt_crypto_operation_witness(
+        mismatched_key.body[0], "secret", "jwt", mismatched_key, {}
     )
+    assert witness["kind"] == "roundtrip"
+    assert [call.lineno for call in witness["calls"]] == [5, 6]
 
 
 @pytest.mark.parametrize(
@@ -16019,7 +16754,7 @@ def test_collection_identity_transport_retains_configured_rules(tmp_path, select
 @pytest.mark.parametrize(
     "filename, config",
     [
-        ("pyproject.toml", '[tool.pytest.ini_options]\naddopts = "-p no:plugin"\n'),
+        ("pyproject.toml", '[tool.pytest.ini_options]\naddopts = "-p no:python"\n'),
         ("pytest.toml", '[pytest]\naddopts = ["-p", "external_plugin"]\n'),
         ("pytest.ini", "[pytest]\npytest_plugins = external_plugin\n"),
     ],
@@ -16367,6 +17102,194 @@ def test_security_seal_rejects_verification_builder_mutation(
     assert checked["finding_conservation"]["native_rows"] == "INVALIDATED"
     assert checked["agent_actions"] == []
     assert checked["finding_counts"]["SECURITY_DYNAMIC_EXECUTION"] == 1
+
+
+def _legacy_security_report(root, *extra, tenant_contract=True):
+    from factoryline.cli import _build_parser
+    from factoryline.cli_audit import prepare_bounded_security_report
+
+    contract = root / ".factory" / "tenant-read-contract.json"
+    contract.parent.mkdir(exist_ok=True)
+    if tenant_contract:
+        contract.write_text(
+            json.dumps({"schema": "factory.tenant-read-contract.v1", "reads": []})
+        )
+    args = _build_parser().parse_args(
+        ["audit", "security", "--root", str(root), "--security-only", *extra]
+    )
+    return args, prepare_bounded_security_report(args)
+
+
+def _exec_source(root, relative):
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("def run(value):\n    exec(value)\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "relative, expected",
+    [
+        ("tests/helper.py", 0),
+        ("tests/fixtures/test_case.py", 0),
+        ("pkg/tests/helper.py", 0),
+        ("app.py", 2),
+        ("test_case.py", 2),
+        ("contests/app.py", 2),
+        ("pkg/test/app.py", 2),
+        ("examples/app.py", 2),
+    ],
+)
+def test_test_directory_findings_are_listed_without_failing(
+    tmp_path, capsys, relative, expected
+):
+    from factoryline.cli_audit import _finish_bounded_security
+
+    _exec_source(tmp_path, relative)
+    args, report = _legacy_security_report(tmp_path)
+    assert _finish_bounded_security(args, report) == expected
+    output = capsys.readouterr().out
+    # The finding, its severity and the report state never change.
+    assert report["state"] == "BLOCKED"
+    assert f"HIGH SECURITY_DYNAMIC_EXECUTION: {relative}:2" in output
+    assert ("1 finding(s) in test directories" in output) is (expected == 0)
+
+
+def _untraced_source(root, relative="app.py"):
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "import sqlite3\n\n\ndef load(store):\n"
+        "    return store.execute('SELECT id FROM accounts').fetchall()\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("beside", [None, "tests/helper.py", "other.py"])
+def test_untraced_database_details_require_nonzero_exit(tmp_path, capsys, beside):
+    from factoryline.cli_audit import _finish_bounded_security
+
+    _untraced_source(tmp_path)
+    if beside:
+        _exec_source(tmp_path, beside)
+    args, report = _legacy_security_report(tmp_path)
+    expected = 2 if beside else 4
+    assert _finish_bounded_security(args, report) == expected
+    output = capsys.readouterr().out
+    # Neither the state nor the evidence changes: this is not a clean report.
+    assert report["state"] == ("BLOCKED" if beside else "INCOMPLETE")
+    assert report["database_context"]["status"] == "INCOMPLETE"
+    gap = "python_execute_receiver_unproven:app.py"
+    assert gap in report["database_context"]["gaps"]
+    assert "database detail(s) not verified" in output
+    assert gap in output and "do not fail this audit" not in output
+
+
+@pytest.mark.parametrize("source", [_exec_source, _untraced_source])
+def test_a_missing_tenant_contract_still_fails_the_audit(tmp_path, capsys, source):
+    from factoryline.cli_audit import _finish_bounded_security
+
+    source(tmp_path, "tests/helper.py")
+    args, report = _legacy_security_report(tmp_path, tenant_contract=False)
+    assert _finish_bounded_security(args, report) != 0
+    assert "do not fail this audit" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda report, db: report["oracle_context"]["pytest_collection"].update(
+            capture_state="changed_during_scan"
+        ),
+        lambda report, db: report["oracle_context"]["pytest_collection"].update(
+            collection_state="DISCOVERY_ONLY"
+        ),
+        lambda report, db: report["oracle_context"].update(
+            static_pytest_collection={"collection_state": "UNKNOWN"}
+        ),
+        lambda report, db: report["oracle_context"].pop("pytest_collection"),
+        lambda report, db: report.pop("tenant_read_contract"),
+        lambda report, db: db["gaps"].append("database_python_source_unreadable:a.py"),
+        lambda report, db: db["gaps"].append("source_size_limit"),
+        lambda report, db: db["gaps"].append("a_new_kind:app.py"),
+        lambda report, db: db.update(
+            gaps=["query_table_unresolved:users"], queries=[{"local_schema_miss": True}]
+        ),
+        lambda report, db: db.update(gaps=[]),
+        lambda report, db: db.update(status="UNSUPPORTED"),
+        lambda report, db: db.pop("discovery"),
+        lambda report, db: db["discovery"].update(inventory_complete=False),
+        lambda report, db: db["discovery"].update(python_sources_complete=False),
+        lambda report, db: (
+            db["gaps"].append("query_table_unresolved:users"),
+            db["tables"].append({"name": "accounts"}),
+        ),
+        lambda report, db: report["audit_coverage"].update(complete=False),
+        lambda report, db: report.update(parse_errors=["app.py"]),
+        lambda report, db: report.update(state="NO_SOURCES"),
+        lambda report, db: report.update(
+            findings=[{"path": "tests/a.py", "code": "QUALITY_UNKNOWN_TEST_ORACLE"}]
+        ),
+    ],
+)
+def test_other_database_gaps_still_fail_the_audit(tmp_path, change):
+    from factoryline.cli_audit import bounded_security_exit_code
+
+    _untraced_source(tmp_path)
+    args, report = _legacy_security_report(tmp_path)
+    assert bounded_security_exit_code(args, report) == 4
+    change(report, report["database_context"])
+    assert bounded_security_exit_code(args, report) != 0
+
+
+def test_discovery_only_collection_still_fails_with_only_test_findings(tmp_path):
+    from factoryline.cli_audit import bounded_security_exit_code
+
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
+        'addopts = ["--import-mode=importlib"]\n',
+        encoding="utf-8",
+    )
+    _exec_source(tmp_path, "tests/test_a.py")
+    args, report = _legacy_security_report(tmp_path)
+    assert report["state"] == "INCOMPLETE"
+    assert bounded_security_exit_code(args, report) != 0
+
+
+def test_product_finding_still_fails_beside_test_findings(tmp_path, capsys):
+    from factoryline.cli_audit import _finish_bounded_security
+
+    _exec_source(tmp_path, "tests/helper.py")
+    _exec_source(tmp_path, "app.py")
+    args, report = _legacy_security_report(tmp_path)
+    assert _finish_bounded_security(args, report) == 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda report: report.update(state="INCOMPLETE"),
+        lambda report: report.update(state="INVALID"),
+        lambda report: report.pop("audit_coverage"),
+        lambda report: report["audit_coverage"].update(complete=False),
+        lambda report: report.pop("database_context"),
+        lambda report: report["database_context"].update(status="INCOMPLETE"),
+        lambda report: report["database_context"].update(status="NEW_STATE"),
+        lambda report: report.update(parse_errors=["tests/broken.py"]),
+        lambda report: report.update(unreadable_sources=["app.py"]),
+        lambda report: report.update(oversized_sources=["app.py"]),
+        lambda report: report["findings"][0].update(path=None),
+        lambda report: report["findings"][0].update(path="tests/../app.py"),
+        lambda report: report["findings"][0].update(code="QUALITY_UNKNOWN_TEST_ORACLE"),
+    ],
+)
+def test_incomplete_evidence_still_fails_with_only_test_findings(tmp_path, change):
+    from factoryline.cli_audit import bounded_security_exit_code
+
+    _exec_source(tmp_path, "tests/helper.py")
+    args, report = _legacy_security_report(tmp_path)
+    assert bounded_security_exit_code(args, report) == 0
+    change(report)
+    assert bounded_security_exit_code(args, report) != 0
 
 
 def test_bounded_security_report_keeps_unknown_collection_read_only(tmp_path):
@@ -16861,28 +17784,48 @@ def test_mcp_tool_and_cli_entry_parameters_are_untrusted(tmp_path):
     )
 
 
-def test_private_helper_called_only_with_constants_or_sanitized_values(tmp_path):
-    _reach_write(
-        tmp_path,
-        {
-            "jobs.py": "import os, shlex\nTARGET = 'build'\n\ndef _make(goal):\n    os.system('make ' + goal)\n\n"
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2", "case_3", "case_4"),
+    [
+        pytest.param(
+            "callers_constant_only",
+            "jobs.py",
+            "import os, shlex\nTARGET = 'build'\n\ndef _make(goal):\n    os.system('make ' + goal)\n\n"
             "def build():\n    _make('all')\n    _make(TARGET)\n\ndef user(goal):\n    _make(shlex.quote(goal))\n",
-        },
-    )
-    assert (
-        _reach_one(tmp_path, "jobs.py", "os.system", "goal")["reach"]
-        == "callers_constant_only"
-    )
-
-
-def test_public_function_without_untrusted_callers_stays_library_surface(tmp_path):
+            "jobs.py",
+            "goal",
+            id="test_private_helper_called_only_with_constants_or_sanitized_values",
+        ),
+        pytest.param(
+            "public_api",
+            "lib.py",
+            "import os\n\ndef convert(path):\n    os.system('convert ' + path)\n",
+            "lib.py",
+            "path",
+            id="test_public_function_without_untrusted_callers_stays_library_surface",
+        ),
+        pytest.param(
+            "entry_reached",
+            "svc.py",
+            "import os\nfrom flask import request\n\nclass Service:\n    def _run(self, value):\n"
+            "        os.system('echo ' + value)\n\n    def handle(self):\n"
+            "        self._run(value=request.form['v'])\n",
+            "svc.py",
+            "value",
+            id="test_self_method_calls_and_keyword_arguments_resolve",
+        ),
+    ],
+)
+def test_private_helper_called_only_with_constants_or_sanitized_values_cases(
+    case_0, case_1, case_2, case_3, case_4, tmp_path
+):
     _reach_write(
         tmp_path,
         {
-            "lib.py": "import os\n\ndef convert(path):\n    os.system('convert ' + path)\n"
+            case_1: case_2,
         },
     )
-    assert _reach_one(tmp_path, "lib.py", "os.system", "path")["reach"] == "public_api"
+    assert _reach_one(tmp_path, case_3, "os.system", case_4)["reach"] == case_0
 
 
 def test_unknown_argument_flow_is_not_demoted(tmp_path):
@@ -16895,20 +17838,6 @@ def test_unknown_argument_flow_is_not_demoted(tmp_path):
     )
     row = _reach_one(tmp_path, "jobs.py", "os.system", "goal")
     assert row["reach"] == "unresolved"
-
-
-def test_self_method_calls_and_keyword_arguments_resolve(tmp_path):
-    _reach_write(
-        tmp_path,
-        {
-            "svc.py": "import os\nfrom flask import request\n\nclass Service:\n    def _run(self, value):\n"
-            "        os.system('echo ' + value)\n\n    def handle(self):\n"
-            "        self._run(value=request.form['v'])\n",
-        },
-    )
-    assert (
-        _reach_one(tmp_path, "svc.py", "os.system", "value")["reach"] == "entry_reached"
-    )
 
 
 def test_opengrep_adapter_reads_trace_and_metavariable_sources(tmp_path):
@@ -17333,3 +18262,146 @@ def test_args_and_kwargs_pass_through_wrappers_propagate(tmp_path):
     row = _reach_one(tmp_path, "lib.py", "os.system", "target")
     assert row["reach"] == "entry_reached"
     assert row["reach_chain"][0] == "request.args in web:view"
+
+
+def test_fixture_scope_preserves_order_without_reading_siblings(tmp_path):
+    from factoryline.review_audits import _fixture_scope
+
+    outer = tmp_path / "conftest.py"
+    inner = tmp_path / "pkg" / "conftest.py"
+    sibling = tmp_path / "other" / "conftest.py"
+    test = inner.with_name("test_run.py")
+    snapshots = {inner: 1, sibling: 2, test: 3, outer: 4}
+    index = {p.parent: p for p in snapshots if p.name == "conftest.py"}
+    assert _fixture_scope(test, index) == (outer, inner)
+    assert _fixture_scope(inner, index) == (outer, inner)
+    assert _fixture_scope(sibling, index) == (outer, sibling)
+
+
+def test_callback_context_reads_only_imported_workspace_trees(tmp_path, monkeypatch):
+    from factoryline import test_oracle_misuse as oracle
+
+    class ByPath(dict):
+        def items(self):
+            pytest.fail("callback binding must not traverse the entire repository")
+
+    source = (tmp_path / "engine.py").resolve()
+    outside = (tmp_path.parent / "outside.py").resolve()
+    index = ByPath({source: (object(), "stamp"), outside: (object(), "other")})
+    seen = []
+
+    def observe(imports, trees, summaries):
+        seen.append((imports, trees))
+        return {}
+
+    monkeypatch.setattr(oracle, "source_callback_invokers", observe)
+    empty = {"callback_invokers": {}, "_callback_source_trees": {}}
+    assert oracle.source_callback_snapshot_context({}, tmp_path, index) == empty
+    imports = {
+        "app": ("engine.py", "App"),
+        "alias": ("engine.py", "App"),
+        "escape": ("../outside.py", "Other"),
+        "absent": ("missing.py", "Unknown"),
+    }
+    assert oracle.source_callback_snapshot_context(imports, tmp_path, index) == empty
+    assert seen[-1] == (
+        {"app": (source, "App"), "alias": (source, "App")},
+        {source: index[source][0]},
+    )
+
+
+def test_exception_capture_call_only_accepts_a_plain_local_and_valid_tuple_slot():
+    import ast
+    from factoryline.source_provenance import exception_capture_call
+
+    for suffix in ("", "[0]", "[1]", "[2]"):
+        call = exception_capture_call(
+            ast.parse("value = sys.exc_info()" + suffix).body[0]
+        )
+        assert isinstance(call, ast.Call)
+    for invalid in (
+        "f()",
+        "a.b = f()",
+        "a = b = f()",
+        "a = f(0)",
+        "a = f(x=0)",
+        "a = f()[False]",
+        "a = f()[3]",
+        "a = f()[slot]",
+        "a = f",
+    ):
+        assert exception_capture_call(ast.parse(invalid).body[0]) is None
+
+
+def _policy_scan_beyond_retention(tmp_path, monkeypatch, **changes):
+    """Run the policy scan with a retention budget the sources cannot fit in."""
+    from functools import partial
+
+    from factoryline import review_audits
+
+    (tmp_path / "app.py").write_text(changes.pop("app", "VALUE = 1\n"))
+    (tmp_path / "other.py").write_text("OTHER = 2\n")
+    monkeypatch.setattr(
+        review_audits,
+        "_oracle_source_inputs",
+        partial(review_audits._oracle_source_inputs, retention_limit=12),
+    )
+    return review_audits.security_scan(
+        tmp_path,
+        cache_enabled=False,
+        security_only=True,
+        defect_policy="source-role-v3",
+    )
+
+
+def test_policy_scan_reaches_a_verdict_beyond_the_source_retention_budget(
+    tmp_path, monkeypatch
+):
+    report = _policy_scan_beyond_retention(tmp_path, monkeypatch)
+    decision = report["defect_policy_decision"]
+    assert decision["exit_code"] == 0
+    assert decision["admission"]["state"] == "NO_SUPPORTED_DEFECTS_REVIEW_REQUIRED"
+    assert report["finding_conservation"]["native_rows"] == "VERIFIED"
+
+
+def test_policy_scan_beyond_retention_still_blocks_a_supported_defect(
+    tmp_path, monkeypatch
+):
+    app = (
+        "from flask import Flask, request\napp = Flask(__name__)\n"
+        "@app.route('/run')\ndef run():\n    return str(eval(request.args['q']))\n"
+    )
+    report = _policy_scan_beyond_retention(tmp_path, monkeypatch, app=app)
+    decision = report["defect_policy_decision"]
+    assert decision["exit_code"] != 0
+    assert decision["supported_defect_count"] == 1
+
+
+@pytest.mark.parametrize(
+    ("fault", "kept"),
+    [("changed", {"other.py"}), ("removed", {"other.py"}), ("over-budget", set())],
+)
+def test_policy_scan_refuses_sources_it_cannot_reread_exactly(
+    tmp_path, monkeypatch, fault, kept
+):
+    from factoryline import import_context, review_audits
+
+    capture = review_audits._app_source_bytes
+    captures = []
+
+    def interfere(workspace, *args, **kwargs):
+        if fault == "changed":
+            (workspace / "app.py").write_text("VALUE = 9\n")
+        elif fault == "removed":
+            (workspace / "app.py").unlink()
+        else:
+            monkeypatch.setattr(import_context, "MAX_VERIFIER_BYTES", 12)
+        captured = capture(workspace, *args, **kwargs)
+        captures.append(set(captured))
+        return captured
+
+    monkeypatch.setattr(review_audits, "_app_source_bytes", interfere)
+    report = _policy_scan_beyond_retention(tmp_path, monkeypatch)
+    assert captures == [kept]
+    assert report["defect_policy_decision"]["exit_code"] == 2
+    assert report["defect_policy_decision"]["admission"]["state"] == "BLOCKED"

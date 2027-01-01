@@ -12,7 +12,7 @@ or external effects.
     {
       "name": "python-tests",
       "command": ["python", "-m", "pytest", "-q"],
-      "inputs": ["factoryline/proof_reuse.py", "tests/test_proof_reuse.py"],
+      "inputs": ["factoryline/proof_reuse.py", "tests/test_e2e_proof.py"],
       "outputs": ["dist/test-receipt.json"],
       "relevant_paths": ["factoryline", "tests"],
       "safe_to_skip": true,
@@ -43,6 +43,20 @@ factory proofs plan proofs.json --changed factoryline/proof_reuse.py --root . --
 The `factory.proof-plan.v1` receipt contains hashes, dispositions, compact
 reasons, routing time, and markers. It omits source bodies, raw commands,
 prompts, logs, credentials, and absolute workspace paths.
+
+## Which changes require a check?
+
+Use literal workspace paths in `relevant_paths`. A directory covers its children.
+The planner compares whole path segments in either direction, ignores case for
+portability and preserves leading dots. For example, `.github` matches
+`.github/workflows/ci.yml`, while `github` does not. Inputs, declared deletions
+and outputs remain relevant even if a narrower filter omits them. Ambiguous
+filters disable skipping.
+
+In a dependency schedule, an upstream rerun forces dependent checks to run,
+including checks whose own paths are unchanged. Independent checks may still
+reuse verified receipts. A blocked dependency blocks its descendants. Gates
+with side effects remain blocked even when their dependency list is missing.
 
 ## Prove the verifier is non-hollow
 

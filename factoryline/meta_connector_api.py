@@ -9,13 +9,19 @@ from __future__ import annotations
 
 from base64 import b64encode, urlsafe_b64decode
 from binascii import Error as Base64Error
-from datetime import datetime, timezone
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import os
 import re
+import _sqlite3
 import sqlite3
+import stat
 import time
+from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 from urllib.parse import parse_qs
@@ -26,7 +32,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from .hosted_identity import HttpxTransport, JwksCache, get_jwks
-from . import __version__
+from . import __version__, canonical_sha
 from .pr_assurance import PRAssuranceError, verify_oidc_token
 
 
@@ -81,6 +87,27 @@ MCP_TOOLS = (
 )
 
 
+READ_SCHEMA = "factory.muse.read.v1"
+SCOPE_SCHEMA = "factory.muse.scope.v1"
+PROOF_SCOPE_SCHEMA = "factory.muse.proof-scope.v1"
+EXPECTED_OUTPUT_SCHEMA = "factory.muse.expected-output.v1"
+PAYLOAD_TYPE = "application/vnd.factory.muse.read.v1+json"
+NOTICE_VERSION = "muse-audit-read-proof-v1"
+SCOPE_HEADER = "HTTP_X_FACTORY_MUSE_SCOPE"
+IDENTITY_CAPTURE = "factory.muse.identity_capture"
+OBJECT_OPERATIONS = {
+    None: "get_audit",
+    "findings": "list_findings",
+    "coverage": "get_coverage",
+    "repair-plan": "get_repair_plan",
+}
+AUDIT_OPERATIONS = frozenset({"list_audits", *OBJECT_OPERATIONS.values()})
+PAGED_OPERATIONS = frozenset({"list_audits", "list_findings"})
+MAX_RECEIPTS = 128
+MAX_BYTES = 1_048_576
+RETENTION = timedelta(days=7)
+
+
 class StorageUnavailable(Exception):
     """A database operation failed without exposing provider details."""
 
@@ -92,13 +119,43 @@ class PostgresConnection:
         try:
             import psycopg
 
+            Connection = psycopg.connection.Connection
+
+            if (
+                psycopg.Connection is not Connection
+                or psycopg.connect != Connection.connect
+            ):
+                raise StorageUnavailable("unexpected PostgreSQL adapter")
             self._driver = psycopg
             self._connection = psycopg.connect(dsn, connect_timeout=5)
         except Exception:
             raise StorageUnavailable("audit storage is unavailable") from None
 
     def __enter__(self) -> PostgresConnection:
+        try:
+            self._check_native()
+        except StorageUnavailable:
+            if type(self._connection) is self._driver.Connection:
+                self._connection.close()
+            raise
         return self
+
+    def _check_native(self):
+        Connection = self._driver.connection.Connection
+        Cursor = self._driver.cursor.Cursor
+        db = self._connection
+        status = self._driver.pq.TransactionStatus
+        if (
+            type(db) is not Connection
+            or db.closed
+            or db.autocommit
+            or db.execute != Connection.execute.__get__(db)
+            or db.cursor != Connection.cursor.__get__(db)
+            or db.cursor_factory is not Cursor
+            or db.row_factory is not self._driver.rows.tuple_row
+            or db.info.transaction_status not in (status.IDLE, status.INTRANS)
+        ):
+            raise StorageUnavailable("invalid PostgreSQL transaction")
 
     def __exit__(self, kind: Any, value: Any, traceback: Any) -> None:
         try:
@@ -113,18 +170,96 @@ class PostgresConnection:
 
     def execute(self, statement: str, parameters: tuple[Any, ...] = ()) -> Any:
         """Execute the connector's limited SQL dialect using PostgreSQL parameters."""
+        self._check_native()
+        _check_parameters(statement, parameters)
+        session = _active_connector.get()
+        if type(session) is not _ConnectorSession or session.connection is not self:
+            raise StorageUnavailable("inactive connector transaction")
         if statement == "BEGIN IMMEDIATE":
             return None
         try:
-            return self._connection.execute(statement.replace("?", "%s"), parameters)
+            return self._connection.execute(_postgres_statement(statement), parameters)
         except self._driver.Error:
             raise StorageUnavailable("audit storage is unavailable") from None
+
+
+def _check_parameters(statement, parameters):
+    if (
+        type(statement) is not str
+        or not statement.strip()
+        or "\0" in statement
+        or type(parameters) is not tuple
+        or statement.count("?") != len(parameters)
+        or any(
+            v is not None and type(v) not in (str, int, bool, float) for v in parameters
+        )
+    ):
+        raise StorageUnavailable("invalid connector parameters")
+
+
+def _postgres_statement(statement):
+    # Only the connector's fixed statements use this qmark dialect.
+    return statement.replace("?", "%s")
+
+
+_active_connector = ContextVar("active_connector", default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class _ConnectorSession:
+    connection: sqlite3.Connection | PostgresConnection
+
+    @property
+    def postgres(self):
+        return type(self.connection) is PostgresConnection
+
+    def execute(self, statement, parameters=()):
+        _check_parameters(statement, parameters)
+        checked_connection(self)
+        return self.connection.execute(statement, parameters)
+
+
+def checked_connection(db):
+    """Reject escaped, substituted or inactive handles before dispatch."""
+    if type(db) is not _ConnectorSession or db is not _active_connector.get():
+        raise StorageUnavailable("inactive connector transaction")
+    native = db.connection
+    if db.postgres:
+        native._check_native()
+    elif type(native) is not _sqlite3.Connection or native.isolation_level is None:
+        raise StorageUnavailable("invalid SQLite transaction")
+    return db
+
+
+@contextmanager
+def _connector_session(database):
+    connection = connect(database)
+    if type(connection) is not (
+        PostgresConnection if is_postgres(database) else sqlite3.Connection
+    ):
+        raise StorageUnavailable("unexpected connector driver")
+    session = _ConnectorSession(connection)
+    try:
+        with connection:
+            token = _active_connector.set(session)
+            try:
+                yield checked_connection(session)
+            finally:
+                _active_connector.reset(token)
+    finally:
+        if not session.postgres:
+            connection.close()
 
 
 def connect(database: str) -> sqlite3.Connection | PostgresConnection:
     """Select durable PostgreSQL by DSN; retain SQLite for local workflows."""
     if is_postgres(database):
         return PostgresConnection(database)
+    if (
+        sqlite3.connect is not _sqlite3.connect
+        or sqlite3.Connection is not _sqlite3.Connection
+    ):
+        raise StorageUnavailable("unexpected SQLite adapter")
     return sqlite3.connect(database, timeout=5)
 
 
@@ -479,6 +614,10 @@ def _openapi_operation(path: str, method: str) -> dict[str, Any]:
             "404": {"description": "Unknown resource or account-owned audit"},
         },
     }
+    if path.startswith("/v1/audits") and method in {"get", "post"}:
+        operation["responses"]["402"] = {
+            "description": f"ENTITLEMENT_REQUIRED from {PAID_CUTOFF.date()} at 00:00 UTC"
+        }
     if "{id}" in path:
         operation["parameters"] = [
             {
@@ -564,21 +703,21 @@ class MetaConnectorAPI:
         self.entitled_subjects = entitled_subjects
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         with self._db() as db:
-            db.execute(
+            checked_connection(db).execute(
                 "CREATE TABLE IF NOT EXISTS meta_accounts (tenant TEXT NOT NULL, subject TEXT NOT NULL, revoked_at INTEGER, PRIMARY KEY (tenant, subject))"
             )
-            db.execute(
+            checked_connection(db).execute(
                 "CREATE TABLE IF NOT EXISTS meta_audits (id TEXT PRIMARY KEY, tenant TEXT NOT NULL, subject TEXT NOT NULL, created INTEGER NOT NULL, payload TEXT NOT NULL)"
             )
-            db.execute(
+            checked_connection(db).execute(
                 "CREATE INDEX IF NOT EXISTS meta_audits_owner ON meta_audits(tenant, subject, created)"
             )
-            db.execute(
+            checked_connection(db).execute(
                 "CREATE INDEX IF NOT EXISTS meta_audits_expiry ON meta_audits(created)"
             )
 
     def _db(self):
-        return connect(self.database)
+        return _connector_session(self.database)
 
     def purge_expired(self, limit: int = PURGE_BATCH_LIMIT) -> int:
         """Delete expired summaries without requiring another user upload.
@@ -588,17 +727,34 @@ class MetaConnectorAPI:
         """
         cutoff = int(datetime.now(timezone.utc).timestamp()) - RETENTION_SECONDS
         with self._db() as db:
-            return db.execute(
-                "DELETE FROM meta_audits WHERE id IN "
-                "(SELECT id FROM meta_audits WHERE created<? LIMIT ?)",
-                (cutoff, limit),
-            ).rowcount
+            return (
+                checked_connection(db)
+                .execute(
+                    "DELETE FROM meta_audits WHERE id IN "
+                    "(SELECT id FROM meta_audits WHERE created<? LIMIT ?)",
+                    (cutoff, limit),
+                )
+                .rowcount
+            )
 
     def _account_row(self, db: Any, tenant: str, subject: str) -> Any:
-        statement = "SELECT revoked_at FROM meta_accounts WHERE tenant=? AND subject=?"
-        if self._postgres:
-            statement += " FOR UPDATE"
-        return db.execute(statement, (tenant, subject)).fetchone()
+        if db.postgres:
+            return (
+                checked_connection(db)
+                .execute(
+                    "SELECT revoked_at FROM meta_accounts WHERE tenant=? AND subject=? FOR UPDATE",
+                    (tenant, subject),
+                )
+                .fetchone()
+            )
+        return (
+            checked_connection(db)
+            .execute(
+                "SELECT revoked_at FROM meta_accounts WHERE tenant=? AND subject=?",
+                (tenant, subject),
+            )
+            .fetchone()
+        )
 
     def _verified_identity(
         self,
@@ -686,19 +842,28 @@ class MetaConnectorAPI:
         if require_paid:
             self._require_paid_access(tenant, subject)
         with self._db() as db:
-            row = db.execute(
-                "SELECT revoked_at FROM meta_accounts WHERE tenant=? AND subject=?",
-                (tenant, subject),
-            ).fetchone()
+            row = (
+                checked_connection(db)
+                .execute(
+                    "SELECT revoked_at FROM meta_accounts WHERE tenant=? AND subject=?",
+                    (tenant, subject),
+                )
+                .fetchone()
+            )
             if row and row[0] is not None:
                 raise ConnectorError(
                     "401 Unauthorized", "ACCOUNT_REVOKED", "linked account is revoked"
                 )
-            db.execute(
-                "INSERT INTO meta_accounts(tenant, subject) VALUES (?,?) "
-                "ON CONFLICT(tenant,subject) DO NOTHING",
-                (tenant, subject),
-            )
+            # Existing accounts must remain readable while a quote holds the writer.
+            if row is None:
+                checked_connection(db).execute(
+                    "INSERT INTO meta_accounts(tenant, subject) VALUES (?,?) "
+                    "ON CONFLICT(tenant,subject) DO NOTHING",
+                    (tenant, subject),
+                )
+        capture = environ.get(IDENTITY_CAPTURE)
+        if capture is not None:
+            capture.extend((tenant, subject))
         return tenant, subject
 
     def _require_paid_access(self, tenant: str, subject: str) -> None:
@@ -768,15 +933,19 @@ class MetaConnectorAPI:
 
     def _owned(self, audit_id: str, tenant: str, subject: str) -> dict[str, Any]:
         with self._db() as db:
-            row = db.execute(
-                "SELECT payload FROM meta_audits WHERE id=? AND tenant=? AND subject=? AND created>=?",
-                (
-                    audit_id,
-                    tenant,
-                    subject,
-                    int(datetime.now(timezone.utc).timestamp()) - RETENTION_SECONDS,
-                ),
-            ).fetchone()
+            row = (
+                checked_connection(db)
+                .execute(
+                    "SELECT payload FROM meta_audits WHERE id=? AND tenant=? AND subject=? AND created>=?",
+                    (
+                        audit_id,
+                        tenant,
+                        subject,
+                        int(datetime.now(timezone.utc).timestamp()) - RETENTION_SECONDS,
+                    ),
+                )
+                .fetchone()
+            )
         if not row:
             raise ConnectorError("404 Not Found", "NOT_FOUND", "audit not found")
         return json.loads(row[0])
@@ -797,10 +966,10 @@ class MetaConnectorAPI:
             return "200 OK", {"schema": "factory.meta.health.v1", "ok": True}
         if method == "GET" and path == "/ready":
             with self._db() as db:
-                db.execute("SELECT 1").fetchone()
+                checked_connection(db).execute("SELECT 1").fetchone()
             return "200 OK", {"schema": "factory.meta.ready.v1", "ok": True}
-        if method == "GET" and path == "/openapi.json":
-            return "200 OK", self.openapi()
+        if method == "GET" and path in {"/openapi.json", "/openapi/muse.json"}:
+            return "200 OK", self.openapi(muse=path == "/openapi/muse.json")
         if method == "GET" and path == "/.well-known/oauth-protected-resource":
             if not self.public_base_url:
                 raise ConnectorError(
@@ -1152,13 +1321,13 @@ class MetaConnectorAPI:
                 "subject": subject,
             }
         with self._db() as db:
-            db.execute("BEGIN IMMEDIATE")
+            checked_connection(db).execute("BEGIN IMMEDIATE")
             self._account_row(db, tenant, subject)
-            db.execute(
+            checked_connection(db).execute(
                 "DELETE FROM meta_audits WHERE tenant=? AND subject=?",
                 (tenant, subject),
             )
-            db.execute(
+            checked_connection(db).execute(
                 "UPDATE meta_accounts SET revoked_at=? WHERE tenant=? AND subject=?",
                 (int(datetime.now(timezone.utc).timestamp()), tenant, subject),
             )
@@ -1189,7 +1358,7 @@ class MetaConnectorAPI:
                 "fresh OAuth authorization required",
             )
         with self._db() as db:
-            db.execute("BEGIN IMMEDIATE")
+            checked_connection(db).execute("BEGIN IMMEDIATE")
             row = self._account_row(db, tenant, subject)
             if row and row[0] is not None and auth_time <= row[0]:
                 raise ConnectorError(
@@ -1197,7 +1366,7 @@ class MetaConnectorAPI:
                     "FRESH_LINK_REQUIRED",
                     "authorize again after unlinking",
                 )
-            db.execute(
+            checked_connection(db).execute(
                 "INSERT INTO meta_accounts(tenant, subject, revoked_at) VALUES (?,?,NULL) "
                 "ON CONFLICT(tenant,subject) DO UPDATE SET revoked_at=NULL",
                 (tenant, subject),
@@ -1228,27 +1397,31 @@ class MetaConnectorAPI:
         ).hexdigest()
         audit_id = str(uuid4())
         with self._db() as db:
-            db.execute("BEGIN IMMEDIATE")
+            checked_connection(db).execute("BEGIN IMMEDIATE")
             account = self._account_row(db, tenant, subject)
             if account is None or account[0] is not None:
                 raise ConnectorError(
                     "401 Unauthorized", "ACCOUNT_REVOKED", "linked account is revoked"
                 )
-            db.execute(
+            checked_connection(db).execute(
                 "DELETE FROM meta_audits WHERE created<?",
                 (int(now.timestamp()) - RETENTION_SECONDS,),
             )
-            count = db.execute(
-                "SELECT COUNT(*) FROM meta_audits WHERE tenant=? AND subject=?",
-                (tenant, subject),
-            ).fetchone()[0]
+            count = (
+                checked_connection(db)
+                .execute(
+                    "SELECT COUNT(*) FROM meta_audits WHERE tenant=? AND subject=?",
+                    (tenant, subject),
+                )
+                .fetchone()[0]
+            )
             if count >= MAX_AUDITS:
                 raise ConnectorError(
                     "409 Conflict",
                     "AUDIT_LIMIT",
                     "delete old audits before uploading more",
                 )
-            db.execute(
+            checked_connection(db).execute(
                 "INSERT INTO meta_audits VALUES (?,?,?,?,?)",
                 (audit_id, tenant, subject, int(now.timestamp()), json.dumps(snapshot)),
             )
@@ -1263,16 +1436,20 @@ class MetaConnectorAPI:
     ) -> tuple[str, Any]:
         offset, limit = self._page(environ)
         with self._db() as db:
-            rows = db.execute(
-                "SELECT id,payload FROM meta_audits WHERE tenant=? AND subject=? AND created>=? ORDER BY created DESC,id DESC LIMIT ? OFFSET ?",
-                (
-                    tenant,
-                    subject,
-                    int(datetime.now(timezone.utc).timestamp()) - RETENTION_SECONDS,
-                    limit,
-                    offset,
-                ),
-            ).fetchall()
+            rows = (
+                checked_connection(db)
+                .execute(
+                    "SELECT id,payload FROM meta_audits WHERE tenant=? AND subject=? AND created>=? ORDER BY created DESC,id DESC LIMIT ? OFFSET ?",
+                    (
+                        tenant,
+                        subject,
+                        int(datetime.now(timezone.utc).timestamp()) - RETENTION_SECONDS,
+                        limit,
+                        offset,
+                    ),
+                )
+                .fetchall()
+            )
         return "200 OK", {
             "items": [
                 {
@@ -1305,7 +1482,7 @@ class MetaConnectorAPI:
         if len(parts) == 3:
             if method == "DELETE":
                 with self._db() as db:
-                    db.execute(
+                    checked_connection(db).execute(
                         "DELETE FROM meta_audits WHERE id=? AND tenant=? AND subject=?",
                         (audit_id, tenant, subject),
                     )
@@ -1353,7 +1530,7 @@ class MetaConnectorAPI:
             }
         raise ConnectorError("404 Not Found", "NOT_FOUND", "route not found")
 
-    def openapi(self) -> dict[str, Any]:
+    def openapi(self, *, muse: bool = False) -> dict[str, Any]:
         """Return the public OpenAPI contract for account-linked audit resource queries."""
         paths = {
             "/health": ["get"],
@@ -1476,20 +1653,74 @@ class MetaConnectorAPI:
             ]["scopes"]["cf.audit.link"] = "Relink after a fresh OAuth authorization"
         if self.public_base_url:
             specification["servers"] = [{"url": self.public_base_url}]
+        if muse:
+            # Explicit opt-in keeps future operator routes out of model discovery.
+            specification["paths"] = {
+                path: {"get": specification["paths"][path]["get"]}
+                for path in (
+                    "/v1/capabilities",
+                    "/v1/account",
+                    "/v1/audits",
+                    "/v1/audits/{id}",
+                    "/v1/audits/{id}/findings",
+                    "/v1/audits/{id}/coverage",
+                    "/v1/audits/{id}/repair-plan",
+                )
+            }
+            components = specification["components"]
+            del components["schemas"]
+            flow = components["securitySchemes"]["oauth"]["flows"]["authorizationCode"]
+            flow["scopes"] = {"cf.audit.read": flow["scopes"]["cf.audit.read"]}
         return specification
+
+    def _receipted_read(self, method: str, path: str, environ: Mapping[str, Any]):
+        from .enterprise_receipts import EnterpriseReceiptError
+
+        target = audit_read_target(path) if method == "GET" else None
+        if target is None:
+            raise ConnectorError(
+                "400 Bad Request", "MUSE_READ_EXCLUDED", "route has no audit read proof"
+            )
+        scope = environ[SCOPE_HEADER]
+        if not isinstance(scope, str) or re.fullmatch(r"[0-9a-f]{64}", scope) is None:
+            raise ConnectorError(
+                "400 Bad Request", "MUSE_SCOPE_INVALID", "supply a scope SHA-256"
+            )
+        account: list[str] = []
+        status, value = self._route(
+            method, path, {**environ, IDENTITY_CAPTURE: account}
+        )
+        if status != "200 OK":
+            return status, value, []
+        try:
+            proof = seal_muse_read(target, account, scope, value, self.clock())
+        except (EnterpriseReceiptError, KeyError, OSError, ValueError) as exc:
+            raise ConnectorError(
+                "503 Service Unavailable",
+                "MUSE_READ_PROOF_UNAVAILABLE",
+                "a signed audit read receipt could not be issued",
+            ) from exc
+        return (
+            status,
+            value,
+            [("X-Factory-Muse-Receipt", json.dumps(proof, separators=(",", ":")))],
+        )
+
+    def _dispatch(self, path: str, environ: Mapping[str, Any]):
+        method = str(environ.get("REQUEST_METHOD", "GET")).upper()
+        if SCOPE_HEADER in environ:
+            return self._receipted_read(method, path, environ)
+        if path == "/mcp":
+            return self._mcp_route(environ)
+        status, value = self._route(method, path, environ)
+        return status, value, []
 
     def __call__(
         self, environ: Mapping[str, Any], start_response: Callable
     ) -> list[bytes]:
+        path = str(environ.get("PATH_INFO", "/"))
         try:
-            path = str(environ.get("PATH_INFO", "/"))
-            if path == "/mcp":
-                status, value, extra_headers = self._mcp_route(environ)
-            else:
-                status, value = self._route(
-                    str(environ.get("REQUEST_METHOD", "GET")).upper(), path, environ
-                )
-                extra_headers = []
+            status, value, extra_headers = self._dispatch(path, environ)
         except ConnectorError as exc:
             status, value = (
                 exc.status,
@@ -1755,3 +1986,376 @@ def app(environ: Mapping[str, Any], start_response: Callable) -> list[bytes]:
 
 
 _APP: MetaConnectorAPI | None = None
+
+
+def audit_read_target(path: str) -> tuple[str, str] | None:
+    """Map a supported route to a fixed operation and opaque resource digest."""
+    if path == "/v1/audits":
+        return "list_audits", canonical_sha(["list_audits"])
+    match = re.fullmatch(
+        r"/v1/audits/([0-9a-f-]{36})(?:/(findings|coverage|repair-plan))?/?", path
+    )
+    if match is None:
+        return None
+    operation = OBJECT_OPERATIONS[match[2]]
+    return operation, canonical_sha([operation, match[1]])
+
+
+def _digest(value: object, label: str) -> str:
+    if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
+        raise ValueError(f"{label} must be a lowercase SHA-256")
+    return value
+
+
+def seal_muse_read(
+    target: tuple[str, str],
+    account: list[str],
+    scope_sha256: str,
+    value: dict,
+    now: datetime,
+) -> dict:
+    """Sign an actual authorized response using the dedicated connector key."""
+    from .enterprise_receipts import sign_payload
+
+    policy = _digest(os.environ.get("FACTORY_META_MUSE_POLICY_SHA256"), "Muse policy")
+    signer = os.environ.get("FACTORY_META_MUSE_RECEIPT_KEY_FILE")
+    pem = os.environ.get("FACTORY_META_MUSE_RECEIPT_KEY_PEM")
+    if len(account) != 2 or (pem and len(pem) > 16_384):
+        raise ValueError("Muse receipt signing is unavailable")
+    if bool(signer) == bool(pem):
+        raise ValueError("configure exactly one Muse signing key source")
+    operation, object_sha256 = target
+    if operation not in AUDIT_OPERATIONS:
+        raise ValueError("unknown Muse audit operation")
+    return sign_payload(
+        {
+            "schema": READ_SCHEMA,
+            "operation": operation,
+            "object_sha256": _digest(object_sha256, "Muse object"),
+            "page_sha256": canonical_sha(
+                [value["offset"], value["limit"]]
+                if operation in PAGED_OPERATIONS
+                else None
+            ),
+            "account_sha256": canonical_sha(["factory.muse.account.v1", *account]),
+            "scope_sha256": _digest(scope_sha256, "Muse scope"),
+            "policy_sha256": policy,
+            "data_class": "account_audit_metadata",
+            "privacy_notice_version": NOTICE_VERSION,
+            "auth_principal_type": "oauth_account",
+            "oauth_scope": "cf.audit.read",
+            "outcome": "success",
+            "retention_seconds": int(RETENTION.total_seconds()),
+            "observed_at": now.astimezone(timezone.utc).isoformat(),
+            "payload_sha256": canonical_sha(value),
+        },
+        payload_type=PAYLOAD_TYPE,
+        private_key_path=Path(signer) if signer else (pem or "").encode(),
+        keyid="muse-connector",
+        identity="code-factory-muse-connector",
+        issuer="code-factory",
+    )
+
+
+def _checked_windows_descriptor(descriptor: int, target: Path) -> None:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    final_path = ctypes.WinDLL(
+        "kernel32", use_last_error=True
+    ).GetFinalPathNameByHandleW
+    final_path.argtypes = [
+        wintypes.HANDLE,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+    ]
+    final_path.restype = wintypes.DWORD
+    buffer = ctypes.create_unicode_buffer(32_768)
+    length = final_path(msvcrt.get_osfhandle(descriptor), buffer, len(buffer), 0)
+    actual = buffer.value.removeprefix("\\\\?\\")
+    if actual.startswith("UNC\\"):
+        actual = "\\\\" + actual[4:]
+    if not 0 < length < len(buffer) or os.path.normcase(actual) != os.path.normcase(
+        str(target)
+    ):
+        raise ValueError("Muse proof input changed during open")
+
+
+def _workspace_bytes(workspace: Path, target: Path) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    relative = target.relative_to(workspace)
+    with ExitStack() as held:
+        if os.name == "nt":
+            fd = os.open(target, flags)
+        else:
+            directory_flags = flags | getattr(os, "O_DIRECTORY", 0)
+            parent = os.open(workspace, directory_flags)
+            held.callback(os.close, parent)
+            for part in relative.parts[:-1]:
+                parent = os.open(part, directory_flags, dir_fd=parent)
+                held.callback(os.close, parent)
+            fd = os.open(relative.name, flags, dir_fd=parent)
+        handle = held.enter_context(os.fdopen(fd, "rb"))
+        if os.name == "nt":
+            _checked_windows_descriptor(fd, target)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("Muse proof inputs must be regular files")
+        return handle.read(MAX_BYTES + 1)
+
+
+def _unique_json_members(pairs: list[tuple[str, Any]]) -> dict:
+    members = dict(pairs)
+    if len(members) != len(pairs):
+        raise ValueError("Muse proof JSON contains duplicate members")
+    return members
+
+
+def _read(workspace: Path, path: Path, digest: str) -> object:
+    from hashlib import sha256
+
+    try:
+        target = (workspace / path).resolve()
+    except RuntimeError as exc:
+        raise ValueError("Muse proof path is invalid") from exc
+    if not target.is_relative_to(workspace):
+        raise ValueError("Muse proof inputs must remain inside the workspace")
+    raw = _workspace_bytes(workspace, target)
+    if len(raw) > MAX_BYTES or sha256(raw).hexdigest() != _digest(digest, "input"):
+        raise ValueError("Muse proof input digest or size is invalid")
+    try:
+        return json.loads(raw, object_pairs_hook=_unique_json_members)
+    except RecursionError as exc:
+        raise ValueError("Muse proof JSON is nested too deeply") from exc
+
+
+def _read_ref(workspace: Path, ref: object) -> object:
+    if not isinstance(ref, dict) or set(ref) != {"path", "sha256"}:
+        raise ValueError("Muse inputs need a path and SHA-256")
+    return _read(workspace, Path(ref["path"]), ref["sha256"])
+
+
+def _read_object(workspace: Path, ref: object, label: str) -> dict:
+    value = _read_ref(workspace, ref)
+    if not isinstance(value, dict):
+        raise ValueError(f"Muse {label} must be an object")
+    return value
+
+
+def _read_operation(row: dict) -> tuple[str, str, str, str | None]:
+    operation = row["operation"]
+    if operation not in AUDIT_OPERATIONS:
+        raise ValueError("unknown Muse audit operation")
+    expected = row.get("payload_sha256")
+    return (
+        operation,
+        _digest(row["object_sha256"], "Muse object"),
+        _digest(row["page_sha256"], "Muse page"),
+        _digest(expected, "Muse expected payload") if expected is not None else None,
+    )
+
+
+def _current_read(
+    payload: dict, scope: dict, scope_sha256: str, now: datetime
+) -> tuple[str, str, str, str]:
+    seen = datetime.fromisoformat(payload["observed_at"])
+    if seen.utcoffset() is None or not (now - RETENTION < seen <= now):
+        raise ValueError("Muse read expired or has an invalid timestamp")
+    expected = {
+        "scope_sha256": scope_sha256,
+        "account_sha256": scope["account_sha256"],
+        "policy_sha256": scope["policy_sha256"],
+        "auth_principal_type": "oauth_account",
+        "oauth_scope": "cf.audit.read",
+        "data_class": "account_audit_metadata",
+        "privacy_notice_version": NOTICE_VERSION,
+        "retention_seconds": int(RETENTION.total_seconds()),
+        "outcome": "success",
+    }
+    if any(payload.get(key) != value for key, value in expected.items()):
+        raise ValueError("Muse read scope, account, policy, or outcome differs")
+    operation, object_sha256, page_sha256, _ = _read_operation(payload)
+    return (
+        operation,
+        object_sha256,
+        page_sha256,
+        _digest(payload["payload_sha256"], "Muse payload"),
+    )
+
+
+def _verified_reads(
+    envelopes: list, scope: dict, scope_sha256: str, trust_root: dict, now: datetime
+) -> tuple[set, list[str], int]:
+    from .enterprise_receipts import (
+        EnterpriseReceiptError,
+        verify_signed_document_value,
+    )
+
+    reads, diagnostics, seen, seen_envelopes = set(), [], set(), set()
+    for index, envelope in enumerate(envelopes, start=1):
+        try:
+            if not isinstance(envelope, dict):
+                raise ValueError("Muse receipt envelope must be an object")
+            stamp = canonical_sha(envelope)
+            if stamp in seen_envelopes:
+                continue
+            seen_envelopes.add(stamp)
+            proof = verify_signed_document_value(
+                envelope,
+                payload_type=PAYLOAD_TYPE,
+                schema=READ_SCHEMA,
+                trust_root=trust_root,
+                required_key_role="muse-read",
+            )
+            reads.add(_current_read(proof["payload"], scope, scope_sha256, now))
+            seen.add(proof["payload_sha256"])
+        except (
+            EnterpriseReceiptError,
+            KeyError,
+            RecursionError,
+            TypeError,
+            ValueError,
+        ):
+            diagnostics.append(f"receipt {index} could not prove a current scoped read")
+    return reads, diagnostics, len(seen)
+
+
+def _scope_targets(scope: dict) -> list[tuple[str, str, str, str | None]]:
+    if scope.get("schema") not in (SCOPE_SCHEMA, PROOF_SCOPE_SCHEMA):
+        raise ValueError("invalid Muse scope manifest")
+    for field in ("account_sha256", "policy_sha256"):
+        _digest(scope.get(field), field)
+    feature, commit = scope.get("feature"), scope.get("source_commit")
+    if not isinstance(feature, str) or not 0 < len(feature) <= 120:
+        raise ValueError("Muse scope requires a bounded mission name")
+    if not isinstance(commit, str) or re.fullmatch(r"[0-9a-f]{40,64}", commit) is None:
+        raise ValueError("Muse scope requires a source commit")
+    required = scope.get("required")
+    if not isinstance(required, list) or not 0 < len(required) <= MAX_RECEIPTS:
+        raise ValueError("Muse scope must declare 1–128 reads")
+    targets = [_read_operation(row) for row in required]
+    if len(set(targets)) != len(targets):
+        raise ValueError("Muse scope has duplicate reads")
+    return targets
+
+
+def _expected_targets(workspace: Path, scope: dict, targets: list[tuple]) -> dict:
+    identity_fields = {"operation", "object_sha256", "page_sha256"}
+    if any(row.keys() != identity_fields for row in scope["required"]):
+        raise ValueError("Muse proof-scope reads must declare only their identity")
+    expected = _read_object(workspace, scope["expected"], "expected output")
+    if (
+        set(expected) != {"schema", "required"}
+        or expected["schema"] != EXPECTED_OUTPUT_SCHEMA
+    ):
+        raise ValueError("invalid Muse expected-output manifest")
+    rows = expected["required"]
+    if not isinstance(rows, list) or len(rows) != len(targets):
+        raise ValueError("Muse expectations must cover the declared reads exactly once")
+    expected_fields = identity_fields | {"payload_sha256"}
+    if any(not isinstance(row, dict) or row.keys() != expected_fields for row in rows):
+        raise ValueError("invalid Muse expected-output row")
+    expected_reads = {
+        row[:3]: _digest(row[3], "Muse expected payload")
+        for row in map(_read_operation, rows)
+    }
+    declared = {row[:3] for row in targets if row[3] is None}
+    if len(expected_reads) != len(targets) or expected_reads.keys() != declared:
+        raise ValueError("Muse expectations must cover the declared reads exactly once")
+    return expected_reads
+
+
+def _prove_expected_reads(
+    expected: dict, reads: set, coverage: dict, scope: dict
+) -> dict:
+    observed = {target: set() for target in expected}
+    unexpected = set()
+    for *parts, payload in reads:
+        target = tuple(parts)
+        if target in observed:
+            observed[target].add(payload)
+        else:
+            unexpected.add(target)
+    conflicts = sum(len(values) > 1 for values in observed.values())
+    mismatches = sum(
+        bool(values) and values != {expected[target]}
+        for target, values in observed.items()
+    )
+    proof = {
+        **coverage,
+        "schema": "factory.muse.proof.v1",
+        "state": "INCOMPLETE"
+        if coverage["state"] != "COMPLETE" or mismatches or unexpected
+        else "COMPLETE",
+        "covered": coverage["covered"] - mismatches,
+        "expected_sha256": scope["expected"]["sha256"],
+        "trust_root_sha256": scope["trust_root"]["sha256"],
+        "mismatched": mismatches,
+        "conflicting": conflicts,
+        "unexpected": len(unexpected),
+    }
+    return {**proof, "proof_sha256": canonical_sha(proof)}
+
+
+def _missing_muse_reads(targets: list[tuple], reads: set) -> list[tuple]:
+    """Match pinned responses exactly and legacy scope identities by their first three fields."""
+    observed = {row[:3] for row in reads}
+    return [
+        row
+        for row in targets
+        if (row not in reads if row[3] is not None else row[:3] not in observed)
+    ]
+
+
+def verify_muse_scope(
+    root: Path,
+    scope_ref: dict,
+    receipt_ref: dict,
+    *,
+    now: datetime | None = None,
+    require_expected: bool = False,
+) -> dict:
+    """Report coverage of the exact declared reads against trusted DSSE proofs."""
+    workspace = Path(root).resolve()
+    scope = _read_object(workspace, scope_ref, "scope")
+    targets = _scope_targets(scope)
+    proof_scope = scope["schema"] == PROOF_SCOPE_SCHEMA
+    if require_expected and not proof_scope:
+        raise ValueError(
+            "Muse prove requires a proof scope with pinned expected output"
+        )
+    expected = _expected_targets(workspace, scope, targets) if proof_scope else None
+    envelopes = _read_ref(workspace, receipt_ref)
+    if not isinstance(envelopes, list) or len(envelopes) > MAX_RECEIPTS:
+        raise ValueError("Muse proof bundle must contain at most 128 envelopes")
+    trust_root = _read_object(workspace, scope["trust_root"], "trust root")
+    reads, rejected, accepted = _verified_reads(
+        envelopes,
+        scope,
+        scope_ref["sha256"],
+        trust_root,
+        now or datetime.now(timezone.utc),
+    )
+    missing = _missing_muse_reads(targets, reads)
+    coverage = {
+        "schema": "factory.muse.coverage.v1",
+        "state": "INCOMPLETE" if missing or rejected else "COMPLETE",
+        "scope_sha256": scope_ref["sha256"],
+        "feature": scope["feature"],
+        "source_commit": scope["source_commit"],
+        "evidence_sha256": receipt_ref["sha256"],
+        "required": len(targets),
+        "covered": len(targets) - len(missing),
+        "verified_unique_receipts": accepted,
+        "missing": [
+            {"operation": operation, "object_sha256": target, "page_sha256": page}
+            for operation, target, page, _ in missing
+        ],
+        "rejected": rejected,
+    }
+    return (
+        _prove_expected_reads(expected, reads, coverage, scope)
+        if expected is not None
+        else coverage
+    )

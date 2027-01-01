@@ -2,8 +2,19 @@ name: Public seeded audit benchmark
 on:
   push:
     branches: [main]
-    tags: ['**']
+    # Match core releases only. A bare v* would also match vscode-v*.
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    paths: &benchmark-inputs
+      - '**/*.py'
+      - 'factoryline/**'
+      - 'deploy/cf-fast/**'
+      - 'scripts/scan_benchmark*.mjs'
+      - 'scripts/check_distribution*.mjs'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/audit-benchmark.yml'
   pull_request:
+    paths: *benchmark-inputs
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -20,9 +31,136 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -e . pytest
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+      - run: node --test scripts/scan_benchmark.test.mjs scripts/check_distribution.test.mjs
+      - name: Compare cold results before tagging
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        run: node scripts/scan_benchmark.mjs "$RUNNER_TEMP/smoke" "$RUNNER_TEMP/smoke.json" --generate 10 --workers 1 --runs 2
       - run: python -m pytest tests/test_benchmark_lab.py
+      - run: python -m factoryline.benchmark_lab --launch > launch-regression-receipt.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: launch-regression-receipt
+          path: launch-regression-receipt.json
+          if-no-files-found: error
       - run: python -m factoryline.benchmark_lab > public-benchmark-receipt.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: public-seeded-benchmark-receipt
           path: public-benchmark-receipt.json
+
+  native-file-parity:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ${{ fromJSON(github.event_name == 'pull_request' && '["3.12"]' || '["3.11","3.12","3.13"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -e ".[dev]"
+      - name: Build pinned accelerator and require native execution
+        run: |
+          PYO3_PYTHON="$(command -v python)" cargo build --locked --release --manifest-path deploy/cf-fast/Cargo.toml
+          cp deploy/cf-fast/target/release/lib_cf_fast.so "$RUNNER_TEMP/_cf_fast.so"
+          PYTHONPATH="$RUNNER_TEMP" CF_NATIVE_PARITY_OUT=native-speed-parity-receipt.json python -m pytest -q tests/test_context_efficiency.py -k 'native_file_parity_receipt or native_batch_rejects'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.python == '3.12' && 'native-speed-parity' || format('native-speed-parity-{0}', matrix.python) }}
+          path: native-speed-parity-receipt.json
+          if-no-files-found: error
+
+  cold-scan:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        files: [10, 100, 1000]
+        workers: [1, 2]
+        exclude:
+          - {files: 1000, workers: 1}
+        include:
+          - {files: 1000, workers: 1, part: a}
+          - {files: 1000, workers: 1, part: b}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+      - run: python -m pip install .
+      - name: Measure fresh processes on a fixed generated corpus
+        run: |
+          node scripts/scan_benchmark.mjs "$RUNNER_TEMP/corpus" cold-scan.json --generate ${{ matrix.files }} --workers ${{ matrix.workers }} --runs ${{ matrix.part && 5 || 10 }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.part && format('timing-part-{0}-{1}', github.sha, matrix.part) || format('cold-scan-{0}-{1}-{2}', github.sha, matrix.files, matrix.workers) }}
+          path: cold-scan.json
+          if-no-files-found: error
+
+  combine-cold-scan:
+    needs: cold-scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: timing-part-${{ github.sha }}-*
+          path: parts
+      - name: Verify and pool ten independent one-worker samples
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import assert from 'node:assert/strict';
+          import { summarize } from './scripts/scan_benchmark.mjs';
+          const sha = process.env.GITHUB_SHA;
+          const [a,b] = ['a','b'].map(part => JSON.parse(readFileSync(`parts/timing-part-${sha}-${part}/cold-scan.json`)));
+          const {corpus_sha256, python_files, lines, host} = a;
+          const rows = [a,b].flatMap(r => {
+            assert.deepEqual(r.host, host);
+            assert.equal(host.source_commit, sha);
+            assert.equal(r.schema, 'factory.scan-benchmark.v1');
+            assert.equal(r.corpus_sha256, corpus_sha256);
+            assert.match(corpus_sha256, /^[a-f0-9]{64}$/);
+            assert.equal(r.lines, lines);
+            assert.equal(r.python_files, 1000);
+            assert.equal(r.static_files_audited, 1000);
+            assert.equal(r.workers, 1);
+            assert.equal(r.sample_count, 5);
+            assert.equal(r.runs_seconds.length, 5);
+            assert.equal(r.output_sha256.length, 1);
+            return r.runs_seconds.map(seconds => ({seconds, peak:r.peak_parent_rss_bytes,
+              digest:r.output_sha256[0], audited:r.static_files_audited, state:r.overall_state, version:host.python}));
+          });
+          const result = summarize({corpus_sha256, python_files, lines}, 1, rows, host, 10);
+          assert.equal(result.stable_output, true);
+          result.tail_note = 'Two runners, five cold starts each. Sample quantiles only.';
+          writeFileSync('cold-scan.json', JSON.stringify(result, null, 2) + '\n');
+          JS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cold-scan-${{ github.sha }}-1000-1
+          path: cold-scan.json
+          if-no-files-found: error

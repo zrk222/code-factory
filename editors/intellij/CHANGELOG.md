@@ -1,5 +1,45 @@
 # FactoryLine for IntelliJ Changelog
 
+## 2.1.6 - Candidate
+
+- Pair with Code Factory 0.56.7 to keep previous token totals visible in Live. When the offline tokenizer is unavailable, Live shows report sizes in bytes and offers recovery steps in Details.
+- The core update also checks Python exports during app handoff and reports incomplete coverage to CI.
+
+## 2.1.5 - Candidate
+
+- Pair with Code Factory core 0.56.5 to keep Live meters connected across source updates.
+
+## 2.1.2 - 2026-12-28
+
+- Restore automatic Live startup on IDEs that bundle JCEF without the optional module alias, including 2025.2 and 2025.3.0.
+- Schedule one Live watcher per project. Closing the project cancels the watcher and prevents a delayed startup from restarting it.
+
+## 2.1.1 - 2026-12-28
+
+- Declare the optional Web Browser (JCEF) dependency. From 2026.2 the JCEF classes live in that bundled plugin, so the Code Factory Live panel registers from an optional descriptor and the plugin keeps loading on an IDE without JCEF. Fixes the Plugin Verifier IDE-run failure that held 2.1.0 back.
+- Updated the companion CLI recommendation to Code Factory 0.56.3. The CLI fixes a Claude Code push loop caused by Governor session and database files in repositories with tracked ignore rules.
+
+## 2.1.0 - 2026-12-26
+
+- Pair the editor with Code Factory core 0.56.2. Review unresolved checks in Live and rerun the affected check in the same workspace.
+- Install the CLI separately. The editor package grants no release approval.
+
+## 2.0.0 - 2026-12-18
+
+- Adapt new CF checks to CPU availability, indexing, Power Save Mode and overlapping runs.
+- Navigate findings and unproven claims one at a time and copy a focused Junie brief. Defer raw JSON rendering and batch path updates.
+- Restore copy buttons for Proof Review, Intent Ledger and Engineering Judgment. Stop checking for the Live panel once it opens.
+
+## 1.5.1 - 2026-12-13
+
+- Open Code Factory Live from the tool window after confirming the workspace. The plugin opens the local activity page in your browser.
+- Update installation and optional reporting guidance for Code Factory 0.52.10.
+
+## 1.5.0 - 2026-12-11
+
+- Pair with Code Factory 0.52.7 and its signed offline six-brick bundle.
+- Update setup and evidence guidance for the published core.
+
 ## 1.4.0 - Release candidate
 
 - Pair with Code Factory CLI 0.51.0 and its updated opt-in Junie guidance.

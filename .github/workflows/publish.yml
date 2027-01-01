@@ -23,76 +23,11 @@ on:
         required: false
         default: false
         type: boolean
-      core_0481_cadence_exception:
-        description: Explicit owner-approved one-time cooldown exception for v0.48.1 only
+      cadence_exception_tag:
+        description: Exact tag covered by an existing one-time owner-approved core cadence exception
         required: false
-        default: false
-        type: boolean
-      core_0482_cadence_exception:
-        description: Explicit owner-approved one-time cadence and monthly-cap exception for v0.48.2 only
-        required: false
-        default: false
-        type: boolean
-
-      core_0495_cadence_exception:
-        description: Explicit owner-approved one-time cadence and monthly-cap exception for v0.49.5 only
-        required: false
-        default: false
-        type: boolean
-      core_0496_cadence_exception:
-        description: Explicit owner-requested one-time cadence and monthly-cap exception for v0.49.6 only; protected checks remain required
-        required: false
-        default: false
-        type: boolean
-      core_0500_cadence_exception:
-        description: Owner-approved one-time core 0.50.0 cadence exception only; all other gates remain required
-        required: false
-        default: false
-        type: boolean
-      core_0501_cadence_exception:
-        description: Owner-approved one-time core-only cadence exception for v0.50.1
-        required: false
-        default: false
-        type: boolean
-
-      core_0510_cadence_exception:
-        description: Owner-approved one-time core-only cadence exception for v0.51.0
-        required: false
-        default: false
-        type: boolean
-
-      core_0520_cadence_exception:
-        description: Owner-approved one-time GitHub and PyPI cadence exception for v0.52.0
-        required: false
-        default: false
-        type: boolean
-
-      core_0521_cadence_exception:
-        description: Owner-approved one-time GitHub and PyPI cadence exception for v0.52.1
-        required: false
-        default: false
-        type: boolean
-
-      core_0522_cadence_exception:
-        description: Owner-approved one-time GitHub and PyPI cadence exception for v0.52.2
-        required: false
-        default: false
-        type: boolean
-      core_0523_cadence_exception:
-        description: Owner-approved one-time GitHub and PyPI cadence exception for v0.52.5
-        required: false
-        default: false
-        type: boolean
-      core_0525_cadence_exception:
-        description: Owner-approved one-time GitHub and PyPI cadence exception for report-only v0.52.5
-        required: false
-        default: false
-        type: boolean
-      core_0526_cadence_exception:
-        description: Owner-approved one-time GitHub and PyPI cadence exception for v0.52.6
-        required: false
-        default: false
-        type: boolean
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -112,6 +47,9 @@ jobs:
       actions: read
       attestations: read
     outputs:
+      release_tag: ${{ steps.candidate.outputs.tag }}
+      app_archive: ${{ steps.candidate.outputs.app_archive }}
+      cadence_exception_tag: ${{ steps.cadence.outputs.exception_tag }}
       candidate_commit: ${{ steps.candidate.outputs.commit }}
       verified_reuse_run_id: ${{ steps.reuse.outputs.run_id }}
       reuse_receipt: ${{ steps.reuse.outputs.receipt }}
@@ -139,8 +77,8 @@ jobs:
             echo "Core-only publication requires a fresh Python build." >&2
             exit 1
           fi
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-            echo "RELEASE_TAG must use vMAJOR.MINOR.PATCH." >&2
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$ ]] || {
+            echo "RELEASE_TAG must use vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rcN." >&2
             exit 1
           }
           is_draft="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')"
@@ -149,6 +87,18 @@ jobs:
             exit 1
           }
           candidate_commit="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
+          if [[ "$RELEASE_TAG" == "v0.52.7" && ( "$CORE_ONLY" != "true" || -z "$APPROVED_SOURCE_SHA" ) ]]; then
+            echo "v0.52.7 requires its approved SHA and core-only publication." >&2
+            exit 1
+          fi
+          app_archive=""
+          if [[ "$(printf '%s\n' 'v0.52.8' "$RELEASE_TAG" | sort -V | head -n 1)" == "v0.52.8" ]]; then
+            if [[ "$CORE_ONLY" != "true" || -z "$APPROVED_SOURCE_SHA" ]]; then
+              echo "Bundled publication requires core-only mode and the exact approved source SHA." >&2
+              exit 1
+            fi
+            app_archive="code-factory-app-${RELEASE_TAG}.zip"
+          fi
           if [[ -n "$APPROVED_SOURCE_SHA" ]]; then
             [[ "$CORE_ONLY" == "true" && "$APPROVED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$candidate_commit" == "$APPROVED_SOURCE_SHA" ]] || {
               echo "Automatic publication requires core-only mode and the exact approved tag commit." >&2
@@ -163,7 +113,11 @@ jobs:
             echo "The candidate must already be merged into protected main." >&2
             exit 1
           }
-          echo "commit=$candidate_commit" >> "$GITHUB_OUTPUT"
+          {
+            echo "commit=$candidate_commit"
+            echo "tag=$RELEASE_TAG"
+            echo "app_archive=$app_archive"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -243,6 +197,24 @@ jobs:
           print("Exact successful validation producers and immutable artifacts verified for reuse")
           PY
       - run: python -m pip install -e .
+      - name: Verify changelog at the exact release commit
+        env:
+          CANDIDATE_COMMIT: ${{ steps.candidate.outputs.commit }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from factoryline.architecture_health import core_tag_version
+          from factoryline.release_candidate import verify_changelog_prs_in_commit
+
+          result = verify_changelog_prs_in_commit(
+              Path.cwd(), core_tag_version(os.environ["RELEASE_TAG"]), os.environ["CANDIDATE_COMMIT"]
+          )
+          print(result)
+          if not result["ok"]:
+              raise SystemExit("Repair the dated release entry or its PR references before publishing.")
+          PY
       - name: Require attested clean-runner evidence for this commit
         id: signed_tests
         env:
@@ -273,23 +245,12 @@ jobs:
             python -m factoryline.signed_receipts fetch-ci "$GITHUB_SHA" "$RUNNER_TEMP/ci-tooling-evidence"
           fi
       - name: Enforce cadence using actual GitHub publication timestamps
+        id: cadence
         env:
           CORE_ONLY: ${{ inputs.core_only }}
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          CORE_0481_EXCEPTION: ${{ inputs.core_0481_cadence_exception }}
-          CORE_0482_EXCEPTION: ${{ inputs.core_0482_cadence_exception }}
-          CORE_0495_EXCEPTION: ${{ inputs.core_0495_cadence_exception }}
-          CORE_0496_EXCEPTION: ${{ inputs.core_0496_cadence_exception }}
-          CORE_0500_EXCEPTION: ${{ inputs.core_0500_cadence_exception }}
-          CORE_0501_EXCEPTION: ${{ inputs.core_0501_cadence_exception }}
-          CORE_0510_EXCEPTION: ${{ inputs.core_0510_cadence_exception }}
-          CORE_0520_EXCEPTION: ${{ inputs.core_0520_cadence_exception }}
-          CORE_0521_EXCEPTION: ${{ inputs.core_0521_cadence_exception }}
-          CORE_0522_EXCEPTION: ${{ inputs.core_0522_cadence_exception }}
-          CORE_0523_EXCEPTION: ${{ inputs.core_0523_cadence_exception }}
-          CORE_0525_EXCEPTION: ${{ inputs.core_0525_cadence_exception }}
-          CORE_0526_EXCEPTION: ${{ inputs.core_0526_cadence_exception }}
+          RELEASE_TAG: ${{ steps.candidate.outputs.tag }}
+          CADENCE_EXCEPTION_TAG: ${{ inputs.cadence_exception_tag }}
         run: |
           set -euo pipefail
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/release-history.json"
@@ -305,77 +266,112 @@ jobs:
           published = [parse(item["published_at"]) for page in pages for item in page if not item["draft"]]
           active = sorted(stamp for stamp in published if stamp >= effective)
           recent = [stamp for stamp in active if stamp > now - timedelta(days=30)]
-          exception = os.environ.get("CORE_0481_EXCEPTION") == "true"
-          current_exception = os.environ.get("CORE_0482_EXCEPTION") == "true"
-          latest_exception = os.environ.get("CORE_0495_EXCEPTION") == "true"
-          requested_exception = os.environ.get("CORE_0496_EXCEPTION") == "true"
-          release_exception = os.environ.get("CORE_0500_EXCEPTION") == "true"
-          patch_exception = os.environ.get("CORE_0501_EXCEPTION") == "true"
-          candidate_exception = os.environ.get("CORE_0510_EXCEPTION") == "true"
-          if os.environ.get("CORE_0526_EXCEPTION") == "true":
-              if (os.environ.get("RELEASE_TAG"), os.environ.get("GITHUB_ACTOR"), os.environ.get("CORE_ONLY")) != ("v0.52.6", "zrk222", "true"):
-                  raise SystemExit("v0.52.6 cadence exception requires owner dispatch in core-only mode")
-              print("Owner-authorized v0.52.6 core cadence exception admitted")
-              raise SystemExit(0)
-          if os.environ.get("CORE_0525_EXCEPTION") == "true":
-              if (os.environ.get("RELEASE_TAG"), os.environ.get("GITHUB_ACTOR"), os.environ.get("CORE_ONLY")) != ("v0.52.5", "zrk222", "true"):
-                  raise SystemExit("v0.52.5 cadence exception requires owner dispatch in core-only mode")
-              print("Owner-authorized v0.52.5 core cadence exception admitted")
-              raise SystemExit(0)
-          if os.environ.get("CORE_0522_EXCEPTION") == "true":
-              if (os.environ.get("RELEASE_TAG"), os.environ.get("GITHUB_ACTOR"), os.environ.get("CORE_ONLY")) != ("v0.52.2", "zrk222", "true"):
-                  raise SystemExit("v0.52.2 cadence exception requires owner dispatch in core-only mode")
-              print("Owner-authorized v0.52.2 core cadence exception admitted")
-              raise SystemExit(0)
-          if os.environ.get("CORE_0523_EXCEPTION") == "true":
-              if (os.environ.get("RELEASE_TAG"), os.environ.get("GITHUB_ACTOR"), os.environ.get("CORE_ONLY")) != ("v0.52.5", "zrk222", "true"):
-                  raise SystemExit("v0.52.5 cadence exception requires owner dispatch in core-only mode")
-              print("Owner-authorized v0.52.5 core cadence exception admitted")
-              raise SystemExit(0)
-          if os.environ.get("CORE_0521_EXCEPTION") == "true":
-              if (os.environ.get("RELEASE_TAG"), os.environ.get("GITHUB_ACTOR"), os.environ.get("CORE_ONLY")) != ("v0.52.1", "zrk222", "true"):
-                  raise SystemExit("v0.52.1 cadence exception requires owner dispatch in core-only mode")
-              print("Owner-authorized v0.52.1 core cadence exception admitted")
-              raise SystemExit(0)
-          if os.environ.get("CORE_0520_EXCEPTION") == "true":
-              if (os.environ.get("RELEASE_TAG"), os.environ.get("GITHUB_ACTOR"), os.environ.get("CORE_ONLY")) != ("v0.52.0", "zrk222", "true"):
-                  raise SystemExit("v0.52.0 cadence exception requires owner dispatch in core-only mode")
-              print("Owner-authorized v0.52.0 core cadence exception admitted")
-              raise SystemExit(0)
-          if candidate_exception and (
-              os.environ.get("RELEASE_TAG") != "v0.51.0"
-              or os.environ.get("GITHUB_ACTOR") != "zrk222"
-              or os.environ.get("CORE_ONLY") != "true"
-          ):
-              raise SystemExit("v0.51.0 cadence exception requires owner dispatch in core-only mode")
-          if patch_exception and (
-              os.environ.get("RELEASE_TAG") != "v0.50.1"
-              or os.environ.get("GITHUB_ACTOR") != "zrk222"
-              or os.environ.get("CORE_ONLY") != "true"
-          ):
-              raise SystemExit("v0.50.1 cadence exception requires owner dispatch in core-only mode")
-          if release_exception and (os.environ.get("RELEASE_TAG") != "v0.50.0" or os.environ.get("GITHUB_ACTOR") != "zrk222"):
-              raise SystemExit("One-time core exception requires owner dispatch of v0.50.0")
-          if exception and (os.environ.get("RELEASE_TAG") != "v0.48.1" or os.environ.get("GITHUB_ACTOR") != "zrk222"):
-              raise SystemExit("One-time core exception requires owner dispatch of v0.48.1")
-          if current_exception and (os.environ.get("RELEASE_TAG") != "v0.48.2" or os.environ.get("GITHUB_ACTOR") != "zrk222"):
-              raise SystemExit("One-time core exception requires owner dispatch of v0.48.2")
-          if latest_exception and (os.environ.get("RELEASE_TAG") != "v0.49.5" or os.environ.get("GITHUB_ACTOR") != "zrk222"):
-              raise SystemExit("One-time core exception requires owner dispatch of v0.49.5")
-          if requested_exception and (os.environ.get("RELEASE_TAG") != "v0.49.6" or os.environ.get("GITHUB_ACTOR") != "zrk222"):
-              raise SystemExit("One-time core exception requires owner dispatch of v0.49.6")
-          if len(recent) >= policy["max_releases_30d"] and not (current_exception or latest_exception or requested_exception or release_exception or patch_exception or candidate_exception):
+          exception = os.environ["CADENCE_EXCEPTION_TAG"]
+          # Only exact versions explicitly approved for this publisher are eligible.
+          historical_modes = {
+              "v0.48.1": "cooldown",
+              "v0.48.2": "cadence",
+              "v0.49.5": "cadence",
+              "v0.49.6": "cadence",
+              "v0.50.0": "cadence",
+              "v0.50.1": "core-only",
+              "v0.51.0": "core-only",
+              "v0.52.0": "core-only",
+              "v0.52.1": "core-only",
+              "v0.52.2": "core-only",
+              "v0.52.5": "core-only",
+              "v0.52.6": "core-only",
+              "v0.52.8": "core-only",
+              "v0.52.9": "core-only",
+              "v0.52.10": "core-only",
+              "v0.52.11": "core-only",
+              "v0.52.12": "core-only",
+              "v0.53.0": "core-only",
+              "v0.53.1": "core-only",
+              "v0.54.0": "core-only",
+              "v0.54.1": "core-only",
+              "v0.54.2": "core-only",
+              "v0.55.0": "core-only",
+              "v0.56.0": "core-only",
+              "v0.56.1": "core-only",
+              "v0.56.2": "core-only",
+              "v0.56.3": "core-only",
+              "v0.56.4": "core-only",
+              "v0.56.5": "core-only",
+              "v0.56.6": "core-only",
+              "v0.56.7": "core-only",
+              "v0.56.8": "core-only",
+          }
+          mode = historical_modes.get(exception)
+          if exception:
+              if mode is None or exception != os.environ["RELEASE_TAG"] or os.environ["GITHUB_ACTOR"] != "zrk222":
+                  raise SystemExit("Cadence exception requires an exact approved tag and owner dispatch")
+              if mode == "core-only" and os.environ["CORE_ONLY"] != "true":
+                  raise SystemExit("The approved cadence exception requires core-only mode")
+          if len(recent) >= policy["max_releases_30d"] and mode in (None, "cooldown"):
               raise SystemExit("Actual published release count exceeds admission policy")
-          if active and now < active[-1] + timedelta(days=policy["minimum_days_between_releases"]) and not (exception or current_exception or latest_exception or requested_exception or release_exception or patch_exception or candidate_exception):
+          if active and now < active[-1] + timedelta(days=policy["minimum_days_between_releases"]) and mode is None:
               raise SystemExit("Actual published release is still within the cooldown")
+          if exception:
+              with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+                  output.write(f"exception_tag={exception}\n")
           print("Published-release cadence admitted; tag timestamps do not authorize publication")
           PY
 
+  intel_dependency:
+    name: Prepare offline application dependency
+    needs: [guard]
+    if: ${{ needs.guard.outputs.app_archive != '' }}
+    runs-on: macos-15-intel
+    permissions: {}
+    timeout-minutes: 20
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.11"
+      - name: Build and exercise the missing Intel Mac wheel from pinned sources
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+          OPENSSL_STATIC: "1"
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          export OPENSSL_DIR="$RUNNER_TEMP/openssl"
+          curl -fsSL --retry 3 https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz -o ssl.tar.gz
+          echo "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  ssl.tar.gz" | shasum -a 256 -c -
+          tar -xzf ssl.tar.gz
+          (
+            cd openssl-3.5.10
+            ./Configure darwin64-x86_64-cc no-shared no-tests no-module --prefix="$OPENSSL_DIR" --libdir=lib
+            make -s -j4 build_sw
+            make -s install_sw
+          )
+          python -m pip wheel --no-deps --no-cache-dir -w intel 'https://files.pythonhosted.org/packages/e5/a7/3c9b78fd33e9c264b88fb9233dba784eb3516c892386b404f93e4cb5c68b/cryptography-51.0.1.tar.gz#sha256=1f763c5bcb70bd3edcf94ba085ea576de3e1f8ca77703b7c06838a67762d7483'
+          python -m pip install --only-binary=:all: intel/cryptography-51.0.1-*-macosx_11_0_x86_64.whl
+          python - <<'PY'
+          from cryptography.hazmat.backends.openssl.backend import backend
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+          assert backend.openssl_version_text().startswith("OpenSSL 3.5.10 ")
+          key = Ed25519PrivateKey.generate()
+          key.public_key().verify(key.sign(b"offline"), b"offline")
+          PY
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: intel-crypto-${{ github.run_attempt }}
+          path: intel/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
   validate_python:
     name: validate Python release artifacts
-    needs: [guard]
-    if: ${{ needs.guard.outputs.verified_reuse_run_id == '' }}
+    needs: [guard, intel_dependency]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.guard.outputs.verified_reuse_run_id == '' && ((needs.guard.outputs.app_archive != '' && needs.intel_dependency.result == 'success' && needs.intel_dependency.outputs.artifact != '') || (needs.guard.outputs.app_archive == '' && needs.intel_dependency.result == 'skipped')) }}
     runs-on: ubuntu-latest
+    outputs:
+      app_sha256: ${{ steps.app.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -399,6 +395,12 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Check production signing support before building
+        run: |
+          set -euo pipefail
+          git show "$GITHUB_SHA:scripts/sign_release.sh" > "$RUNNER_TEMP/sign_release.sh"
+          bash "$RUNNER_TEMP/sign_release.sh" --preflight
+
       - name: Install release build tools
         run: python -m pip install --upgrade build twine
 
@@ -412,21 +414,92 @@ jobs:
         run: python -m build
 
       - name: Check distributions
-        run: python -m twine check dist/*
+        run: |
+          python scripts/check_package_contents.py dist
+          python -m twine check dist/*
 
       - name: Clean wheel smoke
         run: |
           python -m venv /tmp/factory-wheel
           /tmp/factory-wheel/bin/python -m pip install dist/*.whl
+          /tmp/factory-wheel/bin/python -I - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          for name in ("FACTORY_COMMERCIAL_TRUST_PIN", "FACTORY_COMMERCIAL_ALLOW_UNPINNED"):
+              os.environ.pop(name, None)
+          from factoryline.enterprise_receipts import pinned_trust_root_digest
+
+          delivery = Path("deploy/entitlements/public/delivery.js").read_text(encoding="utf-8")
+          pins = re.findall(r'^const pin = "([0-9a-f]{64})";$', delivery, re.MULTILINE)
+          if len(pins) != 1 or pins[0] == "0" * 64 or pinned_trust_root_digest() != pins[0]:
+              raise SystemExit("Installed wheel lacks the expected commercial issuer pin")
+          PY
+          # Resolve both commands and their implementations from the installed wheel.
+          /tmp/factory-wheel/bin/python -I - <<'PY'
+          from importlib.resources import files
+          from factoryline.appforge_native_surface import build_android_app
+          from factoryline.appforge_evidence_kit import create_expo_starter
+          from factoryline.meta_connector_api import verify_muse_scope
+
+          live = files("factoryline").joinpath("studio_live.html").read_text(encoding="utf-8")
+          if 'data-brick="redteam"' not in live:
+              raise SystemExit("Installed wheel lacks the RED-TEAM activity tile")
+          PY
           /tmp/factory-wheel/bin/factory --help
+          /tmp/factory-wheel/bin/factory appforge build --help
+          /tmp/factory-wheel/bin/factory muse prove --help
           if /tmp/factory-wheel/bin/factory trace empty --root /tmp/empty; then
             echo "empty trace unexpectedly verified" >&2
             exit 1
           fi
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        if: ${{ needs.guard.outputs.app_archive != '' }}
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        if: ${{ needs.guard.outputs.app_archive != '' }}
+        with:
+          node-version: "22"
+
+      - name: Install the pinned TypeScript parser for the app smoke
+        if: ${{ needs.guard.outputs.app_archive != '' }}
+        run: npm install --ignore-scripts --no-audit --no-fund --no-save --no-package-lock --prefix "$RUNNER_TEMP/factory-app-parser" typescript@5.9.3
+
+      - name: Stage this run's verified Intel dependency
+        if: ${{ needs.guard.outputs.app_archive != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.intel_dependency.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/intel
+
+      - name: Build and smoke the offline six-brick application
+        id: app
+        if: ${{ needs.guard.outputs.app_archive != '' }}
+        env:
+          APP_ARCHIVE: ${{ needs.guard.outputs.app_archive }}
+        run: |
+          set -euo pipefail
+          # Use reviewed packaging tooling from protected main, keeping the tagged sources intact.
+          mkdir -p "$RUNNER_TEMP/scripts"
+          git show "$GITHUB_SHA:scripts/build_factory_app.sh" > "$RUNNER_TEMP/scripts/build_factory_app.sh"
+          bash "$RUNNER_TEMP"/scripts/build_factory_app.sh dist/*.whl "dist/$APP_ARCHIVE" "$RUNNER_TEMP"/intel/cryptography-51.0.1-*-macosx_11_0_x86_64.whl
+          python -m zipfile -e "dist/$APP_ARCHIVE" "$RUNNER_TEMP/app-smoke"
+          python "$RUNNER_TEMP/app-smoke/factory-app/install.py" "$RUNNER_TEMP/factory-app-env"
+          export PATH="$RUNNER_TEMP/factory-app-env/bin:$PATH"
+          export NODE_PATH="$RUNNER_TEMP/factory-app-parser/node_modules"
+          factory doctor --strict --json
+          factory appforge --help
+          sha256="$(sha256sum -- "dist/$APP_ARCHIVE" | cut -d ' ' -f 1)"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: release-python-${{ inputs.release_tag }}
+          name: release-python-${{ needs.guard.outputs.release_tag }}
           path: dist/
           if-no-files-found: error
           retention-days: 30
@@ -448,8 +521,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: editors/vscode/package-lock.json
+          # Release jobs never read or write the shared Actions cache.
 
       - name: Pin the audited npm client
         run: npm install --global npm@10.9.4
@@ -464,7 +536,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: release-vscode-${{ inputs.release_tag }}
+          name: release-vscode-${{ needs.guard.outputs.release_tag }}
           path: editors/vscode/factoryline-vscode-*.vsix
           if-no-files-found: error
           retention-days: 30
@@ -488,7 +560,9 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+        with:
+          cache-disabled: true
 
       - name: Test and package JetBrains plugin
         run: |
@@ -497,22 +571,31 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: release-intellij-${{ inputs.release_tag }}
+          name: release-intellij-${{ needs.guard.outputs.release_tag }}
           path: editors/intellij/build/distributions/*.zip
           if-no-files-found: error
           retention-days: 30
 
-  publish:
-    name: publish verified release
-    needs: [guard, validate_python, validate_vscode, validate_intellij]
-    if: ${{ !cancelled() && needs.guard.result == 'success' && ((inputs.core_only && needs.validate_python.result == 'success' && needs.validate_vscode.result == 'skipped' && needs.validate_intellij.result == 'skipped') || (!inputs.core_only && (needs.guard.outputs.verified_reuse_run_id != '' || (needs.validate_python.result == 'success' && needs.validate_vscode.result == 'success' && needs.validate_intellij.result == 'success')))) }}
-    runs-on: ubuntu-latest
-    environment: pypi
+  validate_recall:
+    needs: [guard]
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
+    uses: ./.github/workflows/registered-recall.yml
+    with:
+      candidate_sha: ${{ needs.guard.outputs.candidate_commit }}
+
+  prepare_release:
+    name: Seal the validated release files
+    needs: [guard, validate_python, validate_vscode, validate_intellij, validate_recall]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.validate_recall.result == 'success' && ((inputs.core_only && needs.validate_python.result == 'success' && needs.validate_vscode.result == 'skipped' && needs.validate_intellij.result == 'skipped') || (!inputs.core_only && (needs.guard.outputs.verified_reuse_run_id != '' || (needs.validate_python.result == 'success' && needs.validate_vscode.result == 'success' && needs.validate_intellij.result == 'success')))) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
       actions: read
+    outputs:
+      package_id: ${{ steps.packages.outputs.artifact-id }}
+      bundle_id: ${{ steps.bundle.outputs.artifact-id }}
+      manifest_sha256: ${{ steps.seal.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -521,15 +604,24 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: release-python-${{ inputs.release_tag }}
+          name: release-python-${{ needs.guard.outputs.release_tag }}
           path: release-bundle/python
           run-id: ${{ needs.guard.outputs.verified_reuse_run_id || github.run_id }}
           github-token: ${{ github.token }}
 
+      - name: Separate the validated application archive from PyPI distributions
+        if: ${{ needs.guard.outputs.app_archive != '' }}
+        env:
+          APP_ARCHIVE: ${{ needs.guard.outputs.app_archive }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-bundle/app
+          mv -- "release-bundle/python/$APP_ARCHIVE" release-bundle/app/
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: ${{ !inputs.core_only }}
         with:
-          name: release-vscode-${{ inputs.release_tag }}
+          name: release-vscode-${{ needs.guard.outputs.release_tag }}
           path: release-bundle/editors
           run-id: ${{ needs.guard.outputs.verified_reuse_run_id || github.run_id }}
           github-token: ${{ github.token }}
@@ -537,7 +629,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: ${{ !inputs.core_only }}
         with:
-          name: release-intellij-${{ inputs.release_tag }}
+          name: release-intellij-${{ needs.guard.outputs.release_tag }}
           path: release-bundle/editors
           run-id: ${{ needs.guard.outputs.verified_reuse_run_id || github.run_id }}
           github-token: ${{ github.token }}
@@ -634,7 +726,7 @@ jobs:
 
       - name: Prepare source-bound release contract
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
           APPROVED_BY: ${{ github.actor }} (release workflow initiator; not independent approval)
         run: |
           set -euo pipefail
@@ -650,28 +742,17 @@ jobs:
       - name: Retain the prepared release contract as a review artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: release-contract-${{ inputs.release_tag }}
+          name: release-contract-${{ needs.guard.outputs.release_tag }}
           path: .factory/release-contracts/release.json
+          include-hidden-files: true
           if-no-files-found: error
 
       - name: Require sealed release candidate preflight before external publication
         env:
           CORE_ONLY: ${{ inputs.core_only }}
           RELEASE_CONTRACT_PATH: .factory/release-contracts/release.json
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          CORE_0481_EXCEPTION: ${{ inputs.core_0481_cadence_exception }}
-          CORE_0482_EXCEPTION: ${{ inputs.core_0482_cadence_exception }}
-          CORE_0495_EXCEPTION: ${{ inputs.core_0495_cadence_exception }}
-          CORE_0496_EXCEPTION: ${{ inputs.core_0496_cadence_exception }}
-          CORE_0500_EXCEPTION: ${{ inputs.core_0500_cadence_exception }}
-          CORE_0501_EXCEPTION: ${{ inputs.core_0501_cadence_exception }}
-          CORE_0510_EXCEPTION: ${{ inputs.core_0510_cadence_exception }}
-          CORE_0520_EXCEPTION: ${{ inputs.core_0520_cadence_exception }}
-          CORE_0521_EXCEPTION: ${{ inputs.core_0521_cadence_exception }}
-          CORE_0522_EXCEPTION: ${{ inputs.core_0522_cadence_exception }}
-          CORE_0523_EXCEPTION: ${{ inputs.core_0523_cadence_exception }}
-          CORE_0525_EXCEPTION: ${{ inputs.core_0525_cadence_exception }}
-          CORE_0526_EXCEPTION: ${{ inputs.core_0526_cadence_exception }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
+          CADENCE_EXCEPTION_TAG: ${{ needs.guard.outputs.cadence_exception_tag }}
           VERIFIED_REUSE_RUN_ID: ${{ needs.guard.outputs.verified_reuse_run_id }}
         run: |
           set -euo pipefail
@@ -684,30 +765,47 @@ jobs:
             exit 1
           }
           exception_args=()
-          if [[ "$CORE_0481_EXCEPTION" == "true" || "$CORE_0482_EXCEPTION" == "true" || "$CORE_0495_EXCEPTION" == "true" || "$CORE_0496_EXCEPTION" == "true" || "$CORE_0500_EXCEPTION" == "true" || "$CORE_0501_EXCEPTION" == "true" || "$CORE_0510_EXCEPTION" == "true" || "$CORE_0520_EXCEPTION" == "true" || "$CORE_0521_EXCEPTION" == "true" || "$CORE_0522_EXCEPTION" == "true" || "$CORE_0523_EXCEPTION" == "true" || "$CORE_0525_EXCEPTION" == "true" || "$CORE_0526_EXCEPTION" == "true" ]]; then
+          if [[ -n "$CADENCE_EXCEPTION_TAG" ]]; then
             python - <<'PY'
           import json, os, subprocess
           from datetime import datetime, timedelta, timezone
           from pathlib import Path
-          current = os.environ["CORE_0482_EXCEPTION"] == "true"
-          latest = os.environ["CORE_0495_EXCEPTION"] == "true"
-          requested = os.environ["CORE_0496_EXCEPTION"] == "true"
-          release = os.environ.get("CORE_0500_EXCEPTION") == "true"
-          patch = os.environ.get("CORE_0501_EXCEPTION") == "true"
-          candidate = os.environ.get("CORE_0510_EXCEPTION") == "true"
+
+          tag = os.environ["CADENCE_EXCEPTION_TAG"]
+          if tag != os.environ["RELEASE_TAG"] or os.environ["GITHUB_ACTOR"] != "zrk222":
+              raise SystemExit("Cadence exception receipt requires the admitted owner dispatch")
+          version = tag[1:].replace("-rc", "rc")
           core_requests = {
-              "0.52.6": ("CORE_0526_EXCEPTION", "publish the new release 0.52.6 with all upgrades and polish included with optimized held-out recall/precision"),
-              "0.52.5": ("CORE_0525_EXCEPTION", "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES"),
-              "0.52.2": ("CORE_0522_EXCEPTION", "Approve the 0.52.2 exception"),
-              "0.52.1": ("CORE_0521_EXCEPTION", "Approve the 0.52.1 exception"),
-              "0.52.0": ("CORE_0520_EXCEPTION", "package and release for GH and pypi now"),
+              "0.50.1": "apply to this one",
+              "0.51.0": "bypass cadence and publish",
+              "0.52.0": "package and release for GH and pypi now",
+              "0.52.1": "Approve the 0.52.1 exception",
+              "0.52.2": "Approve the 0.52.2 exception",
+              "0.52.5": "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES",
+              "0.52.6": "publish the new release 0.52.6 with all upgrades and polish included with optimized held-out recall/precision",
+              "0.52.8": "expedite 0.52.8 to get the fixed constraint published",
+              "0.52.9": "Publish Code Factory 0.52.9 with a one-time cadence exception",
+              "0.52.10": "Publish 0.52.10 with the integrated fixes and a one-time cadence exception",
+              "0.52.11": "Approve the v0.52.11 core-only exception",
+              "0.52.12": "Publish 0.52.12 with a one-time core-only cadence exception, keeping all tests and signing",
+              "0.53.0": "Approve the v0.53.0 core-only cadence exception for GitHub and PyPI",
+              "0.53.1": "Approve the v0.53.1 core-only exception",
+              "0.54.0": "Approve the v0.54.0 core-only exception",
+              "0.54.1": "Approve the v0.54.1 core-only exception",
+              "0.54.2": "Publish 0.54.2 with a one-time core-only exception after all checks and signing pass",
+              "0.55.0": "WHEN DONE ALL REMAINING TASKS, MERGE ALL AND PUBLISH 0.55.0 RELEASE WITH MY EXCEPTION APPROAL FOR GH/PYPI/META MUSE/HF AND REST ON FRIDAY TO ALL OTHER PLATFORMS",
+              "0.56.0": "EXCEPTION IS APPROVED FOR 0.56.0 WHEN ALL PRS ARE MERGED",
+              "0.56.1": "these speed up fixes and all claude unpublished work, needs to be all included in 0.56.1 and approved exception for this",
+              "0.56.2": "Approve v0.56.2 core cadence exception as zrk222",
+              "0.56.3": "Approve v0.56.3 core and 2.1.1 editor cadence exceptions as zrk222",
+              "0.56.4": "approed",
+              "0.56.5": "Approve these exact cadence exceptions as zrk222",
+              "0.56.6": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
+              "0.56.7": "Keep the original tag and approve a one-time v0.56.7 core cadence exception for the corrected release",
+              "0.56.8": "Approve the one-time core v0.56.8 cadence exception as zrk222",
           }
-          next_core = next((version for version, (flag, _) in core_requests.items() if os.environ.get(flag) == "true"), None)
-          if (patch or candidate or next_core) and os.environ.get("CORE_ONLY") != "true":
-              raise SystemExit("The approved patch or candidate cadence exception requires core-only mode")
-          version = next_core if next_core else "0.51.0" if candidate else "0.50.1" if patch else "0.50.0" if release else "0.49.6" if requested else "0.49.5" if latest else "0.48.2" if current else "0.48.1"
-          tag = f"v{version}"
-          assert os.environ["RELEASE_TAG"] == tag and os.environ["GITHUB_ACTOR"] == "zrk222"
+          if version in core_requests and os.environ["CORE_ONLY"] != "true":
+              raise SystemExit("The approved cadence exception requires core-only mode")
           contract = json.loads(Path(os.environ["RELEASE_CONTRACT_PATH"]).read_text())
           now = datetime.now(timezone.utc)
           source_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
@@ -717,67 +815,25 @@ jobs:
               "requesting_actor": contract["approved_by"], "environment": "pypi", "environment_authorized": True,
               "publish_enabled": True, "workflow_run_id": os.environ["GITHUB_RUN_ID"], "workflow_run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
               "issued_at": now.isoformat(), "expires_at": (now + timedelta(hours=1)).isoformat(),
-              "reason": ("User request 'published now'; one-time core v0.49.6 cadence exception. "
-                         "Normal CI, signed evidence, security and publication gates remain required." if requested else
-                         f"Owner explicitly approved one-time core {version} cadence exception; normal gates retained."),
-              **({"owner_request_record": {"request": "published now", "recorded_at": now.isoformat(),
-                   "scope": ["core 0.49.6", "VS Code/Open VSX 1.3.3", "JetBrains 1.3.4"],
-                   "candidate_sha": source_commit}} if requested else {})
+              "reason": f"Owner explicitly approved one-time core {version} cadence exception; normal gates retained.",
           }
-          if release:
+          if version == "0.49.6":
+              request, scope = "published now", ["core 0.49.6", "VS Code/Open VSX 1.3.3", "JetBrains 1.3.4"]
+          elif version == "0.50.0":
+              request, scope = "published now", ["core 0.50.0", "VS Code/Open VSX 1.3.6", "JetBrains 1.3.6"]
+          else:
+              request, scope = core_requests.get(version), [f"core {version}"]
+          if request:
               value["owner_request_record"] = {
-                  "request": "published now", "recorded_at": now.isoformat(),
-                  "scope": ["core 0.50.0", "VS Code/Open VSX 1.3.6", "JetBrains 1.3.6"],
+                  "request": request, "recorded_at": now.isoformat(), "scope": scope,
                   "candidate_sha": source_commit,
               }
-          if patch:
-              value["owner_request_record"] = {
-                  "request": "apply to this one", "recorded_at": now.isoformat(),
-                  "scope": ["core 0.50.1"], "candidate_sha": source_commit,
-              }
-          if candidate:
-              value["owner_request_record"] = {
-                  "request": "bypass cadence and publish", "recorded_at": now.isoformat(),
-                  "scope": ["core 0.51.0"], "candidate_sha": source_commit,
-              }
-          if next_core:
-              value["owner_request_record"] = {
-                  "request": core_requests[next_core][1], "recorded_at": now.isoformat(),
-                  "scope": [f"core {next_core}"], "candidate_sha": source_commit,
-              }
-          if current or latest or requested or release or patch or candidate or next_core:
+          if version != "0.48.1":
               value["monthly_cap_exception"] = True
               value["one_time_version_opt_in"] = version
-          name = "core-" + version.replace(".", "")
-          Path(f".factory/{name}-cadence-exception.json").write_text(json.dumps(value))
+          Path(".factory/core-cadence-exception.json").write_text(json.dumps(value))
           PY
-            if [[ "$CORE_0526_EXCEPTION" == "true" ]]; then
-              exception_args=(--cadence-exception .factory/core-0526-cadence-exception.json)
-            elif [[ "$CORE_0525_EXCEPTION" == "true" ]]; then
-              exception_args=(--cadence-exception .factory/core-0525-cadence-exception.json)
-            elif [[ "$CORE_0523_EXCEPTION" == "true" ]]; then
-              exception_args=(--cadence-exception .factory/core-0524-cadence-exception.json)
-            elif [[ "$CORE_0522_EXCEPTION" == "true" ]]; then
-              exception_args=(--cadence-exception .factory/core-0522-cadence-exception.json)
-            elif [[ "$CORE_0521_EXCEPTION" == "true" ]]; then
-              exception_args=(--cadence-exception .factory/core-0521-cadence-exception.json)
-            elif [[ "$CORE_0520_EXCEPTION" == "true" ]]; then
-              exception_args=(--cadence-exception .factory/core-0520-cadence-exception.json)
-            elif [[ "$CORE_0510_EXCEPTION" == "true" ]]; then
-              exception_args=(--cadence-exception .factory/core-0510-cadence-exception.json)
-            elif [[ "$CORE_0501_EXCEPTION" == "true" ]]; then
-              exception_args=(--cadence-exception .factory/core-0501-cadence-exception.json)
-            elif [[ "$CORE_0500_EXCEPTION" == "true" ]]; then
-              exception_args=(--cadence-exception .factory/core-0500-cadence-exception.json)
-            elif [[ "$CORE_0496_EXCEPTION" == "true" ]]; then
-              exception_args=(--cadence-exception .factory/core-0496-cadence-exception.json)
-            elif [[ "$CORE_0495_EXCEPTION" == "true" ]]; then
-              exception_args=(--cadence-exception .factory/core-0495-cadence-exception.json)
-            elif [[ "$CORE_0482_EXCEPTION" == "true" ]]; then
-              exception_args=(--cadence-exception .factory/core-0482-cadence-exception.json)
-            else
-              exception_args=(--cadence-exception .factory/core-0481-cadence-exception.json)
-            fi
+            exception_args=(--cadence-exception .factory/core-cadence-exception.json)
           fi
           preflight_args=( \
             --root . \
@@ -797,6 +853,18 @@ jobs:
             python -m factoryline.cli release preflight "${preflight_args[@]}"
           fi
 
+      - name: Retain the cadence exception and bound preflight
+        if: ${{ needs.guard.outputs.cadence_exception_tag != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: core-cadence-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .factory/core-cadence-exception.json
+            release-bundle/release-preflight.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Retain recovered publication provenance
         if: ${{ needs.guard.outputs.verified_reuse_run_id != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -808,23 +876,119 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Seal Python release files separately from installers
+        id: seal
+        working-directory: release-bundle/python
+        run: |
+          set -euo pipefail
+          unset GLOBIGNORE
+          shopt -s nullglob dotglob
+          wheels=(*.whl)
+          sources=(*.tar.gz)
+          files=(*)
+          [[ ${#wheels[@]} == 1 && ${#sources[@]} == 1 && ${#files[@]} == 2 ]] || exit 1
+          sha256sum -- "${wheels[0]}" "${sources[0]}" > ../SHA256SUMS.txt
+          echo "sha256=$(sha256sum ../SHA256SUMS.txt | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: packages
+        with:
+          name: pypi-verified-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            release-bundle/python/
+            release-bundle/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: bundle
+        with:
+          name: release-sealed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-bundle/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  verify_clean_room:
+    needs: [prepare_release]
+    if: ${{ !cancelled() && needs.prepare_release.result == 'success' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/release.yml
+    with:
+      artifact_id: ${{ needs.prepare_release.outputs.package_id }}
+      manifest_sha256: ${{ needs.prepare_release.outputs.manifest_sha256 }}
+
+  sign_release:
+    environment: pypi
+    needs: [guard, validate_python, prepare_release, verify_clean_room]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.prepare_release.result == 'success' && needs.verify_clean_room.result == 'success' }}
+    permissions:
+      contents: write
+      actions: read
+      attestations: write
+      id-token: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.guard.outputs.candidate_commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.prepare_release.outputs.bundle_id }}
+          merge-multiple: true
+          path: release-bundle
+      - name: Bind signing to the verified distributions
+        working-directory: release-bundle/python
+        env:
+          MANIFEST_SHA256: ${{ needs.prepare_release.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          mv ../SHA256SUMS.txt .
+          [[ "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  SHA256SUMS.txt\n' "$MANIFEST_SHA256" | sha256sum --check --status
+          unset GLOBIGNORE
+          shopt -s nullglob dotglob
+          wheels=(*.whl)
+          sources=(*.tar.gz)
+          files=(*)
+          [[ ${#wheels[@]} == 1 && ${#sources[@]} == 1 && ${#files[@]} == 3 ]] || exit 1
+          for file in "${files[@]}"; do
+            [[ -f "$file" && ! -L "$file" && "$file" =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]+$ ]] || exit 1
+          done
+          sha256sum -- "${wheels[0]}" "${sources[0]}" | cmp - SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
+          mv SHA256SUMS.txt ..
       - name: Sign and verify release artifacts with Sigstore
         env:
+          APP_ARCHIVE: ${{ needs.guard.outputs.app_archive }}
+          APP_SHA256: ${{ needs.validate_python.outputs.app_sha256 }}
           CERT_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/publish.yml@refs/heads/main
           CERT_OIDC_ISSUER: https://token.actions.githubusercontent.com
         run: |
           set -euo pipefail
-          python -m pip install ".[sigstore]"
-          mkdir -p release-bundle/attestations
-          for artifact in release-bundle/python/*.whl release-bundle/python/*.tar.gz release-bundle/release-preflight.json; do
-            test -f "$artifact"
-            bundle="release-bundle/attestations/$(basename "$artifact").sigstore.json"
-            python -m sigstore sign --bundle "$bundle" "$artifact"
-            python -m sigstore verify identity "$artifact" \
-              --bundle "$bundle" \
-              --cert-identity "$CERT_IDENTITY" \
-              --cert-oidc-issuer "$CERT_OIDC_ISSUER"
-          done
+          app_assets=()
+          if [[ -n "$APP_ARCHIVE" ]]; then
+            app_assets=("release-bundle/app/$APP_ARCHIVE")
+            [[ "$APP_SHA256" =~ ^[0-9a-f]{64}$ ]]
+            printf '%s  %s\n' "$APP_SHA256" "${app_assets[0]}" | sha256sum --check --status
+            python -I - "${app_assets[0]}" release-bundle/python/*.whl <<'PY'
+          from pathlib import Path
+          import sys
+          from zipfile import ZipFile
+          app, wheel = map(Path, sys.argv[1:])
+          with ZipFile(app) as archive:
+              if archive.read("factory-app/wheelhouse/" + wheel.name) != wheel.read_bytes():
+                  raise SystemExit("Application bundle and validated core wheel differ.")
+          PY
+          fi
+          git show "$GITHUB_SHA:scripts/sign_release.sh" > "$RUNNER_TEMP/sign_release.sh"
+          bash "$RUNNER_TEMP/sign_release.sh" --sign release-bundle/attestations \
+            release-bundle/python/*.whl release-bundle/python/*.tar.gz release-bundle/SHA256SUMS.txt release-bundle/release-preflight.json "${app_assets[@]}"
 
       - name: Attest Python release distributions with GitHub build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -832,12 +996,20 @@ jobs:
           subject-path: |
             release-bundle/python/*.whl
             release-bundle/python/*.tar.gz
+            release-bundle/SHA256SUMS.txt
+
+      - name: Attest the complete application bundle
+        if: ${{ needs.guard.outputs.app_archive != '' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release-bundle/app/${{ needs.guard.outputs.app_archive }}
 
       - name: Attach distributions to GitHub release
         env:
+          APP_ARCHIVE: ${{ needs.guard.outputs.app_archive }}
           CORE_ONLY: ${{ inputs.core_only }}
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
           EXPECTED_COMMIT: ${{ needs.guard.outputs.candidate_commit }}
         run: |
           set -euo pipefail
@@ -850,7 +1022,63 @@ jobs:
           if [[ "$CORE_ONLY" != "true" ]]; then
             editor_assets=(release-bundle/editors/*)
           fi
-          gh release upload "$RELEASE_TAG" release-bundle/python/* "${editor_assets[@]}" release-bundle/release-preflight.json release-bundle/attestations/*.sigstore.json docs/assets/factoryline-logo-480.png docs/assets/marketplace/factoryline-0.44-live-dashboard.png docs/assets/marketplace/factoryline-jetbrains-0.44-all-controls.jpg docs/assets/marketplace/factoryline-jetbrains-0.44-in-action.jpg docs/assets/marketplace/factoryline-60-day-personal-case-study.png docs/assets/marketplace/code-factory-60-day-personal-case-study.png docs/assets/marketplace/factory-studio-mvp-1280x800.png docs/assets/marketplace/graph-ops-studio-1280x800.png docs/assets/marketplace/graph-ops-proofsearch.png docs/assets/marketplace/graph-ops-proofsearch-controls.png docs/assets/marketplace/graph-ops-evidence-frontier.png docs/assets/*.svg docs/assets/verify-policy.gif --clobber
+          app_assets=()
+          if [[ -n "$APP_ARCHIVE" ]]; then
+            app_assets=("release-bundle/app/$APP_ARCHIVE")
+          fi
+          [[ "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == true ]]
+          gh release upload "$RELEASE_TAG" release-bundle/python/* "${editor_assets[@]}" release-bundle/SHA256SUMS.txt "${app_assets[@]}" release-bundle/release-preflight.json release-bundle/attestations/*.sigstore.json docs/assets/factoryline-logo-480.png docs/assets/marketplace/factoryline-0.44-live-dashboard.jpg docs/assets/marketplace/factoryline-jetbrains-0.44-all-controls.jpg docs/assets/marketplace/factoryline-jetbrains-0.44-in-action.jpg docs/assets/marketplace/factoryline-60-day-personal-case-study.png docs/assets/marketplace/code-factory-60-day-personal-case-study.png docs/assets/marketplace/factory-studio-mvp-1280x800.png docs/assets/marketplace/graph-ops-studio-1280x800.png docs/assets/marketplace/graph-ops-proofsearch.png docs/assets/marketplace/graph-ops-proofsearch-controls.png docs/assets/marketplace/graph-ops-evidence-frontier.png docs/assets/*.svg docs/assets/verify-policy.gif --clobber
+          [[ "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == true ]]
+
+  publish_pypi:
+    name: Publish distributions using PyPI Trusted Publishing
+    needs: [guard, prepare_release, sign_release]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.prepare_release.result == 'success' && needs.sign_release.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.prepare_release.outputs.package_id }}
+          merge-multiple: true
+          path: release-bundle
+      - name: Recheck the isolated Python payload
+        working-directory: release-bundle/python
+        env:
+          MANIFEST_SHA256: ${{ needs.prepare_release.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          mv ../SHA256SUMS.txt .
+          [[ "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  SHA256SUMS.txt\n' "$MANIFEST_SHA256" | sha256sum --check --status
+          unset GLOBIGNORE
+          shopt -s nullglob dotglob
+          wheels=(*.whl)
+          sources=(*.tar.gz)
+          files=(*)
+          [[ ${#wheels[@]} == 1 && ${#sources[@]} == 1 && ${#files[@]} == 3 ]] || exit 1
+          for file in "${files[@]}"; do
+            [[ -f "$file" && ! -L "$file" && "$file" =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]+$ ]] || exit 1
+          done
+          sha256sum -- "${wheels[0]}" "${sources[0]}" | cmp - SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
+          mv SHA256SUMS.txt ..
+      - name: Recheck the exact draft tag before PyPI publication
+        env:
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
+          EXPECTED_COMMIT: ${{ needs.guard.outputs.candidate_commit }}
+        run: |
+          set -euo pipefail
+          git init --bare --quiet "$RUNNER_TEMP/verify-tag"
+          git -C "$RUNNER_TEMP/verify-tag" fetch --quiet --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$RELEASE_TAG"
+          [[ "$(git -C "$RUNNER_TEMP/verify-tag" rev-parse 'FETCH_HEAD^{commit}')" == "$EXPECTED_COMMIT" ]] || {
+            echo "Release tag moved after candidate validation." >&2
+            exit 1
+          }
 
       - name: Publish package distributions to PyPI
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33
@@ -858,131 +1086,39 @@ jobs:
           packages-dir: release-bundle/python/
           attestations: true
 
+  publish:
+    name: Publish the verified GitHub draft
+    needs: [guard, publish_pypi]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.publish_pypi.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
       - name: Publish the GitHub release after protected publication
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
           EXPECTED_COMMIT: ${{ needs.guard.outputs.candidate_commit }}
         run: |
           set -euo pipefail
-          git fetch --no-tags origin "refs/tags/${RELEASE_TAG}"
-          [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$EXPECTED_COMMIT" ]] || {
+          git init --bare --quiet "$RUNNER_TEMP/verify-tag"
+          git -C "$RUNNER_TEMP/verify-tag" fetch --quiet --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$RELEASE_TAG"
+          [[ "$(git -C "$RUNNER_TEMP/verify-tag" rev-parse 'FETCH_HEAD^{commit}')" == "$EXPECTED_COMMIT" ]] || {
             echo "Release tag moved after candidate validation." >&2
             exit 1
           }
+          [[ "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == true ]]
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
 
   publish_mcp_registry:
+    # v0.55.0 uses the separate Friday registry dispatch on protected main.
+    if: ${{ needs.guard.outputs.release_tag != 'v0.55.0' }}
     name: publish Official MCP Registry metadata
     needs: [guard, publish]
-    if: ${{ inputs.approved_source_sha == '' && (!inputs.core_only || (inputs.release_tag != 'v0.52.0' && inputs.release_tag != 'v0.52.1' && inputs.release_tag != 'v0.52.2' && inputs.release_tag != 'v0.52.5' && inputs.release_tag != 'v0.52.6')) }}
-    runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ needs.guard.outputs.candidate_commit }}
-          fetch-depth: 0
-
-      - name: Validate release tag and MCP Registry metadata
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import json
-          import os
-          import re
-          from pathlib import Path
-
-          def reject(message: str) -> None:
-              print("MCP_REGISTRY_METADATA_REJECTED")
-              raise SystemExit(message)
-
-          tag = os.environ["RELEASE_TAG"]
-          if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
-              reject(f"invalid release tag: {tag}")
-          version = tag[1:]
-          descriptor = json.loads(Path("mcp/server.json").read_text(encoding="utf-8"))
-          project = Path("pyproject.toml").read_text(encoding="utf-8")
-          readme = Path("README.md").read_text(encoding="utf-8")
-          package = descriptor["packages"][0]
-
-          expected_name = "io.github.zrk222/code-factory"
-          marker = f"<!-- mcp-name: {expected_name} -->"
-          if descriptor["name"] != expected_name or descriptor["version"] != version:
-              reject("registry descriptor name or version does not match release tag")
-          if len(descriptor.get("description", "")) > 100:
-              reject("registry description exceeds 100 characters")
-          if package["identifier"] != "factoryline-code-factory" or package["version"] != version:
-              reject("registry package does not match release tag")
-          if package["transport"] != {"type": "stdio"}:
-              reject("registry package must use stdio transport only")
-          if package.get("environmentVariables"):
-              reject("registry package must not declare environment variables")
-          if package.get("runtimeHint") != "uvx" or package.get("runtimeArguments") != [
-              {"type": "named", "name": "--from", "value": f"factoryline-code-factory=={version}"}
-          ]:
-              reject("registry uvx launch does not match release package")
-          if [item.get("value") for item in package.get("packageArguments", [])] != ["factory", "mcp", "serve"]:
-              reject("registry package arguments must invoke factory mcp serve")
-          if f'version = "{version}"' not in project or marker not in readme:
-              reject("release package metadata or MCP ownership marker is missing")
-          print("MCP_REGISTRY_RELEASE_METADATA_VALID")
-          PY
-
-      - name: Wait for PyPI package and ownership marker
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          set -euo pipefail
-          version="${RELEASE_TAG#v}"
-          for attempt in $(seq 1 20); do
-            if python - "$version" <<'PY'
-          import json
-          import sys
-          from urllib.error import HTTPError, URLError
-          from urllib.request import urlopen
-
-          version = sys.argv[1]
-          url = f"https://pypi.org/pypi/factoryline-code-factory/{version}/json"
-          try:
-              with urlopen(url, timeout=15) as response:
-                  payload = json.load(response)
-          except (HTTPError, URLError, TimeoutError) as error:
-              print(f"PyPI version not visible yet: {error}")
-              raise SystemExit(1)
-          marker = "<!-- mcp-name: io.github.zrk222/code-factory -->"
-          if payload["info"]["version"] != version or marker not in payload["info"].get("description", ""):
-              print("PyPI version or MCP ownership marker is not visible yet")
-              raise SystemExit(1)
-          print("PYPI_MCP_OWNERSHIP_MARKER_VERIFIED")
-          PY
-            then
-              exit 0
-            fi
-            sleep 15
-          done
-          echo "matching PyPI package and MCP ownership marker did not become visible within five minutes" >&2
-          exit 1
-
-      - name: Install and validate pinned MCP Registry publisher
-        env:
-          MCP_PUBLISHER_VERSION: "1.8.1"
-        run: |
-          set -euo pipefail
-          base="https://github.com/modelcontextprotocol/registry/releases/download/v${MCP_PUBLISHER_VERSION}"
-          curl --fail --location --retry 5 --retry-all-errors --output mcp-publisher_linux_amd64.tar.gz "$base/mcp-publisher_linux_amd64.tar.gz"
-          curl --fail --location --retry 5 --retry-all-errors --output checksums.txt "$base/registry_${MCP_PUBLISHER_VERSION}_checksums.txt"
-          grep -E ' [*]?mcp-publisher_linux_amd64.tar.gz$' checksums.txt | sha256sum --check --strict --status -
-          tar -xzf mcp-publisher_linux_amd64.tar.gz mcp-publisher
-          chmod +x mcp-publisher
-          ./mcp-publisher validate mcp/server.json
-
-      - name: Authenticate MCP Registry publisher through GitHub OIDC
-        run: ./mcp-publisher login github-oidc
-
-      - name: Publish MCP Registry descriptor
-        run: ./mcp-publisher publish mcp/server.json
+    uses: ./.github/workflows/mcp-registry.yml
+    with:
+      release_tag: ${{ needs.guard.outputs.release_tag }}
+      candidate_sha: ${{ needs.guard.outputs.candidate_commit }}

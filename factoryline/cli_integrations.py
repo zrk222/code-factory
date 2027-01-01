@@ -2,137 +2,39 @@
 
 from __future__ import annotations
 
+from importlib import import_module
 import json
-import os
 import sys
-import time
+from collections import Counter
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from typing import Any
 
+from .cli_foundations import (
+    add_integrations_parser as add_parser,  # noqa: F401 - compatibility
+)
+from .integrations import (
+    LINEAR_OAUTH_CLIENT_ID as LINEAR_OAUTH_CLIENT_ID,
+    _linear_callback_handler as _linear_callback_handler,
+    _linear_connect_callback as _linear_connect_callback,
+    _linear_wait_callback as _linear_wait_callback,
+    connect_linear_connection,
+)
+from urllib.parse import urlsplit
+import os
+
+
 COMMAND_GROUP = "integrations"
 OWNER = "agent-integration-maintainers"
-LINEAR_OAUTH_CLIENT_ID = "4c540bba7b45718fd184277ee85adca6"
-
-
-def add_parser(sub: Any) -> None:
-    """Register MCP and Junie integration commands without loading adapters."""
-    _add_issues_parser(sub)
-    mcp = sub.add_parser("mcp", help="serve or inspect the local read-only MCP adapter")
-    mcp_sub = mcp.add_subparsers(required=True, dest="mcp_cmd")
-    mcp_status = mcp_sub.add_parser(
-        "status", help="show the local read-only MCP boundary"
-    )
-    mcp_status.add_argument("--root", default=".")
-    mcp_status.add_argument("--json", action="store_true")
-    mcp_config = mcp_sub.add_parser(
-        "config", help="render copy-only setup for a local stdio MCP client"
-    )
-    mcp_config.add_argument("--root", default=".")
-    mcp_config.add_argument(
-        "--client",
-        choices=[
-            "generic",
-            "cursor",
-            "opencode",
-            "codex",
-            "junie",
-            "copilot",
-            "devin",
-            "t3",
-        ],
-        default="generic",
-    )
-    mcp_config.add_argument("--json", action="store_true")
-    mcp_install = mcp_sub.add_parser(
-        "install", help="install one explicit, secret-free project MCP entry"
-    )
-    mcp_install.add_argument("--root", default=".")
-    mcp_install.add_argument(
-        "--client", choices=["junie", "copilot", "t3"], required=True
-    )
-    mcp_install.add_argument("--t3-home", type=Path, help="explicit T3 data directory")
-    mcp_install.add_argument(
-        "--t3-project-id", help="limit the entry to this T3 project"
-    )
-    mcp_install.add_argument("--confirmation", required=True)
-    mcp_install.add_argument("--json", action="store_true")
-    mcp_request = mcp_sub.add_parser(
-        "request", help="evaluate one self-contained stateless JSON-RPC request"
-    )
-    mcp_request.add_argument("request", help="workspace-relative JSON request file")
-    mcp_request.add_argument("--root", default=".")
-    mcp_request.add_argument("--json", action="store_true")
-    mcp_serve = mcp_sub.add_parser(
-        "serve", help="serve newline-delimited JSON-RPC over stdio"
-    )
-    mcp_serve.add_argument("--root", default=".")
-    mcp_serve.add_argument("--profile", choices=["full", "devin"], default="full")
-    mcp_http = mcp_sub.add_parser(
-        "serve-http", help="serve stateless MCP Streamable HTTP on loopback only"
-    )
-    mcp_http.add_argument("--root", default=".")
-    mcp_http.add_argument("--port", type=int, default=8765)
-    mcp_http.add_argument(
-        "--token-env",
-        default="FACTORY_MCP_HTTP_TOKEN",
-        help="environment variable containing a local bearer token (minimum 24 characters)",
-    )
-    mcp_http.add_argument(
-        "--auth-mode",
-        choices=["local-token", "oidc"],
-        default="local-token",
-        help="use a local shared token or verify an OIDC JWT against pinned issuer, audience, and JWKS",
-    )
-    mcp_http.add_argument("--oidc-issuer-env", default="FACTORY_MCP_OIDC_ISSUER")
-    mcp_http.add_argument("--oidc-audience-env", default="FACTORY_MCP_OIDC_AUDIENCE")
-    mcp_http.add_argument("--oidc-jwks-url-env", default="FACTORY_MCP_OIDC_JWKS_URL")
-    mcp_http.add_argument("--oidc-tenant-env", default="FACTORY_MCP_OIDC_TENANT_ID")
-    mcp_http.add_argument(
-        "--oidc-required-group-env", default="FACTORY_MCP_OIDC_REQUIRED_GROUP"
-    )
-    mcp_http.add_argument(
-        "--allow-origin",
-        action="append",
-        default=[],
-        help="exact browser Origin to permit. Use PORT or {port} for the bound port on a loopback origin",
-    )
-
-    junie = sub.add_parser(
-        "junie", help="inspect or explicitly install the local Junie FactoryLine pack"
-    )
-    junie_sub = junie.add_subparsers(required=True, dest="junie_cmd")
-    junie_taxonomy_parser = junie_sub.add_parser(
-        "taxonomy", help="show the complete progressive Junie FactoryLine taxonomy"
-    )
-    junie_taxonomy_parser.add_argument("--root", default=".")
-    junie_taxonomy_parser.add_argument("--json", action="store_true")
-    junie_manifest_parser = junie_sub.add_parser(
-        "manifest", help="show the copy-only Junie FactoryLine project-pack manifest"
-    )
-    junie_manifest_parser.add_argument("--root", default=".")
-    junie_manifest_parser.add_argument("--json", action="store_true")
-    junie_install = junie_sub.add_parser(
-        "install",
-        help="install secret-free project Junie guidance and MCP config after exact confirmation",
-    )
-    junie_install.add_argument("--root", default=".")
-    junie_install.add_argument("--confirmation", required=True)
-    junie_install.add_argument("--json", action="store_true")
-    junie_contribution = junie_sub.add_parser(
-        "contribution",
-        help="validate a Junie-declared FactoryLine contribution from a local JSON object",
-    )
-    junie_contribution.add_argument("--root", default=".")
-    junie_contribution.add_argument(
-        "--declaration", required=True, help="workspace-relative JSON declaration file"
-    )
-    junie_contribution.add_argument("--json", action="store_true")
 
 
 def run(args: Any) -> int:
     """Execute one MCP or Junie integration command."""
+    if args.cmd == "share":
+        return _run_share(args)
+    if args.cmd == "muse":
+        return _run_muse(args)
     if args.cmd == "issues":
         return _run_issues(args)
     if args.cmd == "mcp":
@@ -140,44 +42,66 @@ def run(args: Any) -> int:
     return _run_junie(args)
 
 
-def _add_issues_parser(sub):
-    parser = sub.add_parser(
-        "issues", help="import a ticket or review/send exact CF evidence"
+def _run_share(args: Any) -> int:
+    from .mcp import McpError, project_share
+
+    try:
+        options = {
+            "project_name": args.project,
+            "platform": args.platform,
+            "include_project_name": not args.anonymous,
+        }
+        result = project_share(Path(args.root), options, out_dir=args.out_dir)
+    except (OSError, ValueError, McpError) as exc:
+        print(f"factory share failed: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        rep = result["report"]
+        lines = [
+            f"Code Factory Share Report — {rep['project']} [{rep['verdict']}]",
+            f"Files audited : {rep['files_audited']} | Blockers: {rep['blocking_findings']} | New: {rep['new_findings']}",
+            f"Evidence SHA  : {rep['evidence_sha256'][:16]}",
+            "Privacy       : zero source code, file paths, or secrets included",
+            f"Share on X    : {result['share_urls']['x']}",
+            f"LinkedIn      : {result['share_urls']['linkedin']}",
+            f"Bluesky       : {result['share_urls']['bluesky']}",
+        ]
+        if result.get("paths"):
+            lines.append("Saved files   : " + ", ".join(result["paths"].values()))
+        print("\n".join(lines))
+    return 0
+
+
+def _run_muse(args: Any) -> int:
+    from .meta_connector_api import verify_muse_scope
+
+    try:
+        result = verify_muse_scope(
+            Path(args.root),
+            {"path": args.scope, "sha256": args.scope_sha256},
+            {"path": args.receipts, "sha256": args.receipts_sha256},
+            require_expected=args.muse_cmd == "prove",
+        )
+    except (KeyError, OSError, TypeError, ValueError):
+        result = {
+            "state": "INCOMPLETE",
+            "reason": (
+                "Provide a proof scope with a pinned expected-output manifest and signed reads."
+                if args.muse_cmd == "prove"
+                else "Provide a current Muse scope, trust root, and receipt bundle."
+            ),
+        }
+    print(
+        json.dumps(result, indent=2)
+        if args.json
+        else (
+            f"Muse {result['state']} "
+            f"({result.get('covered', 0)}/{result.get('required', 0)} declared reads)."
+        )
     )
-    parser.add_argument(
-        "action",
-        choices=["connect", "status", "disconnect", "import", "draft", "publish"],
-    )
-    parser.add_argument(
-        "--connection", help="your local Linear connection name, for example work"
-    )
-    parser.add_argument(
-        "--client-id",
-        help="public Linear OAuth application ID (advanced/self-hosted setup)",
-    )
-    parser.add_argument("--root", default=".")
-    parser.add_argument(
-        "--expert-token",
-        action="store_true",
-        help="explicit advanced use of private environment credentials instead of a connection",
-    )
-    parser.add_argument("--provider", choices=["linear", "jira"])
-    parser.add_argument("--issue", help="project issue key, for example APP-123")
-    parser.add_argument("--site", default="", help="HTTPS Jira Cloud site (Jira only)")
-    parser.add_argument(
-        "--criterion",
-        action="append",
-        default=[],
-        help="operator-reviewed acceptance criterion; repeat as needed",
-    )
-    parser.add_argument("--imported", help="workspace-relative imported issue JSON")
-    parser.add_argument("--contract", help="existing workflow audit contract")
-    parser.add_argument("--observations", help="existing workflow audit observations")
-    parser.add_argument("--draft", help="workspace-relative exact comment draft")
-    parser.add_argument(
-        "--confirmation", help="publish:<draft sha256>; required for external write"
-    )
-    parser.add_argument("--json", action="store_true")
+    return 0 if result["state"] == "COMPLETE" else 2
 
 
 def _issue_arguments(args, names):
@@ -185,12 +109,41 @@ def _issue_arguments(args, names):
         raise ValueError("required issue action arguments missing")
 
 
+def _jira_web_operation(args):
+    from .integrations import jira_web_connect
+
+    if (
+        args.provider != "jira"
+        or args.action not in ("connect", "import")
+        or args.expert_token
+        or args.connection
+        or args.apply
+        or args.enable_sync
+    ):
+        raise ValueError("Choose only Jira browser mode")
+    if args.action == "import":
+        return _run_issue_evidence(args)
+    result = jira_web_connect(Path(args.root))
+    print(
+        json.dumps(result)
+        if args.json
+        else "Jira sign-in finished. Import a ticket to verify its site and key."
+    )
+    return 0
+
+
 def _run_issues(args):
     from .integrations import use_linear_connection
 
     try:
+        if getattr(args, "web", False):
+            return _jira_web_operation(args)
         if args.action in {"connect", "status", "disconnect"}:
             value = _linear_connection_operation(args)
+        elif args.action == "sync":
+            return _run_issue_sync(args)
+        elif args.action == "manifest":
+            return _print_issue_manifest(args)
         else:
             if args.provider == "jira" and (args.connection or not args.expert_token):
                 raise ValueError("Jira requires explicit expert token mode")
@@ -207,7 +160,9 @@ def _run_issues(args):
                 return _run_issue_evidence(args)
     except (ValueError, OSError, KeyError, TypeError):
         print(
-            "Linear connection incomplete. Use issues connect --connection work, or select --expert-token for advanced environment credentials. Check OAuth app configuration and the OS credential vault.",
+            "Jira connection incomplete. Install Atlassian CLI on your PATH and run factory issues connect --provider jira --web. Use the managed connector for sync."
+            if args.provider == "jira"
+            else "Linear connection incomplete. Install the issues extra and use factory issues connect --connection work. Check OAuth and unlock the operating system vault.",
             file=sys.stderr,
         )
         return 2
@@ -217,6 +172,194 @@ def _run_issues(args):
         else f"Linear connection: {value.get('state', 'INCOMPLETE')}"
     )
     return 0
+
+
+def _print_issue_manifest(args):
+    from importlib.resources import files
+
+    if args.provider in {"github", "jira"}:
+        profile = _rest_issue_manifest(args.provider)
+        if args.provider == "jira":
+            profile["browser"] = {
+                "method": "Atlassian CLI browser OAuth",
+                "requires": "acli on the host PATH",
+                "connect": [
+                    "factory",
+                    "issues",
+                    "connect",
+                    "--provider",
+                    "jira",
+                    "--web",
+                ],
+                "import": [
+                    "factory",
+                    "issues",
+                    "import",
+                    "--provider",
+                    "jira",
+                    "--web",
+                    "--site",
+                    "{site}",
+                    "--issue",
+                    "{issue}",
+                    "--json",
+                ],
+                "approval": "Ask before opening sign-in. Import only the requested issue from the selected site.",
+                "remote_writes": False,
+            }
+        print(json.dumps(profile, indent=2))
+        return 0
+    print(
+        files("factoryline")
+        .joinpath("data", "linear-agent-profile.json")
+        .read_text(encoding="utf-8"),
+        end="",
+    )
+    return 0
+
+
+def _rest_issue_manifest(provider):
+    github = provider == "github"
+    inputs = {"project": "Owner/repository" if github else "Jira project key or ID"}
+    preview = [
+        "factory",
+        "issues",
+        "sync",
+        "--provider",
+        provider,
+        "--expert-token",
+        "--project",
+        "{project}",
+        "--json",
+    ]
+    if not github:
+        inputs.update(
+            site="Jira Cloud HTTPS site",
+            issue_type="Issue type ID",
+            completed_state="Transition ID into the Done category",
+        )
+        preview.extend(
+            [
+                "--site",
+                "{site}",
+                "--issue-type",
+                "{issue_type}",
+                "--completed-state",
+                "{completed_state}",
+            ]
+        )
+    return {
+        "schema": "factory.issue-agent-profile.v1",
+        "provider": provider,
+        "inputs": inputs,
+        "authorization": {
+            "method": "operator-configured-secret-environment",
+            "variable_names": ["FACTORY_GITHUB_TOKEN"]
+            if github
+            else [
+                "FACTORY_JIRA_EMAIL",
+                "FACTORY_JIRA_TOKEN",
+            ],
+        },
+        "commands": {
+            "preview": preview,
+            "apply": {
+                "arguments": [*preview, "--apply"],
+                "approval": "Get approval for issue creation and status updates in the specific project.",
+            },
+        },
+        "execution": {
+            "automatic": ["preview"],
+            "substitution": "Pass approved inputs as individual arguments without shell interpolation.",
+        },
+    }
+
+
+def _run_issue_sync(args):
+    from .integrations import IssueIntegrationError, sync_proof_issues
+
+    try:
+        provider = args.provider or "linear"
+        if args.expert_token != (provider in {"github", "jira"}):
+            raise IssueIntegrationError("ISSUE_SYNC_AUTH_MODE_INVALID")
+        result = sync_proof_issues(
+            Path(args.root),
+            connection=args.connection,
+            team=args.team,
+            completed_state=args.completed_state,
+            provider=provider,
+            project=args.project,
+            site=args.site,
+            issue_type=args.issue_type,
+            test=args.test,
+            python=args.python,
+            apply=args.apply,
+        )
+    except (ValueError, OSError, KeyError) as exc:
+        reason = str(exc) if isinstance(exc, IssueIntegrationError) else ""
+        return _print_issue_sync_error(reason, json_output=args.json)
+    _print_issue_sync_result(result, json_output=args.json)
+    return 0 if result["state"] in {"PREVIEW", "APPLIED"} else 2
+
+
+def _print_issue_sync_error(reason, *, json_output):
+    messages = {
+        "ISSUE_SYNC_REMOTE_BINDING_INVALID": "Check the tracker project and restore the original finding ID and opening receipt block before retrying.",
+        "ISSUE_SYNC_ISSUE_DELIVERY_UNKNOWN": "Issue creation is unconfirmed. Inspect the tracker and retry after the original issue is visible in search.",
+        "ISSUE_SYNC_COMPLETED_STATE_INVALID": "Choose an available Jira transition into the Done category.",
+        "ISSUE_SYNC_TRANSITION_DELIVERY_UNKNOWN": "A Jira transition is unconfirmed. Review the ticket history and current status before proceeding.",
+        "ISSUE_SYNC_AUTH_MODE_INVALID": "Use a named OAuth connection for Linear or explicit expert token mode for GitHub or Jira.",
+        "ISSUE_SYNC_TARGET_INVALID": "Check the tracker options in factory issues sync --help, then run a preview.",
+        "ISSUE_SYNC_REQUIRES_CLEAN_WORKTREE": "Commit or set aside worktree changes, then run a fresh preview.",
+        "ISSUE_SYNC_CHECKOUT_CHANGED": "Inspect the receipt and tracker for any recorded actions, then preview from a stable checkout.",
+        "ISSUE_SYNC_COMMENT_DELIVERY_UNKNOWN": "A tracker comment is unconfirmed. Check the issue activity before retrying.",
+    }
+    if reason not in messages:
+        reason = "ISSUE_SYNC_INCOMPLETE"
+    message = "Issue sync incomplete. " + messages.get(
+        reason,
+        "Check the local proof, tracker settings, and authorization. Review any pending delivery before retrying.",
+    )
+    if json_output:
+        print(json.dumps({"state": "INCOMPLETE", "reason": reason, "message": message}))
+    else:
+        print(message, file=sys.stderr)
+    return 2
+
+
+def _print_issue_sync_result(result, *, json_output):
+    if json_output:
+        print(json.dumps(result, indent=2))
+        return
+    print(
+        f"Issue sync {result['state']}. Gate: {result['proof_outcome']}. Receipt: {result['path']}."
+    )
+    actions = result.get("actions")
+    counts = Counter(row["action"] for row in actions or ())
+    if actions is not None:
+        print(
+            f"Proposed tracking {counts['PROPOSE_TRACK']}, "
+            f"proposed closure checks {counts['PROPOSE_VERIFY_CLOSE']}, "
+            f"tracked {counts['TRACKED']}, verified closed {counts['VERIFIED_CLOSED']}, "
+            f"need review {result['review_required']}."
+        )
+    elif result["review_required"]:
+        print(f"{result['review_required']} tracked issue(s) need review.")
+    if result["state"] == "INCOMPLETE":
+        next_action = "Resolve the incomplete local proof, then rerun without --apply."
+    elif result["review_required"]:
+        next_action = "Inspect the receipt and tracker, then rerun without --apply."
+    elif result["state"] == "APPLIED":
+        next_action = "Rerun without --apply to preview against fresh local proof."
+    elif counts:
+        next_action = (
+            "Review the receipt and obtain approval before rerunning with --apply."
+        )
+    elif actions is None:
+        next_action = "Inspect the receipt for proposed actions."
+    else:
+        next_action = "Rerun without --apply after the local proof changes."
+    print(f"Next: {next_action}")
 
 
 def _run_issue_evidence(args):
@@ -231,6 +374,7 @@ def _run_issue_evidence(args):
                 args.issue,
                 site=args.site,
                 criteria=args.criterion,
+                web=getattr(args, "web", False),
             )
         elif args.action == "draft":
             _issue_arguments(args, ("imported", "contract", "observations"))
@@ -260,8 +404,6 @@ def _run_issue_evidence(args):
 
 def _linear_connection_operation(args):
     from .integrations import (
-        begin_linear_oauth,
-        complete_linear_oauth,
         linear_connection_status,
         disconnect_linear_connection,
     )
@@ -273,92 +415,25 @@ def _linear_connection_operation(args):
         return linear_connection_status(args.connection)
     if args.action == "disconnect":
         return disconnect_linear_connection(args.connection)
-    linear_connection_status(
-        args.connection
-    )  # Fail early if secure storage is unavailable.
-    client_id = args.client_id or os.environ.get(
-        "FACTORY_LINEAR_CLIENT_ID", LINEAR_OAUTH_CLIENT_ID
+    return connect_linear_connection(
+        args.connection, client_id=args.client_id, enable_sync=args.enable_sync
     )
-    session = begin_linear_oauth(client_id)
-    return _linear_connect_callback(session, args.connection, complete_linear_oauth)
-
-
-def _linear_callback_handler(session, connection, complete, outcome):
-    from http.server import BaseHTTPRequestHandler
-
-    class Callback(BaseHTTPRequestHandler):
-        def log_message(self, *_args):
-            pass  # Authorization codes and state must never enter an access log.
-
-        def do_GET(self):
-            valid_host = self.headers.get_all("Host") == ["127.0.0.1:8767"]
-            if not valid_host or len(self.path) > 4096:
-                self.send_error(400, "Invalid callback")
-                return
-            try:
-                outcome["result"] = complete(
-                    session, "http://127.0.0.1:8767" + self.path, connection
-                )
-            except ValueError:
-                if not session:
-                    outcome["error"] = "Linear token exchange or secure storage failed"
-                self.send_error(400, "Connection not completed")
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.end_headers()
-            self.wfile.write(
-                b"Linear connected to Code Factory. You may close this window."
-            )
-
-    return Callback
-
-
-def _linear_connect_callback(session, connection, complete):
-    from .integrations import cancel_linear_oauth
-
-    try:
-        return _linear_wait_callback(session, connection, complete)
-    finally:
-        cancel_linear_oauth(session)
-
-
-def _linear_wait_callback(session, connection, complete):
-    from http.server import HTTPServer
-    import webbrowser
-
-    outcome = {}
-    handler = _linear_callback_handler(session, connection, complete, outcome)
-
-    class LoopbackServer(HTTPServer):
-        def get_request(self):
-            client, address = super().get_request()
-            client.settimeout(2)
-            return client, address
-
-    with LoopbackServer(("127.0.0.1", 8767), handler) as server:
-        server.timeout = 1
-        print(
-            "Authorize Code Factory in Linear. Only your selected workspace will be connected.",
-            file=sys.stderr,
-        )
-        if not webbrowser.open(session["authorization_url"]):
-            raise ValueError(
-                "Browser unavailable; configure a default browser and retry connect"
-            )
-        deadline = time.monotonic() + 180
-        while not outcome and time.monotonic() < deadline:
-            server.handle_request()
-    if "error" in outcome:
-        raise ValueError(outcome["error"])
-    if "result" not in outcome:
-        raise ValueError("Linear authorization timed out")
-    return outcome["result"]
 
 
 def _run_mcp(args: Any) -> int:
+    if args.mcp_cmd == "status" and args.readiness:
+        from .adoption import project_readiness
+
+        root = Path(args.root).resolve()
+        if not root.is_dir():
+            print(
+                "mcp failed: workspace root must be an existing directory",
+                file=sys.stderr,
+            )
+            return 2
+        print(json.dumps(project_readiness(root), sort_keys=True))
+        return 0
+
     from .mcp import McpError
     from .mcp_setup import McpSetupError
 
@@ -380,6 +455,10 @@ def _dispatch_mcp(args: Any) -> int:
         return _run_mcp_request(args)
     if args.mcp_cmd == "serve-http":
         return _run_mcp_http(args)
+    if args.mcp_cmd == "hook":
+        return import_module(".agui", __package__).run_antigravity_hook(
+            args.event, sys.stdin.buffer, sys.stdout, sys.stderr
+        )
     return _run_mcp_stdio(args)
 
 
@@ -428,6 +507,7 @@ def _run_mcp_install(args: Any) -> int:
         args.confirmation,
         t3_home=args.t3_home,
         t3_project_id=args.t3_project_id,
+        global_install=args.global_install,
     )
     print(
         json.dumps(payload, indent=2, sort_keys=True)
@@ -521,8 +601,6 @@ def _http_authentication(args: Any, environ: Any, mcp_error: type[Exception]):
 
 
 def _run_mcp_http(args: Any) -> int:
-    import os
-
     from .mcp import McpError, _resolve_http_origins, create_streamable_http_server
 
     auth_kwargs, auth_description = _http_authentication(args, os.environ, McpError)
@@ -683,7 +761,6 @@ def _oidc_bearer_validator(
     *, issuer: str, audience: str, jwks_url: str, tenant_id: str, required_group: str
 ):
     """Build a cached, fail-closed OIDC token validator for the local MCP adapter."""
-    from urllib.parse import urlsplit
 
     from .hosted_identity import HttpxTransport, JwksCache, get_jwks
     from .mcp import McpError

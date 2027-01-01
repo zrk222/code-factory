@@ -92,7 +92,7 @@ class FactoryLineIntentLedgerPanel(private val project: Project) : JPanel(Border
         val controls = JPanel(FlowLayout(FlowLayout.LEFT, 8, 0)).apply {
             add(JButton("Inspect selected Change List").apply { addActionListener { FactoryLineController.inspectIntentLedger(project) } })
             add(JButton("Capture behavioral contract").apply { addActionListener { FactoryLineController.captureIntentLedger(project) } })
-            add(JButton("Copy supervision brief").apply { copyBrief() })
+            add(briefButton("Copy supervision brief", ::copyBrief))
         }
         val header = JPanel(BorderLayout(8, 0)).apply {
             add(JLabel("Intent status:"), BorderLayout.WEST)

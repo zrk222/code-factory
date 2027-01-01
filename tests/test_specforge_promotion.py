@@ -113,6 +113,30 @@ def test_specforge_promotion_fails_closed_on_intent_drift_and_missing_selected_g
         ],
         "required_gates": ["oracle_firewall", "independent_challenge"],
     }
+    from factoryline.revenueforge import (
+        delivery_packet_findings,
+        delivery_state_findings,
+        specforge_digest,
+        validate_delivery_packet,
+    )
+
+    validate_delivery_packet(spec)
+    assert delivery_packet_findings(spec) == []
+    with pytest.raises(RevenueForgeError):
+        validate_delivery_packet({**spec, "extra": True})
+    assert delivery_packet_findings({**spec, "obligations": []}) == [
+        "E_SPECLINE_OBLIGATION_LOOSE"
+    ]
+    intent_hash = specforge_digest(spec["intent"])
+    assert intent_hash != specforge_digest({"mission": "other intent"})
+    ready = {
+        "schema": "factory.forgeline.delivery-state.v1",
+        "intent_sha256": intent_hash,
+        "state": "verified",
+        "gates": dict.fromkeys(spec["required_gates"], True),
+    }
+    assert delivery_state_findings(spec, ready, intent_hash) == []
+
     sp = tmp_path / "spec.json"
     sp.write_text(json.dumps(spec))
     fp = tmp_path / "forge.json"
@@ -587,7 +611,15 @@ Scenario: Preserve the refund identifier
             assert len(report["stages"]) == len(chain), report
             assert all(stage["status"] == "ok" for stage in report["stages"]), report
 
+        # The fixture's original non-strict plan predates the rewritten spec.
+        # Supply both explicit test approvals before read-only Assembly verification.
+        from specline.gates import gate, receipt_path
+
+        for phase in ("spec", "plan"):
+            gate(root, phase, "refunds", approver="fixture-reviewer", strict=True)
+        approved = receipt_path(root, "refunds").read_bytes()
         assembly_pass(DEFAULT_CHAIN[:5])
+        assert receipt_path(root, "refunds").read_bytes() == approved
         ssat = {
             "name": "refunds",
             "modules": [

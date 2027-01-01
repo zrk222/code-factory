@@ -1,37 +1,39 @@
 # Official MCP Registry
 
+Ask your coding agent which test missed a regression or which build evidence is missing. Use the local CLI for Assembly. The registry server gives the agent read-only access to evidence.
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+
+Give an agent the verdict first and fetch details when needed. In a three-report CLI sample, CF briefs used [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (36,124 to 871) and kept every verdict.
+
+[Compare the same two reports in Codex, Claude Code and Antigravity](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint). The briefs used 3,116 tokens versus 5,247 for the full reports in a local adapter test.
+
 Code Factory is published to the Official MCP Registry as
-`io.github.zrk222/code-factory`. The current source descriptor binds
-`factoryline-code-factory==0.52.6` candidate and starts the existing
-local stdio adapter through `uvx`:
+`io.github.zrk222/code-factory`. The source descriptor targets
+`factoryline-code-factory==0.56.8`. Keep the registry on the published
+0.56.5 wheel until the new wheel and its attestation are verified.
+Use the released local stdio adapter until then.
 
 **Use it to give an AI coding client read-only facts about declared intent,
 test challenges, Graph Ops, and review evidence—without handing that client
 write or release authority.**
 
 ```text
-uvx --from factoryline-code-factory==0.52.6 factory mcp serve
+uvx --from factoryline-code-factory==0.56.5 factory mcp serve
 ```
 
-The active registry entry and PyPI package were verified as `0.48.1` on
-October 10, 2026. The registry reports this version as its latest active entry.
-[Inspect the public registry metadata](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.zrk222%2Fcode-factory/versions/latest)
-and [the published PyPI package](https://pypi.org/project/factoryline-code-factory/0.48.1/).
-Later source commits are separate from these immutable published artifacts.
+After 0.56.8 is published and verified, use this matching command.
 
-The current source descriptor also prepares publisher-provided discovery
-metadata for the existing stdio tools: deep-audit status, runtime assurance,
-rule search, audit taxonomy and agent context. It preserves the exact package
-pin and read-only boundary. This prepared descriptor is not evidence that the
-public registry entry changed. Registry metadata must be published as a new
-unique version through the release workflow; it must describe its actual
-published package, not a newer local candidate.
+```text
+uvx --from factoryline-code-factory==0.56.8 factory mcp serve
+```
+
+Compare the [active public registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.zrk222%2Fcode-factory/versions/latest)
+with the [released package on PyPI](https://pypi.org/project/factoryline-code-factory/).
+The registry workflow verifies the version and exact stdio launch arguments after publication.
 
 Current source also adds deep-audit and runtime-assurance projections to the
 loaded Graph Ops page's WebMCP tools. See [the browser contract](MCP_WEBMCP.md).
-Those browser additions require an updated local installation; they are not
-claimed for the existing public `0.48.1` installation.
-
 The server needs a workspace root. Configure that explicit path in a client
 that supports local stdio MCP, or use the existing configuration renderer:
 
@@ -66,6 +68,35 @@ service, add write authority, or access credentials.
 
 ## Muse Code plugin catalog
 
+### Code Factory in Muse
+
+[See the Muse preview](https://cf.wizeme.app/meta-connector/). The native
+`code-factory-build-audit` plugin has its own version. Edition **2.0.2**
+calls the local Code Factory CLI. Installing it leaves the core CLI version unchanged.
+Once core 0.56.8 is published, run `python -m pip install --upgrade factoryline-code-factory==0.56.8`
+in the environment used by Muse Code and restart the host. Confirm with `factory --version`.
+Live WebMCP reports the running core in `factory.capabilities.core_version`.
+The stdio MCP server exposes it through `initialize` in `serverInfo.version`.
+The Muse ZIP keeps its own version and download URL.
+
+From the checkout, run `muse plugins validate plugins/muse-code-factory-audit`,
+then `muse plugins install plugins/muse-code-factory-audit --scope user`.
+Inspect with `muse plugins inspect code-factory-build-audit` and review the
+hooks and MCP permissions before enabling them. In a new Muse Code session
+use `/verify-work` in a trusted Git workspace.
+
+| User question | Local tool and result |
+| --- | --- |
+| What needs my attention? | `cf_readiness` reports the worker state and next action without scanning. |
+| What changed since review? | `cf_audit_status` checks the receipt against the commit, workspace and policy. |
+| What can I trust? | `cf_pr_review_brief` gives the receipt digest, expiry, recorded outcomes, counts, coverage limits and next tool in one read. |
+| Which checks are missing? | `cf_audit_coverage` lists recorded limits. |
+| What needs repair? | `cf_audit_findings` pages through retained findings and shows any truncation. |
+| How do I refresh the result? | `cf_audit_run` runs the bounded local checks and returns the brief. |
+
+Reuse a current brief. If a later page reports a different digest, refresh
+before comparing results. A current receipt can still contain failed checks.
+
 The repository's [Claude-compatible plugin catalog](../.claude-plugin/marketplace.json)
 also includes `expertise-agent-workflows` and `code-factory-build-audit`. Muse
 Code's marketplace importer accepts Claude catalogs and reads the packages'
@@ -82,14 +113,16 @@ installation flow is:
 ```text
 muse plugins marketplace add code-factory https://github.com/zrk222/code-factory
 muse plugins list --available
+muse plugins install code-factory-build-audit@code-factory
+muse plugins inspect code-factory-build-audit
 muse plugins install expertise-agent-workflows@code-factory
 muse plugins inspect expertise-agent-workflows
 muse plugins approve expertise-agent-workflows
 ```
 
-This machine's Muse Code 1.3.0 build reports that plugin-management commands are
-unavailable. Its supported standalone extension points remain usable. Install
-the same two skills, post-build hooks, and Expertise MCP tools with:
+For older builds without plugin management, the standalone installer provides
+the two skills, post-build hooks and MCP servers. Choose one installation path
+to avoid duplicate hooks.
 
 ```text
 node scripts/install_muse_extensions.mjs
@@ -107,7 +140,7 @@ can install and review the native packages from the catalog above.
 The `code-factory-build-audit` package defines automatic bounded checks for
 relevant build, test, lint, edit, and patch events. Its local stdio server
 provides `cf_audit_run`, `cf_audit_status`, `cf_audit_findings`,
-`cf_audit_coverage`, and `cf_pr_review_brief`. The tools do not modify project
+`cf_audit_coverage`, `cf_readiness` and `cf_pr_review_brief`. The tools do not modify project
 source; receipts bind to the Git head, worktree digest, and audit-policy digest.
 Receipts expire after 24 hours and old state is eligible for cleanup after
 seven days. State is kept under `MUSE_PLUGIN_DATA_DIR` when set, or the OS temp
@@ -120,11 +153,8 @@ and `forge qa --repo-wide` is inventory-only. Full-depth penetration remains
 MCP stdio accepts single messages and JSON-RPC batches. Each newline-delimited
 message is limited to 32 KiB before it is buffered; invalid JSON receives a
 JSON-RPC parse error, oversized messages receive an invalid-request error, and
-notification-only messages receive no response. The installed Muse Code 1.3.0
-build does not expose `muse plugins`; the current local installation therefore
-uses supported user hooks, skills, and MCP settings.
-Its installed MCP server has been smoke-tested directly, but an interactive
-Muse session and native plugin validator have not been exercised here.
+notification-only messages receive no response. Muse Code 1.4.28 supports
+native validation and installation.
 
 This is a team-hosted Muse Code plugin catalog, not an entry in the Official
 MCP Registry and not Meta approval or a listing in the consumer Muse connector
@@ -197,7 +227,15 @@ supported by current evidence.
 
 ## Release boundary
 
-Registry metadata is published from the GitHub release workflow only after the
+The publisher normally calls `mcp-registry.yml` from protected main after
+a successful release. The separate Friday exception applied to v0.55.0 only.
+To recover a missed listing, run
+**Official MCP Registry** from main with the latest stable release tag and
+its full commit SHA. This only updates discovery metadata. It verifies the
+tag, main ancestry and the published wheel digest across GitHub and PyPI.
+An already matching active listing skips upload.
+
+The workflow publishes only after the
 same PyPI version is live and its long description contains this exact ownership
 marker:
 

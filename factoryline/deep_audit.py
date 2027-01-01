@@ -24,131 +24,68 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from .deep_audit_contract import _gap_repair, verify_deep_audit_plan
-from .deep_audit_io import LIMIT, digest, local_file, strict_json
-from .deep_audit_sarif import normalize_sarif
-from .runtime_audit_common import RuntimeAuditError, canonical_bytes, sha256_bytes
-
-
-def _execution_gap(code: str, action: str, path: str = ".") -> dict:
-    return {"code": code, "path": path, "action": action}
-
-
-def _obligation_gaps(obligations: list[dict], files: dict[str, dict]) -> list[dict]:
-    gaps = []
-    for obligation in obligations:
-        if not set(obligation["paths"] + obligation["requirements"]) <= files.keys():
-            gaps.append(
-                _execution_gap(
-                    "UNBOUND_OBLIGATION",
-                    "Bind every obligation and requirement to inventoried source.",
-                    obligation["id"],
-                )
-            )
-        for challenge in obligation["challenges"]:
-            if (
-                files.get(challenge["fixture_path"], {}).get("sha256")
-                != challenge["fixture_sha256"]
-            ):
-                gaps.append(
-                    _execution_gap(
-                        "UNBOUND_CHALLENGE",
-                        "Bind the challenge fixture bytes to the inventoried candidate.",
-                        challenge["fixture_path"],
-                    )
-                )
-    return gaps
-
-
-def _language_lanes(plan: dict) -> dict[str, set[str]]:
-    by_family = {}
-    for lane in plan["lanes"]:
-        if lane.get("mode") != "sink-coverage":
-            by_family.setdefault(lane["family"], set()).update(lane["languages"])
-    return by_family
-
-
-def _source_families(language: str) -> set[str]:
-    families = {"secrets"}
-    if language == "dependency":
-        families.add("dependencies")
-    elif language == "configuration":
-        families.add("configuration")
-    elif language != "data":
-        families.update({"static", "runtime", "fuzz"})
-    return families
-
-
-def _source_gaps(
-    files: dict[str, dict],
-    language_lanes: dict[str, set[str]],
-    obligations: list[dict],
-) -> list[dict]:
-    gaps = []
-    for path, item in files.items():
-        language = item["language"]
-        for family in sorted(_source_families(language)):
-            if language not in language_lanes.get(family, set()) or not any(
-                obligation["family"] == family and path in obligation["paths"]
-                for obligation in obligations
-            ):
-                gaps.append(
-                    _execution_gap(
-                        "UNCOVERED_SOURCE",
-                        _gap_repair(family, language, path),
-                        path,
-                    )
-                )
-    return gaps
-
-
-def _dependency_scope_gap(plan: dict) -> list[dict]:
-    engines = {lane["engine"] for lane in plan["lanes"]}
-    if {"syft", "osv"} <= engines:
-        return []
-    return [
-        _execution_gap(
-            "DEPENDENCY_DEPTH",
-            "Declare both SBOM inventory (Syft) and vulnerability analysis (OSV).",
-        )
-    ]
-
-
-def _scope_gaps(plan: dict, inventory: dict) -> list:
-    """Source-derived obligations cannot be removed by a narrow PRD or lane."""
-    files = {item["path"]: item for item in inventory["files"]}
-    obligations = plan["obligations"]
-    gaps = _obligation_gaps(obligations, files)
-    lead_rules = {
-        rule
-        for lane in plan["lanes"]
-        if lane.get("mode") == "sink-coverage"
-        for rule in lane["rule_ids"]
-    }
-    qualifying = [
-        item
-        for item in obligations
-        if item["engine"] != "semgrep" or item["detector_rule_id"] not in lead_rules
-    ]
-    gaps.extend(_source_gaps(files, _language_lanes(plan), qualifying))
-    gaps.extend(_dependency_scope_gap(plan))
-    return gaps
+from .deep_audit_contract import (
+    EXECUTION_FAMILIES,
+    _lane_owns_obligation,
+    _zap_control_obligations,
+    _zap_target_url,
+    audit_remediation_packet,
+    _execution_gap,
+    _scope_gaps,
+    _source_families as _source_families,
+    _source_gaps as _source_gaps,
+    verify_deep_audit_plan,
+)
+from .deep_audit_sarif import (
+    normalize_sarif,
+    _execution_finding,
+    _local_execution_context,
+)
+from .deep_audit_io import LIMIT, digest, local_file, read_bounded, strict_json
+from .runtime_audit_common import (
+    RuntimeAuditError,
+    canonical_bytes,
+    sha256_bytes,
+    _validate_runner_facts,
+    execute_native_challenge,
+    require_int,
+)
+import argparse
+import platform
+import socket
+import sys
+from contextlib import nullcontext
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 _EVENT_LOCK = threading.RLock()
 
 
-def _event(directory: Path, state: dict, kind: str, details: dict, emit=None) -> None:
+def _event(
+    directory: Path,
+    state: dict,
+    kind: str,
+    details: dict,
+    emit=None,
+    *,
+    checkpoint=True,
+) -> None:
     # Heartbeat and coordinator writes must not race the durable sequence/head.
     with _EVENT_LOCK:
-        _write_event(directory, state, kind, details, emit)
+        _write_event(directory, state, kind, details, emit, checkpoint=checkpoint)
 
 
 def _write_event(
-    directory: Path, state: dict, kind: str, details: dict, emit=None
+    directory: Path,
+    state: dict,
+    kind: str,
+    details: dict,
+    emit=None,
+    *,
+    checkpoint=True,
 ) -> None:
-    from .deep_audit_io import write_run_json
-
     sequence = state.get("sequence", 0) + 1
     event = {
         "sequence": sequence,
@@ -158,9 +95,10 @@ def _write_event(
         "previous_sha256": state.get("event_sha256"),
         "details": details,
     }
-    write_run_json(directory, f"event-{sequence:05d}.json", event)
+    _deep_audit_io.write_run_json(directory, f"event-{sequence:05d}.json", event)
     state.update(sequence=sequence, event_sha256=digest(event), updated_at=event["at"])
-    write_run_json(directory, "state.json", state)
+    if checkpoint or emit is not None:
+        _deep_audit_io.write_run_json(directory, "state.json", state)
     if emit is not None:
         emit(event)
 
@@ -525,7 +463,6 @@ def _execute_lane(
             directory, state, snapshot, lane, inventory, plan, emit
         )
     from .deep_audit_sarif import normalize_execution_bundle
-    from .deep_audit_io import write_run_json
     from .runtime_audit_process import run_bounded_command
 
     deadline = time.monotonic() + lane["timeout_seconds"]
@@ -669,25 +606,38 @@ def _execute_lane(
         plan["obligations"],
     )
     # Retain normalized native evidence for independent review, never emit raw logs/secrets.
-    write_run_json(directory, f"bundle-{lane['id']}.json", bundle)
+    _deep_audit_io.write_run_json(directory, f"bundle-{lane['id']}.json", bundle)
     result.update(bundle_sha256=digest(bundle), execution=facts)
     return result
 
 
+def _local_architecture() -> str:
+    """Recover the native Windows architecture when an IDE strips the environment."""
+    arch = platform.machine().lower()
+    if not arch and sys.platform == "win32":
+        import sysconfig
+        import winreg
+
+        key = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as machine:
+                value, kind = winreg.QueryValueEx(machine, "PROCESSOR_ARCHITECTURE")
+        except OSError:
+            return ""
+        if kind != winreg.REG_SZ or not isinstance(value, str):
+            return ""
+        arch = value.lower()
+        if sysconfig.get_platform().lower() != f"win-{arch}":
+            return ""
+    return {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
+
+
 def _local_profile_context(root, snapshot, scratch, lane):
     """Resolve only verified operator-owned tool roles, never candidate configuration."""
-    import platform
     from .deep_audit_attestation import verify_local_tool_manifest
-    from .deep_audit_sarif import _local_execution_context
 
     binding = lane["runner_binding"]
-    actual = {
-        "os": platform.system().lower(),
-        "architecture": platform.machine().lower(),
-    }
-    actual["architecture"] = {"amd64": "x86_64", "arm64": "aarch64"}.get(
-        actual["architecture"], actual["architecture"]
-    )
+    actual = {"os": platform.system().lower(), "architecture": _local_architecture()}
     if actual != binding["platform"]:
         raise RuntimeAuditError("E_LOCAL_PLATFORM", "signed local platform differs")
     manifest = verify_local_tool_manifest(binding, candidate_root=root)
@@ -735,7 +685,6 @@ def _local_profile_context(root, snapshot, scratch, lane):
 
 def _local_failure_transport(directory, output, lane, inventory, context, error):
     """Preserve bounded partial native output before owned scratch cleanup."""
-    from .deep_audit_io import write_run_json
 
     retained, remaining = [], LIMIT
     for key in ("report", "coverage", "challenge_report"):
@@ -760,7 +709,7 @@ def _local_failure_transport(directory, output, lane, inventory, context, error)
             }
         )
         remaining -= len(raw)
-    write_run_json(
+    _deep_audit_io.write_run_json(
         directory,
         f"failure-{lane['id']}.json",
         {
@@ -777,117 +726,21 @@ def _local_failure_transport(directory, output, lane, inventory, context, error)
 
 
 def _local_failure_diagnostic(error):
-    """Retain controlled command identity and scalar facts, never exception text."""
-    value = getattr(error, "native_diagnostic", None)
-    if not isinstance(value, dict) or value.get("stage") != "semgrep_rule_command":
-        return _local_semgrep_verification_diagnostic(error)
-    metadata = {"stage": "semgrep_rule_command"}
-    index, rule, argv = (
-        value.get(key) for key in ("rule_index", "rule_id", "argv_sha256")
+    # Windows host diagnostics stay outside the container adapter import closure.
+    from .runtime_audit_recovery import (
+        local_failure_diagnostic,
+        semgrep_verification_diagnostic,
     )
-    if type(index) is int and 0 <= index < 64:
-        metadata["rule_index"] = index
-    if isinstance(rule, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,256}", rule):
-        metadata["rule_id"] = rule
-    if isinstance(argv, str) and re.fullmatch(r"[0-9a-f]{64}", argv):
-        metadata["argv_sha256"] = argv
-    if type(value.get("deadline_exhausted")) is bool:
-        metadata["deadline_exhausted"] = value["deadline_exhausted"]
-    metadata["process"] = _local_failure_process_facts(value.get("process"))
-    return {"command_diagnostic": metadata}
 
-
-def _local_semgrep_verification_diagnostic(error):
-    reasons = {
-        "rule exceeds signed budget": "rule_budget",
-        "native rule did not complete": "rule_incomplete",
-        "native source execution differs": "source_execution",
-        "per-rule findings contradict baseline": "baseline_parity",
-        "native rule evidence missing": "missing_rule_evidence",
-        "rule observation inventory differs": "observation_inventory",
-        "bounded source inventory required": "source_inventory",
-        "invalid native rule record": "rule_record",
-        "native report digest differs": "report_digest",
-        "isolated command differs": "isolated_command",
-        "native command binding differs": "command_binding",
-        "bounded raw report required": "raw_report_bound",
-        "invalid raw report": "raw_report_invalid",
-        "raw report binding differs": "raw_report_binding",
-        "local isolated command differs": "local_isolated_command",
-        "local execution role binding differs": "local_role_binding",
-        "native source accounting incomplete": "source_accounting",
-    }
-    if getattr(error, "code", None) != "E_SEMGREP_EXECUTION":
-        return {}
-    message = getattr(error, "message", None)
-    reason = reasons.get(message) if isinstance(message, str) else None
-    if reason is None:
-        return {}
-    return {"command_diagnostic": {"stage": "semgrep_verification", "reason": reason}}
-
-
-def _local_failure_process_facts(value):
-    if not isinstance(value, dict):
-        return {}
-    output = {}
-    for key in (
-        "timed_out",
-        "launch_error",
-        "output_limit_exceeded",
-        "cleanup_confirmed",
-        "cancelled",
-    ):
-        if type(value.get(key)) is bool:
-            output[key] = value[key]
-    for key in (
-        "exit_code",
-        "timeout_seconds",
-        "duration_ms",
-        "stdout_bytes",
-        "stderr_bytes",
-    ):
-        number = value.get(key)
-        if (type(number) is int and -(2**31) <= number < 2**63) or (
-            key == "exit_code" and number is None
-        ):
-            output[key] = number
-    for key in ("stdout_sha256", "stderr_sha256"):
-        if isinstance(value.get(key), str) and re.fullmatch(
-            r"[0-9a-f]{64}", value[key]
-        ):
-            output[key] = value[key]
-    reason = value.get("termination_reason")
-    if isinstance(reason, str) and reason in {
-        "process_exit",
-        "timeout",
-        "output_limit",
-        "launch_error",
-        "cancelled",
-    }:
-        output["termination_reason"] = reason
-    artifact_reason = value.get("artifact_limit_reason")
-    if (
-        output.get("output_limit_exceeded") is True
-        and isinstance(artifact_reason, str)
-        and artifact_reason
-        in {
-            "invalid_root",
-            "entry_disappeared",
-            "entry_unreadable",
-            "linked_entry",
-            "file_count",
-            "byte_count",
-            "entry_count",
-        }
-    ):
-        output["artifact_limit_reason"] = artifact_reason
-    return output
+    details = local_failure_diagnostic(error)
+    if details or getattr(error, "code", None) != "E_SEMGREP_EXECUTION":
+        return details
+    return semgrep_verification_diagnostic(getattr(error, "message", None))
 
 
 def _execute_local_lane(root, directory, state, snapshot, lane, inventory, plan, emit):
     """Use the shared native executor; host process bounds do not imply isolation."""
     from .deep_audit_attestation import verify_local_tool_manifest
-    from .deep_audit_io import write_run_json
     from .deep_audit_sarif import normalize_execution_bundle
 
     cancelled, stop = threading.Event(), threading.Event()
@@ -926,7 +779,9 @@ def _execute_local_lane(root, directory, state, snapshot, lane, inventory, plan,
                 )
                 raise
             # Retain raw transports even when a subsequent admission check fails.
-            write_run_json(directory, f"bundle-{lane['id']}.json", bundle)
+            _deep_audit_io.write_run_json(
+                directory, f"bundle-{lane['id']}.json", bundle
+            )
             verify_local_tool_manifest(lane["runner_binding"], candidate_root=root)
             _deep_audit_io._adapter_sources(snapshot, inventory)
             if cancelled.is_set():
@@ -1050,7 +905,7 @@ def _zap_capture_trace(base, app, directory, prepared, inventory, snapshot, dead
     """Capture bounded instrumentation before container removal and retain bytes."""
     if prepared is None:
         return None
-    from .deep_audit_io import zap_validate_source_trace, write_run_json
+    from .deep_audit_io import zap_validate_source_trace
 
     _, request = prepared
     destination = directory / ("zap-source-raw-" + uuid.uuid4().hex + ".jsonl")
@@ -1076,7 +931,7 @@ def _zap_capture_trace(base, app, directory, prepared, inventory, snapshot, dead
     raw = _zap_read_trace(destination)
     trace = zap_validate_source_trace(raw, request, inventory, snapshot)
     trace["artifact"] = destination.name
-    write_run_json(directory, "zap-source-trace.json", trace)
+    _deep_audit_io.write_run_json(directory, "zap-source-trace.json", trace)
     return trace
 
 
@@ -1108,10 +963,10 @@ def _zap_capture_trace_or_gap(*args):
     try:
         return _zap_capture_trace(*args), None
     except (OSError, ValueError) as error:
-        from .deep_audit_io import write_run_json
-
         code = getattr(error, "code", "E_ZAP_SOURCE_TRACE")
-        write_run_json(args[2], "zap-source-trace-failure.json", {"code": code})
+        _deep_audit_io.write_run_json(
+            args[2], "zap-source-trace-failure.json", {"code": code}
+        )
         return None, code
 
 
@@ -1198,7 +1053,6 @@ def _zap_target_route(
 ):
     """Retain bounded native observations from an independently isolated worker."""
     from .runtime_audit_process import run_bounded_command
-    from .deep_audit_io import write_run_json
 
     name = "factory-zap-worker-" + uuid.uuid4().hex
     try:
@@ -1246,7 +1100,7 @@ def _zap_target_route(
                 stderr_path=errors,
                 cancelled=cancelled,
             )
-            write_run_json(
+            _deep_audit_io.write_run_json(
                 directory,
                 f"zap-process-{lane['id']}-{route['id']}.json",
                 {
@@ -1270,7 +1124,9 @@ def _zap_target_route(
                 "observation": observation,
                 "process": facts,
             }
-            write_run_json(directory, f"zap-{lane['id']}-{route['id']}.json", retained)
+            _deep_audit_io.write_run_json(
+                directory, f"zap-{lane['id']}-{route['id']}.json", retained
+            )
             return {
                 "route_id": route["id"],
                 "observation_sha256": digest(observation),
@@ -1285,7 +1141,6 @@ def _zap_target_route(
 
 def _zap_worker_diagnostic(path):
     """Retain only bounded machine codes, never raw worker logs or paths."""
-    import re
 
     if not path.exists():
         return None
@@ -1297,7 +1152,6 @@ def _zap_worker_diagnostic(path):
 
 def _zap_host_observation(observation, request):
     """Reverify native bytes instead of trusting the worker's verification label."""
-    from .deep_audit_contract import _zap_target_url
 
     target = request["target"]
     route = next(item for item in target["routes"] if item["id"] == request["route_id"])
@@ -1404,9 +1258,7 @@ def _zap_control_tree(source, destination, manifest):
 
 
 def _zap_control_observation(directory, lane, challenge):
-    from .deep_audit_io import read_run_json
-
-    retained = read_run_json(
+    retained = _deep_audit_io.read_run_json(
         directory, f"zap-{lane['id']}-{challenge['zap_route_id']}.json"
     )
     _zap_host_observation(retained["observation"], retained["request"])
@@ -1494,8 +1346,6 @@ def _zap_execute_controls(directory, state, snapshot, lane, controls, deadline, 
 def _execute_zap_controlled_lane(
     directory, state, snapshot, lane, inventory, plan, emit
 ):
-    from .deep_audit_io import write_run_json
-
     deadline = time.monotonic() + lane["timeout_seconds"]
     result = _execute_zap_target(
         directory, state, snapshot, lane, inventory, plan, emit, deadline=deadline
@@ -1518,7 +1368,7 @@ def _execute_zap_controlled_lane(
         )
     except (OSError, ValueError, KeyError, TypeError) as error:
         result["gaps"] = [getattr(error, "code", "E_ZAP_CONTROL_EVIDENCE")]
-        write_run_json(
+        _deep_audit_io.write_run_json(
             directory,
             f"zap-control-failure-{lane['id']}.json",
             {
@@ -1542,9 +1392,6 @@ def _zap_finish_controls(
     result,
     primary_report,
 ):
-    from .deep_audit_contract import _zap_control_obligations
-    from .deep_audit_io import write_run_json
-
     controls = _zap_control_obligations(lane, plan["obligations"], snapshot)
     receipts = _zap_execute_controls(
         directory, state, snapshot, lane, controls, deadline, emit
@@ -1564,7 +1411,9 @@ def _zap_finish_controls(
     replay_report = _zap_candidate_report(replay_directory, lane)
     if primary_report != replay_report:
         raise RuntimeAuditError("E_ZAP_REPLAY", "candidate route reports disagree")
-    write_run_json(directory, f"zap-controls-{lane['id']}.json", {"controls": receipts})
+    _deep_audit_io.write_run_json(
+        directory, f"zap-controls-{lane['id']}.json", {"controls": receipts}
+    )
     result["native_execution"]["controls"] = receipts
     result["native_execution"]["candidate_replay"] = replay["native_execution"]
     result["obligations"] = [item["id"] for item in controls]
@@ -1605,11 +1454,11 @@ def _zap_source_trace_gaps(result, replay, lane):
 
 
 def _zap_candidate_report(directory, lane):
-    from .deep_audit_io import read_run_json
-
     reports = []
     for route in lane["native_target"]["routes"]:
-        retained = read_run_json(directory, f"zap-{lane['id']}-{route['id']}.json")
+        retained = _deep_audit_io.read_run_json(
+            directory, f"zap-{lane['id']}-{route['id']}.json"
+        )
         _zap_host_observation(retained["observation"], retained["request"])
         reports.append(
             {
@@ -1621,8 +1470,6 @@ def _zap_candidate_report(directory, lane):
 
 
 def _zap_candidate_findings(reports, lane, inventory):
-    from .deep_audit_sarif import _execution_finding
-
     sources = {item["path"]: item["sha256"] for item in inventory["files"]}
     routes = {item["id"]: item for item in lane["native_target"]["routes"]}
     findings = []
@@ -1764,62 +1611,16 @@ def _execute_zap_target(
     }
 
 
-def _codeql_replay_result(
-    result,
-    base,
-    lane,
-    snapshot,
-    bundle,
-    inventory,
-    run_id,
-    cancelled,
-    deadline,
-    monitoring,
-    obligations=None,
-):
-    return _native_replay_result(
-        result,
-        base,
-        lane,
-        snapshot,
-        bundle,
-        inventory,
-        run_id,
-        cancelled,
-        deadline,
-        monitoring,
-        "codeql",
-        obligations or [],
-    )
+def _codeql_replay_result(*args, obligations=None):
+    if len(args) == 11:
+        *args, obligations = args
+    return _native_replay_result(*args, "codeql", obligations or [])
 
 
-def _osv_replay_result(
-    result,
-    base,
-    lane,
-    snapshot,
-    bundle,
-    inventory,
-    run_id,
-    cancelled,
-    deadline,
-    monitoring,
-    obligations,
-):
-    return _native_replay_result(
-        result,
-        base,
-        lane,
-        snapshot,
-        bundle,
-        inventory,
-        run_id,
-        cancelled,
-        deadline,
-        monitoring,
-        "osv",
-        obligations,
-    )
+def _osv_replay_result(*args, obligations=None):
+    if len(args) == 11:
+        *args, obligations = args
+    return _native_replay_result(*args, "osv", obligations)
 
 
 def _fuzz_replay_result(
@@ -1852,29 +1653,8 @@ def _fuzz_replay_result(
     )
 
 
-def _fuzz_replay_argv(
-    base,
-    lane,
-    snapshot,
-    name,
-    run_id,
-    candidate,
-    contract,
-    runtime,
-    timeout,
-):
-    return _codeql_replay_argv(
-        base,
-        lane,
-        snapshot,
-        name,
-        run_id,
-        candidate,
-        contract,
-        runtime,
-        timeout,
-        engine="fuzz",
-    )
+def _fuzz_replay_argv(*args):
+    return _codeql_replay_argv(*args, engine="fuzz")
 
 
 def _replay_fuzz_lane(
@@ -1906,7 +1686,6 @@ def _replay_fuzz_lane(
 
 def _fuzz_replay_receipt(raw, facts, request):
     from .deep_audit_io import _fuzz_replay_expected
-    from .runtime_audit_common import require_int
 
     replay = _native_bound_receipt(raw, facts, _fuzz_replay_expected(request), "FUZZ")
     require_int(replay["replayed_inputs"], "replayed inputs", minimum=1, maximum=4096)
@@ -2253,63 +2032,21 @@ def _codeql_replay_argv(
     return argv
 
 
-def _osv_replay_argv(
-    base, lane, snapshot, name, run_id, candidate, contract, runtime, timeout
-):
-    return _codeql_replay_argv(
-        base,
-        lane,
-        snapshot,
-        name,
-        run_id,
-        candidate,
-        contract,
-        runtime,
-        timeout,
-        engine="osv",
+def _osv_replay_argv(*args):
+    return _codeql_replay_argv(*args, engine="osv")
+
+
+def _replay_codeql_lane(*args, timeout_seconds=None):
+    return _replay_native_lane(
+        *args, timeout_seconds=timeout_seconds, engine="codeql", obligations=[]
     )
 
 
-def _replay_codeql_lane(
-    base, lane, snapshot, bundle, inventory, run_id, cancelled, *, timeout_seconds=None
-):
+def _replay_osv_lane(*args, obligations=None, timeout_seconds=None):
+    if len(args) == 8:
+        *args, obligations = args
     return _replay_native_lane(
-        base,
-        lane,
-        snapshot,
-        bundle,
-        inventory,
-        run_id,
-        cancelled,
-        timeout_seconds=timeout_seconds,
-        engine="codeql",
-        obligations=[],
-    )
-
-
-def _replay_osv_lane(
-    base,
-    lane,
-    snapshot,
-    bundle,
-    inventory,
-    run_id,
-    cancelled,
-    obligations,
-    *,
-    timeout_seconds=None,
-):
-    return _replay_native_lane(
-        base,
-        lane,
-        snapshot,
-        bundle,
-        inventory,
-        run_id,
-        cancelled,
-        timeout_seconds=timeout_seconds,
-        engine="osv",
-        obligations=obligations,
+        *args, timeout_seconds=timeout_seconds, engine="osv", obligations=obligations
     )
 
 
@@ -2419,8 +2156,6 @@ def _native_replay_remaining(deadline, engine):
 
 
 def _codeql_replay_receipt(raw, facts, request):
-    from .runtime_audit_common import _validate_runner_facts
-
     _validate_runner_facts(facts, facts["timeout_seconds"])
     if not _osv_replay_process_valid(raw, facts):
         raise RuntimeAuditError("E_CODEQL_REPLAY", "native replay execution failed")
@@ -2824,10 +2559,10 @@ def _finish_scan(
     paused = (
         state.get("pause_requested", False) and not (directory / "cancel.json").exists()
     )
-    state["state"] = "PAUSED" if paused else "INCOMPLETE"
     _record_failures(
         directory, state, None, [gap["code"] for gap in state["gaps"]], emit
     )
+    state["state"] = "PAUSED" if paused else "INCOMPLETE"
     state["analysis_complete"] = (
         plan.get("schema") != "factory.deep-execution.local-static.v1"
         and not paused
@@ -3049,6 +2784,61 @@ def _request_file_reference(root: Path, value: Path | None) -> dict | None:
     return {"path": relative, "sha256": sha256_bytes(raw), "bytes": len(raw)}
 
 
+_FAILURE_CHECKPOINT_INTERVAL = 128
+
+
+def _failure_details(state, code, lane_id=None, execution=None):
+    return {
+        "code": code,
+        "lane_id": lane_id,
+        "candidate_sha256": state["candidate_sha256"],
+        "manifest_sha256": state["manifest_sha256"],
+        "execution": execution or {},
+        "resolution": "Inspect the lane evidence, repair prerequisites or code, and retry with fresh authorization.",
+    }
+
+
+def _recover_failure_tail(directory, state):
+    """Expose a durable, contiguous failure suffix without promoting or resuming it."""
+    first = state.get("failure_batch_start")
+    if first is None:
+        return
+    head = state.get("sequence")
+    gaps = state.get("gaps")
+    if (
+        type(first) is not int
+        or type(head) is not int
+        or not 1 <= first <= head <= 100_000
+        or not isinstance(gaps, list)
+        or not head < first + len(gaps)
+        or state.get("state") != "RUNNING"
+    ):
+        raise RuntimeAuditError("E_EVENT_INTEGRITY", "invalid failure checkpoint")
+    # The checkpoint event itself may have landed just before a failed state write.
+    end = min(first + len(gaps), head + _FAILURE_CHECKPOINT_INTERVAL + 1, 100_001)
+    for seq in range(head + 1, end):
+        name = f"event-{seq:05d}.json"
+        if not (directory / name).exists():
+            break
+        event = _deep_audit_io.read_run_json(directory, name)
+        if not _matches_failure_event(event, state, seq, gaps[seq - first]):
+            raise RuntimeAuditError("E_EVENT_INTEGRITY", "unbound failure event")
+        state.update(sequence=seq, event_sha256=digest(event), updated_at=event["at"])
+
+
+def _matches_failure_event(event, state, seq, gap):
+    if not isinstance(gap, dict) or not isinstance(gap.get("code"), str):
+        return False
+    return (
+        event.get("kind") == "failure_recorded"
+        and event.get("sequence") == seq
+        and isinstance(event.get("at"), str)
+        and event.get("run_id") == state["run_id"]
+        and event.get("previous_sha256") == state["event_sha256"]
+        and event.get("details") == _failure_details(state, gap["code"])
+    )
+
+
 def deep_run_status(root: Path, run_id: str) -> dict:
     """Read and verify state hashes only; never execute Git, Docker, or analyzers."""
     from .deep_audit_io import read_run_json, run_directory
@@ -3057,6 +2847,7 @@ def deep_run_status(root: Path, run_id: str) -> dict:
     state = read_run_json(directory, "state.json")
     if state.get("run_id") != run_id or state.get("schema") != "factory.deep-run.v1":
         raise RuntimeAuditError("E_RUN_INTEGRITY", "run identity mismatch")
+    _recover_failure_tail(directory, state)
     events = _verified_event_chain(directory, state)
     coverage = _status_action_coverage(directory, state, events)
     # Self hashes are not authentication. Read-only status never promotes a run.
@@ -3081,20 +2872,23 @@ def _record_failures(
     execution: dict | None = None,
 ) -> None:
     """Persist failure identities and bounded process facts without raw secrets."""
-    for code in codes:
+    # Each gap still gets a durable hash-linked event. Bound full state rewrites
+    # during final accounting, keeping lane transitions and streamed events current.
+    batch = lane_id is None and emit is None and len(codes) > 1
+    if batch:
+        state["failure_batch_start"] = state.get("sequence", 0) + 1
+    for index, code in enumerate(codes, 1):
+        if batch and index == len(codes):
+            state.pop("failure_batch_start")
         _event(
             directory,
             state,
             "failure_recorded",
-            {
-                "code": code,
-                "lane_id": lane_id,
-                "candidate_sha256": state["candidate_sha256"],
-                "manifest_sha256": state["manifest_sha256"],
-                "execution": execution or {},
-                "resolution": "Inspect the lane evidence, repair prerequisites or code, and retry with fresh authorization.",
-            },
+            _failure_details(state, code, lane_id, execution),
             emit,
+            checkpoint=not batch
+            or index in (1, len(codes))
+            or index % _FAILURE_CHECKPOINT_INTERVAL == 0,
         )
 
 
@@ -3242,7 +3036,6 @@ def _lineage_lane_obligation_accounting(
     coverage, challenges, definition, plan, normalized
 ):
     """Bind obligations assigned to one engine lane; empty means no assigned rules."""
-    from .deep_audit_contract import _lane_owns_obligation
 
     family, engine = definition.get("family"), definition.get("engine")
     obligations = [
@@ -3312,7 +3105,7 @@ def _lineage_lane_obligation_accounting(
         "observed_obligation_ids": sorted(observed_ids),
         "obligations": rows,
         "native_report_sha256": coverage.get("native_report_sha256"),
-        "challenge_sha256": _deep_audit_io.digest(challenges),
+        "challenge_sha256": digest(challenges),
         "normalized_challenge_sha256": (
             normalized.get("challenge_sha256") if normalized is not None else None
         ),
@@ -3320,8 +3113,6 @@ def _lineage_lane_obligation_accounting(
 
 
 def _lineage_family_accounting(plan, lanes):
-    from .deep_audit_contract import EXECUTION_FAMILIES
-
     result = []
     for family in sorted(EXECUTION_FAMILIES):
         family_lanes = sorted(
@@ -3515,7 +3306,6 @@ def _lineage_run(root: Path, run_id: str) -> tuple[dict, list[dict], list[dict]]
     if status.get("action_coverage", {}).get("state") != "VERIFIED":
         gaps.append("ACTION_COVERAGE_INCOMPLETE")
     plan_lanes = {item["id"]: item for item in plan.get("lanes", [])}
-    from .deep_audit_contract import EXECUTION_FAMILIES
 
     families = {item.get("family") for item in plan.get("lanes", [])}
     if families != set(EXECUTION_FAMILIES):
@@ -4502,7 +4292,6 @@ def _agent_actions(
     candidate_sha256: str, repair_queue: list[dict], findings=()
 ) -> list[dict]:
     """Expose the repair queue through a stable agent-facing work-item contract."""
-    from .deep_audit_contract import audit_remediation_packet
 
     rows, packets = [], {}
     contexts = {finding["finding_id"]: finding for finding in findings}
@@ -4618,7 +4407,7 @@ def _publish_content_addressed_file(
         except FileExistsError:
             checked = local_file(root, path.relative_to(root).as_posix())
             with checked.open("rb") as stream:
-                if stream.read(LIMIT + 1) != raw:
+                if read_bounded(stream, LIMIT) != raw:
                     raise RuntimeAuditError("E_RECEIPT_COLLISION", collision_message)
     finally:
         temporary.unlink(missing_ok=True)
@@ -4696,7 +4485,7 @@ def _history(root: Path) -> list:
 def _read_receipt(root: Path, path: Path) -> tuple:
     path = local_file(root, path.relative_to(root).as_posix())
     with path.open("rb") as stream:
-        raw = stream.read(LIMIT + 1)
+        raw = read_bounded(stream, LIMIT)
     if len(raw) > LIMIT:
         raise ValueError("receipt exceeds inspection budget")
     receipt = strict_json(raw)
@@ -4752,8 +4541,8 @@ def deep_audit_status(root: Path) -> dict:
 def execute_native_profile(
     profile: dict,
     contract: dict,
-    source: _deep_audit_io.Path,
-    output: _deep_audit_io.Path,
+    source: Path,
+    output: Path,
     *,
     execution_context=None,
     cancelled=None,
@@ -4775,12 +4564,12 @@ def execute_native_profile(
     elif lane["engine"] == "runtime" and profile["report_format"] == "runtime-junit":
         _deep_audit_io._runtime_ruleset_preflight(lane)
     paths = _deep_audit_io._adapter_output_paths(lane, output, create_parents=True)
-    started = _deep_audit_io.time.monotonic()
+    started = time.monotonic()
     execution = _deep_audit_io._run_native_profile(
         profile,
         contract,
-        _deep_audit_io.Path(source),
-        _deep_audit_io.Path(output),
+        Path(source),
+        Path(output),
         inventory,
         lane,
         paths,
@@ -4794,13 +4583,13 @@ def execute_native_profile(
         raw,
         profile,
         contract,
-        _deep_audit_io.Path(output),
+        Path(output),
         execution["invocations"],
     )
     challenges, covered_obligations = _deep_audit_io._native_profile_challenges(
         profile,
         contract,
-        _deep_audit_io.Path(source),
+        Path(source),
         lane,
         execution,
         started,
@@ -4838,22 +4627,20 @@ def execute_native_profile(
     }
     _deep_audit_io._bounded_json_bytes(
         bundle,
-        _deep_audit_io.LIMIT,
+        LIMIT,
         "E_WORKER_BUNDLE_SIZE",
         len(coverage.get("sources", {})),
         len(lane.get("rule_ids", [])),
     )
     for path in paths[1:]:
-        (output / path).write_bytes(_deep_audit_io.canonical_bytes(artifacts[path]))
+        (output / path).write_bytes(canonical_bytes(artifacts[path]))
     return bundle
 
 
 def _native_profile_scratch(context):
-    from contextlib import nullcontext
-
     if context:
         return nullcontext(context["scratch_root"])
-    return _deep_audit_io.tempfile.TemporaryDirectory(prefix="factory-native-")
+    return tempfile.TemporaryDirectory(prefix="factory-native-")
 
 
 def _local_baseline_argv(commands, context):
@@ -4862,6 +4649,52 @@ def _local_baseline_argv(commands, context):
         commands[0]["argv"].insert(
             commands[0]["argv"].index("--config"), "--no-rewrite-rule-ids"
         )
+
+
+def _preflight_semgrep_mutations(config, lane, contract):
+    """Check only the rule removals requested by this lane's signed challenges."""
+    pins = lane.get("mutation_config_sha256")
+    if not pins:
+        return
+    targets = {
+        item["detector_rule_id"]
+        for item in _deep_audit_io._semgrep_obligations(contract, lane)
+        if any(challenge["kind"] == "mutation" for challenge in item["challenges"])
+    }
+    for rule_id in sorted(targets):
+        mutation = _deep_audit_io._semgrep_disable_rule(
+            config, rule_id, mode=lane.get("mode")
+        )
+        if sha256_bytes(mutation) != pins.get(rule_id):
+            raise RuntimeAuditError(
+                "E_SEMGREP_MUTATION", "signed target removal differs"
+            )
+
+
+def _semgrep_profile_preflight(lane, inventory, execution_context, contract):
+    """Check captured script scope before starting a local native tool."""
+    from .deep_audit_attestation import _check_script_scope, _semgrep_rules_path
+
+    if len(inventory["files"]) > _deep_audit_io.INVENTORY_LIMIT:
+        raise RuntimeAuditError(
+            "E_SEMGREP_EXECUTION", "bounded source inventory required"
+        )
+    config = Path(
+        execution_context["rules_path"]
+        if execution_context
+        else _semgrep_rules_path(lane["mode"])
+    ).read_bytes()
+    semgrep_rules, rule_inventory = _deep_audit_io._semgrep_rule_inventory(config, lane)
+    if execution_context:
+        for rule in semgrep_rules:
+            if rule["id"] == "script.dynamic-evaluation":
+                sources = {item["path"]: item["sha256"] for item in inventory["files"]}
+                selected = _deep_audit_io._semgrep_rule_sources(rule, sources)
+                _check_script_scope(
+                    [dict(rule_id=rule["id"], executed_sources=selected)], inventory
+                )
+        _preflight_semgrep_mutations(config, lane, contract)
+    return config, semgrep_rules, rule_inventory
 
 
 def _run_native_profile(
@@ -4888,40 +4721,27 @@ def _run_native_profile(
     trivy_config = None
     trivy_ignore = None
     if lane["engine"] == "gitleaks":
-        config_path = _deep_audit_io.Path("/opt/factory/rules/gitleaks.toml")
+        config_path = Path("/opt/factory/rules/gitleaks.toml")
         config = config_path.read_bytes()
         rule_inventory = _deep_audit_io._gitleaks_rule_inventory(config, lane)
     elif lane["engine"] == "runtime" and profile["report_format"] == "runtime-junit":
-        config_path = _deep_audit_io.Path("/opt/factory/rules/runtime-control.toml")
+        config_path = Path("/opt/factory/rules/runtime-control.toml")
         config = config_path.read_bytes()
         rule_inventory = _deep_audit_io._runtime_rule_inventory(config, lane)
     elif lane["engine"] == "semgrep" and "native_artifact_roles" in lane:
-        from .deep_audit_attestation import _semgrep_rules_path
-
-        if len(inventory["files"]) > _deep_audit_io.INVENTORY_LIMIT:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_SEMGREP_EXECUTION", "bounded source inventory required"
-            )
-        config = _deep_audit_io.Path(
-            execution_context["rules_path"]
-            if execution_context
-            else _semgrep_rules_path(lane["mode"])
-        ).read_bytes()
-        semgrep_rules, rule_inventory = _deep_audit_io._semgrep_rule_inventory(
-            config, lane
+        config, semgrep_rules, rule_inventory = _semgrep_profile_preflight(
+            lane, inventory, execution_context, contract
         )
     elif lane["engine"] == "trivy":
-        trivy_config = _deep_audit_io.Path("/opt/factory/rules/trivy.yaml").read_bytes()
-        trivy_ignore = _deep_audit_io.Path(
-            "/opt/factory/rules/empty-trivyignore"
-        ).read_bytes()
+        trivy_config = Path("/opt/factory/rules/trivy.yaml").read_bytes()
+        trivy_ignore = Path("/opt/factory/rules/empty-trivyignore").read_bytes()
         _deep_audit_io._trivy_policy_inputs(trivy_config, trivy_ignore, lane)
-    timeout = _deep_audit_io.require_int(
+    timeout = require_int(
         lane.get("timeout_seconds"), "timeout", minimum=1, maximum=3600
     )
-    started = _deep_audit_io.time.monotonic()
+    started = time.monotonic()
     with _native_profile_scratch(execution_context) as temporary:
-        scratch = _deep_audit_io.Path(temporary)
+        scratch = Path(temporary)
         probe = scratch / "probe"
         probe.mkdir()
         version = _deep_audit_io._native_version(
@@ -4931,12 +4751,12 @@ def _run_native_profile(
             profile,
             source,
             scratch,
-            int(timeout - (_deep_audit_io.time.monotonic() - started)),
+            int(timeout - (time.monotonic() - started)),
             engine=lane["engine"],
         )
-        remaining = timeout - (_deep_audit_io.time.monotonic() - started)
+        remaining = timeout - (time.monotonic() - started)
         if remaining < 1:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ADAPTER_TIMEOUT", "version probe exhausted deadline"
             )
         commands = _deep_audit_io._native_argv(
@@ -5040,7 +4860,7 @@ def _run_native_profile(
         ),
         **(
             {
-                "osv_database_identity": _deep_audit_io.canonical_bytes(
+                "osv_database_identity": canonical_bytes(
                     _deep_audit_io._osv_database_identity(lane, started + timeout)
                 )
             }
@@ -5051,8 +4871,6 @@ def _run_native_profile(
 
 
 def _native_challenge_executor():
-    from .runtime_audit_common import execute_native_challenge
-
     return execute_native_challenge
 
 
@@ -5067,24 +4885,18 @@ def _zap_native_request(request):
     }
     _deep_audit_io.exact_keys(request, fields)
     if set(request) != fields:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_REQUEST", "native request fields differ"
-        )
+        raise RuntimeAuditError("E_ZAP_REQUEST", "native request fields differ")
     if request["schema"] != "factory.zap-native-request.v1":
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_REQUEST", "native request schema differs"
-        )
+        raise RuntimeAuditError("E_ZAP_REQUEST", "native request schema differs")
     from .deep_audit_sarif import _zap_ledger_bindings, _zap_ledger_plugins
 
     bindings = {
         key: request[key] for key in ("run_id", "candidate_sha256", "profile_sha256")
     }
-    bindings["host_id"] = _deep_audit_io.sha256_bytes(b"http://127.0.0.1:8765")
+    bindings["host_id"] = sha256_bytes(b"http://127.0.0.1:8765")
     _zap_ledger_bindings(bindings)
     _zap_ledger_plugins({"rule_ids": request["rule_ids"]})
-    _deep_audit_io.require_int(
-        request["timeout_seconds"], "ZAP timeout", minimum=1, maximum=3600
-    )
+    require_int(request["timeout_seconds"], "ZAP timeout", minimum=1, maximum=3600)
     return bindings
 
 
@@ -5108,32 +4920,26 @@ def _zap_native_v2_context(request, contract):
         set(request) not in (required_fields, fields)
         or request["schema"] != "factory.zap-native-request.v2"
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_REQUEST", "native v2 request fields differ"
-        )
+        raise RuntimeAuditError("E_ZAP_REQUEST", "native v2 request fields differ")
     inventory, lane = _deep_audit_io._adapter_contract_parts(contract)
     if lane.get("engine") != "zap" or "native_target" not in lane:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_REQUEST", "signed ZAP target required"
-        )
+        raise RuntimeAuditError("E_ZAP_REQUEST", "signed ZAP target required")
     target = request["target"]
     if target != lane["native_target"]:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_TARGET", "request target differs from contract"
-        )
+        raise RuntimeAuditError("E_ZAP_TARGET", "request target differs from contract")
     _validate_zap_target(target, inventory)
     route_id = _deep_audit_io.require_str(request["route_id"], "route_id", maximum=64)
     routes = [route for route in target["routes"] if route["id"] == route_id]
     if len(routes) != 1:
-        raise _deep_audit_io.RuntimeAuditError("E_ZAP_ROUTE", "declared route required")
+        raise RuntimeAuditError("E_ZAP_ROUTE", "declared route required")
     route = routes[0]
     from .deep_audit_sarif import _zap_ledger_bindings, _zap_ledger_plugins
 
     bindings = {
         "run_id": contract["run_id"],
         "candidate_sha256": inventory["candidate_sha256"],
-        "profile_sha256": _deep_audit_io.digest(lane),
-        "host_id": _deep_audit_io.sha256_bytes(
+        "profile_sha256": digest(lane),
+        "host_id": sha256_bytes(
             _deep_audit_io._zap_target_base_url(target).encode("utf-8")
         ),
     }
@@ -5142,14 +4948,10 @@ def _zap_native_v2_context(request, contract):
         request[key] != bindings[key]
         for key in ("run_id", "candidate_sha256", "profile_sha256")
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_BINDING", "request differs from signed contract"
-        )
+        raise RuntimeAuditError("E_ZAP_BINDING", "request differs from signed contract")
     expected_rule_ids = lane.get("rule_ids")
     if request["rule_ids"] != expected_rule_ids:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_INVENTORY", "request rules differ from lane"
-        )
+        raise RuntimeAuditError("E_ZAP_INVENTORY", "request rules differ from lane")
     _zap_ledger_plugins({"rule_ids": request["rule_ids"]})
     disabled_rule_id = request.get("disabled_rule_id")
     if disabled_rule_id is not None:
@@ -5158,7 +4960,7 @@ def _zap_native_v2_context(request, contract):
             disabled_rule_id not in expected_rule_ids
             or not isinstance(mutations, dict)
             or disabled_rule_id not in mutations
-            or _deep_audit_io.digest(
+            or digest(
                 {
                     "schema": "factory.zap-disabled-policy.v1",
                     "rule_ids": expected_rule_ids,
@@ -5167,19 +4969,17 @@ def _zap_native_v2_context(request, contract):
             )
             != mutations[disabled_rule_id]
         ):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ZAP_MUTATION", "disabled rule lacks its exact signed policy hash"
             )
-    timeout = _deep_audit_io.require_int(
+    timeout = require_int(
         request["timeout_seconds"], "ZAP timeout", minimum=1, maximum=3600
     )
-    lane_timeout = _deep_audit_io.require_int(
+    lane_timeout = require_int(
         lane.get("timeout_seconds"), "lane timeout", minimum=1, maximum=3600
     )
     if timeout > lane_timeout:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_TIMEOUT", "request exceeds signed timeout"
-        )
+        raise RuntimeAuditError("E_ZAP_TIMEOUT", "request exceeds signed timeout")
     return {
         "bindings": bindings,
         "target": target,
@@ -5187,16 +4987,13 @@ def _zap_native_v2_context(request, contract):
         "route_id": route_id,
         "target_url": _zap_target_url(target, route),
         "base_url": _deep_audit_io._zap_target_base_url(target),
-        "target_sha256": _deep_audit_io.digest(target),
-        "route_sha256": _deep_audit_io.digest(route),
+        "target_sha256": digest(target),
+        "route_sha256": digest(route),
         "disabled_rule_id": disabled_rule_id,
     }
 
 
 def _zap_api(component, kind, name, deadline, *, watch=None, **arguments):
-    from urllib.request import ProxyHandler, build_opener
-    from urllib.parse import urlencode
-
     if (component, kind, name) not in {
         ("core", "view", "version"),
         ("core", "view", "alerts"),
@@ -5208,7 +5005,7 @@ def _zap_api(component, kind, name, deadline, *, watch=None, **arguments):
         ("ascan", "action", "disableAllScanners"),
         ("ascan", "action", "enableScanners"),
     }:
-        raise _deep_audit_io.RuntimeAuditError("E_ZAP_API", "unapproved API action")
+        raise RuntimeAuditError("E_ZAP_API", "unapproved API action")
     if watch is not None and watch.get("target") is not None:
         _deep_audit_io._zap_validate_target_watch(watch)
     _deep_audit_io._zap_api_arguments(
@@ -5221,11 +5018,9 @@ def _zap_api(component, kind, name, deadline, *, watch=None, **arguments):
     )
     if watch is not None:
         _deep_audit_io._zap_check_daemon(watch)
-    remaining = deadline - _deep_audit_io.time.monotonic()
+    remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_TIMEOUT", "native scan deadline exhausted"
-        )
+        raise RuntimeAuditError("E_ZAP_TIMEOUT", "native scan deadline exhausted")
     url = (
         "http://127.0.0.1:8090/JSON/"
         + "/".join((component, kind, name))
@@ -5237,12 +5032,10 @@ def _zap_api(component, kind, name, deadline, *, watch=None, **arguments):
     ) as response:
         raw = response.read(_deep_audit_io.NATIVE_COVERAGE_LIMIT + 1)
     if len(raw) > _deep_audit_io.NATIVE_COVERAGE_LIMIT:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_OUTPUT", "native API output budget exceeded"
-        )
-    value = _deep_audit_io.strict_json(raw)
+        raise RuntimeAuditError("E_ZAP_OUTPUT", "native API output budget exceeded")
+    value = strict_json(raw)
     if not isinstance(value, dict) or "code" in value:
-        raise _deep_audit_io.RuntimeAuditError("E_ZAP_API", "native API request failed")
+        raise RuntimeAuditError("E_ZAP_API", "native API request failed")
     if watch is not None:
         _deep_audit_io._zap_check_daemon(watch)
     return value
@@ -5269,20 +5062,16 @@ def _zap_api_arguments(
     endpoint = (component, kind, name)
     if endpoint in fixed:
         if arguments != fixed[endpoint]:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_ZAP_TARGET", "native target or scope differs"
-            )
+            raise RuntimeAuditError("E_ZAP_TARGET", "native target or scope differs")
         return
     if endpoint == ("ascan", "view", "status"):
         value = arguments.get("scanId")
         if (
             set(arguments) != {"scanId"}
             or not isinstance(value, str)
-            or _deep_audit_io.re.fullmatch(r"[0-9]{1,20}", value) is None
+            or re.fullmatch(r"[0-9]{1,20}", value) is None
         ):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_ZAP_SCAN", "native scan ID required"
-            )
+            raise RuntimeAuditError("E_ZAP_SCAN", "native scan ID required")
         return
     if endpoint == ("ascan", "action", "enableScanners"):
         value = arguments.get("ids")
@@ -5291,15 +5080,13 @@ def _zap_api_arguments(
             or not isinstance(value, str)
             or len(value) > 45_056
         ):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_ZAP_INVENTORY", "bounded plugin IDs required"
-            )
+            raise RuntimeAuditError("E_ZAP_INVENTORY", "bounded plugin IDs required")
         from .deep_audit_sarif import _zap_ledger_plugins
 
         _zap_ledger_plugins({"rule_ids": value.split(",")})
         return
     if arguments:
-        raise _deep_audit_io.RuntimeAuditError("E_ZAP_API", "unexpected API arguments")
+        raise RuntimeAuditError("E_ZAP_API", "unexpected API arguments")
 
 
 def _zap_validate_target_watch(watch):
@@ -5308,23 +5095,17 @@ def _zap_validate_target_watch(watch):
     target, route = watch["target"], watch["route"]
     _validate_zap_target(target)
     if route not in target["routes"]:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_ROUTE", "watch route is not declared"
-        )
+        raise RuntimeAuditError("E_ZAP_ROUTE", "watch route is not declared")
     if (
         watch.get("target_url") != _zap_target_url(target, route)
         or watch.get("base_url") != _deep_audit_io._zap_target_base_url(target)
-        or watch.get("target_sha256") != _deep_audit_io.digest(target)
-        or watch.get("route_sha256") != _deep_audit_io.digest(route)
+        or watch.get("target_sha256") != digest(target)
+        or watch.get("route_sha256") != digest(route)
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_TARGET", "watch target binding differs"
-        )
+        raise RuntimeAuditError("E_ZAP_TARGET", "watch target binding differs")
 
 
 def _zap_target_base_url(target):
-    from .deep_audit_contract import _zap_target_url
-
     readiness_url = _zap_target_url(target)
     return readiness_url.removesuffix(target["readiness_path"])
 
@@ -5370,17 +5151,11 @@ def _zap_daemon_environment(bindings, home):
 
 def _zap_check_daemon(watch):
     if watch["overflow"].is_set():
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_OUTPUT", "native daemon output budget exceeded"
-        )
-    if _deep_audit_io.time.monotonic() >= watch["deadline"]:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_TIMEOUT", "native scan deadline exhausted"
-        )
+        raise RuntimeAuditError("E_ZAP_OUTPUT", "native daemon output budget exceeded")
+    if time.monotonic() >= watch["deadline"]:
+        raise RuntimeAuditError("E_ZAP_TIMEOUT", "native scan deadline exhausted")
     if watch["child"].poll() is not None:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_PROCESS", "native daemon exited unexpectedly"
-        )
+        raise RuntimeAuditError("E_ZAP_PROCESS", "native daemon exited unexpectedly")
 
 
 def _zap_watch(child, deadline, overflow, context=None):
@@ -5395,8 +5170,6 @@ def _zap_watch(child, deadline, overflow, context=None):
 
 
 def _zap_wait_ready(child, deadline, watch):
-    from urllib.error import URLError
-
     while True:
         _deep_audit_io._zap_check_daemon(watch)
         try:
@@ -5404,35 +5177,27 @@ def _zap_wait_ready(child, deadline, watch):
                 "core", "view", "version", deadline, watch=watch
             )
             if version != {"version": "2.17.0"}:
-                raise _deep_audit_io.RuntimeAuditError(
-                    "E_ZAP_VERSION", "native core version differs"
-                )
+                raise RuntimeAuditError("E_ZAP_VERSION", "native core version differs")
             return version
         except URLError:
-            _deep_audit_io.time.sleep(
-                min(0.2, max(0, deadline - _deep_audit_io.time.monotonic()))
-            )
+            time.sleep(min(0.2, max(0, deadline - time.monotonic())))
 
 
 def _zap_enabled_inventory(raw):
     scanners = raw.get("scanners")
     if not isinstance(scanners, list) or not 1 <= len(scanners) <= 4096:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_INVENTORY", "native scanner inventory missing"
-        )
+        raise RuntimeAuditError("E_ZAP_INVENTORY", "native scanner inventory missing")
     identities, enabled = set(), []
     for row in scanners:
         if not isinstance(row, dict) or row.get("enabled") not in {"true", "false"}:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_ZAP_INVENTORY", "invalid scanner disposition"
-            )
+            raise RuntimeAuditError("E_ZAP_INVENTORY", "invalid scanner disposition")
         identifier = row.get("id")
         if (
             not isinstance(identifier, str)
-            or _deep_audit_io.re.fullmatch(r"(?:0|[1-9][0-9]{0,9})", identifier) is None
+            or re.fullmatch(r"(?:0|[1-9][0-9]{0,9})", identifier) is None
             or identifier in identities
         ):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ZAP_INVENTORY", "invalid or duplicate scanner ID"
             )
         identities.add(identifier)
@@ -5459,15 +5224,11 @@ def _zap_select_rules(rule_ids, deadline, watch, disabled_rule_id=None):
         )
     raw = _deep_audit_io._zap_api("ascan", "view", "scanners", deadline, watch=watch)
     if _deep_audit_io._zap_enabled_inventory(raw) != effective_rule_ids:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_INVENTORY", "effective enabled rules differ"
-        )
+        raise RuntimeAuditError("E_ZAP_INVENTORY", "effective enabled rules differ")
     return raw
 
 
 def _zap_start_scan(child, deadline, watch):
-    from urllib.error import HTTPError
-
     target = watch["target_url"] or "http://127.0.0.1:8765/?input=seed"
     access = _deep_audit_io._zap_api(
         "core",
@@ -5494,24 +5255,20 @@ def _zap_start_scan(child, deadline, watch):
             identifier = _deep_audit_io.require_str(
                 scan.get("scan"), "scan ID", maximum=20
             )
-            if _deep_audit_io.re.fullmatch(r"[0-9]+", identifier) is None:
-                raise _deep_audit_io.RuntimeAuditError(
-                    "E_ZAP_SCAN", "invalid scan identifier"
-                )
+            if re.fullmatch(r"[0-9]+", identifier) is None:
+                raise RuntimeAuditError("E_ZAP_SCAN", "invalid scan identifier")
             return identifier, access
         except HTTPError as exc:
             raw = exc.read(4097)
             if (
                 exc.code != 400
                 or len(raw) > 4096
-                or _deep_audit_io.strict_json(raw).get("code") != "url_not_found"
+                or strict_json(raw).get("code") != "url_not_found"
             ):
-                raise _deep_audit_io.RuntimeAuditError(
+                raise RuntimeAuditError(
                     "E_ZAP_SCAN", "native scan start rejected"
                 ) from exc
-            _deep_audit_io.time.sleep(
-                min(0.2, max(0, deadline - _deep_audit_io.time.monotonic()))
-            )
+            time.sleep(min(0.2, max(0, deadline - time.monotonic())))
 
 
 def _zap_wait_scan(child, identifier, deadline, watch):
@@ -5523,17 +5280,13 @@ def _zap_wait_scan(child, identifier, deadline, watch):
         value = status.get("status")
         if (
             not isinstance(value, str)
-            or _deep_audit_io.re.fullmatch(r"[0-9]{1,3}", value) is None
+            or re.fullmatch(r"[0-9]{1,3}", value) is None
             or int(value) > 100
         ):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_ZAP_SCAN", "invalid native scan status"
-            )
+            raise RuntimeAuditError("E_ZAP_SCAN", "invalid native scan status")
         if value == "100":
             return status
-        _deep_audit_io.time.sleep(
-            min(0.2, max(0, deadline - _deep_audit_io.time.monotonic()))
-        )
+        time.sleep(min(0.2, max(0, deadline - time.monotonic())))
 
 
 def _zap_wait_passive_scan(child, deadline, watch):
@@ -5544,8 +5297,8 @@ def _zap_wait_passive_scan(child, deadline, watch):
         pending = _deep_audit_io._zap_api(
             "pscan", "view", "recordsToScan", deadline, watch=watch
         )
-        if _deep_audit_io.time.monotonic() >= deadline:
-            raise _deep_audit_io.RuntimeAuditError(
+        if time.monotonic() >= deadline:
+            raise RuntimeAuditError(
                 "E_ZAP_TIMEOUT", "passive scan queue did not settle before deadline"
             )
         count = pending.get("recordsToScan") if isinstance(pending, dict) else None
@@ -5553,23 +5306,21 @@ def _zap_wait_passive_scan(child, deadline, watch):
             not isinstance(pending, dict)
             or set(pending) != {"recordsToScan"}
             or not isinstance(count, str)
-            or _deep_audit_io.re.fullmatch(r"(?:0|[1-9][0-9]{0,9})", count) is None
+            or re.fullmatch(r"(?:0|[1-9][0-9]{0,9})", count) is None
         ):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_ZAP_PASSIVE", "invalid passive scan queue count"
-            )
+            raise RuntimeAuditError("E_ZAP_PASSIVE", "invalid passive scan queue count")
         if count == "0":
             empty_observations += 1
             if empty_observations == 2:
                 return pending
         else:
             empty_observations = 0
-        remaining = deadline - _deep_audit_io.time.monotonic()
+        remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ZAP_TIMEOUT", "passive scan queue did not settle before deadline"
             )
-        _deep_audit_io.time.sleep(min(0.2, remaining))
+        time.sleep(min(0.2, remaining))
 
 
 def _zap_measure_scan(request, bindings, child, deadline, watch):
@@ -5590,9 +5341,7 @@ def _zap_measure_scan(request, bindings, child, deadline, watch):
     status = _deep_audit_io._zap_wait_scan(child, identifier, deadline, watch)
     after = _deep_audit_io._zap_api("ascan", "view", "scanners", deadline, watch=watch)
     if _deep_audit_io._zap_enabled_inventory(after) != effective_rule_ids:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_INVENTORY", "effective enabled rules drifted"
-        )
+        raise RuntimeAuditError("E_ZAP_INVENTORY", "effective enabled rules drifted")
     _deep_audit_io._zap_wait_passive_scan(child, deadline, watch)
     alerts = _deep_audit_io._zap_api(
         "core",
@@ -5604,12 +5353,12 @@ def _zap_measure_scan(request, bindings, child, deadline, watch):
     )
     _deep_audit_io._zap_check_daemon(watch)
     if effective_rule_ids:
-        ledger = _deep_audit_io._zap_retained_ledger(_deep_audit_io.Path("/out"))
+        ledger = _deep_audit_io._zap_retained_ledger(Path("/out"))
         verification = _verify_zap_native_rule_ledger(
             ledger, {"engine": "zap", "rule_ids": effective_rule_ids}, bindings
         )
     else:
-        ledger_path = _deep_audit_io.Path("/out") / "zap-rule-ledger.jsonl"
+        ledger_path = Path("/out") / "zap-rule-ledger.jsonl"
         try:
             ledger_path.lstat()
         except FileNotFoundError:
@@ -5617,9 +5366,9 @@ def _zap_measure_scan(request, bindings, child, deadline, watch):
         else:
             # Use the same no-follow, bounded reader as nonempty ledgers; lstat
             # only distinguishes an absent file from a present unsafe one.
-            ledger = _deep_audit_io._zap_retained_ledger(_deep_audit_io.Path("/out"))
+            ledger = _deep_audit_io._zap_retained_ledger(Path("/out"))
         if ledger:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ZAP_LEDGER", "disabled-only control must not emit a ledger"
             )
         verification = {
@@ -5653,9 +5402,6 @@ def _zap_measure_scan(request, bindings, child, deadline, watch):
 
 
 def _zap_probe_target(watch):
-    from urllib.error import HTTPError
-    from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
-
     class RejectRedirect(HTTPRedirectHandler):
         def redirect_request(self, _request, _fp, _code, _message, _headers, _url):
             return None
@@ -5664,11 +5410,9 @@ def _zap_probe_target(watch):
     target = watch["target"]
     readiness = target["readiness_path"]
     url = watch["base_url"] + readiness
-    remaining = watch["deadline"] - _deep_audit_io.time.monotonic()
+    remaining = watch["deadline"] - time.monotonic()
     if remaining <= 0:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_TIMEOUT", "target readiness deadline exhausted"
-        )
+        raise RuntimeAuditError("E_ZAP_TIMEOUT", "target readiness deadline exhausted")
     try:
         opener = build_opener(ProxyHandler({}), RejectRedirect())
         with opener.open(
@@ -5676,38 +5420,32 @@ def _zap_probe_target(watch):
         ) as response:
             response.read(1)
             if not 200 <= response.status < 300:
-                raise _deep_audit_io.RuntimeAuditError(
-                    "E_ZAP_TARGET_READY", "target readiness failed"
-                )
+                raise RuntimeAuditError("E_ZAP_TARGET_READY", "target readiness failed")
     except HTTPError as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ZAP_TARGET_READY", "target readiness failed"
         ) from exc
     _deep_audit_io._zap_check_daemon(watch)
 
 
 def _zap_retained_ledger(output):
-    path = _deep_audit_io.local_file(output, "zap-rule-ledger.jsonl")
-    descriptor = _deep_audit_io.os.open(
-        path, _deep_audit_io.os.O_RDONLY | _deep_audit_io.os.O_NOFOLLOW
-    )
-    with _deep_audit_io.os.fdopen(descriptor, "rb") as stream:
-        before = _deep_audit_io.os.fstat(stream.fileno())
+    path = local_file(output, "zap-rule-ledger.jsonl")
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(descriptor, "rb") as stream:
+        before = os.fstat(stream.fileno())
         raw = stream.read(4 * 1024 * 1024 + 1)
-        after = _deep_audit_io.os.fstat(stream.fileno())
+        after = os.fstat(stream.fileno())
     current = path.lstat()
     if _deep_audit_io._zap_file_signature(before) != _deep_audit_io._zap_file_signature(
         after
     ) or _deep_audit_io._zap_file_signature(
         after
     ) != _deep_audit_io._zap_file_signature(current):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ZAP_LEDGER_DRIFT", "native ledger changed during read"
         )
     if len(raw) > 4 * 1024 * 1024:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_OUTPUT", "native ledger byte budget exceeded"
-        )
+        raise RuntimeAuditError("E_ZAP_OUTPUT", "native ledger byte budget exceeded")
     return raw
 
 
@@ -5722,17 +5460,11 @@ def _zap_process_facts(child, started, streams, cleanup_confirmed, streams_close
     return {
         "pid": child.pid,
         "return_code": child.returncode,
-        "duration_ms": max(
-            0, round((_deep_audit_io.time.monotonic() - started) * 1000)
-        ),
-        "stdout_bytes": streams.get("stdout", (_deep_audit_io.sha256_bytes(b""), 0))[1],
-        "stdout_sha256": streams.get("stdout", (_deep_audit_io.sha256_bytes(b""), 0))[
-            0
-        ],
-        "stderr_bytes": streams.get("stderr", (_deep_audit_io.sha256_bytes(b""), 0))[1],
-        "stderr_sha256": streams.get("stderr", (_deep_audit_io.sha256_bytes(b""), 0))[
-            0
-        ],
+        "duration_ms": max(0, round((time.monotonic() - started) * 1000)),
+        "stdout_bytes": streams.get("stdout", (sha256_bytes(b""), 0))[1],
+        "stdout_sha256": streams.get("stdout", (sha256_bytes(b""), 0))[0],
+        "stderr_bytes": streams.get("stderr", (sha256_bytes(b""), 0))[1],
+        "stderr_sha256": streams.get("stderr", (sha256_bytes(b""), 0))[0],
         "output_limit_exceeded": False,
         "cleanup_confirmed": confirmed,
         "termination_reason": "intentional_stop",
@@ -5741,33 +5473,28 @@ def _zap_process_facts(child, started, streams, cleanup_confirmed, streams_close
 
 def _run_zap_native_scan(request):
     from .runtime_audit_process import _await_cleanup, _start_stream_readers
-    import socket
 
     if not isinstance(request, dict):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_REQUEST", "native request object required"
-        )
+        raise RuntimeAuditError("E_ZAP_REQUEST", "native request object required")
     context = None
     if request.get("schema") == "factory.zap-native-request.v2":
-        with _deep_audit_io.Path("/factory-contract.json").open("rb") as stream:
-            contract = _deep_audit_io.strict_json(stream.read(_deep_audit_io.LIMIT + 1))
+        with Path("/factory-contract.json").open("rb") as stream:
+            contract = strict_json(stream.read(LIMIT + 1))
         context = _deep_audit_io._zap_native_v2_context(request, contract)
         bindings = context["bindings"]
     else:
         bindings = _deep_audit_io._zap_native_request(request)
-    output = _deep_audit_io.Path("/out")
-    if output.is_symlink() or not output.is_dir() or _deep_audit_io.os.name != "posix":
-        raise _deep_audit_io.RuntimeAuditError(
+    output = Path("/out")
+    if output.is_symlink() or not output.is_dir() or os.name != "posix":
+        raise RuntimeAuditError(
             "E_ZAP_BOUNDARY", "isolated Linux worker output required"
         )
     if (output / "zap-rule-ledger.jsonl").exists():
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_OUTPUT", "native ledger must not preexist"
-        )
+        raise RuntimeAuditError("E_ZAP_OUTPUT", "native ledger must not preexist")
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 8090))
-    with _deep_audit_io.tempfile.TemporaryDirectory(prefix="factory-zap-") as root:
-        started = _deep_audit_io.time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="factory-zap-") as root:
+        started = time.monotonic()
         child = _deep_audit_io.subprocess.Popen(
             _deep_audit_io._zap_daemon_argv(root),
             cwd="/zap",
@@ -5777,7 +5504,7 @@ def _run_zap_native_scan(request):
             stderr=_deep_audit_io.subprocess.PIPE,
             start_new_session=True,
         )
-        overflow = _deep_audit_io.threading.Event()
+        overflow = threading.Event()
         streams = {}
         readers = []
         deadline = started + request["timeout_seconds"]
@@ -5796,11 +5523,11 @@ def _run_zap_native_scan(request):
             child, started, streams, cleanup, streams_closed
         )
         if overflow.is_set():
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ZAP_OUTPUT", "native daemon output budget exceeded"
             )
         if not process_facts["cleanup_confirmed"] or child.poll() is None:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ZAP_CLEANUP", "native process cleanup unconfirmed"
             )
         result["process_facts"] = process_facts
@@ -5813,7 +5540,6 @@ def _run_zap_native_scan(request):
 
 def adapter_main(argv: list[str] | None = None) -> int:
     """Fixed in-image endpoint; Docker isolation and host validation remain mandatory."""
-    import sys
 
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "native-fuzz":
@@ -5824,34 +5550,24 @@ def adapter_main(argv: list[str] | None = None) -> int:
 
 
 def _profile_adapter_main(argv):
-    import argparse
-
     parser = argparse.ArgumentParser()
     parser.add_argument("engine")
     parser.add_argument("--mode", required=True)
     args = parser.parse_args(argv)
     try:
-        with _deep_audit_io.Path("/opt/factory/adapter-profile.json").open(
-            "rb"
-        ) as stream:
-            profile = _deep_audit_io.strict_json(stream.read(_deep_audit_io.LIMIT + 1))
-        with _deep_audit_io.Path("/factory-contract.json").open("rb") as stream:
-            contract = _deep_audit_io.strict_json(stream.read(_deep_audit_io.LIMIT + 1))
+        with Path("/opt/factory/adapter-profile.json").open("rb") as stream:
+            profile = strict_json(stream.read(LIMIT + 1))
+        with Path("/factory-contract.json").open("rb") as stream:
+            contract = strict_json(stream.read(LIMIT + 1))
         if (profile.get("engine"), profile.get("mode")) != (args.engine, args.mode):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_ADAPTER_PROFILE", "entrypoint arguments differ"
-            )
+            raise RuntimeAuditError("E_ADAPTER_PROFILE", "entrypoint arguments differ")
         execute = (
             _deep_audit_io.execute_native_profile
             if profile.get("schema") == "factory.native-profile.v1"
             else _deep_audit_io.execute_adapter_profile
         )
-        bundle = execute(
-            profile, contract, _deep_audit_io.Path("/src"), _deep_audit_io.Path("/out")
-        )
-        raw = _deep_audit_io._bounded_json_bytes(
-            bundle, _deep_audit_io.LIMIT, "E_WORKER_BUNDLE_SIZE"
-        )
+        bundle = execute(profile, contract, Path("/src"), Path("/out"))
+        raw = _deep_audit_io._bounded_json_bytes(bundle, LIMIT, "E_WORKER_BUNDLE_SIZE")
         print(raw.decode("utf-8"))
         return 0
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -5862,18 +5578,14 @@ def _profile_adapter_main(argv):
 
 
 def _native_zap_main(argv):
-    import sys
-
     if argv != ["--request", "/factory-zap-request.json"]:
         print("E_ZAP_REQUEST", file=sys.stderr)
         return 2
     try:
-        with _deep_audit_io.Path("/factory-zap-request.json").open("rb") as stream:
-            request = _deep_audit_io.strict_json(stream.read(_deep_audit_io.LIMIT + 1))
+        with Path("/factory-zap-request.json").open("rb") as stream:
+            request = strict_json(stream.read(LIMIT + 1))
         result = _deep_audit_io._run_zap_native_scan(request)
-        raw = _deep_audit_io._bounded_json_bytes(
-            result, _deep_audit_io.LIMIT, "E_WORKER_BUNDLE_SIZE"
-        )
+        raw = _deep_audit_io._bounded_json_bytes(result, LIMIT, "E_WORKER_BUNDLE_SIZE")
         print(raw.decode("utf-8"))
         return 0
     except (OSError, ValueError, KeyError, TypeError) as exc:

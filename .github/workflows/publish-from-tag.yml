@@ -33,7 +33,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+          [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?$ ]] || exit 0
           tag="${GITHUB_REF#refs/tags/}"
           git fetch --no-tags origin "$GITHUB_REF"
           tag_object="$(git rev-parse --verify FETCH_HEAD)"

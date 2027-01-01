@@ -5,20 +5,236 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from . import (
-    _db_python_import_before_call,
-    _db_python_self_or_field_mutated,
-    _db_python_server_field_contexts,
-)
 import ast
+from .implementation_audit import _push_ast_children, _stock_ast_fields
+from .runtime_audit_common import RuntimeAuditError
+from .atomic_review_audit import (
+    _probe_name,
+    _scan_dir_names,
+    batch_probe_import_path,
+    batch_probes_current,
+    cached_utf8_ascii_flags,
+    foreign_root_absent_ascii,
+)
+from . import (
+    _ORIG_AST_WALK,
+    _replace_with_retry,
+    fast_ast_nodes,
+    security_effect_audit as _effects,
+)
+from .test_callback_closure import (
+    _db_plain_sqlite_table,
+    _db_sqlite_borrowed,
+    _collect_import_bound_names as _collect_import_bound_names,
+    _function_annotations as _function_annotations,
+    _record_security_scope_call as _record_security_scope_call,
+    _security_ast_span_contains as _security_ast_span_contains,
+    _security_call_leaf as _security_call_leaf,
+    _security_module_scope as _security_module_scope,
+    _security_scope_declared_names as _security_scope_declared_names,
+    _security_scope_nonlocal_names as _security_scope_nonlocal_names,
+)
+from .runtime_audit_tenant import (
+    _db_sqlite_contracts,
+    _db_sqlite_project,
+    _db_sqlite_finish,
+    _db_sqlite_helpers,
+    SQL_EXEC_METHODS,
+    SQL_PARAMETERS,
+    sql_alias_findings as sql_alias_findings,
+)
+from .security_effect_audit import (
+    _provider_path_conflicts,
+    _bind_security_parents as _bind_security_parents,
+    _binding_name as _binding_name,
+    _declaration_bindings as _declaration_bindings,
+    _direct_ast_children as _direct_ast_children,
+    _exact_source_call as _exact_source_call,
+    _iter_ast_nodes as _iter_ast_nodes,
+    _node_subtree_total as _node_subtree_total,
+    _queue_unmeasured_children as _queue_unmeasured_children,
+    _subtree_ast_sizes as _subtree_ast_sizes,
+)
 import hashlib
+import io
 import re
+import tokenize
+import unicodedata
 from copy import deepcopy
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict
+from . import database_context_audit as _dca
+from .database_context_audit import (
+    _DB_EXEC_ATTRS,
+    _db_tree_meta,
+    _DB_PROJECTION,
+    _db_module_nodes,
+    _db_python_call as _db_python_call,
+    _db_python_sql_literal as _db_python_sql_literal,
+    _db_python_is_text_call as _db_python_is_text_call,
+    _db_python_contains_text as _db_python_contains_text,
+    _db_python_module_name as _db_python_module_name,
+    _db_python_import_module as _db_python_import_module,
+    _db_python_executed_statement as _db_python_executed_statement,
+    _db_python_scoped_query as _db_python_scoped_query,
+    _db_python_scoped_create as _db_python_scoped_create,
+    _DBPythonWriteCollector as _DBPythonWriteCollector,
+    _db_assignment_targets,
+    _db_python_argparse_locals_safe as _db_python_argparse_locals_safe,
+    _db_python_argparse_option as _db_python_argparse_option,
+    _db_python_argparse_origin_safe as _db_python_argparse_origin_safe,
+    _db_python_argparse_proven as _db_python_argparse_proven,
+    _db_python_argparse_uses_safe as _db_python_argparse_uses_safe,
+    _db_python_argument_names,
+    _db_python_class_witnesses,
+    _db_python_connection_call as _db_python_connection_call,
+    _db_python_constructor_arg_safe as _db_python_constructor_arg_safe,
+    _db_python_constructor_called_methods,
+    _db_python_context_export_stable,
+    _db_python_context_name_stable,
+    _db_python_context_path_kind as _db_python_context_path_kind,
+    _db_python_contextmanagers,
+    _db_python_control_flow_branches,
+    _db_python_escaped_receivers,
+    _db_python_export_identity_functions as _db_python_export_identity_functions,
+    _db_python_forget_escaped_schema,
+    _db_python_guarded_contextmanagers,
+    _db_python_http_stdlib_digest as _db_python_http_stdlib_digest,
+    _db_python_import_before_call,
+    _db_python_import_names,
+    _db_python_invalidate_names,
+    _db_python_invalidate_nested_bindings,
+    _db_python_plain_path_fields,
+    _db_python_private_memory as _db_python_private_memory,
+    _db_python_register_assignment,
+    _db_python_resolve as _db_python_resolve,
+    _db_python_safe_path_default as _db_python_safe_path_default,
+    _db_python_self_or_field_mutated,
+    _db_python_sqlite_connect as _db_python_sqlite_connect,
+    _db_python_sqlite_path_kind as _db_python_sqlite_path_kind,
+    _db_python_target_names as _db_python_target_names,
+    _db_python_with_bindings,
+    _db_python_write_names,
+)
+from itertools import islice
+from .runtime_audit_stateful import (
+    ast_disk_entries,
+    write_ast_disk_entries,
+    _BoundedParents,
+    _FP_EMPTY_EMITTERS,
+    _fp_ctx_str,
+    _fp_emit_constant,
+    _fp_emit_name,
+    _fp_loc_tail,
+    fingerprint_helpers,
+    fingerprint_helpers_current,
+    native_fingerprint,
+    loop_can_exhaust,
+    mark_computed_fp,
+)
+from .runtime_audit_stateful import remember_import_roots as remember_import_roots
+import os
+import stat
+import sys
+import threading
 
 
 _FINGERPRINT_EPOCH = ContextVar("factory_structural_fingerprint_epoch", default=None)
-_AST_DUMP_OPTIONS = dict.fromkeys({"show_empty"} & ast.dump.__kwdefaults__.keys(), True)
+_STOCK_AST_PARSE = ast.parse
+_AST_FP_MAX_ENTRIES = 4096
+_AST_FP_MAX_DISK_BYTES = 1024 * 1024
+_AST_FP_LOCK = threading.RLock()
+_AST_FP_CACHE: OrderedDict[str, str] = OrderedDict()
+_AST_FP_DISK_PATH: Path | None = None
+_AST_FP_DISK_LOADED = False
+_AST_FP_DISK_DIRTY = False
+_HEX_CHARS = frozenset("0123456789abcdef")
+
+
+def _ast_fingerprint_cache_path() -> Path | None:
+    raw = os.environ.get("FACTORY_SCAN_CACHE_DIR", "").strip()
+    if raw in {"0", "false", "off", "none"}:
+        return None
+    base = Path(raw) if raw else Path.home() / ".cache" / "factoryline" / "scan-v2"
+    if not base.is_absolute() or base.is_symlink():
+        return None
+    return base / "ast-fingerprints-v3.json"
+
+
+def _ensure_ast_fingerprint_disk_loaded() -> None:
+    global _AST_FP_DISK_PATH, _AST_FP_DISK_LOADED, _AST_FP_DISK_DIRTY
+    path = _ast_fingerprint_cache_path()
+    if _AST_FP_DISK_LOADED and path == _AST_FP_DISK_PATH:
+        return
+    _AST_FP_DISK_PATH = path
+    _AST_FP_DISK_LOADED = True
+    _AST_FP_DISK_DIRTY = False
+    if path is None:
+        return
+    try:
+        for key, value in ast_disk_entries(path, _AST_FP_MAX_DISK_BYTES).items():
+            if (
+                isinstance(key, str)
+                and isinstance(value, str)
+                and len(value) == 64
+                and not (set(value) - _HEX_CHARS)
+            ):
+                _AST_FP_CACHE[key] = value
+                if len(_AST_FP_CACHE) > _AST_FP_MAX_ENTRIES:
+                    _AST_FP_CACHE.popitem(last=False)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return
+
+
+def flush_captured_ast_fingerprint_cache() -> None:
+    """Atomically persist content-addressed initial capture fingerprints to disk."""
+    global _AST_FP_DISK_DIRTY
+    with _AST_FP_LOCK:
+        if not _AST_FP_DISK_DIRTY:
+            return
+        path = _ast_fingerprint_cache_path()
+        if path is None:
+            _AST_FP_DISK_DIRTY = False
+            return
+        snapshot = dict(_AST_FP_CACHE)
+        _AST_FP_DISK_DIRTY = False
+    write_ast_disk_entries(path, snapshot, _AST_FP_MAX_DISK_BYTES, _replace_with_retry)
+
+
+def _stock_ast_capture(tree, raw, source_sha256):
+    return (
+        type(tree) is ast.Module
+        and (isinstance(raw, bytes) or raw is True)
+        and isinstance(source_sha256, str)
+        and getattr(tree, "_oracle_source_sha256", None) == source_sha256
+        and ast.parse is _STOCK_AST_PARSE
+        and ast.dump is _effects._AST_DUMP
+        and structural_ast_fingerprint is _STOCK_STRUCTURAL_AST_FINGERPRINT
+    )
+
+
+def captured_source_ast_fingerprint(tree, raw, source_sha256, *, flush=True):
+    """Cache initial capture digests for freshly parsed verified bytes only."""
+    global _AST_FP_DISK_DIRTY
+    if not _stock_ast_capture(tree, raw, source_sha256):
+        return structural_ast_fingerprint(tree)
+    ver = sys.version_info
+    key = f"{source_sha256}:{ver[0]}.{ver[1]}.{ver[2]}:v3:{int(_effects._SHOW_NONE)}"
+    with _AST_FP_LOCK:
+        _ensure_ast_fingerprint_disk_loaded()
+        cached = _AST_FP_CACHE.get(key)
+        if cached is not None:
+            _AST_FP_CACHE.move_to_end(key)
+            return cached
+    digest = structural_ast_fingerprint(tree)
+    with _AST_FP_LOCK:
+        _AST_FP_CACHE[key] = digest
+        _AST_FP_CACHE.move_to_end(key)
+        if len(_AST_FP_CACHE) > _AST_FP_MAX_ENTRIES:
+            _AST_FP_CACHE.popitem(last=False)
+        _AST_FP_DISK_DIRTY = True
+    if flush:
+        flush_captured_ast_fingerprint_cache()
+    return digest
 
 
 def structural_ast_fingerprint(tree):
@@ -32,8 +248,16 @@ def structural_ast_fingerprint(tree):
     if tree not in epoch.fingerprints:
         if not all(epoch.index.validate(path) for path in paths):
             return _uncached_structural_ast_fingerprint(tree)
-        epoch.fingerprints[tree] = _uncached_structural_ast_fingerprint(tree)
+        seed = epoch.verified_seeds.get(tree)
+        if type(seed) is not str or not all(
+            epoch.index.producer_fingerprints.get(path) == seed for path in paths
+        ):
+            seed = _uncached_structural_ast_fingerprint(tree)
+        epoch.fingerprints[tree] = seed
     return epoch.fingerprints[tree]
+
+
+_STOCK_STRUCTURAL_AST_FINGERPRINT = structural_ast_fingerprint
 
 
 @contextmanager
@@ -42,11 +266,15 @@ def prepared_security_snapshot_batch(audit, workspace, model_out, inputs):
     accepted = False
     try:
         source = (model_out or {}).get("source")
+        seeds = None
         if source is not None:
-            _prepare_security_snapshot_owner(
+            seeds = _prepare_security_snapshot_owner(
                 audit, workspace, model_out, source, inputs
             )
         with audit._security_snapshot_analysis_batch(model_out):
+            epoch = _FINGERPRINT_EPOCH.get()
+            if seeds and epoch is not None and epoch.active and epoch.index is source:
+                epoch.verified_seeds = seeds
             yield
         accepted = True
     finally:
@@ -56,6 +284,7 @@ def prepared_security_snapshot_batch(audit, workspace, model_out, inputs):
 
 def _prepare_security_snapshot_owner(audit, workspace, model_out, source, inputs):
     from .credential_role_constructor_provider import (
+        _STOCK_ORACLE_TREE_FP_CODE,
         security_snapshot_model,
         verified_security_tree,
     )
@@ -113,6 +342,20 @@ def _prepare_security_snapshot_owner(audit, workspace, model_out, source, inputs
     ):
         raise audit.RuntimeAuditError("E_INPUT_CHANGED", "Snapshot repair rejected.")
     model_out["source"] = model
+    if not stale and _stock_fingerprint_helpers(audit, _STOCK_ORACLE_TREE_FP_CODE):
+        return {tree: original_fingerprints[p] for p, tree in original_trees.items()}
+    return None
+
+
+def _stock_fingerprint_helpers(audit, code):
+    return (
+        getattr(audit._oracle_tree_fingerprint, "__code__", None) is code
+        and getattr(audit, "structural_ast_fingerprint", None)
+        is _STOCK_STRUCTURAL_AST_FINGERPRINT
+        and structural_ast_fingerprint is _STOCK_STRUCTURAL_AST_FINGERPRINT
+        and _uncached_structural_ast_fingerprint is _STOCK_UNCACHED_FP
+        and fingerprint_helpers_current(sys.modules[__name__], _effects)
+    )
 
 
 def _authenticated_snapshot_inventory(
@@ -166,13 +409,24 @@ def fingerprint_epoch(memo, state):
     for path, tree in index.snapshots.items():
         if type(tree) is ast.Module:
             owned.setdefault(tree, []).append(path)
+    raws = (v for v in index.source_bytes.values() if type(v) is bytes)
+    digests = {raw: hashlib.sha256(raw).hexdigest() for raw in raws}
     epoch = SimpleNamespace(
         index=index,
         state=state,
         owned=owned,
         fingerprints={},
+        verified_seeds={},
         active=False,
         query_facts=None,
+        provider_walks={},
+        provider_parents={},
+        provider_imports={},
+        registry_syntax={},
+        terminal_events={},
+        registry_candidates={},
+        provider_digests=MappingProxyType(digests),
+        provider_inputs={},
     )
 
     def helpers():
@@ -197,6 +451,15 @@ def fingerprint_epoch(memo, state):
         yield epoch
     finally:
         epoch.active = False
+        epoch.verified_seeds = None
+        epoch.provider_walks.clear()
+        epoch.provider_parents.clear()
+        epoch.provider_imports.clear()
+        epoch.terminal_events.clear()
+        epoch.registry_syntax.clear()
+        epoch.registry_candidates.clear()
+        epoch.provider_digests = None
+        epoch.provider_inputs.clear()
         _FINGERPRINT_EPOCH.reset(token)
 
 
@@ -226,92 +489,271 @@ def bind_fingerprint_epoch(check_binding):
     return check
 
 
+def _attrs(obj, names):
+    return tuple(getattr(obj, n) for n in names.split())
+
+
 def _fingerprint_epoch_helpers():
     """Use the producer's existing callable identity/code epoch protocol."""
-    from . import credential_role_constructor_provider as provider
-    from . import credential_role_identity_effects as effects
+    from . import (
+        credential_role_constructor_provider as provider,
+        credential_role_identity_effects as effects,
+        credential_role_paths as paths,
+        review_audits,
+    )
 
+    from .audit_action_refs import _query_owner, _valid_owned_roots
+
+    mod = sys.modules[__name__]
+    ab = getattr(provider.ClassChainMemo, "analysis_batch", None)
     return (
-        fingerprint_epoch,
+        *_attrs(
+            mod,
+            "fingerprint_epoch bind_fingerprint_epoch _fingerprint_epoch_helpers "
+            "structural_ast_fingerprint _provider_source_digest _is_plain_const "
+            "_uncached_structural_ast_fingerprint _py_structural_ast_fingerprint "
+            "_structural_ast_leaf_digest native_fingerprint fingerprint_helpers_current "
+            "_bounded_dump_digest _fp_loc_tail _fp_ctx_str _push_ast_children "
+            "_stock_ast_fields _subtree_ast_sizes _node_subtree_total "
+            "_fast_subtree_ast_sizes _measure_ast_branch _fp_is_plain_leaf "
+            "_queue_unmeasured_children _structural_ast_fields _iter_ast_nodes "
+            "_direct_ast_children _collect_comp_targets _collect_import_bound_names "
+            "_bound_names _bound_names_uncached _walk_bound_names _binding_name "
+            "_FUNCTION_NODES _FINGERPRINT_EPOCH epoch_binding_occurrences "
+            "binding_walker_epoch _owned_ast_query_facts _owned_ast_query_nodes "
+            "_owned_ast_query_covers provider_walk provider_imports _ast_parent_map "
+            "provider_inputs provider_registry_possible _captured_import_candidates "
+            "_raw_import_candidates _bind_import_parent_mapping "
+            "_captured_import_statement _attrs",
+        ),
         fingerprint_epoch.__wrapped__,
-        bind_fingerprint_epoch,
-        _fingerprint_epoch_helpers,
-        structural_ast_fingerprint,
-        _uncached_structural_ast_fingerprint,
-        _structural_ast_leaf_digest,
-        _structural_ast_fields,
-        _iter_ast_nodes,
-        _bound_names,
-        _bound_names_uncached,
-        _binding_name,
-        _FUNCTION_NODES,
-        _FINGERPRINT_EPOCH,
+        _query_owner,
+        _valid_owned_roots,
+        *_attrs(
+            paths,
+            "terminal_events registry_helpers_current registry_query_nodes "
+            "_registry_root _registry_candidate _registry_aliases",
+        ),
+        _stock_fingerprint_helpers,
+        *_attrs(
+            _effects,
+            "bounded_ast_text _compact_ast_text _direct_ast_children "
+            "_node_subtree_total _queue_unmeasured_children",
+        ),
         SimpleNamespace,
-        ast.Module,
-        ast.AST,
-        ast.dump,
-        ast.parse,
-        ast.iter_child_nodes,
         hashlib.sha256,
         OrderedDict,
-        provider.SourceSnapshotIndex,
-        provider.SourceSnapshotIndex.__init__,
-        provider.SourceSnapshotIndex.validate,
-        provider.SourceSnapshotIndex._matches_snapshot,
-        provider._ast_matches_source,
-        provider._view,
+        *_attrs(ast, "Module AST dump parse iter_child_nodes walk iter_fields"),
+        *_attrs(
+            provider,
+            "SourceSnapshotIndex _ast_matches_source _view copy ast hashlib "
+            "ClassChainMemo _helper_snapshot _helper_identity _provider_snapshot "
+            "_same_helper_epoch helper_epochs_valid binding_occurrences "
+            "_binding_occurrence_events _binds _SCOPES _COMPREHENSIONS",
+        ),
+        *_attrs(provider.SourceSnapshotIndex, "__init__ validate _matches_snapshot"),
         provider.copy.deepcopy,
-        provider.ast,
-        provider.hashlib,
         effects.bind_fingerprint_epoch,
-        provider.ClassChainMemo,
         getattr(provider.ClassChainMemo, "valid", None),
         getattr(provider.ClassChainMemo, "matches", None),
-        getattr(provider.ClassChainMemo, "analysis_batch", None),
-        getattr(
-            getattr(provider.ClassChainMemo, "analysis_batch", None),
-            "__wrapped__",
-            None,
+        ab,
+        getattr(ab, "__wrapped__", None),
+        review_audits.provider_imports,
+        MappingProxyType,
+        *_attrs(
+            provider.finite_capture,
+            "_provider_alias_bindings _provider_events "
+            "_provider_call_argument _PROVIDER_EVENT_TYPES _provider_mutation_for_node",
         ),
-        provider._helper_snapshot,
-        provider._helper_identity,
-        provider._provider_snapshot,
-        provider._same_helper_epoch,
-        provider.helper_epochs_valid,
-        epoch_binding_occurrences,
-        binding_walker_epoch,
-        _owned_ast_query_facts,
-        _owned_ast_query_nodes,
-        _captured_import_candidates,
-        _raw_import_candidates,
-        _bind_import_parent_mapping,
-        _captured_import_statement,
-        provider.binding_occurrences,
-        provider._binding_occurrence_events,
-        provider._binds,
-        provider._SCOPES,
-        provider._COMPREHENSIONS,
-        ast.walk,
-        ast.iter_fields,
     )
 
 
-def _owned_ast_query_nodes(epoch):
-    """Build strong node membership once, enrolling every owning module path."""
-    nodes = {}
-    for module, paths in epoch.owned.items():
-        if not all(epoch.index.validate(path) for path in paths):
+def _foreign_source_silent(module, source_path, data, source_hash, root):
+    """Prove from text that a parsed file cannot record a path under `root`.
+
+    Every recorded path starts with an imported module name or an identifier, so
+    the root must appear in the source. Python reads identifiers in NFKC form, so
+    other text is searched in that form. A file that did not parse is never silent.
+    """
+    if root is None:
+        return False
+    context = getattr(module, "_security_oracle_context", None)
+    model = context.get("_security_source_model") if type(context) is dict else None
+    tree = getattr(model, "snapshots", {}).get(source_path)
+    if getattr(tree, "_oracle_source_sha256", None) != source_hash:
+        return False
+    store = (
+        context.get("_security_provider_batch_index") if type(context) is dict else None
+    )
+    if type(store) is dict:
+        # Per-source entries must not evict the shared provider inventories.
+        store = store.setdefault("_source_encoding", {})
+    cached_enc = cached_utf8_ascii_flags(
+        data,
+        source_hash,
+        store,
+        _FINGERPRINT_EPOCH.get(),
+        tokenize.detect_encoding,
+        io.BytesIO,
+    )
+    if not cached_enc or not cached_enc[0]:
+        return False  # Another codec can spell the name with different bytes.
+    if cached_enc[1] and root.isascii():
+        return foreign_root_absent_ascii(data, root.encode())
+    from .source_provenance import normalized_provider_source
+
+    data_nfkc = normalized_provider_source(data, store, unicodedata.normalize)
+    return (
+        data_nfkc is not None
+        and unicodedata.normalize("NFKC", root).encode("utf-8", "surrogatepass")
+        not in data_nfkc
+    )
+
+
+def _provider_source_digest(module, data):
+    """Share hashes only for exact immutable source bytes in the current owned batch."""
+    epoch = _FINGERPRINT_EPOCH.get()
+    if (
+        epoch is not None
+        and epoch.active
+        and type(module) is ast.Module
+        and module in epoch.owned
+        and type(data) is bytes
+    ):
+        stored = epoch.provider_digests.get(data)
+        if stored is not None:
+            return stored
+    return hashlib.sha256(data).hexdigest()
+
+
+def provider_walk(index, tree, excluded, callback):
+    """Share a module traversal only inside its validated, read-only batch."""
+    epoch = _FINGERPRINT_EPOCH.get()
+    owned = epoch and epoch.active and epoch.index is index and tree in epoch.owned
+    if not owned or excluded or callback is not None:
+        return [node for node in ast.walk(tree) if node not in excluded]
+    if tree not in epoch.provider_walks:
+        epoch.provider_walks[tree] = tuple(fast_ast_nodes(tree))
+    return epoch.provider_walks[tree]
+
+
+def provider_imports(nodes):
+    """Project only ordered import syntax. Never cache aliases or policy decisions."""
+    if type(nodes) is not tuple or not nodes or type(nodes[0]) is not ast.Module:
+        return nodes
+    epoch = _FINGERPRINT_EPOCH.get()
+    tree = nodes[0]
+    if not (epoch and epoch.active and epoch.provider_walks.get(tree) is nodes):
+        return nodes
+    if tree not in epoch.provider_imports:
+        epoch.provider_imports[tree] = tuple(
+            n for n in nodes if isinstance(n, (ast.Import, ast.ImportFrom))
+        )
+    return epoch.provider_imports[tree]
+
+
+def _is_plain_const(node):
+    return type(node) is ast.Constant and not isinstance(
+        node.__dict__.get("value"), (ast.AST, list)
+    )
+
+
+def _ast_parent_map(nodes, *, by_id=True):
+    """Map child AST nodes (or their ids) to parent nodes with stock fast path."""
+    parents, stock, ast_cls, list_cls = {}, _stock_ast_fields(), ast.AST, list
+    for node in nodes:
+        nt, nd = type(node), node.__dict__
+        if not stock or "_fields" in nd or nt.__module__ != "ast":
+            for child in ast.iter_child_nodes(node):
+                parents[id(child) if by_id else child] = node
             continue
-        pending = [module]
-        while pending:
-            node = pending.pop()
-            row = nodes.get(id(node))
-            owners = row[1:] if row is not None else ()
-            if module in owners:
-                continue
-            nodes[id(node)] = (node, *owners, module)
-            pending.extend(ast.iter_child_nodes(node))
-    return nodes
+        if _is_plain_const(node):
+            continue
+        for field in nt._fields:
+            val = nd.get(field)
+            if isinstance(val, list_cls):
+                for item in val:
+                    if isinstance(item, ast_cls):
+                        parents[id(item) if by_id else item] = node
+            elif isinstance(val, ast_cls):
+                parents[id(val) if by_id else val] = node
+    return parents
+
+
+def _owned_walk_tree(epoch, nodes):
+    if epoch and epoch.active and type(nodes) is tuple and nodes:
+        if epoch.provider_walks.get(nodes[0]) is nodes:
+            return nodes[0]
+
+
+def provider_inputs(nodes):
+    """Reuse syntax indexes for exact owned walks. Re-evaluate all policy decisions."""
+    from .finite_capture import _provider_alias_bindings
+
+    epoch = _FINGERPRINT_EPOCH.get()
+    tree = _owned_walk_tree(epoch, nodes)
+    if tree is not None and tree in epoch.provider_inputs:
+        return epoch.provider_inputs[tree]
+    parents = epoch.provider_parents.get(tree) if tree is not None else None
+    if parents is None:
+        parents = _ast_parent_map(nodes, by_id=True)
+    bindings = _provider_alias_bindings(nodes)
+    if tree is None:
+        return parents, bindings
+    groups = {name: tuple(values) for name, values in bindings.items()}
+    frozen = MappingProxyType(groups)
+    epoch.provider_inputs[tree] = MappingProxyType(parents), frozen
+    return epoch.provider_inputs[tree]
+
+
+def provider_registry_possible(nodes, aliases, audit, path_helpers):
+    """Exclude registry paths only when a complete owned walk has no matching syntax."""
+    values = tuple(value for value in aliases.values() if isinstance(value, str))
+    if any(value.startswith("sys.modules") for value in values):
+        return True
+    if "sys" not in values:
+        return False
+    epoch = _FINGERPRINT_EPOCH.get()
+    from .credential_role_paths import registry_helpers_current
+
+    tree = _owned_walk_tree(epoch, nodes)
+    if tree is None or not registry_helpers_current(audit, path_helpers):
+        return True
+    syntax = epoch.registry_syntax
+    if tree not in syntax:
+        attrs = (n.attr for n in nodes if isinstance(n, ast.Attribute))
+        syntax[tree] = "modules" in attrs
+    return syntax[tree]
+
+
+def _owned_ast_query_nodes(epoch, facts, module):
+    """Enroll one owned module after validating every path that owns it."""
+    facts.waiting.pop(module)
+    if not all(epoch.index.validate(path) for path in epoch.owned[module]):
+        return
+    if ast.walk is not _ORIG_AST_WALK:
+        return
+    walk = epoch.provider_walks.get(module) or fast_ast_nodes(module, limit=500_000)
+    if walk is None:
+        return
+    for node in walk:
+        facts.nodes.setdefault(id(node), (node, module))
+    decl = ast.Global, ast.Nonlocal
+    if _stock_ast_fields() and not any(isinstance(n, decl) for n in walk):
+        facts.no_declarations.add(module)
+
+
+def _owned_ast_query_covers(epoch, facts, roots):
+    """An unknown owner skips this cache, never the underlying syntax query."""
+    from .audit_action_refs import _query_owner, _valid_owned_roots
+
+    if _valid_owned_roots(facts, roots):
+        return True
+    for root in roots:
+        owner = _query_owner(root, facts)
+        if owner in facts.waiting:
+            _owned_ast_query_nodes(epoch, facts, owner)
+    return _valid_owned_roots(facts, roots)
 
 
 def _owned_ast_query_facts(epoch, roots, *, source=None):
@@ -325,11 +767,16 @@ def _owned_ast_query_facts(epoch, roots, *, source=None):
         return None
     if epoch.query_facts is None:
         epoch.query_facts = SimpleNamespace(
-            nodes=_owned_ast_query_nodes(epoch), bindings={}, imports={}, bound_names={}
+            nodes={},
+            no_declarations=set(),
+            top_level={id(stmt): mod for mod in epoch.owned for stmt in mod.body},
+            waiting=dict.fromkeys(epoch.owned),
+            bindings={},
+            imports={},
+            bound_names={},
         )
-    from .audit_action_refs import _valid_owned_roots
-
-    return epoch.query_facts if _valid_owned_roots(epoch.query_facts, roots) else None
+    facts = epoch.query_facts
+    return facts if _owned_ast_query_covers(epoch, facts, roots) else None
 
 
 def binding_walker_epoch():
@@ -337,12 +784,8 @@ def binding_walker_epoch():
     from . import credential_role_constructor_provider as provider
 
     return tuple(
-        (
-            helper,
-            getattr(helper, "__code__", None),
-            id(getattr(helper, "__defaults__", None)),
-        )
-        for helper in (
+        (fn, getattr(fn, "__code__", None), id(getattr(fn, "__defaults__", None)))
+        for fn in (
             provider.binding_occurrences,
             provider._binding_occurrence_events,
             provider._binds,
@@ -376,12 +819,255 @@ def epoch_binding_occurrences(statements, name, per_pass_facts):
     return roots, names[name]
 
 
+_STOCK_SUBTREE_AST_SIZES = _subtree_ast_sizes
+_FP_LEAF_TYPES = frozenset(
+    sub
+    for cls in ast.AST.__subclasses__()
+    for sub in (
+        [cls]
+        + cls.__subclasses__()
+        + [s2 for s1 in cls.__subclasses__() for s2 in s1.__subclasses__()]
+    )
+    if getattr(sub, "_fields", None) == ()
+) | {ast.Constant}
+_FP_NAME_TYPE = ast.Name
+_FP_LOAD_STORE_DEL = frozenset((ast.Load, ast.Store, ast.Del))
+_FP_MISSING = object()
+_FP_FAST_META: dict[
+    type, tuple[str, str, tuple[tuple[str, str, bool], ...], bool, bool]
+] = {}
+
+
+def _fp_is_plain_leaf(
+    node, leaf_types=_FP_LEAF_TYPES, name_t=_FP_NAME_TYPE, lsd=_FP_LOAD_STORE_DEL
+) -> int:
+    """Return exact subtree size (1 or 2) for stdlib leaf AST nodes, else 0."""
+    t = type(node)
+    if t in leaf_types:
+        if t is ast.Constant and not _is_plain_const(node):
+            return 0
+        return 0 if "_fields" in node.__dict__ else 1
+    if t is name_t:
+        ndict = node.__dict__
+        if "_fields" in ndict or type(ndict.get("id")) is not str:
+            return 0
+        ctx = ndict.get("ctx")
+        if type(ctx) in lsd and "_fields" not in ctx.__dict__:
+            return 2
+    return 0
+
+
+def _measure_ast_branch(node, sizes, depth):
+    """Visit each branch once. Zero marks an ancestor still being measured."""
+    key = id(node)
+    previous = sizes.get(key)
+    if previous is not None:
+        if not previous:
+            raise RecursionError("cyclic AST")
+        return previous
+    if depth >= 128:
+        raise RecursionError("deep AST")
+    sizes[key] = 0
+    total, ndict, missing = 1, node.__dict__, _FP_MISSING
+    ast_cls, list_cls, plain = ast.AST, list, _fp_is_plain_leaf
+    for field in node._fields:
+        child = ndict.get(field, missing)
+        if child is missing:
+            child = getattr(node, field, None)
+        if type(child) is list_cls or isinstance(child, list_cls):
+            for item in child:
+                if isinstance(item, ast_cls):
+                    total += plain(item) or _measure_ast_branch(item, sizes, depth + 1)
+        elif isinstance(child, ast_cls):
+            total += plain(child) or _measure_ast_branch(child, sizes, depth + 1)
+    # Visit later siblings even at saturation so cycles cannot hide behind a wide prefix.
+    sizes[key] = total if total < 129 else 129
+    return sizes[key]
+
+
+def _fast_subtree_ast_sizes(root) -> dict[int, int]:
+    """Size common shallow trees without allocating child lists and stack frames."""
+    if not isinstance(root, ast.AST):
+        return {}
+    sizes = {}
+    try:
+        sizes[id(root)] = _fp_is_plain_leaf(root) or _measure_ast_branch(root, sizes, 0)
+    except RecursionError:
+        return _subtree_ast_sizes(root)
+    return sizes
+
+
+def _fp_class_meta(t):
+    meta = _FP_FAST_META.get(t)
+    if meta is None and t.__module__ in _effects._STDLIB_AST_MODS:
+        fields, attrs = t._fields, t._attributes
+        defaults = frozenset(f for f in fields if getattr(t, f, _FP_MISSING) is None)
+        f_prefixes = tuple((f, f + "=", f in defaults) for f in fields)
+        meta = (
+            t.__name__ + "(",
+            t.__name__ + "()",
+            f_prefixes,
+            bool(attrs),
+            attrs == _effects._LOCATION,
+        )
+        _FP_FAST_META[t] = meta
+    return meta
+
+
+def _fp_emit_attribute(ndict, emit) -> bool:
+    tail, ctx_s = _fp_loc_tail(ndict), _fp_ctx_str(ndict)
+    if tail is None or ctx_s is None or "value" not in ndict or "attr" not in ndict:
+        return False
+    emit("Attribute(value=")
+    _fp_emit_compact_node(ndict["value"], emit)
+    emit(f", attr={ndict['attr']!r}, ctx={ctx_s}{tail}")
+    return True
+
+
+def _fp_emit_call(ndict, emit) -> bool:
+    tail = _fp_loc_tail(ndict)
+    if tail is None or not (
+        "func" in ndict and "args" in ndict and "keywords" in ndict
+    ):
+        return False
+    emit("Call(func=")
+    _fp_emit_compact_node(ndict["func"], emit)
+    emit(", args=")
+    _fp_emit_compact_node(ndict["args"], emit)
+    emit(", keywords=")
+    _fp_emit_compact_node(ndict["keywords"], emit)
+    emit(tail)
+    return True
+
+
+def _fp_emit_expr(ndict, emit) -> bool:
+    tail = _fp_loc_tail(ndict)
+    if tail is None or "value" not in ndict:
+        return False
+    emit("Expr(value=")
+    _fp_emit_compact_node(ndict["value"], emit)
+    emit(tail)
+    return True
+
+
+def _fp_emit_keyword(ndict, emit) -> bool:
+    tail = _fp_loc_tail(ndict)
+    if tail is None or "value" not in ndict:
+        return False
+    arg_v = ndict.get("arg")
+    emit(
+        "keyword(value="
+        if arg_v is None and not _effects._SHOW_NONE
+        else f"keyword(arg={arg_v!r}, value="
+    )
+    _fp_emit_compact_node(ndict["value"], emit)
+    emit(tail)
+    return True
+
+
+_FP_EMITTERS = {
+    ast.Name: _fp_emit_name,
+    ast.Constant: _fp_emit_constant,
+    ast.Attribute: _fp_emit_attribute,
+    ast.Call: _fp_emit_call,
+    ast.Expr: _fp_emit_expr,
+    ast.keyword: _fp_emit_keyword,
+}
+
+
+def _fp_emit_standard_node(node, ndict, meta, emit) -> None:
+    open_p, empty_r, f_prefixes, has_attrs, is_loc = meta
+    if not f_prefixes and not has_attrs:
+        emit(empty_r)
+        return
+    tail = None
+    if has_attrs:
+        tail = _fp_loc_tail(ndict) if is_loc else None
+        if tail is None:
+            emit(ast.dump(node, include_attributes=True, **_effects._DUMP_OPTIONS))
+            return
+    emit(open_p)
+    first, show_none = True, _effects._SHOW_NONE
+    for name, pref, is_def in f_prefixes:
+        val = ndict.get(name, _FP_MISSING)
+        if val is _FP_MISSING:
+            val = getattr(node, name)
+        if val is None and not show_none and is_def:
+            continue
+        if not first:
+            emit(", ")
+        first = False
+        emit(pref)
+        _fp_emit_compact_node(val, emit)
+    emit(tail[2:] if (tail is not None and first) else (tail or ")"))
+
+
+def _fp_emit_compact_node(node, emit) -> None:
+    t = type(node)
+    if t is str or t is int or node is None or t is bool:
+        emit(repr(node))
+        return
+    if t is list or isinstance(node, list):
+        emit("[")
+        for i, item in enumerate(node):
+            if i:
+                emit(", ")
+            _fp_emit_compact_node(item, emit)
+        emit("]")
+        return
+    if not isinstance(node, ast.AST):
+        emit(repr(node))
+        return
+    ndict = node.__dict__
+    if "_fields" not in ndict and "_attributes" not in ndict:
+        empty = _FP_EMPTY_EMITTERS.get(t)
+        if empty is not None:
+            emit(empty)
+            return
+        spec = _FP_EMITTERS.get(t)
+        if spec is not None and spec(ndict, emit):
+            return
+        meta = _FP_FAST_META.get(t) or _fp_class_meta(t)
+        if meta is not None:
+            _fp_emit_standard_node(node, ndict, meta, emit)
+            return
+    emit(ast.dump(node, include_attributes=True, **_effects._DUMP_OPTIONS))
+
+
+def _bounded_dump_digest(value):
+    if ast.dump is _effects._AST_DUMP:
+        out: list[str] = []
+        try:
+            _fp_emit_compact_node(value, out.append)
+            dump = "".join(out)
+        except (KeyError, AttributeError):
+            dump = ast.dump(value, include_attributes=True, **_effects._DUMP_OPTIONS)
+    else:
+        dump = _effects.bounded_ast_text(value)
+    return hashlib.sha256(
+        b"BOUNDED_DUMP\0" + dump.encode("utf-8", "surrogatepass")
+    ).digest()
+
+
 def _uncached_structural_ast_fingerprint(tree):
     """Hash declared syntax with bounded per-call reuse, excluding sidecars."""
-    memo, active = OrderedDict(), set()
+    return native_fingerprint(
+        tree, sys.modules[__name__], _effects
+    ) or _py_structural_ast_fingerprint(tree)
+
+
+def _py_structural_ast_fingerprint(tree):
+    memo, active = {}, set()
+    sizes = (
+        _fast_subtree_ast_sizes(tree)
+        if _subtree_ast_sizes is _STOCK_SUBTREE_AST_SIZES
+        else _subtree_ast_sizes(tree)
+    )
     frames = [
         (iter((tree,)), hashlib.sha256(b"factory.structural-ast-digest.v3\0"), None)
     ]
+    ast_cls, list_cls = ast.AST, list
+    leaf_types, name_t, lsd = _FP_LEAF_TYPES, _FP_NAME_TYPE, _FP_LOAD_STORE_DEL
     while frames:
         children, digest, identity = frames[-1]
         value = next(children, StopIteration)
@@ -391,67 +1077,83 @@ def _uncached_structural_ast_fingerprint(tree):
             active.discard(identity)
             memo[identity] = result
             if len(memo) > 512:
-                memo.popitem(last=False)
+                memo.pop(next(iter(memo)))
             if frames:
                 frames[-1][1].update(result)
             continue
-        if isinstance(value, (ast.AST, list)):
+        vt = type(value)
+        is_list = vt is list_cls
+        is_ast = not is_list and isinstance(value, ast_cls)
+        if is_ast or is_list or isinstance(value, list_cls):
             identity = id(value)
-            if identity in memo:
-                digest.update(memo[identity])
+            cached = memo.get(identity)
+            if cached is not None:
+                digest.update(cached)
                 continue
             if identity in active:
                 raise ValueError("cyclic AST structural fields")
-            leaf = _structural_ast_leaf_digest(value)
-            if leaf is not None:
+            if is_ast and (
+                _fp_is_plain_leaf(value, leaf_types, name_t, lsd)
+                or sizes.get(identity, 129) <= 128
+            ):
+                # Reuse only within this traversal. AST objects may change between calls.
+                leaf = _bounded_dump_digest(value)
+                memo[identity] = leaf
+                if len(memo) > 512:
+                    memo.pop(next(iter(memo)))
                 digest.update(leaf)
                 continue
             active.add(identity)
-            children = (
-                _structural_ast_fields(value)
-                if isinstance(value, ast.AST)
-                else iter(value)
-            )
+            children = _structural_ast_fields(value) if is_ast else iter(value)
             frames.append(
                 (
                     children,
-                    hashlib.sha256(type(value).__name__.encode() + b"\0"),
+                    hashlib.sha256(
+                        (vt.__name__.encode() if is_ast else b"list") + b"\0"
+                    ),
                     identity,
                 )
             )
         else:
             encoded = repr(value).encode("utf-8", "surrogatepass")
             digest.update(
-                type(value).__name__.encode()
+                vt.__name__.encode()
                 + b":"
                 + str(len(encoded)).encode()
                 + b":"
                 + encoded
             )
-    return result.hex()
+    out = result.hex()
+    mark_computed_fp(tree, out)
+    return out
+
+
+_STOCK_UNCACHED_FP = _uncached_structural_ast_fingerprint
+_FP_STOCK = fingerprint_helpers(sys.modules[__name__])
 
 
 def _structural_ast_leaf_digest(value):
     """Use the compact stdlib encoding only for a bounded syntax subtree."""
-    from itertools import islice
-
-    if (
-        not isinstance(value, ast.AST)
-        or len(tuple(islice(_iter_ast_nodes(value), 129))) > 128
-    ):
+    if not isinstance(value, ast.AST):
         return None
-    dump = ast.dump(value, include_attributes=True, **_AST_DUMP_OPTIONS)
-    return hashlib.sha256(
-        b"BOUNDED_DUMP\0" + dump.encode("utf-8", "surrogatepass")
-    ).digest()
+    pending = [value]
+    remaining = 127  # The root consumes one slot. Count children before queuing.
+    while pending:
+        for child in _direct_ast_children(pending.pop()):
+            if not remaining:
+                return None
+            remaining -= 1
+            pending.append(child)
+    return _bounded_dump_digest(value)
 
 
 def _structural_ast_fields(node):
     """Enumerate canonical syntax fields, excluding mutable scanner sidecars."""
+    ndict = node.__dict__
     for name in (*node._fields, *node._attributes):
-        if hasattr(node, name):
+        if name in ndict:
             yield name
-            yield getattr(node, name)
+            yield ndict[name]
 
 
 def _shell_import_aliases(nodes, audit, provider, *, package=None):
@@ -459,7 +1161,7 @@ def _shell_import_aliases(nodes, audit, provider, *, package=None):
     from .mock_fixture_provenance import _django_import_rows
 
     origins, relative = defaultdict(set), {}
-    for node in nodes:
+    for node in provider_imports(nodes):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 root = alias.name.split(".")[0]
@@ -517,7 +1219,6 @@ def application_configuration_names(paths=()):
 
 def application_profile_configuration(root, read_source, limit):
     """Capture unparsed selector bytes; neither presence nor content grants authority."""
-    from itertools import islice
     from .context_efficiency import _has_reparse_ancestor
     from .review_audits import MAX_SECURITY_SOURCE_FILES
 
@@ -649,6 +1350,207 @@ def import_source_choices(
         )
         choices.extend((value, "package") for value in values)
     return choices
+
+
+def _context_shadow(node):
+    if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+        return node.id
+    if isinstance(node, ast.arg):
+        return node.arg
+    if isinstance(
+        node,
+        (
+            ast.FunctionDef,
+            ast.AsyncFunctionDef,
+            ast.ClassDef,
+            ast.ExceptHandler,
+            ast.MatchAs,
+            ast.MatchStar,
+        ),
+    ):
+        return node.name
+    if isinstance(node, ast.MatchMapping):
+        return node.rest
+    return None
+
+
+def _context_statement_lists(node):
+    for _, children in ast.iter_fields(node):
+        if (
+            isinstance(children, list)
+            and children
+            and isinstance(children[0], ast.stmt)
+        ):
+            yield children
+
+
+def _context_bindings(tree):
+    """Match calls only inside the lexical suite following their import."""
+    bindings, calls = defaultdict(set), defaultdict(set)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            calls[node.func.id].add(node.lineno)
+        elif isinstance(node, ast.Import):
+            for item in node.names:
+                bindings[item.asname or item.name.split(".")[0]].add(None)
+        elif shadow := _context_shadow(node):
+            bindings[shadow].add(None)
+        for body in _context_statement_lists(node):
+            _context_from_bindings(body, bindings)
+    return bindings, calls
+
+
+def _context_from_bindings(body, bindings):
+    for statement in body:
+        if isinstance(statement, ast.ImportFrom):
+            for alias in statement.names:
+                bindings[alias.asname or alias.name].add(
+                    (statement, alias.name, body[-1].end_lineno)
+                )
+
+
+def _module_bindings(nodes):
+    """Walk conditional bindings without entering nested lexical scopes."""
+    pending = list(nodes)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                yield alias.asname or alias.name.split(".")[0]
+        elif name := _context_shadow(node):
+            yield name
+        if not isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _context_exports(tree):
+    """Exclude duplicate definitions and module-level replacement bindings."""
+    result, rest = {}, []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            result[node.name] = None if node.name in result else node.lineno
+        else:
+            rest.append(node)
+    blocked = set(_module_bindings(rest))
+    if "*" in blocked:
+        return {}
+    return {name: line for name, line in result.items() if line and name not in blocked}
+
+
+def context_call_evidence(path, tree, changed):
+    """Keep routing hints private to this bounded selection snapshot."""
+    exports = _context_exports(tree)
+    if not changed:
+        return exports, [], set()
+    bindings, calls = _context_bindings(tree)
+    if "*" in bindings:
+        return exports, [], set()
+    direct = []
+    for local in sorted(calls.keys() & bindings.keys()):
+        match = _context_module_call(Path(path), bindings[local], calls[local])
+        if match:
+            direct.append(match)
+    return exports, direct, calls.keys() - bindings.keys()
+
+
+def _context_module_call(path, bindings, lines):
+    if (
+        None in bindings
+        or len({(node.level, node.module, name) for node, name, _ in bindings}) != 1
+    ):
+        return None
+    for node, name, end in sorted(bindings, key=lambda b: b[0].lineno):
+        if not node.module or node.level >= len(path.parts):
+            continue
+        line = min((n for n in lines if node.end_lineno < n <= end), default=None)
+        if line:
+            choices = import_source_choices(Path("."), path, node, node.module, None)
+            return (
+                name,
+                {candidate.as_posix() for candidate, _ in choices},
+                node.lineno,
+                line,
+            )
+    return None
+
+
+def _context_call_targets(rows, changed):
+    declared = {row["path"]: row for row in rows}
+    direct, calls, owners = {}, set(), {}
+    for path in sorted(declared):
+        row = declared[path]
+        if not row["route"]:
+            continue
+        exports, references, names = row["route"]["symbols"]
+        for name in exports:
+            owners[name] = None if name in owners else path
+        if path in changed:
+            calls.update(names)
+            for target, trace in _declared_call_targets(declared, row, references):
+                direct.setdefault(target, trace)
+    return direct, {owners[name] for name in calls if owners.get(name)}
+
+
+def _declared_call_targets(declared, caller, references):
+    for name, choices, imported, called in references:
+        matches = choices & declared.keys()
+        if len(matches) != 1:
+            continue
+        target = declared[matches.pop()]
+        if not target["route"]:
+            continue
+        line = target["route"]["symbols"][0].get(name)
+        if line:
+            yield (
+                target["path"],
+                {
+                    "caller": caller["path"],
+                    "caller_sha256": caller["sha256"],
+                    "import_line": imported,
+                    "call_line": called,
+                    "target": target["path"],
+                    "target_sha256": target["sha256"],
+                    "definition_line": line,
+                },
+            )
+
+
+def order_context_candidates(rows, changed, required) -> None:
+    """Keep required and changed sources ahead of advisory import and lexical matches."""
+    direct, targets = _context_call_targets(rows, changed)
+    for row in rows:
+        path, score = row["path"], row["score"]
+        row["required"] = path in required
+        if row["required"]:
+            stage, priority, reason = 0, 100, "required_evidence"
+        elif path in changed:
+            stage, priority, reason = 1, 80 + min(score, 19), "changed_path"
+        elif path in direct:
+            stage, priority, reason = 2, 79, "changed_import_call"
+        elif score:
+            stage, priority, reason = (
+                2,
+                50 + min(score, 28),
+                "task_terms:" + ",".join(row["matched_terms"]),
+            )
+        else:
+            stage, priority, reason = 3, 0, "bounded_fallback"
+        row.pop("trace", None)
+        if reason == "changed_import_call":
+            row["trace"] = direct[path]
+        elif stage >= 2 and path in targets:
+            reason = "changed_call_name:" + reason
+        row.update(stage=stage, priority=priority, why_selected=reason)
+    rows.sort(
+        key=lambda row: (
+            -row["priority"],
+            -row["score"],
+            not row["why_selected"].startswith("changed_call_name"),
+            row["path"],
+        )
+    )
 
 
 def import_source_bases(root, path, node, *, captured_inventory=None):
@@ -998,7 +1900,7 @@ def _captured_import_statement(node, name):
 
 
 def captured_import_module(source, path, name):
-    """Resolve an imported module through the same strict caller-relative search."""
+    """Native absolute module lookup ignores aliases. Custom resolvers may differ."""
     tree = source.snapshots.get(path)
     if not isinstance(tree, ast.Module) or not source.validate(path):
         return False, None
@@ -1006,15 +1908,12 @@ def captured_import_module(source, path, name):
     if not statements:
         return False, None
     inventory = captured_import_inventory(source)
+    resolver = resolve_import_source
+    if resolver is _NATIVE_RESOLVE and resolver.__code__ is _RESOLVE_CODE:
+        statements = statements[:1]
     targets = {
-        resolve_import_source(
-            source.root,
-            path,
-            node,
-            name,
-            inventory,
-            captured=True,
-            source_index=source,
+        resolver(
+            source.root, path, node, name, inventory, captured=True, source_index=source
         )
         for node in statements
     }
@@ -1048,6 +1947,14 @@ def _bind_import_parent_mapping(epoch, source, path):
 
         def parents():
             mapping = source.parents.get(path)
+            if isinstance(mapping, _BoundedParents):
+                return (
+                    source.parents,
+                    mapping,
+                    mapping.tree,
+                    mapping.cache,
+                    mapping._lock,
+                )
             return source.parents, mapping, *mapping, *mapping.values()
 
         epoch.state.helper_epoch[key] = (parents, _helper_snapshot(parents))
@@ -1059,7 +1966,7 @@ def _captured_import_candidates(source, path, tree, name):
     if (
         type(name) is not str
         or type(parents) is not dict
-        or type(parents.get(path)) is not dict
+        or not isinstance(parents.get(path), (dict, _BoundedParents))
     ):
         return _raw_import_candidates(source, path, tree, name)
     epoch = _FINGERPRINT_EPOCH.get()
@@ -1099,46 +2006,182 @@ def captured_symbol_imports(source, audit):
 
 def presentation_role_helpers():
     """Bind data-role caches to their shared origin, transfer and consumer machinery."""
-    from . import credential_role_paths as paths, finite_capture as transfer
-    from . import credential_role_constructor_provider as roles
+    from . import (
+        credential_role_constructor_provider as roles,
+        credential_role_paths as paths,
+        finite_capture as transfer,
+    )
     from .pytest_collection_audit import captured_pytest_helpers
 
+    keep = {
+        "_captured_field_successors",
+        "captured_call_scalar",
+        "_captured_unique_scalar_assignment",
+        "_INVALID_CAPTURED_SUCCESSORS",
+    }
     return (
         presentation_role_helpers,
         *captured_pytest_helpers(),
         *(
-            helper
-            for name, helper in vars(paths).items()
-            if name.startswith("_presentation_local_api_url_")
+            h
+            for n, h in vars(paths).items()
+            if n.startswith("_presentation_local_api_url_")
         ),
         *(
-            helper
-            for name, helper in vars(transfer).items()
-            if name.startswith(
+            h
+            for n, h in vars(transfer).items()
+            if n.startswith(
                 ("captured_value_use_", "_captured_value_", "_captured_call_scalar")
             )
-            or name
-            in {
-                "_captured_field_successors",
-                "captured_call_scalar",
-                "_captured_unique_scalar_assignment",
-                "_INVALID_CAPTURED_SUCCESSORS",
-            }
+            or n in keep
         ),
-        *(
-            getattr(roles, name)
-            for name in (
-                "binding_dominates",
-                "_binding_precedes_sibling",
-                "module_literal_binding",
-                "import_is_stable",
-                "_valid_literal_assignment",
-                "_target_member",
-                "_declaration_role",
-                "_fact",
-            )
+        *_attrs(
+            roles,
+            "binding_dominates _binding_precedes_sibling module_literal_binding "
+            "import_is_stable _valid_literal_assignment _target_member "
+            "_declaration_role _fact",
         ),
     )
+
+
+def _clear_resolve_op(op):
+    def wrapped(self, *args, **kwargs):
+        self._resolve_cache.clear()
+        return op(self, *args, **kwargs)
+
+    wrapped.__qualname__ = f"_ImportProbeBatch.{op.__name__}"
+    return wrapped
+
+
+def _batch_dir_cf(batch, pkey, root):
+    entry = batch._dir_cache.get(pkey)
+    if entry is None:
+        if len(batch._dir_cache) >= 2048:
+            return None, None
+        cur = root if pkey == batch._root_str else Path(pkey)
+        entry = batch._dir_cache[pkey] = (cur, _scan_dir_names(cur, root))
+    if entry[1] is None:
+        return None, None
+    cf = batch._dir_cf.get(pkey)
+    if cf is None:
+        cf = batch._dir_cf[pkey] = frozenset(n.casefold() for n in entry[1])
+    return entry[1], cf
+
+
+def _batch_ancestor_miss(batch, path: Path, root: Path) -> bool:
+    """Short-circuit non-existent parent chains while recording dir misses for current()."""
+    if (
+        getattr(batch.helper, "__code__", None) is not _STOCK_LIVE_IMPORT_CODE
+        or root != batch.resolved
+        or len(batch.probes) + len(batch._fast_misses) >= 16384
+        or path == root
+        or ".." in path.parts
+    ):
+        return False
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        return False
+    pkey, sep = batch._root_str, os.sep
+    for part in parts:
+        names, cf = _batch_dir_cf(batch, pkey, root)
+        if cf is None:
+            return False
+        folded = part.casefold()
+        if folded not in cf:
+            batch._cf_misses.setdefault(pkey, set()).add(folded)
+            batch._fast_misses.add(str(path))
+            return True
+        if _probe_name(part) not in names:
+            return False
+        pkey = (pkey + part) if pkey.endswith(sep) else (pkey + sep + part)
+    return False
+
+
+class _ImportProbeBatch(dict):
+    """One producer capture. Recheck cached paths, including misses, at commit."""
+
+    def __init__(self, root, eligible):
+        super().__init__(eligible)
+        self.root, self.resolved = root, root.resolve()
+        self._root_str, self.probes = str(self.resolved), {}
+        self._dir_cache, self._dir_misses = {}, {}
+        self._dir_cf, self._cf_misses = {}, {}
+        self._fast_misses, self._resolve_cache = set(), {}
+        self.helper = live_import_path
+        self.code = getattr(self.helper, "__code__", None)
+
+    __setitem__ = _clear_resolve_op(dict.__setitem__)
+    __delitem__ = _clear_resolve_op(dict.__delitem__)
+    clear = _clear_resolve_op(dict.clear)
+    pop = _clear_resolve_op(dict.pop)
+    popitem = _clear_resolve_op(dict.popitem)
+    setdefault = _clear_resolve_op(dict.setdefault)
+    update = _clear_resolve_op(dict.update)
+    __ior__ = _clear_resolve_op(dict.__ior__)
+
+    def probe(self, path, root):
+        key = str(path)
+        if key in self.probes:
+            return self.probes[key][1]
+        if (
+            getattr(self.helper, "__code__", None) is _STOCK_LIVE_IMPORT_CODE
+            and root == self.resolved
+            and (key in self._fast_misses or _batch_ancestor_miss(self, path, root))
+        ):
+            return None
+        return batch_probe_import_path(self, path, root, _STOCK_LIVE_IMPORT_CODE)
+
+    def _stable(self):
+        return (
+            self.root.resolve() == self.resolved
+            and live_import_path is self.helper
+            and getattr(self.helper, "__code__", None) is self.code
+        )
+
+    def current(self):
+        if self._fast_misses and (
+            getattr(self.helper, "__code__", None) is not _STOCK_LIVE_IMPORT_CODE
+            or any(
+                (live := _scan_dir_names(self._dir_cache[pk][0], self.resolved)) is None
+                or any(n.casefold() in miss for n in live)
+                for pk, miss in self._cf_misses.items()
+            )
+        ):
+            return False
+        return batch_probes_current(self, _STOCK_LIVE_IMPORT_CODE)
+
+
+def _batch_resolve_stock(eligible, root):
+    return (
+        type(eligible) is _ImportProbeBatch
+        and root == eligible.root
+        and live_import_path is eligible.helper
+        and getattr(eligible.helper, "__code__", None) is _STOCK_LIVE_IMPORT_CODE
+        and (
+            import_source_choices,
+            import_source_bases,
+            import_child_source_choices,
+            _matching_import_sources,
+            _select_resolved_import,
+            captured_import_path,
+            unique_import_source,
+        )
+        == _STOCK_IMPORT_FNS
+    )
+
+
+def _import_resolution_key(path, node, module, imported):
+    is_from = isinstance(node, ast.ImportFrom)
+    return path.parent, is_from, (node.level or 0) if is_from else 0, module, imported
+
+
+def _cache_resolution(eligible, key, result):
+    if (
+        len(eligible._resolve_cache) < 8192
+        and len(eligible.probes) + len(eligible._fast_misses) < 16384
+    ):
+        eligible._resolve_cache[key] = result
 
 
 def resolve_import_source(
@@ -1154,12 +2197,20 @@ def resolve_import_source(
     package_binding_exclude=None,
 ):
     """Honor captured sibling-package priority and preserve cross-root ambiguity."""
+    rkey = None
     if captured:
         if not captured_import_inventory_matches(root, path, node, module, eligible):
             return None
         root_abs, sources = root, eligible.paths
     else:
-        root_abs, sources = root.resolve(), eligible
+        if _batch_resolve_stock(eligible, root):
+            rkey = _import_resolution_key(path, node, module, imported)
+            if rkey in eligible._resolve_cache:
+                return eligible._resolve_cache[rkey]
+        sources = eligible
+        root_abs = (
+            eligible.resolved if type(eligible) is _ImportProbeBatch else root.resolve()
+        )
         if not isinstance(eligible, dict):
             sources = {p.resolve(): p for p in eligible}
     choices = import_source_choices(
@@ -1171,16 +2222,23 @@ def resolve_import_source(
         captured_inventory=eligible if captured else None,
     )
     matches = _matching_import_sources(choices, root_abs, sources, captured=captured)
-    return _select_resolved_import(
+    result = _select_resolved_import(
         matches, captured, imported, source_index, eligible, package_binding_exclude
     )
+    if rkey is not None:
+        _cache_resolution(eligible, rkey, result)
+    return result
+
+
+_NATIVE_RESOLVE, _RESOLVE_CODE = resolve_import_source, resolve_import_source.__code__
 
 
 def _matching_import_sources(choices, root_abs, sources, *, captured):
     """Group in-root candidates after captured sibling packages shadow modules."""
     matches = {"child": set(), "package": set()}
+    probe = sources.probe if type(sources) is _ImportProbeBatch else live_import_path
     for choice, kind in choices:
-        selected = choice if captured else live_import_path(choice, root_abs)
+        selected = choice if captured else probe(choice, root_abs)
         if captured and choice.name != "__init__.py":
             if choice.with_suffix("") / "__init__.py" in sources:
                 continue
@@ -1507,7 +2565,6 @@ def _captured_package_unary_literal(node):
 def _captured_child_module_identity_stable(source_index, child):
     """Reject captured child modules that replace their own import identity."""
     from . import finite_capture, review_audits
-    from .semantic_credential_sensor import _provider_path_conflicts
 
     tree = source_index.snapshots[child]
     nodes = tuple(ast.walk(tree))
@@ -1567,16 +2624,17 @@ def captured_relative_import(root, path, node):
 
 def live_import_path(choice, root):
     """Retain the existing bounded regular-file checks for live resolution."""
-    if not choice.is_file():
+    try:
+        if not stat.S_ISREG(os.lstat(choice).st_mode):
+            return None
+        resolved = choice.resolve()
+        regular = stat.S_ISREG(os.lstat(choice).st_mode)
+        return resolved if regular and resolved.is_relative_to(root) else None
+    except OSError:
         return None
-    resolved = choice.resolve()
-    return (
-        resolved
-        if resolved.is_relative_to(root)
-        and choice.is_file()
-        and not choice.is_symlink()
-        else None
-    )
+
+
+_STOCK_LIVE_IMPORT_CODE = live_import_path.__code__
 
 
 def unique_import_source(matches, *, strict):
@@ -1588,154 +2646,96 @@ def unique_import_source(matches, *, strict):
     return next(iter(candidates)) if len(candidates) == 1 else None
 
 
+_STOCK_IMPORT_FNS = (
+    import_source_choices,
+    import_source_bases,
+    import_child_source_choices,
+    _matching_import_sources,
+    _select_resolved_import,
+    captured_import_path,
+    unique_import_source,
+)
+
+
 def import_resolution_helpers():
     """Expose current resolver bindings/code to the existing native cache epoch."""
     from .captured_security_audit import captured_django_startup_body
     from .pytest_collection_audit import captured_pytest_helpers
-    from .credential_role_constructor_provider import (
-        SourceSnapshotIndex,
-        _binds,
-        binding_occurrences,
-        binding_statements,
-        security_snapshot_model,
-        verified_security_tree,
+    from . import (
+        credential_role_constructor_provider as cp,
+        credential_role_identity_effects as ie,
+        finite_capture as fc,
+        review_audits as ra,
     )
-    from .credential_role_identity_effects import (
-        _definition_effects_unknown,
-        _immutable_default,
-        source_symbol_index,
-    )
-    from .finite_capture import (
-        _provider_alias_bindings,
-        _provider_call_argument,
-        _record_provider_capture,
-        _provider_mutation_facts,
-        _provider_mutation_for_node,
-        _provider_paths,
-        _record_provider_paths,
-        _reflective_provider_write,
-        _foreign_provider_mutation_facts,
-        _foreign_provider_inputs,
-        _project_provider_inventory,
-        _foreign_provider_source_bytes,
-        _foreign_provider_source_mutations,
-        finite_provider_mutation_index,
-    )
-    from .review_audits import _resolved_ast_name, _security_aliases
-    from .semantic_credential_sensor import _provider_path_conflicts
 
+    mod = sys.modules[__name__]
     return (
         *(
-            helper
-            for helper in _fingerprint_epoch_helpers()
-            if callable(helper) and hasattr(helper, "__name__")
+            h
+            for h in _fingerprint_epoch_helpers()
+            if callable(h) and hasattr(h, "__name__")
         ),
         *captured_pytest_helpers(),
-        prepared_security_snapshot_batch,
+        *_attrs(
+            mod,
+            "prepared_security_snapshot_batch _prepare_security_snapshot_owner _authenticated_snapshot_inventory "
+            "application_configuration_names application_profile_configuration captured_import_module "
+            "_captured_import_statement captured_import_inventory captured_script_module "
+            "captured_django_management_contract captured_django_startup_statements _script_statements "
+            "_script_import_layout _script_main_guard_matches _script_entry_setting _script_body_matches "
+            "_management_script_contract _script_import_resolution_closed _captured_script_imports_safe "
+            "_script_initializers _captured_initializer_is_safe _captured_script_target "
+            "_full_repository_workspace_cached_source_entry _full_repository_workspace_cache_load_source "
+            "_workspace_security_configuration _full_repository_workspace_security_context _shell_import_aliases "
+            "CapturedImportInventory captured_import_path _captured_import_base _captured_path_set "
+            "_captured_regular_package_root import_source_choices import_source_bases import_child_source_choices "
+            "import_source_symbol _captured_child_module_matches _captured_package_binding "
+            "_captured_package_namespace_dynamic _captured_package_statement_safe _captured_package_literal "
+            "_captured_package_hashable _captured_package_unary_literal _captured_child_module_identity_stable "
+            "_foreign_source_silent _provider_path_conflicts resolve_import_source _clear_resolve_op "
+            "_batch_dir_cf _batch_ancestor_miss _batch_resolve_stock _import_resolution_key _cache_resolution _probe_name _scan_dir_names "
+            "batch_probe_import_path batch_probes_current _matching_import_sources _select_resolved_import "
+            "_captured_import_choice captured_import_inventory_matches captured_symbol_imports "
+            "captured_import_parent_modules live_import_path captured_relative_import unique_import_source "
+            "finite_key_reflection_reads _finite_loop_reflection_reads _finite_dictionary_key_domain "
+            "_finite_dictionary_key_use_closed _finite_key_reflection_call _finite_table_peers_closed "
+            "close_selected_import_sources eager_import_closure _eager_import_model_roots _eager_import_edges "
+            "_eager_import_target import_resolution_helpers",
+        ),
         getattr(
             prepared_security_snapshot_batch,
             "__wrapped__",
             prepared_security_snapshot_batch,
         ),
-        _prepare_security_snapshot_owner,
-        _authenticated_snapshot_inventory,
-        security_snapshot_model,
-        verified_security_tree,
-        application_configuration_names,
-        application_profile_configuration,
-        captured_import_module,
-        _captured_import_statement,
-        captured_import_inventory,
-        captured_script_module,
-        captured_django_management_contract,
-        captured_django_startup_statements,
         captured_django_startup_body,
-        _script_statements,
-        _script_import_layout,
-        _script_main_guard_matches,
-        _script_entry_setting,
-        _script_body_matches,
-        _management_script_contract,
-        _script_import_resolution_closed,
-        _captured_script_imports_safe,
-        _script_initializers,
-        _captured_initializer_is_safe,
-        _captured_script_target,
-        _full_repository_workspace_cached_source_entry,
-        _full_repository_workspace_cache_load_source,
-        _workspace_security_configuration,
-        _full_repository_workspace_security_context,
-        _shell_import_aliases,
-        CapturedImportInventory,
-        CapturedImportInventory.__init__,
-        CapturedImportInventory.__post_init__,
-        CapturedImportInventory.__deepcopy__,
-        captured_import_path,
-        _captured_import_base,
-        _captured_path_set,
-        _captured_regular_package_root,
-        import_source_choices,
-        import_source_bases,
-        import_child_source_choices,
-        import_source_symbol,
-        binding_occurrences,
-        binding_statements,
-        _binds,
-        source_symbol_index,
-        _definition_effects_unknown,
-        _immutable_default,
-        _captured_child_module_matches,
-        _captured_package_binding,
-        _captured_package_namespace_dynamic,
-        _captured_package_statement_safe,
-        _captured_package_literal,
-        _captured_package_hashable,
-        _captured_package_unary_literal,
-        _captured_child_module_identity_stable,
-        finite_provider_mutation_index,
-        _provider_alias_bindings,
-        _provider_call_argument,
-        _record_provider_capture,
-        _provider_mutation_facts,
-        _provider_mutation_for_node,
-        _provider_paths,
-        _record_provider_paths,
-        _reflective_provider_write,
-        _foreign_provider_mutation_facts,
-        _foreign_provider_inputs,
-        _project_provider_inventory,
-        _foreign_provider_source_bytes,
-        _foreign_provider_source_mutations,
-        _resolved_ast_name,
-        _security_aliases,
-        _provider_path_conflicts,
+        *_attrs(
+            cp,
+            "security_snapshot_model verified_security_tree binding_occurrences binding_statements _binds",
+        ),
+        *_attrs(
+            ie, "source_symbol_index _definition_effects_unknown _immutable_default"
+        ),
+        *_attrs(
+            fc,
+            "finite_provider_mutation_index _provider_alias_bindings _provider_call_argument "
+            "_record_provider_capture _provider_mutation_facts _provider_mutation_for_node _provider_paths "
+            "_record_provider_paths _reflective_provider_write _foreign_provider_mutation_facts "
+            "_foreign_provider_inputs _project_provider_inventory _foreign_provider_source_bytes "
+            "_foreign_provider_source_mutations",
+        ),
+        *_attrs(CapturedImportInventory, "__init__ __post_init__ __deepcopy__"),
+        *_attrs(
+            _ImportProbeBatch,
+            "__init__ __setitem__ __delitem__ clear pop popitem setdefault update __ior__ probe _stable current",
+        ),
+        ra._resolved_ast_name,
+        ra._security_aliases,
         ast.walk,
         ast.iter_child_nodes,
-        resolve_import_source,
-        _select_resolved_import,
-        _captured_import_choice,
-        captured_import_inventory_matches,
-        captured_symbol_imports,
-        captured_import_parent_modules,
-        live_import_path,
-        captured_relative_import,
-        unique_import_source,
-        finite_key_reflection_reads,
-        _finite_loop_reflection_reads,
-        _finite_dictionary_key_domain,
-        _finite_dictionary_key_use_closed,
-        _finite_key_reflection_call,
-        _finite_table_peers_closed,
-        close_selected_import_sources,
-        eager_import_closure,
-        _eager_import_model_roots,
-        _eager_import_edges,
-        _eager_import_target,
-        import_resolution_helpers,
         *(
-            getattr(value, "__func__", value)
-            for value in vars(SourceSnapshotIndex).values()
-            if callable(value)
+            getattr(v, "__func__", v)
+            for v in vars(cp.SourceSnapshotIndex).values()
+            if callable(v)
         ),
     )
 
@@ -1776,7 +2776,6 @@ def _finite_loop_reflection_reads(
     loop, parents, aliases, roots, domain, index, path, evidence
 ):
     from .review_audits import _resolved_ast_name
-    from .semantic_credential_sensor import _provider_path_conflicts
 
     key, fields, declaration = domain
     reads = set()
@@ -2027,8 +3026,6 @@ def eager_import_closure(index, entries, modeled_roots):
 
 
 def _eager_import_model_roots():
-    import sys
-
     return frozenset(sys.stdlib_module_names) | frozenset(sys.builtin_module_names)
 
 
@@ -2196,9 +3193,6 @@ def _full_repository_workspace_cached_source_entry(generation):
 
 
 def _full_repository_workspace_cache_load_source(generation):
-    from copy import deepcopy
-    import hashlib
-
     cached = _full_repository_workspace_cached_source_entry(generation)
     if cached is None:
         return None
@@ -2248,8 +3242,6 @@ def _full_repository_workspace_cache_load_source(generation):
 
 
 def _workspace_security_configuration(engine, generation, audit):
-    from .runtime_audit_common import RuntimeAuditError
-
     root = generation["root"]
     config_bindings = []
     config_bytes = {}
@@ -2281,7 +3273,6 @@ def _full_repository_workspace_security_context(engine, generation, audit):
         _full_repository_workspace_cache_load_source,
         bind_application_fixture_context,
     )
-    from .runtime_audit_common import RuntimeAuditError
 
     root, files = generation["root"], generation["files"]
     retention_limit = generation.get("source_retention_limit_bytes")
@@ -2350,7 +3341,7 @@ def _full_repository_workspace_security_context(engine, generation, audit):
         }
         symbolic_inputs_complete = set(symbolic_imports) == source_paths
     if symbolic_inputs_complete:
-        from .provenance import bind_credential_consumers
+        from .source_provenance import bind_credential_consumers
 
         bind_credential_consumers(
             audit.integrity,
@@ -2415,52 +3406,75 @@ def decode_structural_context(payload):
 
 def bind_security_call_scopes(tree: ast.AST, nodes=None) -> None:
     """Retain lexical parameter shadowing for nested security call readers."""
-    tree._security_sanitizer_provider_cache = {}
-    tree._security_builtin_identity_cache = {}
-    tree._security_tree_index = None
-    tree._security_parent_scope = None
-    tree._security_scope_kind = "module"
-    tree._security_local_names = set()
-    tree._security_nonlocal_names = set()
-    tree._security_calls_by_statement = {}
-    for parent in ast.walk(tree) if nodes is None else nodes:
-        for child in ast.iter_child_nodes(parent):
-            child._security_parent = parent
-    _bind_security_scope_node(tree, tree, set(), tree)
-
-
-def _security_ast_span_contains(node, container):
-    return (container.lineno, container.col_offset) <= (
-        node.lineno,
-        node.col_offset,
-    ) and (node.end_lineno, node.end_col_offset) <= (
-        container.end_lineno,
-        container.end_col_offset,
+    source_sha = getattr(tree, "_oracle_source_sha256", None)
+    if (
+        source_sha
+        and getattr(tree, "_security_scopes_bound_sha256", None) == source_sha
+        and getattr(tree, "_security_scope_kind", None) == "module"
+    ):
+        vars(tree).update(
+            _security_sanitizer_provider_cache={},
+            _security_builtin_identity_cache={},
+            _security_tree_index=None,
+        )
+        return
+    vars(tree).update(
+        _security_sanitizer_provider_cache={},
+        _security_builtin_identity_cache={},
+        _security_tree_index=None,
+        _security_parent_scope=None,
+        _security_scope_kind="module",
+        _security_local_names=set(),
+        _security_nonlocal_names=set(),
+        _security_calls_by_statement={},
     )
+    _bind_security_parents(tree, nodes)
+    # Enroll this module first, so its statements never pull in the others.
+    _owned_ast_query_facts(_FINGERPRINT_EPOCH.get(), (tree,))
+    _bind_security_scope_node(tree, tree, set(), tree)
+    if source_sha:
+        tree._security_scopes_bound_sha256 = source_sha
+
+
+def _push_scope_children(cur, scope, fstmt, append):
+    if not (fields := cur._fields):
+        return
+    is_scope, ndict = cur is scope, cur.__dict__
+    ast_cls, list_cls = ast.AST, list
+    for f in reversed(fields):
+        val = ndict.get(f)
+        if type(val) is list_cls:
+            for c in reversed(val):
+                if isinstance(c, ast_cls):
+                    append((c, c if is_scope else fstmt))
+        elif isinstance(val, ast_cls):
+            append((val, val if is_scope else fstmt))
 
 
 def _bind_security_scope_node(node, scope, shadowed, tree, flow_statement=None):
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-        _bind_security_function(node, scope, shadowed, tree, flow_statement)
-        return
-    if isinstance(node, ast.ClassDef):
-        _bind_security_class(node, scope, shadowed, tree, flow_statement)
-        return
-    if isinstance(node, ast.Call):
-        node._security_shadowed_names = shadowed
-        node._security_lexical_scope = scope
-        node._security_flow_statement = flow_statement
-        calls = getattr(scope, "_security_calls_by_statement", {})
-        calls.setdefault(id(flow_statement), []).append(node)
-        scope._security_calls_by_statement = calls
-    if isinstance(node, (ast.Assign, ast.AnnAssign, ast.expr)):
-        node._security_lexical_scope = scope
-    if isinstance(node, ast.Attribute):
-        node._security_lexical_scope = scope
-        node._security_flow_statement = flow_statement
-    for child in ast.iter_child_nodes(node):
-        direct = child if node is scope else flow_statement
-        _bind_security_scope_node(child, scope, shadowed, tree, direct)
+    scope_expr = (ast.Assign, ast.AnnAssign, ast.expr)
+    func_types = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+    const_cls = ast.Constant
+    stack = [(node, flow_statement)]
+    pop, append = stack.pop, stack.append
+    while stack:
+        cur, fstmt = pop()
+        kind = type(cur)
+        if kind in func_types:
+            _bind_security_function(cur, scope, shadowed, tree, fstmt)
+            continue
+        if kind is ast.ClassDef:
+            _bind_security_class(cur, scope, shadowed, tree, fstmt)
+            continue
+        if kind is ast.Call:
+            _record_security_scope_call(cur, scope, shadowed, fstmt)
+        if isinstance(cur, scope_expr):
+            cur._security_lexical_scope = scope
+            if kind is ast.Attribute:
+                cur._security_flow_statement = fstmt
+            elif kind is const_cls and _is_plain_const(cur):
+                continue
+        _push_scope_children(cur, scope, fstmt, append)
 
 
 def _bind_security_function(node, scope, shadowed, tree, flow_statement):
@@ -2497,11 +3511,12 @@ def _bind_security_function(node, scope, shadowed, tree, flow_statement):
         ]
     }
     node._security_parameter_names = arguments_names
-    node._security_local_names = _security_scope_local_names(node)
-    node._security_nonlocal_names = _security_scope_nonlocal_names(node)
+    local_names, nonlocal_names = _security_scope_local_and_nonlocal_names(node)
+    node._security_local_names = local_names
+    node._security_nonlocal_names = nonlocal_names
     node._security_scope_kind = "function"
     node._security_calls_by_statement = {}
-    child_shadowed = shadowed | arguments_names | node._security_local_names
+    child_shadowed = shadowed | arguments_names | local_names
     for child in body:
         _bind_security_scope_node(child, node, child_shadowed, tree, child)
 
@@ -2515,75 +3530,43 @@ def _bind_security_class(node, scope, shadowed, tree, flow_statement):
         )
     node._security_parent_scope = scope
     node._security_scope_kind = "class"
-    node._security_local_names = _security_scope_local_names(node)
-    node._security_nonlocal_names = _security_scope_nonlocal_names(node)
+    local_names, nonlocal_names = _security_scope_local_and_nonlocal_names(node)
+    node._security_local_names = local_names
+    node._security_nonlocal_names = nonlocal_names
     node._security_calls_by_statement = {}
     for child in node.body:
         _bind_security_scope_node(child, node, shadowed, tree, child)
 
 
-def _function_annotations(node):
-    args = node.args
-    values = [
-        arg.annotation for arg in [*args.posonlyargs, *args.args, *args.kwonlyargs]
-    ]
-    values.extend(arg.annotation for arg in (args.vararg, args.kwarg) if arg)
-    if getattr(node, "returns", None) is not None:
-        values.append(node.returns)
-    return [value for value in values if value is not None]
+def _security_scope_local_and_nonlocal_names(scope):
+    """Collect local and nonlocal bindings in a single walk of the lexical scope."""
+    body = getattr(scope, "body", [])
+    statements = body if isinstance(body, list) else [body]
+    globals_declared, nonlocals_declared = set(), set()
+    nested = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+    stack = [s for s in statements if isinstance(s, ast.AST)]
+    bound = {name for s in stack for name in _bound_names(s)}
+    epoch = _FINGERPRINT_EPOCH.get()
+    facts = epoch and epoch.active and epoch.query_facts
+    owned = facts and facts.nodes.get(id(scope))
+    if owned and owned[1] in facts.no_declarations:
+        return bound, nonlocals_declared
+    stock = _stock_ast_fields()
+    while stack:
+        node = stack.pop()
+        if isinstance(node, nested):
+            continue
+        if isinstance(node, ast.Global):
+            globals_declared.update(node.names)
+        elif isinstance(node, ast.Nonlocal):
+            nonlocals_declared.update(node.names)
+        else:
+            _push_ast_children(node, stack, stock)
+    return bound - globals_declared - nonlocals_declared, nonlocals_declared
 
 
 def _security_scope_local_names(scope):
-    names = set()
-    body = getattr(scope, "body", [])
-    statements = body if isinstance(body, list) else [body]
-    for statement in statements:
-        if not isinstance(statement, ast.AST):
-            continue
-        names.update(_bound_names(statement))
-    return (
-        names
-        - _security_scope_declared_names(scope, ast.Global)
-        - (_security_scope_declared_names(scope, ast.Nonlocal))
-    )
-
-
-def _security_scope_nonlocal_names(scope):
-    return _security_scope_declared_names(scope, ast.Nonlocal)
-
-
-def _security_scope_declared_names(scope, declaration):
-    body = getattr(scope, "body", [])
-    statements = body if isinstance(body, list) else [body]
-    names = set()
-    pending = list(statements)
-    while pending:
-        node = pending.pop()
-        if not isinstance(node, ast.AST) or isinstance(node, ast.expr):
-            continue
-        if node is not scope and isinstance(
-            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-        ):
-            continue
-        if isinstance(node, declaration):
-            names.update(node.names)
-        pending.extend(ast.iter_child_nodes(node))
-    return names
-
-
-def _security_module_scope(scope):
-    pending = [scope]
-    while pending:
-        current = pending.pop()
-        if isinstance(current, ast.Module):
-            return current
-        parent = getattr(current, "_security_parent_scope", None)
-        if parent is not None:
-            pending.append(parent)
-        class_scope = getattr(current, "_security_class_scope", None)
-        if class_scope is not None:
-            pending.append(class_scope)
-    return None
+    return _security_scope_local_and_nonlocal_names(scope)[0]
 
 
 def _security_apply_import_bindings(body, resolved, stop, audit):
@@ -2598,90 +3581,138 @@ def _security_apply_import_bindings(body, resolved, stop, audit):
     return resolved
 
 
-def _iter_ast_nodes(node: ast.AST):
-    """Walk one AST without allocating or repeating ``ast.walk`` inventories."""
-    pending = [node]
-    while pending:
-        child = pending.pop()
-        yield child
-        pending.extend(ast.iter_child_nodes(child))
-
-
-def _binding_name(node: ast.AST) -> str | None:
-    if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-        return node.id
-    if isinstance(node, ast.arg):
-        return node.arg
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return node.name
-    if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
-        return node.name
-    if isinstance(node, ast.MatchMapping):
-        return node.rest
-    return None
-
-
 def _bound_names(statement: ast.AST) -> set[str]:
-    facts = _owned_ast_query_facts(_FINGERPRINT_EPOCH.get(), (statement,))
+    epoch = _FINGERPRINT_EPOCH.get()
+    if epoch is not None and epoch.active and epoch.query_facts is not None:
+        cached = epoch.query_facts.bound_names.get(id(statement))
+        if cached is not None and cached[0] is statement:
+            return set(cached[1])
+        if id(statement) not in epoch.query_facts.nodes and epoch.query_facts.nodes:
+            # Synthetic statements are never owned. A miss only skips this cache.
+            return _bound_names_uncached(statement)
+    facts = _owned_ast_query_facts(epoch, (statement,))
     if facts is None:
         return _bound_names_uncached(statement)
-    if statement not in facts.bound_names:
-        facts.bound_names[statement] = frozenset(_bound_names_uncached(statement))
-    return set(facts.bound_names[statement])
+    names = _bound_names_uncached(statement)
+    facts.bound_names[id(statement)] = (statement, frozenset(names))
+    return names
+
+
+def _collect_comp_targets(node: ast.AST, targets: set[int]) -> None:
+    for generator in node.generators:
+        for target in _iter_ast_nodes(generator.target):
+            if isinstance(target, ast.Name):
+                targets.add(id(target))
 
 
 def _bound_names_uncached(statement: ast.AST) -> set[str]:
-    if isinstance(statement, (*_FUNCTION_NODES, ast.ClassDef, ast.Lambda)):
+    skip = (*_FUNCTION_NODES, ast.ClassDef, ast.Lambda)
+    st = type(statement)
+    if st in (ast.Pass, ast.Break, ast.Continue, ast.Global, ast.Nonlocal):
+        return set()
+    if isinstance(statement, skip):
         return {statement.name} if hasattr(statement, "name") else set()
+    if st in (ast.Import, ast.ImportFrom) and "_fields" not in statement.__dict__:
+        names: set[str] = set()
+        _collect_import_bound_names(statement, names)
+        return names
     sidecars = _FINGERPRINT_EPOCH.get() is None
-    if (
-        sidecars
-        and (cached := getattr(statement, "_scan_bound_names", None)) is not None
-    ):
-        return set(cached)
-    comprehension_targets = {
-        id(target)
-        for child in _iter_ast_nodes(statement)
-        if isinstance(
-            child, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-        )
-        for generator in child.generators
-        for target in _iter_ast_nodes(generator.target)
-        if isinstance(target, ast.Name)
-    }
-    names: set[str] = set()
-    pending = [statement]
-    while pending:
-        child = pending.pop()
-        if isinstance(child, (*_FUNCTION_NODES, ast.ClassDef, ast.Lambda)):
-            continue
-        pending.extend(ast.iter_child_nodes(child))
-        if isinstance(child, (ast.Import, ast.ImportFrom)):
-            if any(item.name == "*" for item in child.names):
-                names.add("*")
-            names.update(
-                item.asname
-                or (
-                    item.name.split(".")[0]
-                    if isinstance(child, ast.Import)
-                    else item.name
-                )
-                for item in child.names
-                if item.name != "*"
-            )
-            continue
-        if id(child) in comprehension_targets:
-            continue
-        name = _binding_name(child)
-        if name:
-            names.add(name)
+    if sidecars and (c := getattr(statement, "_scan_bound_names", None)) is not None:
+        return set(c)
+    names = _walk_bound_names(statement, skip)
     if sidecars and hasattr(statement, "_scan_bound_names"):
         statement._scan_bound_names = frozenset(names)
     return names
 
 
-def _security_call_leaf(node):
-    return node.func.attr if isinstance(node.func, ast.Attribute) else ""
+def _walk_bound_names(statement, skip):
+    comp_targets, names, pending = set(), set(), [statement]
+    comp = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+    inert, store_del = (ast.Load, ast.Store, ast.Del), (ast.Store, ast.Del)
+    name_t, imp_t, stock = ast.Name, (ast.Import, ast.ImportFrom), _stock_ast_fields()
+    while pending:
+        child = pending.pop()
+        if stock and "_fields" not in child.__dict__:
+            ct = type(child)
+            if ct in inert or _is_plain_const(child):
+                continue
+            if ct is name_t:
+                if (
+                    child.id
+                    and isinstance(child.ctx, store_del)
+                    and (not comp_targets or id(child) not in comp_targets)
+                ):
+                    names.add(child.id)
+                continue
+        if isinstance(child, skip):
+            continue
+        if isinstance(child, comp):
+            _collect_comp_targets(child, comp_targets)
+        _push_ast_children(child, pending, stock)
+        if isinstance(child, imp_t):
+            _collect_import_bound_names(child, names)
+        elif (not comp_targets or id(child) not in comp_targets) and (
+            n := _binding_name(child)
+        ):
+            names.add(n)
+    return names
+
+
+_STRUCTURAL_VALUE_REPEATS = 4096
+_STRUCTURAL_VALUE_DEPTH = 64
+_STRUCTURAL_WIDEN_PASS = 4
+_STRUCTURAL_OVERSIZED = ("VALUE_SIZE_BUDGET", (), "")
+
+
+def _security_structural_bounded(value):
+    """Collapse a value that repeats or nests itself too often to its origins.
+
+    `a = {"x": a, "y": a}` doubles the value each time, so comparing or joining it
+    never finishes. A large literal repeats nothing and keeps full detail.
+    """
+    pending, visited, repeats = [(value, 0)], set(), 0
+    while pending:
+        item, depth = pending.pop()
+        repeats += id(item) in visited
+        if repeats > _STRUCTURAL_VALUE_REPEATS or depth > _STRUCTURAL_VALUE_DEPTH:
+            return _security_structural_origins(value, (_STRUCTURAL_OVERSIZED,))
+        visited.add(id(item))
+        pending.extend((child, depth + 1) for _, child in item.items)
+    return value
+
+
+def _security_structural_oversized(value):
+    """Whether a collapsed value, or a read from one, still carries an origin."""
+    return bool(value.roots) and _STRUCTURAL_OVERSIZED in value.trace
+
+
+def _security_structural_origins(value, trace=()):
+    roots, visited, pending = set(), set(), [value]
+    while pending:
+        item = pending.pop()
+        if id(item) not in visited:
+            visited.add(id(item))
+            roots.update(item.roots, item.class_roots)
+            pending.extend(child for _, child in item.items)
+    return type(value)(
+        roots=frozenset(roots),
+        class_roots=value.class_roots,
+        unknown=True,
+        content_unknown=True,
+        trace=trace,
+    )
+
+
+def _security_structural_widen(state, previous):
+    """Reduce values that still change after many passes to their origins.
+
+    Origins can only be added, so a loop that keeps nesting a value settles.
+    """
+    before = getattr(previous, "values", {})
+    for name, value in getattr(state, "values", {}).items():
+        if value != before.get(name):
+            kept = tuple(step for step in value.trace if step == _STRUCTURAL_OVERSIZED)
+            state.values[name] = _security_structural_origins(value, kept)
 
 
 class _SecurityFlowState(set):
@@ -2759,7 +3790,6 @@ def security_literal_branch_blocks(
     from .review_audits import _constant_truth_value
 
     from .credential_role_identity_effects import _validated_exact_scalar
-    from itertools import islice
 
     nodes = tuple(islice(ast.walk(statement.test), 129))
     if len(nodes) > 128:
@@ -2928,6 +3958,91 @@ def _security_literal_loop_findings(
     return findings, exits
 
 
+_SECURITY_OBSERVED_LEAVES = SQL_EXEC_METHODS | frozenset(
+    "open save debug info warning error critical exception log".split()
+)
+
+
+def _observable_loop_scope(node, observable):
+    scope = getattr(
+        getattr(node, "iter", None) or node.test, "_security_lexical_scope", None
+    )
+    if scope is None:
+        return False
+    if id(scope) not in observable and loop_can_exhaust(node, scope):
+        observable.add(id(scope))
+    return True
+
+
+def _security_observable_scopes(nodes, aliases):
+    """Ids of scopes whose flow walk can emit a finding or bind evidence; None walks all.
+
+    The walk reports only at a sink call, a password comparison or an exhausted loop,
+    and later readers use only the values it leaves on sink, shell and log calls.
+    Those gates do not depend on flow state, so any other scope is provably silent.
+    """
+    observable, forwards = set(), {}
+    for node in nodes:
+        if isinstance(node, ast.Call):
+            scope = getattr(node, "_security_lexical_scope", None)
+            if scope is None:
+                return None
+            if id(scope) not in observable and _security_call_observable(
+                node, aliases, forwards
+            ):
+                observable.add(id(scope))
+        elif isinstance(node, ast.Constant):
+            if isinstance(node.value, str) and node.value.casefold() == "password":
+                scope = getattr(node, "_security_lexical_scope", None)
+                if scope is None:
+                    return None
+                observable.add(id(scope))
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            if not _observable_loop_scope(node, observable):
+                return None
+    return observable
+
+
+def _security_call_observable(call, aliases, forwards):
+    """Whether any flow state could make this call report or carry evidence."""
+    flow = sys.modules["factoryline.review_integrity"]
+    name = flow.security_call_name(call, aliases)
+    leaf = getattr(call.func, "attr", None) or getattr(call.func, "id", "")
+    if (
+        leaf in _SECURITY_OBSERVED_LEAVES
+        or name.rpartition(".")[2] in _SECURITY_OBSERVED_LEAVES
+        or _security_primitive_call(call, aliases, name)
+    ):
+        return True
+    fn = flow._security_local_helper_definition(call)
+    if fn is None:
+        return False
+    if id(fn) not in forwards:
+        forwards[id(fn)] = any(
+            isinstance(n, ast.Call)
+            and (
+                _security_primitive_call(n, aliases)
+                or getattr(n.func, "attr", None) in SQL_EXEC_METHODS
+            )
+            for n in _iter_ast_nodes(fn)
+        )
+    return forwards[id(fn)]
+
+
+def _security_primitive_call(call, aliases, name=None):
+    flow = sys.modules["factoryline.review_integrity"]
+    name = flow.security_call_name(call, aliases) if name is None else name
+    return (
+        name.startswith("requests.")
+        or name in _effects.SHELL_EXECUTION_CALLS
+        or (
+            name in _effects.SECURITY_CALL_NAMES
+            and flow._mod("review_audits")._security_call_finding(name, "", call)
+            is not None
+        )
+    )
+
+
 def _security_fixpoint_loop_findings(
     statement, flow, walk, inspect, bind_targets, items, endless, expression, targets
 ):
@@ -2943,7 +4058,7 @@ def _security_fixpoint_loop_findings(
     exits, exhausted = {}, {}
     if not endless:
         _security_merge_exit_states(exhausted, {"normal": flow})
-    for _ in range(64):
+    for passes in range(64):
         iteration = [values.copy() for values in head]
         if targets:
             bind_targets(expression, targets, iteration)
@@ -2956,6 +4071,8 @@ def _security_fixpoint_loop_findings(
             _security_merge_exit_states(exhausted, feedback)
         next_head = [values.copy() for values in flow]
         _security_merge_branch_states(next_head, [head, feedback["normal"]])
+        if passes >= _STRUCTURAL_WIDEN_PASS:
+            _security_structural_widen(next_head[0], head[0])
         if all(
             left == right
             and getattr(left, "values", {}) == getattr(right, "values", {})
@@ -2987,139 +4104,188 @@ def _security_fixpoint_loop_findings(
 # Native database import, context and receiver proof helpers.
 
 
-def _db_python_symbols(tree):
-    nodes = tuple(ast.walk(tree))
-    symbols, seen, import_counts = _db_python_initial_symbols(tree, nodes)
-    bound = set()
-    mutated_modules = set()
-    if any(
-        isinstance(node, ast.ImportFrom)
-        and any(alias.name == "*" for alias in node.names)
-        for node in nodes
-    ):
-        bound.update(symbols)
+def _db_python_collect_bounds(nodes, symbols):
+    bound, mutated_modules, star_import = set(), set(), False
+    effects = (ast.Attribute, ast.Call, ast.Subscript, ast.Assign, ast.AnnAssign)
+    store_del = (ast.Store, ast.Del)
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    skip = (ast.Load, *store_del, ast.Constant)
     for node in nodes:
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        nt = type(node)
+        if nt in skip or (nt is ast.Attribute and type(node.ctx) is ast.Load):
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, store_del):
             bound.add(node.id)
         elif isinstance(node, ast.arg):
             bound.add(node.arg)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        elif isinstance(node, (*defs, ast.MatchAs, ast.MatchStar, ast.ExceptHandler)):
             bound.add(node.name)
-        elif not _db_python_direct_module_effect(node, symbols, bound, mutated_modules):
+        elif isinstance(node, ast.MatchMapping):
+            bound.add(node.rest)
+        elif isinstance(node, ast.ImportFrom):
+            star_import = star_import or any(a.name == "*" for a in node.names)
+        elif isinstance(node, effects) and not _db_python_direct_module_effect(
+            node, symbols, bound, mutated_modules
+        ):
             _db_python_reflective_module_effect(node, symbols, mutated_modules)
-    bound.update(
-        name for name, qualified in symbols.items() if qualified in mutated_modules
-    )
-    bound.update(
-        name
-        for name, qualified in symbols.items()
-        if qualified
-        in {
-            module + "." + member
-            for module, member in (
-                ("sqlite3", "connect"),
-                ("contextlib", "contextmanager"),
-            )
-            if module in mutated_modules
-        }
-    )
-    return symbols, (
+    if star_import:
+        bound.update(symbols)
+    return bound, mutated_modules
+
+
+_DB_DRIVER_MODULES = frozenset({"sqlite3", "contextlib", "psycopg", "psycopg2"})
+
+
+def _db_python_symbols(tree):
+    scope = _DB_PROJECTION.get()
+    if scope is not None and tree in scope.symbols:
+        symbols, shadowed = scope.symbols[tree]
+        return dict(symbols), set(shadowed)
+    if not any(
+        isinstance(s, (ast.Import, ast.ImportFrom)) and _db_import_bindings(s)
+        for s in tree.body
+    ):
+        if scope is not None and isinstance(tree, ast.Module) and scope.remaining > 0:
+            scope.symbols[tree] = ({}, frozenset())
+        return {}, set()
+    nodes = _db_module_nodes(tree)
+    symbols, seen, import_counts = _db_python_initial_symbols(tree, nodes)
+    bound, mutated_modules = _db_python_collect_bounds(nodes, symbols)
+    imports = {
+        n: stmt.lineno
+        for stmt in tree.body
+        for n, q in _db_import_bindings(stmt)
+        if q.startswith("psycopg")
+    }
+    if imports:
+        bound.update(
+            n.id
+            for n in nodes
+            if isinstance(n, ast.Name) and imports.get(n.id, 0) > n.lineno
+        )
+    bound.update(n for n, q in symbols.items() if q.split(".")[0] in mutated_modules)
+    mutated = (
         bound
-        | {name for name, count in seen.items() if count > 1}
-        | {name for name, count in import_counts.items() if count > 1}
+        | {n for n, c in seen.items() if c > 1}
+        | {n for n, c in import_counts.items() if c > 1}
     ) & symbols.keys()
+    if scope is not None and tree in scope.nodes:
+        scope.symbols[tree] = dict(symbols), frozenset(mutated)
+    return symbols, mutated
 
 
 def _db_python_initial_symbols(tree, nodes):
     symbols, seen, import_counts = {}, {}, {}
     for node in tree.body:
-        for local, qualified in _db_import_bindings(node):
-            seen[local] = seen.get(local, 0) + 1
-            symbols[local] = qualified
-    for node in nodes:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for local, qualified in _db_import_bindings(node):
+                seen[local] = seen.get(local, 0) + 1
+                symbols[local] = qualified
+    for node in _db_tree_meta(tree, nodes=nodes)[2]:
         for local in _db_python_import_names(node):
             import_counts[local] = import_counts.get(local, 0) + 1
     return symbols, seen, import_counts
 
 
-def _db_python_direct_module_effect(node, symbols, bound, mutated_modules):
-    if (
-        isinstance(node, ast.Attribute)
-        and isinstance(node.ctx, (ast.Store, ast.Del))
-        and isinstance(node.value, ast.Name)
-    ):
-        if (symbols.get(node.value.id), node.attr) in {
-            ("sqlite3", "connect"),
-            ("sqlite3", "Row"),
-            ("contextlib", "contextmanager"),
-        }:
-            bound.add(node.value.id)
-            mutated_modules.add(symbols[node.value.id])
-    elif (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id in {"setattr", "delattr"}
-        and node.args
-        and isinstance(node.args[0], ast.Name)
-    ):
-        if symbols.get(node.args[0].id) in {"sqlite3", "contextlib"}:
-            bound.add(node.args[0].id)
-            mutated_modules.add(symbols[node.args[0].id])
-    elif isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
-        base = node.value
-        if (
-            isinstance(base, ast.Attribute)
-            and base.attr == "__dict__"
-            and isinstance(base.value, ast.Name)
-            and symbols.get(base.value.id) in {"sqlite3", "contextlib"}
+def _db_python_mutation_target(node):
+    """Identify direct, reflective, or aliased writes to a driver or receiver."""
+    match node:
+        case ast.Attribute(owner, _, ast.Store() | ast.Del()) | ast.Call(
+            ast.Attribute(_, "object"), [owner, *_]
         ):
-            bound.add(base.value.id)
-            mutated_modules.add(symbols[base.value.id])
-    elif (
-        isinstance(node, (ast.Assign, ast.AnnAssign))
-        and isinstance(node.value, ast.Name)
-        and symbols.get(node.value.id) in {"sqlite3", "contextlib"}
-    ):
-        bound.add(node.value.id)
-        mutated_modules.add(symbols[node.value.id])
-    else:
+            while isinstance(owner, ast.Attribute):
+                owner = owner.value
+            return getattr(owner, "id", None)
+        case ast.Call(ast.Attribute(ast.Name(name), "close")) | ast.Call(
+            ast.Attribute(ast.Attribute(ast.Name(name), "__dict__"), _)
+        ):
+            return name
+        case ast.Call(
+            ast.Name("setattr" | "delattr" | "vars")
+            | ast.Attribute(_, "setattr" | "delattr"),
+            [ast.Name(name), *_],
+        ):
+            return name
+        case ast.Subscript(
+            ast.Attribute(ast.Name(name), "__dict__"), _, ast.Store() | ast.Del()
+        ):
+            return name
+        case ast.Assign(value=ast.Name(name)) | ast.AnnAssign(value=ast.Name(name)):
+            return name
+    return None
+
+
+def _db_python_direct_module_effect(node, symbols, bound, mutated_modules):
+    name = _db_python_mutation_target(node)
+    if symbols.get(name) not in _DB_DRIVER_MODULES:
         return False
+    if isinstance(node, ast.Attribute) and symbols[name] not in {"psycopg", "psycopg2"}:
+        if node.attr not in {"connect", "Row", "contextmanager", "closing"}:
+            return False
+    bound.add(name)
+    mutated_modules.add(symbols[name])
     return True
 
 
 def _db_python_reflective_module_effect(node, symbols, mutated_modules):
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id in {"exec", "eval", "globals", "locals", "__import__"}
-    ):
-        mutated_modules.update({"sqlite3", "contextlib"})
-    elif (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "vars"
-        and not node.args
-    ):
-        mutated_modules.update({"sqlite3", "contextlib"})
-    elif (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "vars"
-        and node.args
-        and isinstance(node.args[0], ast.Name)
-        and symbols.get(node.args[0].id) in {"sqlite3", "contextlib"}
-    ):
-        mutated_modules.add(symbols[node.args[0].id])
-    elif (
-        isinstance(node, ast.Subscript)
-        and isinstance(node.value, ast.Attribute)
-        and node.value.attr == "modules"
-        and isinstance(node.value.value, ast.Name)
-        and node.value.value.id == "sys"
-        and isinstance(node.slice, ast.Constant)
-        and node.slice.value in {"sqlite3", "contextlib"}
-    ):
-        mutated_modules.add(node.slice.value)
+    match node:
+        case ast.Call(
+            ast.Name("exec" | "eval" | "globals" | "locals" | "__import__")
+        ) | ast.Call(ast.Name("vars"), []):
+            mutated_modules.update(_DB_DRIVER_MODULES)
+        case ast.Call(
+            ast.Name("patch") | ast.Attribute(_, "patch"),
+            [ast.Constant(str() as target), *_],
+        ):
+            module = target.partition(".")[0]
+            if module in {"psycopg", "psycopg2"}:
+                mutated_modules.add(module)
+        case ast.Call(ast.Name("vars"), [ast.Name(name), *_]) if (
+            symbols.get(name) in _DB_DRIVER_MODULES
+        ):
+            mutated_modules.add(symbols[name])
+        case ast.Subscript(
+            ast.Attribute(ast.Name("sys"), "modules"), ast.Constant(name)
+        ) if name in _DB_DRIVER_MODULES:
+            mutated_modules.add(name)
+
+
+def _db_python_pg_imports(tree):
+    """Check module effects even for function-local driver imports."""
+    imports = {
+        (n, q)
+        for stmt in _db_tree_meta(tree)[2]
+        for n, q in _db_import_bindings(stmt)
+        if q.split(".")[0] in {"psycopg", "psycopg2"}
+    }
+    if not imports or len(dict(imports)) != len(imports):
+        return frozenset()
+    nodes = _db_module_nodes(tree)
+    bound, mutated = _db_python_collect_bounds(nodes, dict(imports))
+    return frozenset(
+        (n, q) for n, q in imports if n not in bound and q.split(".")[0] not in mutated
+    )
+
+
+def _db_python_pg_effects(statement, connections):
+    """Drop only live PostgreSQL handles touched or passed to an opaque call."""
+    if not connections:
+        return
+    drivers = {d for d in connections.values() if d.startswith("psycopg")}
+    if not drivers:
+        return
+    if isinstance(statement, _FUNCTION_NODES):
+        statement = ast.Module(
+            body=[statement.args, *statement.decorator_list], type_ignores=[]
+        )
+    for node in _dca._db_python_export_scope_nodes(statement):
+        name = _db_python_mutation_target(node)
+        if connections.get(name) in drivers:
+            connections.pop(name)
+        if isinstance(node, ast.Call):
+            for arg in (*node.args, *(kw.value for kw in node.keywords)):
+                for escaped in _db_python_escaped_receivers(arg, connections, drivers):
+                    connections.pop(escaped)
 
 
 def _db_import_bindings(node):
@@ -3130,23 +4296,16 @@ def _db_import_bindings(node):
                 alias.name if alias.asname else alias.name.split(".")[0],
             )
             for alias in node.names
-            if alias.name
-            in {"sqlalchemy", "sqlite3", "psycopg", "psycopg2", "contextlib"}
-            or alias.name.startswith("sqlalchemy.")
+            if alias.name in _DB_DRIVER_MODULES
+            or alias.name.split(".")[0] == "sqlalchemy"
         ]
-    if not isinstance(node, ast.ImportFrom) or not node.module:
+    if not isinstance(node, ast.ImportFrom) or not node.module or node.level:
         return []
-    if node.module == "flask_sqlalchemy":
-        return [
-            (alias.asname or alias.name, node.module + "." + alias.name)
-            for alias in node.names
-        ]
-    if node.module.startswith("sqlalchemy") or node.module in {
-        "sqlite3",
-        "psycopg",
-        "psycopg2",
-        "contextlib",
-    }:
+    if (
+        node.module in _DB_DRIVER_MODULES
+        or node.module == "flask_sqlalchemy"
+        or node.module.startswith("sqlalchemy")
+    ):
         return [
             (alias.asname or alias.name, node.module + "." + alias.name)
             for alias in node.names
@@ -3160,835 +4319,53 @@ def _db_import_bindings(node):
     return []
 
 
-def _db_python_resolve(node, symbols, shadowed):
-    if isinstance(node, ast.Name):
-        return symbols.get(node.id) if node.id not in shadowed else None
-    if isinstance(node, ast.Attribute):
-        parent = _db_python_resolve(node.value, symbols, shadowed)
-        return parent + "." + node.attr if parent else None
-    return None
-
-
-def _db_python_call(node, qualified, symbols, shadowed):
-    return (
-        isinstance(node, ast.Call)
-        and _db_python_resolve(node.func, symbols, shadowed) == qualified
-    )
-
-
-def _db_python_sqlite_connect(node, symbols, shadowed):
-    """Exclude sqlite connection factories and unpacked options with unknown provenance."""
-    return (
-        _db_python_call(node, "sqlite3.connect", symbols, shadowed)
-        and 1 <= len(node.args) <= 5
-        and all(not isinstance(arg, ast.Starred) for arg in node.args)
-        and all(
-            kw.arg
-            in {
-                "timeout",
-                "detect_types",
-                "isolation_level",
-                "check_same_thread",
-                "cached_statements",
-                "uri",
-            }
-            for kw in node.keywords
-        )
-    )
-
-
-def _db_python_private_memory(node):
-    """Only the exact SQLite private in-memory database excludes external schema."""
-    return bool(
-        node.args
-        and isinstance(node.args[0], ast.Constant)
-        and node.args[0].value == ":memory:"
-    )
-
-
-def _db_python_sqlite_path_kind(value):
-    """Distinguish a literal private DB, literal filename, and unknown target."""
-    if not isinstance(value, ast.Constant) or not isinstance(value.value, str):
-        return "unknown"
-    if value.value == ":memory:":
-        return "memory"
-    if value.value.startswith("file:"):
-        return "unknown"
-    return "file"
-
-
-def _db_python_context_path_kind(call, marker):
-    fields = marker.split(":")
-    mode = fields[2]
-    if mode == "fixed":
-        return "memory"
-    if not mode.isdigit() or len(fields) < 5:
-        return "unknown"
-    index = int(mode)
-    name, default = fields[3:5]
-    matches = [kw.value for kw in call.keywords if kw.arg == name]
-    if any(kw.arg is None for kw in call.keywords) or len(matches) > 1:
-        return "unknown"
-    if len(call.args) > index:
-        return "unknown" if matches else _db_python_sqlite_path_kind(call.args[index])
-    if matches:
-        return _db_python_sqlite_path_kind(matches[0])
-    return default if default in {"memory", "file"} else "unknown"
-
-
 def _db_context_traversal_refactor_helpers():
     """Bind all context traversal extraction helpers into database cache identity."""
     return (
-        _db_context_traversal_refactor_helpers,
-        _db_python_context_name_stable,
-        _db_python_contextmanager_descriptor,
-        _db_python_contextmanager_argument,
-        _db_python_context_body,
-        _db_python_guard_stable,
-        _db_python_guard_passthrough,
-        _db_python_guard_descriptor,
-        _db_python_guard_mode,
-        _db_python_scope_assignment,
-        _db_python_nested_scope,
-        _db_python_comprehension_scope,
-        _db_python_call_effects,
-        _db_python_call_target,
-        _db_python_apply_evaluated_call,
-        _db_python_evaluated_argument_escapes,
-    )
-
-
-def _db_python_context_name_stable(name, nodes):
-    if (
-        sum(
-            isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-            and n.name == name
-            for n in nodes
-        )
-        != 1
-    ):
-        return False
-    return not any(
-        isinstance(n, ast.Name)
-        and n.id == name
-        and isinstance(n.ctx, (ast.Store, ast.Del))
-        or isinstance(n, ast.arg)
-        and n.arg == name
-        or isinstance(n, (ast.Import, ast.ImportFrom))
-        and (
-            name in _db_python_import_names(n)
-            or isinstance(n, ast.ImportFrom)
-            and any(a.name == "*" for a in n.names)
-        )
-        or isinstance(n, (ast.Global, ast.Nonlocal))
-        and name in n.names
-        or isinstance(n, ast.Attribute)
-        and isinstance(n.ctx, (ast.Store, ast.Del))
-        and isinstance(n.value, ast.Name)
-        and n.value.id == name
-        or isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Name)
-        and n.func.id in {"setattr", "delattr"}
-        and n.args
-        and isinstance(n.args[0], ast.Name)
-        and n.args[0].id == name
-        for n in nodes
-    )
-
-
-def _db_python_contextmanagers(tree, symbols, shadowed):
-    """Prove only the fixed, nonescaping same-module SQLite yield wrapper."""
-    definitions = [
-        node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef)
-        and len(node.decorator_list) == 1
-        and _db_python_resolve(node.decorator_list[0], symbols, shadowed)
-        == "contextlib.contextmanager"
-    ]
-    result = {}
-    if not definitions:
-        return result
-    nodes = tuple(ast.walk(tree))
-    if any(
-        isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Name)
-        and n.func.id in {"exec", "eval", "globals", "locals", "vars", "__import__"}
-        for n in nodes
-    ):
-        return result
-    for node in definitions:
-        name = node.name
-        if not _db_python_context_name_stable(name, nodes):
-            continue
-        value = _db_python_contextmanager_descriptor(node, symbols, shadowed)
-        if value is not None:
-            result[name] = value
-    return result
-
-
-def _db_python_contextmanager_descriptor(node, symbols, shadowed):
-    body = node.body
-    if (
-        body
-        and isinstance(body[0], ast.Expr)
-        and isinstance(body[0].value, ast.Constant)
-        and isinstance(body[0].value.value, str)
-    ):
-        body = body[1:]
-    if (
-        len(body) not in {2, 4}
-        or not isinstance(body[0], ast.Assign)
-        or len(body[0].targets) != 1
-        or not isinstance(body[0].targets[0], ast.Name)
-    ):
-        return None
-    target = body[0].targets[0].id
-    if not _db_python_sqlite_connect(
-        body[0].value, symbols, shadowed
-    ) or target in _db_python_argument_names(node.args):
-        return None
-    if len(body) == 4:
-        setting, pragma = body[1:3]
-        if not (
-            isinstance(setting, ast.Assign)
-            and len(setting.targets) == 1
-            and isinstance(setting.targets[0], ast.Attribute)
-            and isinstance(setting.targets[0].value, ast.Name)
-            and setting.targets[0].value.id == target
-            and setting.targets[0].attr == "row_factory"
-            and _db_python_resolve(setting.value, symbols, shadowed) == "sqlite3.Row"
-            and isinstance(pragma, ast.Expr)
-            and isinstance(pragma.value, ast.Call)
-            and isinstance(pragma.value.func, ast.Attribute)
-            and isinstance(pragma.value.func.value, ast.Name)
-            and pragma.value.func.value.id == target
-            and pragma.value.func.attr == "execute"
-            and len(pragma.value.args) == 1
-            and not pragma.value.keywords
-            and isinstance(pragma.value.args[0], ast.Constant)
-            and pragma.value.args[0].value == "PRAGMA foreign_keys=ON"
-        ):
-            return None
-    block = body[-1]
-    if (
-        not isinstance(block, ast.Try)
-        or block.handlers
-        or block.orelse
-        or len(block.body) != 1
-        or len(block.finalbody) != 1
-    ):
-        return None
-    yielded = block.body[0]
-    closed = block.finalbody[0]
-    if not (
-        isinstance(yielded, ast.Expr)
-        and isinstance(yielded.value, ast.Yield)
-        and isinstance(yielded.value.value, ast.Name)
-        and yielded.value.value.id == target
-        and isinstance(closed, ast.Expr)
-        and isinstance(closed.value, ast.Call)
-        and not closed.value.args
-        and not closed.value.keywords
-        and isinstance(closed.value.func, ast.Attribute)
-        and closed.value.func.attr == "close"
-        and isinstance(closed.value.func.value, ast.Name)
-        and closed.value.func.value.id == target
-    ):
-        return None
-    return _db_python_contextmanager_argument(node, body)
-
-
-def _db_python_contextmanager_argument(node, body):
-    argument = body[0].value.args[0]
-    parameters = node.args.posonlyargs + node.args.args
-    parameter_name, default = "-", "unknown"
-    if isinstance(argument, ast.Constant) and argument.value == ":memory:":
-        memory = "fixed"
-    elif isinstance(argument, ast.Name) and argument.id in [
-        arg.arg for arg in parameters
-    ]:
-        index = [arg.arg for arg in parameters].index(argument.id)
-        memory = str(index)
-        parameter_name = argument.id
-        first_default = len(parameters) - len(node.args.defaults)
-        if index >= first_default:
-            default = _db_python_sqlite_path_kind(
-                node.args.defaults[index - first_default]
-            )
-        else:
-            default = "missing"
-    else:
-        memory = "unknown"
-    return (
-        f"__sqlite_contextmanager__:{node.lineno}:{memory}:{parameter_name}:{default}"
-    )
-
-
-def _db_python_guarded_contextmanagers(tree, symbols, shadowed):
-    """Prove a simple session/guard/receiver chain, without proving its schema."""
-    nodes = tuple(ast.walk(tree))
-    if any(
-        isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Name)
-        and n.func.id in {"exec", "eval", "globals", "locals", "vars", "__import__"}
-        for n in nodes
-    ):
-        return {}
-
-    definitions = [
-        n
-        for n in tree.body
-        if isinstance(n, ast.FunctionDef)
-        and _db_python_guard_stable(n, symbols, shadowed, nodes)
-    ]
-    passthrough = {}
-    for node in definitions:
-        index = _db_python_guard_passthrough(node)
-        if index is not None:
-            passthrough[node.name] = index
-
-    result = {}
-    for node in definitions:
-        descriptor = _db_python_guard_descriptor(node, symbols, passthrough)
-        if descriptor is not None:
-            result[node.name] = descriptor
-    return result
-
-
-def _db_python_guard_passthrough(node):
-    params = node.args.posonlyargs + node.args.args
-    statements = _db_python_context_body(node)
-    if (
-        len(statements) != 1
-        or not isinstance(statements[0], ast.With)
-        or len(statements[0].items) != 1
-    ):
-        return None
-    item = statements[0].items[0]
-    if item.optional_vars is not None or not isinstance(item.context_expr, ast.Name):
-        return None
-    name = item.context_expr.id
-    if name not in [p.arg for p in params]:
-        return None
-    yields = []
-    for statement in statements[0].body:
-        if isinstance(statement, ast.ImportFrom):
-            continue
-        if not isinstance(statement, ast.Expr):
-            break
-        if (
-            isinstance(statement.value, ast.Yield)
-            and isinstance(statement.value.value, ast.Name)
-            and statement.value.value.id == name
-        ):
-            yields.append(statement)
-            continue
-        if not (
-            isinstance(statement.value, ast.Call)
-            and isinstance(statement.value.func, ast.Name)
-            and all(
-                isinstance(a, (ast.Name, ast.Constant)) for a in statement.value.args
-            )
-            and all(
-                k.arg and isinstance(k.value, (ast.Name, ast.Constant))
-                for k in statement.value.keywords
-            )
-        ):
-            break
-    else:
-        if len(yields) == 1 and not any(
-            isinstance(n, ast.Name)
-            and n.id == name
-            and isinstance(n.ctx, (ast.Store, ast.Del))
-            for n in ast.walk(node)
-        ):
-            return [p.arg for p in params].index(name)
-
-    return None
-
-
-def _db_python_guard_descriptor(node, symbols, passthrough):
-    statements = _db_python_context_body(node)
-    if (
-        len(statements) != 1
-        or not isinstance(statements[0], ast.With)
-        or len(statements[0].items) != 1
-    ):
-        return None
-    outer = statements[0]
-    item = outer.items[0]
-    if not (
-        isinstance(item.optional_vars, ast.Name)
-        and isinstance(item.context_expr, ast.Call)
-        and isinstance(item.context_expr.func, ast.Name)
-    ):
-        return None
-    if item.context_expr.keywords or not all(
-        isinstance(a, (ast.Name, ast.Constant)) for a in item.context_expr.args
-    ):
-        return None
-    receiver = item.optional_vars.id
-    session = symbols.get(item.context_expr.func.id, "")
-    if (
-        not isinstance(session, str)
-        or not session.startswith("__sqlite_contextmanager__:")
-        or len(outer.body) != 1
-        or not isinstance(outer.body[0], ast.With)
-    ):
-        return None
-    inner = outer.body[0]
-    if (
-        len(inner.items) != 1
-        or inner.items[0].optional_vars is not None
-        or not isinstance(inner.items[0].context_expr, ast.Call)
-    ):
-        return None
-    call = inner.items[0].context_expr
-    if not isinstance(call.func, ast.Name) or call.func.id not in passthrough:
-        return None
-    if call.keywords or not all(
-        isinstance(a, (ast.Name, ast.Constant)) for a in call.args
-    ):
-        return None
-    index = passthrough[call.func.id]
-    if (
-        len(call.args) <= index
-        or not isinstance(call.args[index], ast.Name)
-        or call.args[index].id != receiver
-    ):
-        return None
-    if (
-        len(inner.body) != 1
-        or not isinstance(inner.body[0], ast.Expr)
-        or not isinstance(inner.body[0].value, ast.Yield)
-        or not isinstance(inner.body[0].value.value, ast.Name)
-        or inner.body[0].value.value.id != receiver
-    ):
-        return None
-    return _db_python_guard_mode(node, session, item)
-
-
-def _db_python_guard_mode(node, session, item):
-    mode, name, default = "unknown", "-", "unknown"
-    parts = session.split(":")
-    if parts[2] == "fixed":
-        mode = "fixed"
-    elif parts[2].isdigit() and len(item.context_expr.args) > int(parts[2]):
-        value = item.context_expr.args[int(parts[2])]
-        params = node.args.posonlyargs + node.args.args
-        names = [p.arg for p in params]
-        if isinstance(value, ast.Name) and value.id in names:
-            index = names.index(value.id)
-            mode, name = str(index), value.id
-            first_default = len(params) - len(node.args.defaults)
-            default = (
-                _db_python_sqlite_path_kind(node.args.defaults[index - first_default])
-                if index >= first_default
-                else "missing"
-            )
-        elif _db_python_sqlite_path_kind(value) == "memory":
-            mode = "fixed"
-    return f"__sqlite_contextmanager__:{node.lineno}:{mode}:{name}:{default}:guarded"
-
-
-def _db_python_context_body(node):
-    statements = node.body
-    if (
-        statements
-        and isinstance(statements[0], ast.Expr)
-        and isinstance(statements[0].value, ast.Constant)
-        and isinstance(statements[0].value.value, str)
-    ):
-        return statements[1:]
-    return statements
-
-
-def _db_python_guard_stable(node, symbols, shadowed, nodes):
-    name = node.name
-    if (
-        len(node.decorator_list) != 1
-        or _db_python_resolve(node.decorator_list[0], symbols, shadowed)
-        != "contextlib.contextmanager"
-    ):
-        return False
-    return _db_python_context_name_stable(name, nodes)
-
-
-def _db_python_escaped_receivers(value, connections):
-    """Find SQLite receiver, bound-method or cursor escapes in finite containers."""
-    pending, escaped = [value], set()
-    while pending:
-        node = pending.pop()
-        if isinstance(node, ast.Name) and connections.get(node.id) in {
-            "sqlite",
-            "sqlite_memory",
-            "sqlite_uncertain",
-        }:
-            escaped.add(node.id)
-        elif (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.value, ast.Name)
-            and connections.get(node.value.id)
-            in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
-        ):
-            escaped.add(node.value.id)
-        elif (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "cursor"
-            and isinstance(node.func.value, ast.Name)
-            and connections.get(node.func.value.id)
-            in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
-        ):
-            escaped.add(node.func.value.id)
-        elif isinstance(node, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.Starred)):
-            pending.extend(ast.iter_child_nodes(node))
-    return escaped
-
-
-def _db_python_control_flow_branches(node):
-    """Group uncertain control-flow paths so their binding facts stay isolated."""
-    if isinstance(node, ast.If):
-        return [[node.test], node.body, node.orelse]
-    if isinstance(node, (ast.For, ast.AsyncFor)):
-        return [[node.iter], node.body, node.orelse]
-    if isinstance(node, ast.While):
-        return [[node.test], node.body, node.orelse]
-    if isinstance(node, (ast.Try, getattr(ast, "TryStar", ast.Try))):
-        branches = [node.body]
-        branches.extend(
-            ([handler.type] if handler.type else []) + handler.body
-            for handler in node.handlers
-        )
-        if node.orelse:
-            branches.append(node.orelse)
-        if node.finalbody:
-            branches.append(node.finalbody)
-        return branches
-    if isinstance(node, ast.Match):
-        branches = [[node.subject]]
-        branches.extend(
-            ([case.guard] if case.guard else []) + case.body for case in node.cases
-        )
-        return branches
-    return None
-
-
-def _db_python_invalidate_names(names, engines, connections, sql_bindings):
-    """Forget tracked facts whenever a lexical name is rebound or shadowed."""
-    names = tuple(names)
-    scoped_key = ("sqlite_receiver_schemas",)
-    schemas = dict(sql_bindings.get(scoped_key, {}))
-    escaped_key = ("sqlite_escaped_receivers",)
-    escaped = set(sql_bindings.get(escaped_key, set()))
-    for name in names:
-        engines.pop(name, None)
-        connections.pop(name, None)
-        sql_bindings.pop(name, None)
-        schemas.pop(name, None)
-        escaped.discard(name)
-    if scoped_key in sql_bindings:
-        sql_bindings[scoped_key] = schemas
-    if escaped_key in sql_bindings:
-        sql_bindings[escaped_key] = escaped
-
-
-def _db_python_forget_escaped_schema(names, sql_bindings):
-    """Forwarding cannot rebind the local receiver, but its schema may mutate."""
-    schemas = dict(sql_bindings.get(("sqlite_receiver_schemas",), {}))
-    escaped = set(sql_bindings.get(("sqlite_escaped_receivers",), set()))
-    for name in names:
-        schemas.pop(name, None)
-        escaped.add(name)
-    sql_bindings[("sqlite_receiver_schemas",)] = schemas
-    sql_bindings[("sqlite_escaped_receivers",)] = escaped
-
-
-def _db_python_invalidate_nested_bindings(node, engines, connections, sql_bindings):
-    """Invalidate every same-scope write before evaluating uncertain control flow."""
-    names, wildcard = _db_python_write_names(node)
-    if wildcard:
-        names.update(engines)
-        names.update(connections)
-        names.update(sql_bindings)
-    _db_python_invalidate_names(names, engines, connections, sql_bindings)
-
-
-def _db_python_write_names(node):
-    """Collect same-scope writes while skipping nested execution scopes."""
-    collector = _DBPythonWriteCollector()
-    collector.visit(node)
-    return collector.names, collector.wildcard
-
-
-class _DBPythonWriteCollector(ast.NodeVisitor):
-    """Visit binding writes without treating nested scopes as current locals."""
-
-    def __init__(self):
-        self.names = set()
-        self.wildcard = False
-
-    def visit_Name(self, node):
-        """Record names written or deleted in this lexical scope."""
-        if isinstance(node.ctx, (ast.Store, ast.Del)):
-            self.names.add(node.id)
-
-    def visit_Import(self, node):
-        """Record local names introduced by a plain import statement."""
-        self.names.update(_db_python_import_names(node))
-
-    def visit_ImportFrom(self, node):
-        """Record imported names and whether a wildcard obscures bindings."""
-        self.names.update(_db_python_import_names(node))
-        self.wildcard |= any(alias.name == "*" for alias in node.names)
-
-    def visit_FunctionDef(self, node):
-        """Inspect a function name and expressions evaluated in its outer scope."""
-        self._visit_function_outer_expressions(node)
-
-    def visit_AsyncFunctionDef(self, node):
-        """Inspect an async function name and outer-scope expressions."""
-        self._visit_function_outer_expressions(node)
-
-    def _visit_function_outer_expressions(self, node):
-        self.names.add(node.name)
-        expressions = node.decorator_list + node.args.defaults
-        expressions.extend(value for value in node.args.kw_defaults if value)
-        arguments = (
-            node.args.posonlyargs
-            + node.args.args
-            + node.args.kwonlyargs
-            + ([node.args.vararg] if node.args.vararg else [])
-            + ([node.args.kwarg] if node.args.kwarg else [])
-        )
-        expressions.extend(arg.annotation for arg in arguments if arg.annotation)
-        if node.returns:
-            expressions.append(node.returns)
-        for expression in expressions:
-            self.visit(expression)
-
-    def visit_ClassDef(self, node):
-        """Inspect a class name, decorators, bases, and keyword expressions."""
-        self.names.add(node.name)
-        expressions = node.decorator_list + node.bases
-        expressions.extend(keyword.value for keyword in node.keywords)
-        for expression in expressions:
-            self.visit(expression)
-
-    def visit_Lambda(self, node):
-        """Inspect only lambda defaults evaluated in the surrounding scope."""
-        expressions = node.args.defaults + node.args.kw_defaults
-        for expression in expressions:
-            if expression:
-                self.visit(expression)
-
-    def visit_ListComp(self, node):
-        """Inspect list-comprehension expressions evaluated in this scope."""
-        self._visit_comprehension_expressions(node)
-
-    def visit_SetComp(self, node):
-        """Inspect set-comprehension expressions evaluated in this scope."""
-        self._visit_comprehension_expressions(node)
-
-    def visit_DictComp(self, node):
-        """Inspect dict-comprehension expressions evaluated in this scope."""
-        self._visit_comprehension_expressions(node)
-
-    def visit_GeneratorExp(self, node):
-        """Inspect generator expressions evaluated in this scope."""
-        self._visit_comprehension_expressions(node)
-
-    def _visit_comprehension_expressions(self, node):
-        for generator in node.generators:
-            self.visit(generator.iter)
-            for condition in generator.ifs:
-                self.visit(condition)
-        expressions = (
-            (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)
-        )
-        for expression in expressions:
-            self.visit(expression)
-
-    def visit_ExceptHandler(self, node):
-        """Record the exception target and inspect the handler's bound names."""
-        if node.name:
-            self.names.add(node.name)
-        self.generic_visit(node)
-
-    def visit_MatchAs(self, node):
-        """Record a name captured by a structural pattern."""
-        if node.name:
-            self.names.add(node.name)
-        self.generic_visit(node)
-
-    def visit_MatchStar(self, node):
-        """Record a name captured by a starred structural pattern."""
-        if node.name:
-            self.names.add(node.name)
-        self.generic_visit(node)
-
-    def visit_MatchMapping(self, node):
-        """Record the rest name captured by a mapping pattern."""
-        if node.rest:
-            self.names.add(node.rest)
-        self.generic_visit(node)
-
-
-def _db_python_argument_names(arguments):
-    """Collect all parameter names that shadow module-level connection facts."""
-    values = (
-        arguments.posonlyargs
-        + arguments.args
-        + arguments.kwonlyargs
-        + ([arguments.vararg] if arguments.vararg else [])
-        + ([arguments.kwarg] if arguments.kwarg else [])
-    )
-    return {argument.arg for argument in values}
-
-
-def _db_python_import_names(node):
-    """Return names introduced by an import for conservative symbol shadowing."""
-    if isinstance(node, ast.Import):
-        return {alias.asname or alias.name.split(".")[0] for alias in node.names}
-    if isinstance(node, ast.ImportFrom):
-        return {alias.asname or alias.name for alias in node.names if alias.name != "*"}
-    return set()
-
-
-def _db_python_with_bindings(statement, symbols, shadowed, *, items=None):
-    """Map simple with targets to drivers proven by their context expressions."""
-    bindings = {}
-    for item in statement.items if items is None else items:
-        target = item.optional_vars
-        names = _db_python_target_names(target)
-        driver = None
-        if (
-            isinstance(statement, ast.With)
-            and isinstance(target, ast.Name)
-            and (
-                _db_python_sqlite_connect(item.context_expr, symbols, shadowed)
-                or (
-                    isinstance(item.context_expr, ast.Call)
-                    and isinstance(item.context_expr.func, ast.Name)
-                    and isinstance(symbols.get(item.context_expr.func.id), str)
-                    and symbols[item.context_expr.func.id].startswith(
-                        "__sqlite_contextmanager__:"
-                    )
-                    and item.context_expr.func.id not in shadowed
-                    and int(symbols[item.context_expr.func.id].split(":")[1])
-                    < item.context_expr.lineno
-                    and (
-                        all(
-                            isinstance(arg, ast.Name)
-                            or isinstance(arg, ast.Constant)
-                            and isinstance(arg.value, str)
-                            or isinstance(arg, ast.Attribute)
-                            and getattr(arg, "_db_proven_plain_field", False)
-                            for arg in item.context_expr.args
-                        )
-                        and all(
-                            keyword.arg is not None
-                            and (
-                                isinstance(keyword.value, ast.Name)
-                                or isinstance(keyword.value, ast.Constant)
-                                and isinstance(keyword.value.value, str)
-                                or isinstance(keyword.value, ast.Attribute)
-                                and getattr(
-                                    keyword.value, "_db_proven_plain_field", False
-                                )
-                            )
-                            for keyword in item.context_expr.keywords
-                        )
-                    )
-                )
-            )
-        ):
-            driver = "sqlite"
-            if _db_python_sqlite_connect(item.context_expr, symbols, shadowed):
-                if _db_python_private_memory(item.context_expr):
-                    driver = "sqlite_memory"
-            else:
-                marker = symbols[item.context_expr.func.id]
-                path_kind = _db_python_context_path_kind(item.context_expr, marker)
-                if path_kind == "memory":
-                    driver = "sqlite_memory"
-                elif path_kind == "unknown":
-                    driver = "sqlite_uncertain"
-        for name in names:
-            bindings[name] = driver
-    return bindings
-
-
-def _db_python_target_names(target):
-    """Return local names assigned by a with optional target."""
-    if target is None:
-        return set()
-    return {
-        node.id
-        for node in ast.walk(target)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
-    }
-
-
-def _db_python_register_assignment(
-    statement, name, symbols, shadowed, engines, connections
-):
-    engines.pop(name, None)
-    connections.pop(name, None)
-    value = (
-        statement.value if isinstance(statement, (ast.Assign, ast.AnnAssign)) else None
-    )
-    if not isinstance(value, ast.Call):
-        return
-    if _db_python_call(value, "sqlalchemy.create_engine", symbols, shadowed):
-        engines[name] = "sqlalchemy"
-    elif _db_python_sqlite_connect(value, symbols, shadowed):
-        connections[name] = (
-            "sqlite_memory" if _db_python_private_memory(value) else "sqlite"
-        )
-    elif any(
-        _db_python_call(value, driver + ".connect", symbols, shadowed)
-        for driver in ("psycopg", "psycopg2")
-    ):
-        connections[name] = "psycopg"
-    elif _db_python_connection_call(value, "connect", engines):
-        connections[name] = "sqlalchemy"
-    elif _db_python_connection_call(value, "cursor", connections):
-        connections[name] = "psycopg"
-
-
-def _db_python_connection_call(value, method, known):
-    return (
-        isinstance(value.func, ast.Attribute)
-        and value.func.attr == method
-        and isinstance(value.func.value, ast.Name)
-        and value.func.value.id in known
-    )
-
-
-def _db_assignment_targets(statement):
-    if isinstance(statement, ast.Assign):
-        targets = statement.targets
-    elif isinstance(statement, (ast.AnnAssign, ast.AugAssign)):
-        targets = [statement.target]
-    else:
-        return []
-    return sorted(
-        {name for target in targets for name in _db_python_target_names(target)}
+        *_attrs(
+            sys.modules[__name__],
+            "_db_context_traversal_refactor_helpers _attrs _ast_parent_map "
+            "_is_plain_const _fp_is_plain_leaf _push_ast_children _stock_ast_fields "
+            "_db_python_mutation_target _db_python_pg_imports _db_python_pg_effects "
+            "_db_python_context_name_stable _db_python_scope_assignment "
+            "_db_python_nested_scope _db_python_nested_class_scope "
+            "_db_python_sqlite_module_safety _db_python_sqlite_attr_mutation "
+            "_db_python_local_sqlite_bindings _db_python_apply_local_import "
+            "_db_python_is_sqlite_connection_class _db_python_execute_receiver_name "
+            "_db_node_has_db_activity _db_python_comprehension_scope "
+            "_db_python_call_effects _db_python_call_target "
+            "_db_python_apply_evaluated_call _db_python_evaluated_argument_escapes",
+        ),
+        *_attrs(
+            _dca,
+            "_db_python_contextmanager_descriptor _db_python_contextmanager_argument "
+            "_db_python_context_body _db_python_guard_stable "
+            "_db_python_guard_passthrough _db_python_guard_descriptor "
+            "_db_python_guard_mode _db_python_pg_driver",
+        ),
     )
 
 
 def _db_python_context_exports(unique, import_module):
     """Bind direct context imports only to unique, unmodified captured sources."""
+    scope = _DB_PROJECTION.get()
+    cm_cache = getattr(scope, "cm_cache", None)
     candidates = []
-    for module, (_, tree, shadowed, exports) in unique.items():
+    for module, (path, tree, shadowed, exports) in unique.items():
+        if scope is not None and hasattr(scope, "unique_paths"):
+            scope.unique_paths.add(path)
         symbols, local_shadowed = _db_python_symbols(tree)
-        summaries = _db_python_contextmanagers(tree, symbols, local_shadowed)
-        symbols.update(summaries)
-        summaries.update(
-            _db_python_guarded_contextmanagers(tree, symbols, local_shadowed)
-        )
+        if any(
+            v in {"contextlib", "contextlib.contextmanager"} for v in symbols.values()
+        ):
+            cm = _db_python_contextmanagers(tree, symbols, local_shadowed)
+            symbols.update(cm)
+            gcm = _db_python_guarded_contextmanagers(tree, symbols, local_shadowed)
+        else:
+            cm, gcm = {}, {}
+        if cm_cache is not None:
+            cm_cache[tree] = (cm, gcm)
+        summaries = {**cm, **gcm}
         for name, marker in summaries.items():
             if name not in shadowed:
                 candidates.append((module, name, marker, exports))
@@ -4000,14 +4377,14 @@ def _db_python_context_exports(unique, import_module):
         fields[1] = "0"  # A verified imported binding is available at module entry.
         exports[name] = ("symbol", ":".join(fields))
     _db_python_witnessed_field_contexts(unique, import_module)
-    _db_python_server_field_contexts(unique, import_module)
+    _dca._db_python_server_field_contexts(unique, import_module)
     _db_python_call_contexts(unique, import_module)
+    if scope is not None and hasattr(scope, "exports_scanned"):
+        scope.exports_scanned = True
 
 
 def _db_python_witnessed_field_contexts(unique, import_module):
-    from . import _db_python_witnessed_field_contexts_impl
-
-    return _db_python_witnessed_field_contexts_impl(
+    return _dca._db_python_witnessed_field_contexts_impl(
         unique,
         import_module,
         _db_python_plain_path_fields,
@@ -4020,58 +4397,73 @@ def _db_python_witnessed_field_contexts(unique, import_module):
 
 def _db_python_call_contexts(unique, import_module):
     """Bind direct, unshadowed calls to captured resource-bearing functions."""
-    functions = {}
+
     rows = [(module, *row[:2]) for module, row in unique.items()]
-    project_trees = [(module, tree) for module, _, tree in rows]
-    for module, path, tree in rows:
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                node.__dict__.pop("_db_callee_context", None)
-        digest = getattr(tree, "_db_source_sha256", None)
-        if not isinstance(digest, str):
-            continue
-        for node in tree.body:
-            if not isinstance(node, ast.FunctionDef) or node.decorator_list:
-                continue
-            if not _db_python_resource_function(node, tree):
-                continue
-            functions[module, node.name] = (node, path, digest, tree, module)
+    functions = _dca._db_collect_call_functions(
+        rows,
+        _db_python_symbols,
+        _db_python_returned_sqlite_connect,
+        _db_python_resource_function,
+    )
+    if not functions:
+        return
+    trees = [(module, tree) for module, _, tree in rows]
+    owners = {m for m, _ in functions}
     for module, path, tree in rows:
         digest = getattr(tree, "_db_source_sha256", None)
-        if not isinstance(digest, str):
-            continue
-        _db_python_bind_tree_calls(
-            module, path, tree, digest, functions, project_trees, import_module
-        )
+        if isinstance(digest, str):
+            _db_python_bind_tree_calls(
+                module, path, tree, digest, functions, trees, import_module, owners
+            )
 
 
 def _db_python_bind_tree_calls(
-    module, path, tree, digest, functions, project_trees, import_module
+    module, path, tree, digest, functions, trees, import_module, owners=None
 ):
-    parents = {
-        child: parent
-        for parent in ast.walk(tree)
-        for child in ast.iter_child_nodes(parent)
-    }
-    imports = [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
+    import_froms = _db_tree_meta(tree)[1]
+    # Resolve only matching imports, preserving duplicates and lexical order.
+    imports = defaultdict(list)
+    for node in import_froms:
+        provider = import_module(module, node)
+        for local in {
+            a.asname or a.name for a in node.names if (provider, a.name) in functions
+        }:
+            imports[local].append(node)
+    if not imports and (owners is not None and module not in owners):
+        return
+    nodes = _db_module_nodes(tree)
+    parents = None
     stability = {}
-    for call in ast.walk(tree):
+    for call in nodes:
         if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
             continue
         local = call.func.id
+        if local not in imports and (module, local) not in functions:
+            continue
+        if parents is None:
+            parents = _ast_parent_map(nodes, by_id=False) if imports else {}
         options = _db_python_call_options(
-            module, local, call, imports, parents, functions, import_module
+            module,
+            local,
+            call,
+            imports.get(local, ()),
+            parents,
+            functions,
+            import_module,
         )
         if len(options) != 1:
             continue
-        function, source, source_hash, provider_tree, provider_module = options[0]
+        function, source, source_hash, provider_tree, provider_module, connect = (
+            options[0]
+        )
         if not _db_python_call_stable(
             tree,
+            nodes,
             module,
             local,
             function,
             provider_module,
-            project_trees,
+            trees,
             import_module,
             stability,
         ):
@@ -4086,11 +4478,14 @@ def _db_python_bind_tree_calls(
             "line": call.lineno,
             "symbols": provider_symbols,
             "shadowed": provider_shadowed,
+            "returned_sqlite_connect": connect,
         }
+        _dca._db_mark_callee_context(path, tree)
 
 
 def _db_python_call_stable(
     tree,
+    nodes,
     module,
     local,
     function,
@@ -4099,47 +4494,298 @@ def _db_python_call_stable(
     import_module,
     stability,
 ):
+    # The node snapshot and memo belong to one caller tree, never to another scan.
     caller_key = (module, local)
     if caller_key not in stability:
-        stability[caller_key] = _db_python_context_export_stable(
-            [(module, tree)], module, local, import_module
-        )
-    provider_key = (provider_module, function.name)
-    if provider_key not in stability:
-        stability[provider_key] = _db_python_context_export_stable(
-            project_trees, provider_module, function.name, import_module
-        )
-    return (
-        stability[caller_key]
-        and stability[provider_key]
-        and not any(
+        stability[caller_key] = not any(
             isinstance(n, ast.Name)
             and n.id == local
             and isinstance(n.ctx, (ast.Store, ast.Del))
             or isinstance(n, ast.arg)
             and n.arg == local
-            for n in ast.walk(tree)
+            for n in nodes
+        ) and _db_python_context_export_stable(
+            [(module, tree)], module, local, import_module
         )
-    )
+    if not stability[caller_key]:
+        return False
+    provider_key = (provider_module, function.name)
+    if provider_key not in stability:
+        stability[provider_key] = _db_python_context_export_stable(
+            project_trees, provider_module, function.name, import_module
+        )
+    return stability[provider_key]
 
 
-def _db_python_resource_function(node, tree):
+def _db_python_resource_function(node, tree, counts):
     parameters = _db_python_argument_names(node.args)
-    return (
-        any(
-            isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Attribute)
-            and n.func.attr == "execute"
-            and isinstance(n.func.value, ast.Name)
-            and n.func.value.id in parameters
-            for n in ast.walk(node)
+    if not parameters or not any(
+        isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "execute"
+        and isinstance(n.func.value, ast.Name)
+        and n.func.value.id in parameters
+        for n in _iter_ast_nodes(node)
+    ):
+        return False
+    if not counts:
+        kinds = (ast.FunctionDef, ast.ClassDef)
+        counts.update(
+            Counter(n.name for n in _db_module_nodes(tree) if isinstance(n, kinds))
         )
-        and sum(
-            isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name == node.name
-            for n in ast.walk(tree)
-        )
-        == 1
+    return counts.get(node.name) == 1
+
+
+def _db_python_returned_sqlite_connect(function, symbols, shadowed, nodes):
+    """Identify a fresh SQLite connection returned without rebinding or escaping."""
+    final = function.body[-1]
+    if not isinstance(final, ast.Return) or not isinstance(final.value, ast.Name):
+        return None
+    name = final.value.id
+    if name in _db_python_argument_names(function.args):
+        return None
+    assignments = [
+        statement
+        for statement in function.body[:-1]
+        if isinstance(statement, ast.Assign)
+        and len(statement.targets) == 1
+        and isinstance(statement.targets[0], ast.Name)
+        and statement.targets[0].id == name
+        and _db_python_sqlite_connect(statement.value, symbols, shadowed)
+    ]
+    if len(assignments) != 1:
+        return None
+    assignment = assignments[0]
+    other_body = ast.Module(
+        body=[statement for statement in function.body if statement is not assignment],
+        type_ignores=[],
     )
+    written, wildcard = _db_python_write_names(other_body)
+    if wildcard or name in written:
+        return None
+    parents = {
+        child: parent
+        for parent in ast.walk(function)
+        for child in ast.iter_child_nodes(parent)
+    }
+    if any(
+        isinstance(node, (ast.Yield, ast.YieldFrom, ast.Global, ast.Nonlocal))
+        or isinstance(node, ast.Return)
+        and node is not final
+        for node in parents
+    ):
+        return None
+    shadowed = shadowed | written | _db_python_argument_names(function.args)
+    if any(
+        not _db_python_return_receiver_use(node, parents, symbols, shadowed)
+        for node in parents
+        if isinstance(node, ast.Name)
+        and node.id == name
+        and node is not final.value
+        and node is not assignment.targets[0]
+    ):
+        return None
+    return (
+        assignment.value
+        if _db_python_context_name_stable(function.name, nodes)
+        else None
+    )
+
+
+def _db_python_return_receiver_use(node, parents, symbols, shadowed):
+    attribute = parents[node]
+    call = parents.get(attribute)
+    if isinstance(call, ast.Assign) and call.targets == [attribute]:
+        return (
+            attribute.attr == "row_factory"
+            and _db_python_resolve(call.value, symbols, shadowed) == "sqlite3.Row"
+        )
+    if not (
+        isinstance(node.ctx, ast.Load)
+        and isinstance(attribute, ast.Attribute)
+        and attribute.attr in {"execute", "commit", "rollback"}
+        and isinstance(call, ast.Call)
+        and call.func is attribute
+    ):
+        return False
+    consumer = parents[call]
+    if isinstance(consumer, ast.Expr):
+        return True
+    fetch = parents.get(consumer)
+    return (
+        attribute.attr == "execute"
+        and isinstance(consumer, ast.Attribute)
+        and consumer.attr in {"fetchone", "fetchall"}
+        and isinstance(fetch, ast.Call)
+        and fetch.func is consumer
+    )
+
+
+_SQL_HANDLE_TYPES = {
+    name: ("sql-" + kind, driver) for name, (kind, driver) in SQL_PARAMETERS.items()
+}
+
+
+def sqlite_parameter_bindings(scope, module, aliases, resolve_imports):
+    """Recognize explicitly imported SQL driver types at a top-level function signature."""
+    if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return set(), set()
+    if module is None or scope not in module.body:
+        return set(), set()
+    imports = resolve_imports(module, aliases, scope)
+    connections, cursors = set(), set()
+    arguments = scope.args
+    for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs):
+        annotation = arg.annotation
+        if isinstance(annotation, ast.Name):
+            name = imports.get(annotation.id)
+        elif isinstance(annotation, ast.Attribute) and isinstance(
+            annotation.value, ast.Name
+        ):
+            name = f"{imports.get(annotation.value.id)}.{annotation.attr}"
+        else:
+            continue
+        if name in _SQL_HANDLE_TYPES:
+            kind, driver = _SQL_HANDLE_TYPES[name]
+            bindings = connections if kind == "sql-connection" else cursors
+            bindings.add((kind, driver, arg.arg))
+    return connections, cursors
+
+
+def record_sql_parameter_call(flow, call, aliases, connections, cursors, helpers):
+    """Retain driver provenance at a proven direct local caller boundary."""
+    if not isinstance(call.func, ast.Name):
+        return
+    operands = [*call.args, *(keyword.value for keyword in call.keywords)]
+    origins = {
+        value: origin
+        for value in operands
+        if (
+            origin := _security_sql_argument_origin(
+                flow, value, aliases, connections, cursors, helpers
+            )
+        )
+    }
+    if not origins:
+        return
+    definition = _security_sql_direct_call_definition(flow, call)
+    if definition is None:
+        return
+    try:
+        arguments = flow.bind_source_call(call, definition, apply_defaults=False)
+    except (TypeError, ValueError):
+        return
+    if arguments:
+        tags = tuple(
+            sorted(
+                (*origins[value], name)
+                for name, value in arguments.items()
+                if isinstance(value, ast.AST) and value in origins
+            )
+        )
+        if tags:
+            helpers.setdefault(definition, set()).add(tags)
+
+
+def _security_sql_direct_call_definition(flow, call):
+    """Exclude uncertain binding and argument evaluation before replaying a callee."""
+    scope = getattr(call, "_security_lexical_scope", None)
+    declared = _security_scope_declared_names(scope, ast.Global) | getattr(
+        scope, "_security_nonlocal_names", set()
+    )
+    if call.func.id in declared:
+        if any(call.func.id in _bound_names(stmt) for stmt in scope.body):
+            return None
+    if any(isinstance(node, ast.NamedExpr) for node in ast.walk(call)):
+        return None
+    definition = flow._security_local_helper_definition(call)
+    if definition is None or definition.decorator_list:
+        return None
+    if isinstance(definition, ast.AsyncFunctionDef) and not isinstance(
+        getattr(call, "_security_parent", None), ast.Await
+    ):
+        return None
+    return (
+        definition
+        if any(
+            isinstance(node, ast.Call)
+            and getattr(node.func, "attr", None) in SQL_EXEC_METHODS
+            for node in flow._lexical_nodes(definition)
+        )
+        else None
+    )
+
+
+def _security_sql_argument_origin(flow, value, aliases, connections, cursors, helpers):
+    if not isinstance(value, (ast.Call, ast.Name)):
+        return None
+    driver = flow._security_sql_connection_driver(value, aliases, connections)
+    driver = driver or flow._security_helper_call(value, "connection", aliases, helpers)
+    if driver:
+        return "sql-connection", driver
+    cursor = flow._security_sql_cursor_driver(
+        value, aliases, connections, cursors, helpers
+    )
+    return ("sql-cursor", cursor) if cursor else None
+
+
+def sql_scope_source_sink_findings(
+    flow, relative, scope, aliases, helpers, injected=()
+):
+    """Evaluate this scope with annotated or demonstrated database handle bindings."""
+    connections, cursors = sqlite_parameter_bindings(
+        scope,
+        flow._security_module_scope(scope),
+        aliases,
+        flow._security_scope_request_aliases,
+    )
+    if injected:
+        flow._mod("intent_quality").clear_sql_provenance(
+            connections, cursors, {tag[2] for tag in injected}
+        )
+        for tag in injected:
+            (connections if tag[0] == "sql-connection" else cursors).add(tag)
+    states = (
+        flow._SecurityFlowState(bound=getattr(scope, "_security_parameter_names", ())),
+        set(),
+        set(getattr(scope, "_security_parameter_names", ())),
+        connections,
+        cursors,
+    )
+    return flow._security_analyze_source_sink_block(
+        relative, scope.body, scope, aliases, *states, helpers
+    )
+
+
+def replay_sql_parameter_calls(relative, aliases, helpers, analyze):
+    """Analyze the initial caller bindings once, excluding transitive inferences."""
+    findings = []
+    for scope, bindings in tuple(helpers.items()):
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for injected in sorted(bindings):
+                findings.extend(analyze(relative, scope, aliases, helpers, injected))
+    return findings
+
+
+def _db_python_return_driver(call, assignment_target=None):
+    context = getattr(call, "_db_callee_context", {})
+    connect = context.get("returned_sqlite_connect")
+    if connect is None:
+        return None
+    if assignment_target and any(
+        isinstance(node, ast.Name) and node.id == assignment_target
+        for node in ast.walk(call)
+    ):
+        return None
+    from . import _bind_source_call
+
+    try:
+        _bind_source_call(call, context["function"])
+    except ValueError:
+        return None
+    # The connection type is proven. Setup effects and database path do not
+    # supply schema facts at the call site.
+    return "sqlite_uncertain"
 
 
 def _db_python_call_options(
@@ -4208,6 +4854,7 @@ def _db_python_transfer_call(
     budget[0] += 1
     local = dict(sql_bindings)
     local[("sqlite_context_stack",)] = stack + (key,)
+    local[("sqlite_closed_calls",)] = closed = set()
     schemas = sql_bindings.get(("sqlite_receiver_schemas",), {})
     local[("sqlite_receiver_schemas",)] = {
         formal: deepcopy(schemas[actual])
@@ -4251,617 +4898,292 @@ def _db_python_transfer_call(
     readonly = table == "<constant>" or bool(
         table and all(table in schemas.get(actual, {}) for actual in actuals.values())
     )
-    if not readonly:
-        _db_python_forget_escaped_schema(actuals.values(), sql_bindings)
-    return True, readonly
+    contracts = sql_bindings.get(("sqlite_contracts",))
+    stable = readonly or _db_sqlite_borrowed(call, set(actuals.values()), contracts)
+    if stable or _db_guarded_borrow(context, actuals, local, closed):
+        # Invalidate column evidence unless every use preserves the schema.
+        sql_bindings["sqlite_receiver_schemas",] = {
+            k: v for k, v in schemas.items() if stable or k not in actuals.values()
+        }
+        return True, True
+    _db_python_forget_escaped_schema(actuals.values(), sql_bindings)
+    return True, False
+
+
+def _db_guarded_borrow(context, actuals, local, closed):
+    fn = context["function"]
+    if context["source"] != context["callsite"] or fn.decorator_list:
+        return False
+    checked = {}
+    guard = next((s for s in fn.body if not isinstance(s, ast.Expr)), None)
+    if isinstance(guard, ast.If):
+        _dca._db_sqlite_guard(guard, checked, local)
+    if checked.keys() != actuals.keys():
+        return False
+    parents = {c: n for n in ast.walk(fn) for c in ast.iter_child_nodes(n)}
+    deferred = (
+        ast.Lambda,
+        ast.FunctionDef,
+        ast.AsyncFunctionDef,
+        ast.Yield,
+        ast.YieldFrom,
+    )
+    if not isinstance(fn, ast.FunctionDef) or any(
+        isinstance(n, deferred) for n in parents
+    ):
+        return False
+    uses = (n for n in parents if isinstance(n, ast.Name) and n.id in actuals)
+    return all(_db_consumed_receiver(n, parents, closed) for n in uses)
+
+
+def _db_consumed_receiver(node, parents, closed):
+    parent = parents[node]
+    if parent in closed:
+        return True
+    call = parents.get(parent)
+    match call:
+        case ast.Call(
+            ast.Attribute(_, "execute") as method, [ast.Constant(str() as sql), *_], []
+        ) if method is parent:
+            result = parents.get(call)
+        case _:
+            return False
+    if isinstance(result, ast.Expr):
+        return sql.startswith(("INSERT ", "DELETE ", "UPDATE ", "CREATE ", "PRAGMA "))
+    if isinstance(result, ast.comprehension):
+        return sql.startswith("PRAGMA table_info(") and isinstance(
+            parents[result], ast.SetComp
+        )
+    match result:
+        case ast.Attribute(_, "rowcount", ast.Load()):
+            return True
+        case ast.Attribute(_, "fetchone" | "fetchall"):
+            return getattr(parents.get(result), "func", None) is result
+    return False
 
 
 def _db_python_closed_select(function, receiver_names):
     """Recognize only a single direct, literal SELECT with no resource escape."""
-    if (
-        len(receiver_names) != 1
-        or len(function.body) != 1
-        or not isinstance(function.body[0], ast.Return)
-    ):
-        return None
-    value = function.body[0].value
-    if (
-        isinstance(value, ast.Call)
-        and isinstance(value.func, ast.Attribute)
-        and value.func.attr in {"fetchone", "fetchall"}
-        and not value.args
-        and not value.keywords
-    ):
-        value = value.func.value
-    if not (
-        isinstance(value, ast.Call)
-        and isinstance(value.func, ast.Attribute)
-        and isinstance(value.func.value, ast.Name)
-        and value.func.value.id in receiver_names
-        and value.func.attr == "execute"
-        and len(value.args) == 1
-        and not value.keywords
-        and isinstance(value.args[0], ast.Constant)
-        and isinstance(value.args[0].value, str)
-    ):
-        return None
-    words = value.args[0].value.strip().split()
+    match function.body:
+        case [ast.Return(value)] if len(receiver_names) == 1:
+            pass
+        case _:
+            return None
+    match value:
+        case ast.Call(ast.Attribute(call, "fetchone" | "fetchall"), [], []):
+            value = call
+        case _:
+            return None
+    match value:
+        case ast.Call(
+            ast.Attribute(ast.Name(name), "execute"), [ast.Constant(str() as sql)], []
+        ) if name in receiver_names:
+            words = sql.split()
+        case _:
+            return None
     if len(words) == 2 and words[0].upper() == "SELECT" and words[1].isdigit():
         return "<constant>"
-    if (
-        len(words) == 4
-        and words[0].upper() == "SELECT"
-        and words[1].isidentifier()
-        and words[2].upper() == "FROM"
-        and words[3].isidentifier()
-    ):
-        return words[3].lower()
+    if len(words) == 4 and words[0].upper() == "SELECT" and words[2].upper() == "FROM":
+        if words[1].isidentifier() and words[3].isidentifier():
+            return words[3].lower()
     return None
 
 
-def _db_python_plain_path_fields(cls, init, path_name):
-    fields = set()
-    for statement in init.body:
-        if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
-            continue
-        target, value = statement.targets[0], statement.value
-        if (
-            isinstance(target, ast.Attribute)
-            and isinstance(target.value, ast.Name)
-            and target.value.id == "self"
-            and isinstance(value, ast.Call)
-            and isinstance(value.func, ast.Name)
-            and value.func.id == path_name
-            and len(value.args) == 1
-            and isinstance(value.args[0], ast.Name)
-            and not value.keywords
-        ):
-            fields.add(target.attr)
-    for field in tuple(fields):
-        if any(
-            isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and n.name == field
-            or isinstance(n, (ast.Assign, ast.AnnAssign))
-            and any(
-                isinstance(t, ast.Name) and t.id == field
-                for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
-            )
-            for n in cls.body
-        ):
-            fields.remove(field)
-            continue
-        stores = [
-            n
-            for n in ast.walk(cls)
-            if isinstance(n, ast.Attribute)
-            and isinstance(n.value, ast.Name)
-            and n.value.id == "self"
-            and n.attr == field
-            and isinstance(n.ctx, (ast.Store, ast.Del))
-        ]
-        if len(stores) != 1:
-            fields.remove(field)
-    return fields
+_SQLITE_SUPER_RECEIVER = ("__sqlite_super__",)
+_ATTR_MUTATORS = frozenset({"setattr", "delattr"})
+_SQLITE_DRIVERS = frozenset({"sqlite", "sqlite_memory", "sqlite_uncertain"})
+_EMPTY_SQLITE_BINDINGS = {
+    ("sqlite_safety",): (True, True, True),
+    ("sqlite_conn_modules",): frozenset(),
+    ("sqlite_conn_classes",): frozenset(),
+    ("sqlite_local_safe",): frozenset(),
+}
 
 
-def _db_python_class_witnesses(rows, provider, class_name, import_module):
-    """Accept direct captured constructors with effect-free argument expressions."""
-    witnesses = []
-    for module, path, tree in rows:
-        digest = getattr(tree, "_db_source_sha256", None)
-        if not isinstance(digest, str):
-            continue
-        aliases = {class_name} if module == provider else set()
-        for node in tree.body:
+def _db_python_sqlite_attr_mutation(node, sqlite_names):
+    """Return (connect_mutated, connection_mutated, module_unsafe) for one node."""
+    match node:
+        case ast.Attribute(ast.Name(name), attr, ast.Store() | ast.Del()) if (
+            name in sqlite_names
+        ):
+            return attr in {"connect", "Row"}, attr == "Connection", False
+        case ast.Call(ast.Name(fn) | ast.Attribute(_, fn), [ast.Name(name), *args]) if (
+            fn in _ATTR_MUTATORS and name in sqlite_names
+        ):
             if (
-                isinstance(node, ast.ImportFrom)
-                and import_module(module, node) == provider
+                args
+                and isinstance(args[0], ast.Constant)
+                and isinstance(args[0].value, str)
             ):
-                aliases.update(
-                    a.asname or a.name for a in node.names if a.name == class_name
-                )
-        if not aliases:
-            continue
-        if any(
-            isinstance(n, ast.Name)
-            and n.id in aliases
-            and isinstance(n.ctx, (ast.Store, ast.Del))
-            or isinstance(n, ast.arg)
-            and n.arg in aliases
-            for n in ast.walk(tree)
+                attr = args[0].value
+                return attr in {"connect", "Row"}, attr == "Connection", False
+            return True, True, True
+        case (
+            ast.Subscript(
+                ast.Attribute(ast.Name(name), "__dict__"), _, ast.Store() | ast.Del()
+            )
+            | ast.Assign(value=ast.Name(name))
+            | ast.AnnAssign(value=ast.Name(name))
         ):
-            continue
-        parents = {
-            child: parent
-            for parent in ast.walk(tree)
-            for child in ast.iter_child_nodes(parent)
-        }
-        for call in ast.walk(tree):
-            if _db_python_class_witness_accepted(call, aliases, parents, tree):
-                witnesses.append({"path": path, "sha256": digest, "call": call})
-    return witnesses
+            return (name in sqlite_names,) * 3
+    return False, False, False
 
 
-def _db_python_class_witness_accepted(call, aliases, parents, tree):
-    if not (
-        isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Name)
-        and call.func.id in aliases
-    ) or any(k.arg is None for k in call.keywords):
-        return False
-    scope = parents.get(call)
-    while scope is not None and not isinstance(
-        scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)
-    ):
-        scope = parents.get(scope)
-    return all(
-        _db_python_constructor_arg_safe(a, scope, tree) for a in call.args
-    ) and all(
-        _db_python_constructor_arg_safe(k.value, scope, tree) for k in call.keywords
-    )
-
-
-def _db_python_constructor_arg_safe(value, scope, tree):
-    if isinstance(value, ast.Constant):
-        return True
-    if not (
-        isinstance(value, ast.Attribute)
-        and isinstance(value.value, ast.Name)
-        and isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))
-    ):
-        return False
-    namespace = value.value.id
-    assignments = [
-        n
-        for n in ast.walk(scope)
-        if isinstance(n, ast.Assign)
-        and len(n.targets) == 1
-        and isinstance(n.targets[0], ast.Name)
-        and n.targets[0].id == namespace
+def _db_python_sqlite_module_safety(tree):
+    """Compute (connect_mutated, connection_mutated, super_shadowed) module-wide."""
+    _ex, import_froms, all_imports, _mg, _rf, _attrs = _db_tree_meta(tree)
+    sqlite_imports = [
+        (loc, q)
+        for n in all_imports
+        for loc, q in _db_import_bindings(n)
+        if q in {"sqlite3", "sqlite3.connect", "sqlite3.Connection"}
     ]
-    if len(assignments) != 1:
-        return False
-    parsed = assignments[0].value
-    if not (
-        isinstance(parsed, ast.Call)
-        and isinstance(parsed.func, ast.Attribute)
-        and parsed.func.attr == "parse_args"
-        and isinstance(parsed.func.value, ast.Name)
-        and not parsed.args
-        and not parsed.keywords
-    ):
-        return False
-    parser = parsed.func.value.id
-    definitions = [
-        n
-        for n in ast.walk(scope)
-        if isinstance(n, ast.Assign)
-        and len(n.targets) == 1
-        and isinstance(n.targets[0], ast.Name)
-        and n.targets[0].id == parser
-    ]
-    if len(definitions) != 1:
-        return False
-    constructor = definitions[0].value
-    if not (
-        isinstance(constructor, ast.Call)
-        and isinstance(constructor.func, ast.Attribute)
-        and constructor.func.attr == "ArgumentParser"
-        and isinstance(constructor.func.value, ast.Name)
-    ):
-        return False
-    argparse_alias = constructor.func.value.id
-    if (
-        sum(
-            isinstance(n, ast.Import)
-            and any(
-                a.name == "argparse" and (a.asname or a.name) == argparse_alias
-                for a in n.names
-            )
-            for n in tree.body
-        )
-        != 1
-    ):
-        return False
-    if not _db_python_argparse_proven(
-        scope, tree, namespace, parser, argparse_alias, value
-    ):
-        return False
-    return _db_python_argparse_option(
-        scope, parser, value, definitions[0].lineno, assignments[0].lineno
-    )
-
-
-def _db_python_argparse_option(scope, parser, value, parser_line, parse_line):
-    for n in ast.walk(scope):
-        if not (
-            isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Attribute)
-            and isinstance(n.func.value, ast.Name)
-            and n.func.value.id == parser
-            and n.func.attr == "add_argument"
-            and n.args
-        ):
-            continue
-        flag = n.args[0]
-        if (
-            isinstance(flag, ast.Constant)
-            and isinstance(flag.value, str)
-            and flag.value.lstrip("-").replace("-", "_") == value.attr
-            and parser_line < n.lineno < parse_line < value.lineno
-        ):
-            keywords = {k.arg: k.value for k in n.keywords}
-            if len(keywords) != len(n.keywords) or "action" in keywords:
-                return False
-            if "dest" in keywords and not (
-                isinstance(keywords["dest"], ast.Constant)
-                and keywords["dest"].value == value.attr
-            ):
-                return False
-            if "default" in keywords and not _db_python_safe_path_default(
-                keywords["default"]
-            ):
-                return False
-            return any(
-                k.arg == "type"
-                and isinstance(k.value, ast.Name)
-                and k.value.id == "Path"
-                for k in n.keywords
-            )
-    return False
-
-
-def _db_python_argparse_proven(scope, tree, namespace, parser, argparse_alias, value):
-    """Reject rebound/escaped argparse bindings and namespace field writes."""
-    nodes = tuple(ast.walk(scope))
-    parents = {
-        child: parent for parent in nodes for child in ast.iter_child_nodes(parent)
-    }
-    return (
-        _db_python_argparse_origin_safe(tree, argparse_alias)
-        and _db_python_argparse_locals_safe(nodes, namespace, parser)
-        and _db_python_argparse_uses_safe(nodes, parents, namespace, parser)
-    )
-
-
-def _db_python_argparse_origin_safe(tree, argparse_alias):
-    if (
-        sum(
-            isinstance(n, ast.ImportFrom)
-            and n.module == "pathlib"
-            and any(
-                a.name == "Path" and (a.asname or a.name) == "Path" for a in n.names
-            )
-            for n in tree.body
-        )
-        != 1
-    ):
-        return False
-    for n in ast.walk(tree):
-        if (
-            isinstance(n, ast.Name)
-            and n.id in {"Path", argparse_alias}
-            and isinstance(n.ctx, (ast.Store, ast.Del))
-            or isinstance(n, ast.arg)
-            and n.arg in {"Path", argparse_alias}
-            or isinstance(n, (ast.FunctionDef, ast.ClassDef))
-            and n.name in {"Path", argparse_alias}
-        ):
-            return False
-    return True
-
-
-def _db_python_argparse_locals_safe(nodes, namespace, parser):
-    for name in (namespace, parser):
-        if (
-            sum(
-                isinstance(n, ast.Name)
-                and n.id == name
-                and isinstance(n.ctx, ast.Store)
-                for n in nodes
-            )
-            != 1
-        ):
-            return False
-        if any(isinstance(n, ast.arg) and n.arg == name for n in nodes):
-            return False
-    return True
-
-
-def _db_python_argparse_uses_safe(nodes, parents, namespace, parser):
-    for n in nodes:
-        if (
-            not isinstance(n, ast.Name)
-            or not isinstance(n.ctx, ast.Load)
-            or n.id not in {namespace, parser}
-        ):
-            continue
-        parent = parents.get(n)
-        if (
-            not isinstance(parent, ast.Attribute)
-            or parent.value is not n
-            or not isinstance(parent.ctx, ast.Load)
-        ):
-            return False
-        if n.id == namespace and parent.attr == "__dict__":
-            return False
-        if n.id == parser:
-            call = parents.get(parent)
-            if parent.attr not in {"add_argument", "parse_args", "error"} or not (
-                isinstance(call, ast.Call) and call.func is parent
-            ):
-                return False
-    return True
-
-
-def _db_python_safe_path_default(value):
-    if isinstance(value, ast.Constant):
-        return isinstance(value.value, str) or value.value is None
-    if isinstance(value, ast.Name):
-        return value.id == "__file__"
-    if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Div):
-        return _db_python_safe_path_default(
-            value.left
-        ) and _db_python_safe_path_default(value.right)
-    if isinstance(value, ast.Attribute) and value.attr == "parent":
-        return _db_python_safe_path_default(value.value)
-    if isinstance(value, ast.Call) and not value.keywords:
-        if (
-            isinstance(value.func, ast.Name)
-            and value.func.id == "Path"
-            and len(value.args) == 1
-        ):
-            return _db_python_safe_path_default(value.args[0])
-        if (
-            isinstance(value.func, ast.Attribute)
-            and value.func.attr == "resolve"
-            and not value.args
-        ):
-            return _db_python_safe_path_default(value.func.value)
-    return False
-
-
-def _db_python_constructor_called_methods(init, call):
-    params = init.args.posonlyargs + init.args.args
-    defaults = (
-        {
-            p.arg: d.value
-            for p, d in zip(params[-len(init.args.defaults) :], init.args.defaults)
-            if isinstance(d, ast.Constant)
-        }
-        if init.args.defaults
-        else {}
-    )
-    for index, value in enumerate(call.args, 1):
-        if index < len(params):
-            defaults[params[index].arg] = (
-                value.value if isinstance(value, ast.Constant) else None
-            )
-    for keyword in call.keywords:
-        defaults[keyword.arg] = (
-            keyword.value.value if isinstance(keyword.value, ast.Constant) else None
-        )
-    called, pending = set(), list(init.body)
-    while pending:
-        node = pending.pop()
-        if isinstance(node, ast.If):
-            if isinstance(node.test, ast.Name) and defaults.get(node.test.id) is True:
-                pending.extend(node.body)
-            elif (
-                isinstance(node.test, ast.Name) and defaults.get(node.test.id) is False
-            ):
-                pending.extend(node.orelse)
+    if not sqlite_imports or any(a.name == "*" for n in import_froms for a in n.names):
+        return (True, True, True)
+    sqlite_names = {loc for loc, q in sqlite_imports if q == "sqlite3"}
+    sym_map, mutated_modules = {n: "sqlite3" for n in sqlite_names}, set()
+    sup_shad = any("super" in _db_python_import_names(n) for n in all_imports)
+    c_mut = cls_mut = False
+    effects = (ast.Attribute, ast.Call, ast.Subscript, ast.Assign, ast.AnnAssign)
+    store_del = (ast.Store, ast.Del)
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    for node in _db_module_nodes(tree):
+        if isinstance(node, effects):
+            _db_python_reflective_module_effect(node, sym_map, mutated_modules)
+            cm, clm, uns = _db_python_sqlite_attr_mutation(node, sqlite_names)
+            c_mut |= cm or uns
+            cls_mut |= clm or uns
         elif (
-            isinstance(node, ast.Expr)
-            and isinstance(node.value, ast.Call)
-            and isinstance(node.value.func, ast.Attribute)
-            and isinstance(node.value.func.value, ast.Name)
-            and node.value.func.value.id == "self"
-            and not node.value.args
-            and not node.value.keywords
-        ):
-            called.add(node.value.func.attr)
-    return called
-
-
-def _db_python_context_export_stable(trees, provider, name, import_module):
-    """Reject reflection, possible module mutation, and imported function escapes."""
-    for module, tree in trees:
-        nodes = tuple(ast.walk(tree))
-        imported = _db_python_export_aliases(
-            nodes, module, provider, name, import_module
-        )
-        if imported is None:
-            return False
-        aliases, modules = imported
-        parents = {
-            child: parent for parent in nodes for child in ast.iter_child_nodes(parent)
-        }
-        scopes = {}
-        if any(
-            _db_python_export_scoped_node_unsafe(
-                node, aliases, modules, name, parents, scopes
+            (
+                isinstance(node, ast.Name)
+                and node.id == "super"
+                and isinstance(node.ctx, store_del)
             )
-            for node in nodes
+            or (isinstance(node, ast.arg) and node.arg == "super")
+            or (isinstance(node, defs) and node.name == "super")
         ):
-            return False
-    return True
-
-
-def _db_python_export_scoped_node_unsafe(node, aliases, modules, name, parents, scopes):
-    visible = _db_python_export_visible_names(node, aliases | modules, parents, scopes)
-    return _db_python_export_node_unsafe(
-        node, aliases & visible, modules & visible, name, parents
+            sup_shad = True
+    return (
+        (True, True, True)
+        if "sqlite3" in mutated_modules
+        else (c_mut, cls_mut, sup_shad)
     )
 
 
-def _db_python_export_visible_names(node, names, parents, scopes):
-    """Resolve function locals without applying them to defaults or decorators."""
-    if not names:
-        return set()
-    visible, unresolved = set(names), set(names)
-    child = node
-    while unresolved and (parent := parents.get(child)) is not None:
-        if isinstance(parent, ast.ClassDef):
-            # Class namespaces and their global directives are not function locals.
-            break
+def _db_python_local_sqlite_bindings(statements, params, base_sql):
+    """Prepare scope-local SQLite metadata without mutating parent bindings."""
+    safety = base_sql.get(("sqlite_safety",), (True, True, True))
+    pg = base_sql.get(("pg_imports",), ())
+    if safety == (True, True, True) and not pg:
+        return dict(_EMPTY_SQLITE_BINDINGS)
+    written, counts = set(params), {}
+    for stmt in statements:
+        for node in _iter_ast_nodes(stmt):
+            if isinstance(node, ast.Name) and isinstance(
+                node.ctx, (ast.Store, ast.Del)
+            ):
+                written.add(node.id)
+            elif isinstance(node, ast.arg):
+                written.add(node.arg)
+            elif isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+            ):
+                written.add(node.name)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for loc in _db_python_import_names(node):
+                    counts[loc] = counts.get(loc, 0) + 1
+    safe = frozenset(k for k, v in counts.items() if v == 1 and k not in written)
+    return {
+        ("sqlite_safety",): safety,
+        ("pg_imports",): pg,
+        ("sqlite_contracts",): base_sql.get(("sqlite_contracts",)),
+        ("sqlite_guard_safe",): base_sql.get(("sqlite_guard_safe",), False),
+        ("sqlite_conn_modules",): frozenset(base_sql.get(("sqlite_conn_modules",), ()))
+        - written,
+        ("sqlite_conn_classes",): frozenset(base_sql.get(("sqlite_conn_classes",), ()))
+        - written,
+        ("sqlite_local_safe",): safe,
+    }
+
+
+def _db_python_apply_local_import(statement, symbols, shadowed, sql_bindings):
+    """Activate a verified local driver import at its statement point."""
+    safe = sql_bindings.get(("sqlite_local_safe",), ())
+    c_mut, cls_mut, _ = sql_bindings.get(("sqlite_safety",), (True, True, True))
+    for loc, qual in _db_import_bindings(statement):
+        if loc not in safe:
+            continue
+        if (loc, qual) in sql_bindings.get(("pg_imports",), ()) or (
+            qual in {"sqlite3", "sqlite3.connect"} and not c_mut
+        ):
+            symbols[loc] = qual
+            shadowed.discard(loc)
+        if qual == "sqlite3" and not cls_mut:
+            sql_bindings[("sqlite_conn_modules",)] = sql_bindings.get(
+                ("sqlite_conn_modules",), frozenset()
+            ) | {loc}
+        elif qual == "sqlite3.Connection" and not cls_mut:
+            sql_bindings[("sqlite_conn_classes",)] = sql_bindings.get(
+                ("sqlite_conn_classes",), frozenset()
+            ) | {loc}
+
+
+def _db_python_is_sqlite_connection_class(cls, sql_bindings):
+    """Verify a direct, single-base, unmutated sqlite3.Connection subclass."""
+    if (
+        not isinstance(cls, ast.ClassDef)
+        or cls.decorator_list
+        or cls.keywords
+        or len(cls.bases) != 1
+    ):
+        return False
+    _, cls_mut, sup_shad = sql_bindings.get(("sqlite_safety",), (True, True, True))
+    if cls_mut or sup_shad:
+        return False
+    b = cls.bases[0]
+    return (
+        isinstance(b, ast.Attribute)
+        and b.attr == "Connection"
+        and isinstance(b.value, ast.Name)
+        and b.value.id in sql_bindings.get(("sqlite_conn_modules",), ())
+    ) or (
+        isinstance(b, ast.Name)
+        and b.id in sql_bindings.get(("sqlite_conn_classes",), ())
+    )
+
+
+def _db_python_execute_receiver_name(receiver, connections):
+    """Resolve an execute receiver to a local name or verified super() sentinel."""
+    if isinstance(receiver, ast.Name):
+        return receiver.id
+    if (
+        isinstance(receiver, ast.Call)
+        and isinstance(receiver.func, ast.Name)
+        and receiver.func.id == "super"
+        and not receiver.args
+        and not receiver.keywords
+        and _SQLITE_SUPER_RECEIVER in connections
+    ):
+        return _SQLITE_SUPER_RECEIVER
+    return None
+
+
+def _db_node_has_db_activity(node, symbols):
+    """Return True if a top-level def/class can possibly emit DB queries or gaps."""
+    pending, stock = [node], _stock_ast_fields()
+    while pending:
+        n = pending.pop()
         if (
-            isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and child in parent.body
-        ):
-            if parent not in scopes:
-                scopes[parent] = _db_python_export_scope_bindings(parent)
-            local, global_names = scopes[parent]
-            visible.difference_update(unresolved & local)
-            unresolved.difference_update(local | global_names)
-        child = parent
-    return visible
-
-
-def _db_python_export_scope_bindings(function):
-    body = ast.Module(body=function.body, type_ignores=[])
-    written, _ = _db_python_write_names(body)
-    local = written | _db_python_argument_names(function.args)
-    globals_, nonlocals, imports = set(), set(), set()
-    for node in _db_python_export_scope_nodes(body):
-        if isinstance(node, ast.Global):
-            globals_.update(node.names)
-        elif isinstance(node, ast.Nonlocal):
-            nonlocals.update(node.names)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            imports.update(_db_python_import_names(node))
-    # Imported provider aliases still need escape checks in their local scope.
-    return local - globals_ - nonlocals - imports, globals_ | imports
-
-
-def _db_python_export_scope_nodes(node):
-    yield node
-    for child in ast.iter_child_nodes(node):
-        if not isinstance(
-            child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-        ):
-            yield from _db_python_export_scope_nodes(child)
-
-
-def _db_python_export_aliases(nodes, module, provider, name, import_module):
-    aliases = {name} if module == provider else set()
-    modules = set()
-    for node in nodes:
-        if isinstance(node, ast.ImportFrom):
-            if import_module(module, node) == provider:
-                aliases.update(a.asname or a.name for a in node.names if a.name == name)
-            for alias in node.names:
-                if import_module(module, node) + "." + alias.name == provider:
-                    modules.add(alias.asname or alias.name)
-        elif isinstance(node, ast.Import):
-            if not _db_python_export_module_aliases(node, provider, modules):
-                return None
-    return aliases, modules
-
-
-def _db_python_export_module_aliases(node, provider, modules):
-    for alias in node.names:
-        if alias.name == provider:
-            if not alias.asname:
-                return False
-            modules.add(alias.asname)
-    return True
-
-
-def _db_python_export_node_unsafe(node, aliases, modules, name, parents):
-    if _db_python_export_call_unsafe(node, aliases, modules):
-        return True
-    if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
-        if isinstance(node.value, ast.Attribute) and node.value.attr in {
-            "__dict__",
-            "modules",
-        }:
-            return True
-    if _db_python_export_attribute_unsafe(node, aliases, name):
-        return True
-    return _db_python_export_reference_unsafe(node, aliases, modules, name, parents)
-
-
-def _db_python_export_call_unsafe(node, aliases, modules):
-    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
-        return False
-    if node.func.id in {
-        "exec",
-        "eval",
-        "globals",
-        "locals",
-        "vars",
-        "__import__",
-        "setattr",
-        "delattr",
-    }:
-        return True
-    return bool(
-        node.func.id == "getattr"
-        and node.args
-        and isinstance(node.args[0], ast.Name)
-        and node.args[0].id in aliases | modules
-    )
-
-
-def _db_python_export_attribute_unsafe(node, aliases, name):
-    if not isinstance(node, ast.Attribute):
-        return False
-    if node.attr in {
-        name,
-        "connect",
-        "Row",
-        "Path",
-        "contextmanager",
-        "ArgumentParser",
-        "parse_args",
-        "add_argument",
-    } and isinstance(node.ctx, (ast.Store, ast.Del)):
-        return True
-    return (
-        isinstance(node.ctx, (ast.Store, ast.Del))
-        and isinstance(node.value, ast.Name)
-        and node.value.id in aliases
-    )
-
-
-def _db_python_export_reference_unsafe(node, aliases, modules, name, parents):
-    if not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load):
-        return False
-    parent = parents.get(node)
-    if node.id in aliases:
-        if not isinstance(parent, ast.Call) or parent.func is not node:
-            return True
-    if node.id in modules:
-        outer = parents.get(parent)
-        if not (
-            isinstance(parent, ast.Attribute)
-            and parent.value is node
-            and parent.attr == name
-            and isinstance(outer, ast.Call)
-            and outer.func is parent
+            (isinstance(n, ast.Attribute) and n.attr in _DB_EXEC_ATTRS)
+            or (symbols and isinstance(n, ast.Name) and n.id in symbols)
+            or (isinstance(n, ast.Call) and getattr(n, "_db_callee_context", None))
+            or (isinstance(n, _FUNCTION_NODES) and getattr(n, "_db_field_contexts", 0))
+            or (isinstance(n, (ast.Import, ast.ImportFrom)) and _db_import_bindings(n))
         ):
             return True
+        if not stock or not _fp_is_plain_leaf(n):
+            _push_ast_children(n, pending, stock)
     return False
-
-
-def _db_python_export_identity_functions():
-    return (
-        _db_python_export_identity_functions,
-        _db_python_export_scoped_node_unsafe,
-        _db_python_export_visible_names,
-        _db_python_export_scope_bindings,
-        _db_python_export_scope_nodes,
-        _db_python_export_aliases,
-        _db_python_export_module_aliases,
-        _db_python_export_node_unsafe,
-        _db_python_export_call_unsafe,
-        _db_python_export_attribute_unsafe,
-        _db_python_export_reference_unsafe,
-    )
-
-
-# SQLite AST traversal uses a caller-supplied SQL execution callback.
 
 
 def _db_python_query_native(
@@ -4877,85 +5199,105 @@ def _db_python_query_native(
     gaps,
     *,
     execute,
+    provider=None,
 ):
-    engines, connections = ({}, {})
+    engines, connections = {}, {}
+    pg = _db_python_pg_imports(tree)
+    shadowed = shadowed | {
+        n
+        for n, q in symbols.items()
+        if str(q).startswith("psycopg") and (n, q) not in pg
+    }
+    common = (path, digest, symbols, shadowed, dialect, sqlglot, exp)
+    safety = _db_python_sqlite_module_safety(tree)
+    contracts = None
+    if not any(safety[:2]):
+        contracts = _db_sqlite_contracts(
+            tree, symbols, shadowed, provider, sys.modules[__name__]
+        )
+    safe = {} if safety[1] else {n: q for n, q in symbols.items() if n not in shadowed}
+    base_sql = {
+        ("pg_imports",): pg,
+        ("sqlite_contracts",): contracts,
+        ("sqlite_safety",): safety,
+        ("sqlite_guard_safe",): not safety[1]
+        and _dca._db_sqlite_guard_safe(tree, symbols, shadowed),
+        ("sqlite_conn_modules",): frozenset(
+            n for n, q in safe.items() if q == "sqlite3"
+        ),
+        ("sqlite_conn_classes",): frozenset(
+            n for n, q in safe.items() if q == "sqlite3.Connection"
+        ),
+    }
+    state = engines, connections, queries, gaps, dict(base_sql)
     _db_python_scope_native(
-        tree.body,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        queries,
-        gaps,
-        nested_scope_checks=False,
-        execute=execute,
+        tree.body, *common, *state, nested_scope_checks=False, execute=execute
     )
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if (
+                not engines
+                and not connections
+                and not _db_node_has_db_activity(node, symbols)
+            ):
+                continue
             local_names = _db_python_argument_names(node.args)
-            local_connections = {
-                key: value
-                for key, value in connections.items()
-                if key not in local_names
-            }
             _db_python_scope_native(
                 node.body,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                {
-                    key: value
-                    for key, value in engines.items()
-                    if key not in local_names
-                },
-                local_connections,
+                *common,
+                {k: v for k, v in engines.items() if k not in local_names},
+                {k: v for k, v in connections.items() if k not in local_names},
                 queries,
                 gaps,
+                _db_python_local_sqlite_bindings(node.body, local_names, base_sql),
                 execute=execute,
             )
         elif isinstance(node, ast.ClassDef):
-            _db_python_query_class(
-                node,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                queries,
-                gaps,
-                execute,
-            )
+            if not _db_python_is_sqlite_connection_class(
+                node, base_sql
+            ) and not _db_node_has_db_activity(node, symbols):
+                continue
+            _db_python_query_class(node, *common, queries, gaps, execute, base_sql)
+    _db_sqlite_finish(contracts, _dca._db_validate_references, gaps)
 
 
 def _db_python_query_class(
-    node, path, digest, symbols, shadowed, dialect, sqlglot, exp, queries, gaps, execute
+    node,
+    path,
+    digest,
+    symbols,
+    shadowed,
+    dialect,
+    sqlglot,
+    exp,
+    queries,
+    gaps,
+    execute,
+    base_sql=None,
 ):
+    base_sql = base_sql or {}
+    common = (path, digest, symbols, shadowed, dialect, sqlglot, exp)
+    is_sqlite_sub = _db_python_is_sqlite_connection_class(node, base_sql)
     for method in node.body:
         if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            method_conns = (
+                {_SQLITE_SUPER_RECEIVER: "sqlite"}
+                if is_sqlite_sub
+                and not method.decorator_list
+                and (method.args.posonlyargs or method.args.args)
+                else {}
+            )
+            method_sql = _db_python_local_sqlite_bindings(
+                method.body, _db_python_argument_names(method.args), base_sql
+            )
             _db_python_scope_native(
                 method.body,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
+                *common,
                 {},
-                {},
+                method_conns,
                 queries,
                 gaps,
+                method_sql,
                 execute=execute,
             )
             contexts = getattr(method, "_db_field_contexts", ())
@@ -4973,19 +5315,7 @@ def _db_python_query_class(
                 )
                 first = len(queries)
                 _db_python_scope_native(
-                    contextual.body,
-                    path,
-                    digest,
-                    symbols,
-                    shadowed,
-                    dialect,
-                    sqlglot,
-                    exp,
-                    {},
-                    {},
-                    queries,
-                    gaps,
-                    execute=execute,
+                    contextual.body, *common, {}, {}, queries, gaps, execute=execute
                 )
                 for query in queries[first:]:
                     previous = query.get("source_context")
@@ -5017,19 +5347,24 @@ def _db_python_mark_plain_fields(contextual, fields, chains, before):
 
 
 def _db_python_local_refactor_identity_functions():
-    from . import _db_witness_identity_functions, _db_server_graph_identity_functions
-
     return (
-        *_db_witness_identity_functions(),
-        *_db_server_graph_identity_functions(),
-        _db_python_class_witness_accepted,
-        _db_python_local_refactor_identity_functions,
-        _db_python_bind_tree_calls,
-        _db_python_call_stable,
-        _db_python_resource_function,
-        _db_python_call_options,
-        _db_python_query_class,
-        _db_python_mark_plain_fields,
+        _db_guarded_borrow,
+        _db_consumed_receiver,
+        _db_python_call_effects,
+        _db_statement_batch,
+        _dca._db_sqlite_control,
+        *_db_sqlite_helpers(),
+        *_dca._db_witness_identity_functions(),
+        *_dca._db_server_graph_identity_functions(),
+        _dca._db_python_class_witness_accepted,
+        *_attrs(
+            sys.modules[__name__],
+            "_db_python_local_refactor_identity_functions _db_python_bind_tree_calls "
+            "_db_python_call_stable _db_python_resource_function "
+            "_db_python_returned_sqlite_connect _db_python_return_receiver_use "
+            "_db_python_return_driver _db_python_call_options "
+            "_db_python_query_class _db_python_mark_plain_fields _db_python_execute_driver",
+        ),
     )
 
 
@@ -5053,7 +5388,12 @@ def _db_python_scope_native(
 ):
     if sql_bindings is None:
         sql_bindings = {}
+    symbols, shadowed = dict(symbols), set(shadowed)
+    common = path, digest, symbols, shadowed, dialect, sqlglot, exp
+    call_ctx = (*common, engines, connections, sql_bindings, queries, gaps)
     for statement in statements:
+        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+            _db_python_apply_local_import(statement, symbols, shadowed, sql_bindings)
         value = (
             statement.value
             if isinstance(statement, (ast.Assign, ast.AnnAssign))
@@ -5064,47 +5404,21 @@ def _db_python_scope_native(
             _db_python_forget_escaped_schema(escaped, sql_bindings)
             gaps.append("python_connection_alias_unsupported:" + path)
         if not isinstance(statement, (ast.With, ast.AsyncWith)):
+            if _db_python_control_flow_branches(statement) is None:
+                _db_python_pg_effects(statement, connections)
             _db_python_invalidate_nested_bindings(
                 statement, engines, connections, sql_bindings
             )
         if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if nested_scope_checks:
-                _db_python_scope_calls_native(
-                    statement,
-                    path,
-                    digest,
-                    symbols,
-                    shadowed,
-                    dialect,
-                    sqlglot,
-                    exp,
-                    engines,
-                    connections,
-                    sql_bindings,
-                    queries,
-                    gaps,
-                    execute=execute,
-                )
+                _db_python_scope_calls_native(statement, *call_ctx, execute=execute)
             continue
         _db_python_scope_assignment(
             statement, symbols, shadowed, engines, connections, sql_bindings
         )
-        _db_python_scope_calls_native(
-            statement,
-            path,
-            digest,
-            symbols,
-            shadowed,
-            dialect,
-            sqlglot,
-            exp,
-            engines,
-            connections,
-            sql_bindings,
-            queries,
-            gaps,
-            execute=execute,
-        )
+        _db_python_scope_calls_native(statement, *call_ctx, execute=execute)
+        if isinstance(statement, ast.If):
+            _dca._db_sqlite_guard(statement, connections, sql_bindings)
 
 
 def _db_python_scope_assignment(
@@ -5116,7 +5430,8 @@ def _db_python_scope_assignment(
         or isinstance(statement, ast.AnnAssign)
         and not isinstance(statement.target, ast.Name)
     )
-    for name in _db_assignment_targets(statement):
+    names = _db_assignment_targets(statement)
+    for name in names:
         if destructured:
             _db_python_invalidate_names((name,), engines, connections, sql_bindings)
             continue
@@ -5127,6 +5442,9 @@ def _db_python_scope_assignment(
             sql_bindings.pop(name, None)
             continue
         value = statement.value
+        driver = _db_python_return_driver(value, name) if len(names) == 1 else None
+        if driver:
+            connections[name] = driver
         literal = _db_python_sql_literal(value, symbols, shadowed, sql_bindings)
         if literal is not None:
             sql_bindings[name] = (
@@ -5137,121 +5455,32 @@ def _db_python_scope_assignment(
             sql_bindings.pop(name, None)
 
 
-def _db_python_scope_calls_native(
-    node,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-    *,
-    execute,
-):
+def _db_python_scope_calls_native(node, *ctx, execute):
     """Visit execute calls and nested manager scopes without crossing functions."""
+    connections, sql_bindings, queries, gaps = ctx[8:]
     pending = [(node, False, None)]
     while pending:
         current, evaluated, target = pending.pop()
         if evaluated:
-            _db_python_apply_evaluated_call(
-                current,
-                target,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                engines,
-                connections,
-                sql_bindings,
-                queries,
-                gaps,
-                execute,
-            )
+            _db_python_apply_evaluated_call(current, target, *ctx, execute)
             continue
         if isinstance(
             current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
         ):
-            _db_python_nested_scope(
-                current,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                engines,
-                connections,
-                sql_bindings,
-                queries,
-                gaps,
-                execute,
-            )
+            _db_python_nested_scope(current, *ctx, execute)
             continue
         if _db_python_control_flow_branches(current) is not None:
             _db_python_isolated_control_flow_calls_native(
-                current,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                engines,
-                connections,
-                sql_bindings,
-                queries,
-                gaps,
-                execute=execute,
+                current, *ctx, execute=execute
             )
             continue
         if isinstance(current, (ast.With, ast.AsyncWith)):
-            _db_python_with_scope_native(
-                current,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                engines,
-                connections,
-                queries,
-                gaps,
-                sql_bindings,
-                execute=execute,
-            )
+            _db_python_with_scope_native(current, *ctx, execute=execute)
             continue
         if isinstance(
             current, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
         ):
-            _db_python_comprehension_scope(
-                current,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                engines,
-                connections,
-                sql_bindings,
-                queries,
-                gaps,
-                execute,
-            )
+            _db_python_comprehension_scope(current, *ctx, execute)
             continue
         if isinstance(current, ast.Call):
             pending.append(
@@ -5259,20 +5488,17 @@ def _db_python_scope_calls_native(
             )
         pending.extend(
             (child, False, None)
-            for child in reversed(list(ast.iter_child_nodes(current)))
+            for child in reversed(list(_direct_ast_children(current)))
         )
 
 
 def _db_python_call_target(call, connections):
     """Capture a direct execute receiver before evaluating its arguments."""
     target = None
-    if (
-        isinstance(call.func, ast.Attribute)
-        and call.func.attr == "execute"
-        and isinstance(call.func.value, ast.Name)
-    ):
-        name = call.func.value.id
-        target = name, connections.get(name)
+    if isinstance(call.func, ast.Attribute) and call.func.attr == "execute":
+        name = _db_python_execute_receiver_name(call.func.value, connections)
+        if name is not None:
+            target = name, connections.get(name)
     return target, dict(connections)
 
 
@@ -5280,6 +5506,8 @@ def _db_python_evaluated_argument_escapes(
     call, before, connections, bindings, gaps, path
 ):
     """Retain escaped argument provenance without reviving a closed receiver."""
+    if not before:
+        return
     arguments = call.args + [keyword.value for keyword in call.keywords]
     escaped = set().union(
         *(_db_python_escaped_receivers(argument, before) for argument in arguments)
@@ -5290,41 +5518,57 @@ def _db_python_evaluated_argument_escapes(
         gaps.append("python_connection_escape_schema_unknown:" + path)
 
 
-def _db_python_apply_evaluated_call(
-    call,
-    target,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-    execute,
-):
+def _db_statement_batch(text, dialect, driver, script, sqlglot, exp, parse_sql):
+    try:
+        statements = parse_sql(sqlglot, text, dialect)
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+        return (), "python_sql_parse_error"
+    if script and not all(
+        _db_plain_sqlite_table(stmt, exp)
+        or (
+            isinstance(stmt, exp.Create)
+            and stmt.kind == "INDEX"
+            and isinstance(stmt.this, exp.Index)
+            and not stmt.args.get("exists")
+        )
+        for stmt in statements
+    ):
+        return (), "python_connection_method_unsupported"
+    if not script and driver in _SQLITE_DRIVERS and len(statements) != 1:
+        return (), "python_sqlite_multiple_statements_unsupported"
+    return statements, None
+
+
+def _db_literal_sqlite_script(call, connections):
+    return (
+        isinstance(call.func, ast.Attribute)
+        and call.func.attr == "executescript"
+        and isinstance(call.func.value, ast.Name)
+        and connections.get(call.func.value.id) in _SQLITE_DRIVERS
+        and len(call.args) == 1
+        and not call.keywords
+        and isinstance(call.args[0], ast.Constant)
+        and isinstance(call.args[0].value, str)
+    )
+
+
+def _db_python_apply_evaluated_call(call, target, *rest):
     """Apply a call once, after its callee and argument expressions were visited."""
+    path, connections, sql_bindings, queries, gaps, execute = (rest[0], *rest[8:])
     target, before = target
     _db_python_evaluated_argument_escapes(
         call, before, connections, sql_bindings, gaps, path
     )
-    _db_python_call_effects(
-        call,
-        path,
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        sql_bindings,
-        queries,
-        gaps,
-        execute,
-    )
+    contracts = sql_bindings.get(("sqlite_contracts",))
+    if contracts and call in contracts["helpers"]:
+        return
+    if contracts and call in contracts["receivers"]:
+        execute(call, *rest[:7], connections, sql_bindings, queries, gaps)
+        return
+    if _db_literal_sqlite_script(call, connections):
+        execute(call, *rest[:7], connections, sql_bindings, queries, gaps)
+        return
+    _db_python_call_effects(call, path, *rest[4:])
     if not isinstance(call.func, ast.Attribute) or call.func.attr != "execute":
         return
     if target is not None:
@@ -5334,7 +5578,7 @@ def _db_python_apply_evaluated_call(
             gaps.append("python_execute_target_changed_during_arguments:" + path)
             return
         arguments = call.args + [keyword.value for keyword in call.keywords]
-        if driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"} and any(
+        if driver in _SQLITE_DRIVERS and any(
             isinstance(
                 node, (ast.Call, ast.Await, ast.Yield, ast.YieldFrom, ast.Starred)
             )
@@ -5344,63 +5588,42 @@ def _db_python_apply_evaluated_call(
             _db_python_forget_escaped_schema((name,), sql_bindings)
             gaps.append("python_execute_argument_effect_unproven:" + path)
             return
-    execute(
-        call,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        connections,
-        sql_bindings,
-        queries,
-        gaps,
-    )
+    execute(call, *rest[:7], connections, sql_bindings, queries, gaps)
 
 
-def _db_python_call_effects(
-    current,
-    path,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-    execute,
-):
+def _db_python_call_effects(current, path, *rest):
+    engines, connections, sql_bindings, _, gaps, _ = rest[3:]
+    if not connections:
+        return
+    closed = sql_bindings.get(("sqlite_closed_calls",), set())
+    match current:
+        case ast.Call(ast.Name("type"), [ast.Name()], []) if sql_bindings.get(
+            ("sqlite_guard_safe",)
+        ):
+            closed.add(current)
+            return
     arguments = list(current.args) + [keyword.value for keyword in current.keywords]
-    handled, readonly = _db_python_transfer_call(
-        current,
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        sql_bindings,
-        queries,
-        gaps,
-        execute,
-    )
+    handled, contained = _db_python_transfer_call(current, *rest)
+    if handled and contained:
+        closed.add(current)
     escaped = set().union(
         *(_db_python_escaped_receivers(arg, connections) for arg in arguments)
     )
-    if escaped and not (handled and readonly):
+    if escaped and not (handled and contained):
+        contracts = sql_bindings.get(("sqlite_contracts",))
+        if _db_sqlite_borrowed(current, escaped, contracts):
+            return
         _db_python_forget_escaped_schema(escaped, sql_bindings)
         gaps.append("python_connection_escape_schema_unknown:" + path)
     if isinstance(current.func, ast.Attribute) and isinstance(
         current.func.value, ast.Name
     ):
         receiver = current.func.value.id
-        if connections.get(receiver) in {
-            "sqlite",
-            "sqlite_memory",
-            "sqlite_uncertain",
-        } and current.func.attr in {"close", "executescript", "executemany"}:
+        if connections.get(receiver) in _SQLITE_DRIVERS and current.func.attr in {
+            "close",
+            "executescript",
+            "executemany",
+        }:
             if current.func.attr == "close":
                 _db_python_invalidate_names(
                     (receiver,), engines, connections, sql_bindings
@@ -5409,7 +5632,7 @@ def _db_python_call_effects(
                 gaps.append("python_connection_method_unsupported:" + path)
                 _db_python_forget_escaped_schema((receiver,), sql_bindings)
         elif (
-            connections.get(receiver) in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
+            connections.get(receiver) in _SQLITE_DRIVERS
             and current.func.attr == "rollback"
         ):
             schemas = dict(sql_bindings.get(("sqlite_receiver_schemas",), {}))
@@ -5417,31 +5640,17 @@ def _db_python_call_effects(
             sql_bindings["sqlite_receiver_schemas",] = schemas
 
 
-def _db_python_comprehension_scope(
-    current,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-    execute,
-):
+def _db_python_comprehension_scope(current, *rest):
+    path = rest[0]
+    connections, sql_bindings, _, gaps, execute = rest[8:]
     escaped = set()
     first = current.generators[0].iter if current.generators else None
-    first_nodes = set(ast.walk(first)) if first is not None else set()
+    nodes = tuple(_iter_ast_nodes(current))
+    first_nodes = set(_iter_ast_nodes(first)) if first is not None else set()
     parents = {
-        child: parent
-        for parent in ast.walk(current)
-        for child in ast.iter_child_nodes(parent)
+        child: parent for parent in nodes for child in _direct_ast_children(parent)
     }
-    for candidate in ast.walk(current):
+    for candidate in nodes:
         if (
             isinstance(candidate, ast.Name)
             and isinstance(candidate.ctx, ast.Load)
@@ -5473,50 +5682,66 @@ def _db_python_comprehension_scope(
         gaps.append("python_connection_escape_schema_unknown:" + path)
     executes = [
         candidate
-        for candidate in ast.walk(current)
+        for candidate in nodes
         if isinstance(candidate, ast.Call)
         and isinstance(candidate.func, ast.Attribute)
         and (candidate.func.attr == "execute")
     ]
-    first_executes = (
-        [
-            candidate
-            for candidate in ast.walk(first)
-            if isinstance(candidate, ast.Call)
-            and isinstance(candidate.func, ast.Attribute)
-            and (candidate.func.attr == "execute")
-        ]
-        if first is not None
-        else []
-    )
-    if executes and len(executes) == len(first_executes):
-        _db_python_scope_calls_native(
-            first,
-            path,
-            digest,
-            symbols,
-            shadowed,
-            dialect,
-            sqlglot,
-            exp,
-            engines,
-            connections,
-            sql_bindings,
-            queries,
-            gaps,
-            execute=execute,
-        )
+    if executes and all(candidate in first_nodes for candidate in executes):
+        _db_python_scope_calls_native(first, *rest[:12], execute=execute)
         return
-    if any(
-        (
-            isinstance(candidate, ast.Call)
-            and isinstance(candidate.func, ast.Attribute)
-            and (candidate.func.attr == "execute")
-            for candidate in ast.walk(current)
-        )
-    ):
+    if executes:
         gaps.append("python_execute_comprehension_scope_unsupported:" + path)
     return
+
+
+def _db_python_nested_class_scope(
+    current, symbols, engines, connections, sql_bindings, run
+):
+    """Analyze a clean nested class whose methods stay isolated from outer handles."""
+    if current.decorator_list or current.keywords:
+        return False
+    outer = {k for k in set(connections) | set(engines) if isinstance(k, str)}
+    if any(
+        isinstance(n, (ast.Global, ast.Nonlocal))
+        or isinstance(n, ast.Name)
+        and n.id in outer
+        for n in ast.walk(current)
+    ):
+        return False
+    methods = []
+    for stmt in current.body:
+        if isinstance(stmt, ast.FunctionDef):
+            if (
+                stmt.decorator_list
+                or stmt.args.defaults
+                or any(stmt.args.kw_defaults)
+                or _db_python_argument_names(stmt.args) & set(symbols)
+            ):
+                return False
+            methods.append(stmt)
+        elif any(
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "execute"
+            for n in ast.walk(stmt)
+        ):
+            return False
+    is_sub = _db_python_is_sqlite_connection_class(current, sql_bindings)
+    for m in methods:
+        conns = (
+            {_SQLITE_SUPER_RECEIVER: "sqlite"}
+            if is_sub and (m.args.posonlyargs or m.args.args)
+            else {}
+        )
+        run(
+            m.body,
+            conns,
+            _db_python_local_sqlite_bindings(
+                m.body, _db_python_argument_names(m.args), sql_bindings
+            ),
+        )
+    return True
 
 
 def _db_python_nested_scope(
@@ -5540,172 +5765,118 @@ def _db_python_nested_scope(
         for n in ast.walk(current)
         if isinstance(n, ast.Name)
         and isinstance(n.ctx, ast.Load)
-        and (connections.get(n.id) in {"sqlite", "sqlite_memory", "sqlite_uncertain"})
+        and connections.get(n.id) in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
     }
     if captured:
         _db_python_forget_escaped_schema(captured, sql_bindings)
         gaps.append("python_connection_escape_schema_unknown:" + path)
+
+    common = (path, digest, symbols, shadowed, dialect, sqlglot, exp)
+
+    def run(body, conns, bindings):
+        _db_python_scope_native(
+            body, *common, {}, conns, queries, gaps, bindings, execute=execute
+        )
+
+    if isinstance(current, ast.ClassDef) and _db_python_nested_class_scope(
+        current, symbols, engines, connections, sql_bindings, run
+    ):
+        return
     if (
         isinstance(current, ast.FunctionDef)
-        and (not current.decorator_list)
-        and (not current.args.defaults)
-        and (not any(current.args.kw_defaults))
-        and (not _db_python_argument_names(current.args) & set(symbols))
         and (
-            not any(
-                (
-                    isinstance(n, (ast.Global, ast.Nonlocal, ast.Lambda, ast.ClassDef))
-                    or (
-                        isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                        and n is not current
-                    )
-                    or (
-                        isinstance(n, ast.Name)
-                        and n.id in set(connections) | set(engines)
-                    )
-                    for n in ast.walk(current)
-                )
+            not current.decorator_list
+            or (
+                len(current.decorator_list) == 1
+                and _db_python_resolve(current.decorator_list[0], symbols, shadowed)
+                == "contextlib.contextmanager"
             )
         )
+        and not current.args.defaults
+        and not any(current.args.kw_defaults)
+        and not (_db_python_argument_names(current.args) & set(symbols))
+        and not any(
+            isinstance(n, (ast.Global, ast.Nonlocal, ast.Lambda, ast.ClassDef))
+            or (
+                isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and n is not current
+            )
+            or (isinstance(n, ast.Name) and n.id in set(connections) | set(engines))
+            for n in ast.walk(current)
+        )
     ):
-        _db_python_scope_native(
+        run(
             current.body,
-            path,
-            digest,
-            symbols,
-            shadowed,
-            dialect,
-            sqlglot,
-            exp,
             {},
-            {},
-            queries,
-            gaps,
-            execute=execute,
+            _db_python_local_sqlite_bindings(
+                current.body, _db_python_argument_names(current.args), sql_bindings
+            ),
         )
         return
     if any(
-        (
-            isinstance(candidate, ast.Call)
-            and isinstance(candidate.func, ast.Attribute)
-            and (candidate.func.attr == "execute")
-            for candidate in ast.walk(current)
-        )
+        isinstance(c, ast.Call)
+        and isinstance(c.func, ast.Attribute)
+        and c.func.attr == "execute"
+        for c in ast.walk(current)
     ):
         gaps.append("python_execute_nested_scope_unsupported:" + path)
-    return
 
 
-def _db_python_isolated_control_flow_calls_native(
-    node,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-    *,
-    execute,
-):
+def _db_python_isolated_control_flow_calls_native(node, *ctx, execute):
     """Scan each alternative with a private copy of facts that cannot escape."""
+    engines, connections, sql_bindings, queries, gaps = ctx[7:]
+    key = ("sqlite_receiver_schemas",)
+    schemas = dict(sql_bindings.get(key, {}))
+    escaped = set()
     for branch in _db_python_control_flow_branches(node):
-        branch_engines = dict(engines)
-        branch_connections = dict(connections)
-        branch_sql = dict(sql_bindings)
+        local = dict(sql_bindings)
         _db_python_scope_native(
             branch,
-            path,
-            digest,
-            symbols,
-            shadowed,
-            dialect,
-            sqlglot,
-            exp,
-            branch_engines,
-            branch_connections,
+            *ctx[:7],
+            dict(engines),
+            dict(connections),
             queries,
             gaps,
-            branch_sql,
+            local,
             execute=execute,
         )
-    changed, escaped = (set(), set())
-    for candidate in ast.walk(node):
-        if not isinstance(candidate, ast.Call):
-            continue
-        if (
-            isinstance(candidate.func, ast.Attribute)
-            and isinstance(candidate.func.value, ast.Name)
-            and (
-                connections.get(candidate.func.value.id)
-                in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
-            )
-            and (
-                candidate.func.attr
-                in {"execute", "executemany", "executescript", "rollback", "close"}
-            )
-        ):
-            changed.add(candidate.func.value.id)
-        for argument in list(candidate.args) + [kw.value for kw in candidate.keywords]:
-            escaped.update(_db_python_escaped_receivers(argument, connections))
+        escaped.update(local.get(("sqlite_escaped_receivers",), ()))
+        schemas = {n: v for n, v in schemas.items() if local.get(key, {}).get(n) == v}
+    _db_python_pg_effects(node, connections)
+    sql_bindings[key] = schemas
     if escaped:
         _db_python_forget_escaped_schema(escaped, sql_bindings)
-    schemas = dict(sql_bindings.get(("sqlite_receiver_schemas",), {}))
-    for name in changed:
-        schemas.pop(name, None)
-    sql_bindings["sqlite_receiver_schemas",] = schemas
 
 
-def _db_python_with_scope_native(
-    statement,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    queries,
-    gaps,
-    sql_bindings,
-    *,
-    execute,
-):
-    """Analyze a with body using only statically proven SQLite aliases."""
+def _db_python_with_scope_native(statement, *ctx, execute):
+    """Analyze a with body using proven driver aliases in evaluation order."""
+    path, symbols, shadowed = ctx[0], ctx[2], set(ctx[3])
+    engines, connections, sql_bindings, queries, gaps = ctx[7:]
+    common, managed = (*ctx[:3], shadowed, *ctx[4:7]), set()
     for item in statement.items:
+        _db_python_pg_effects(item.context_expr, connections)
         _db_python_invalidate_nested_bindings(
             item.context_expr, engines, connections, sql_bindings
         )
         _db_python_scope_calls_native(
-            item.context_expr,
-            path,
-            digest,
-            symbols,
-            shadowed,
-            dialect,
-            sqlglot,
-            exp,
-            engines,
-            connections,
-            sql_bindings,
-            queries,
-            gaps,
-            execute=execute,
+            item.context_expr, *common, *ctx[7:], execute=execute
         )
         item_bindings = _db_python_with_bindings(
-            statement, symbols, shadowed, items=(item,)
+            statement, symbols, shadowed, items=(item,), connections=connections
         )
+        returned = _db_python_return_driver(item.context_expr)
+        if (
+            isinstance(statement, ast.With)
+            and isinstance(item.optional_vars, ast.Name)
+            and returned
+        ):
+            item_bindings[item.optional_vars.id] = returned
         _db_python_invalidate_names(item_bindings, engines, connections, sql_bindings)
         for name, driver in item_bindings.items():
             if driver:
                 connections[name] = driver
+                if driver.startswith("psycopg"):
+                    managed.add(name)
                 expression = item.context_expr
                 marker = (
                     symbols.get(expression.func.id, "")
@@ -5716,105 +5887,53 @@ def _db_python_with_scope_native(
                 if isinstance(marker, str) and marker.endswith(":guarded"):
                     _db_python_forget_escaped_schema((name,), sql_bindings)
                     gaps.append("python_guarded_schema_effect_unknown:" + path)
-    _db_python_scope_native(
-        statement.body,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        queries,
-        gaps,
-        sql_bindings,
-        execute=execute,
-    )
+    state = engines, connections, queries, gaps, sql_bindings
+    _db_python_scope_native(statement.body, *common, *state, execute=execute)
+    _db_python_invalidate_names(managed, engines, connections, sql_bindings)
 
 
-def _db_python_sql_literal(node, symbols, shadowed, bindings=None):
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.Name) and bindings and node.id in bindings:
-        return bindings[node.id][0]
-    if (
-        isinstance(node, ast.Call)
-        and _db_python_is_text_call(node, symbols, shadowed)
-        and node.args
-        and isinstance(node.args[0], ast.Constant)
-        and isinstance(node.args[0].value, str)
-    ):
-        return node.args[0].value
-    return None
+def _db_python_execute_driver(receiver, connections, symbols, shadowed):
+    name = _db_python_execute_receiver_name(receiver, connections)
+    if name is None and _db_python_sqlite_connect(receiver, symbols, shadowed):
+        name = f"<direct:{receiver.lineno}:{receiver.col_offset}>"
+        return name, "sqlite_memory" if _db_python_private_memory(
+            receiver
+        ) else "sqlite"
+    driver = connections.get(name)
+    if driver and driver.startswith("psycopg_cursor:"):
+        owner = driver.split(":", 1)[1]
+        return name, "psycopg" if connections.get(owner) in {
+            "psycopg",
+            "psycopg2",
+        } else None
+    # Psycopg 2 exposes execute on cursors only.
+    return name, None if driver == "psycopg2" else driver
 
 
-def _db_python_is_text_call(node, symbols, shadowed):
-    return _db_python_call(
-        node, "sqlalchemy.text", symbols, shadowed
-    ) or _db_python_call(node, "sqlalchemy.sql.text", symbols, shadowed)
+def _db_python_checked_call(call):
+    """Look up claims by AST identity in this projection only."""
+    return getattr(_DB_PROJECTION.get(), "checked", {}).get(call)
 
 
-def _db_python_contains_text(node, symbols, shadowed, bindings=None):
-    if isinstance(node, ast.Name) and bindings and node.id in bindings:
-        return bindings[node.id][1]
-    return any(
-        isinstance(child, ast.Call)
-        and _db_python_is_text_call(child, symbols, shadowed)
-        for child in ast.walk(node)
-    )
-
-
-def _db_python_module_name(path):
-    parts = list(Path(path).with_suffix("").parts)
-    if parts and parts[-1] == "__init__":
-        parts.pop()
-    return ".".join(parts)
-
-
-def _db_python_import_module(current, node):
-    if node.level:
-        package = current.split(".")[:-1]
-        keep = max(0, len(package) - node.level + 1)
-        base = package[:keep]
-        suffix = node.module.split(".") if node.module else []
-        return ".".join(base + suffix)
-    return node.module or ""
-
-
-# SQLite statement execution uses explicit parser and projection callbacks.
-
-
-def _db_python_execute_native(
-    call,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    connections,
-    literal_texts,
-    queries,
-    gaps,
-    *,
-    parse_sql,
-    query,
-    read_statement,
-):
-    receiver = call.func.value
-    name = receiver.id if isinstance(receiver, ast.Name) else None
+def _db_python_execute_native(call, *args, parse_sql, query, read_statement):
+    path, digest, symbols, shadowed, dialect, sqlglot, exp = args[:7]
+    connections, literal_texts, queries, gaps = args[7:]
+    contracts = literal_texts.get(("sqlite_contracts",))
+    if contracts and call in contracts["receivers"]:
+        source = path, digest, dialect, sqlglot, exp
+        hooks = parse_sql, read_statement, _dca._db_sqlite_control
+        return _db_sqlite_project(contracts, call, source, queries, gaps, *hooks)
     if not call.args:
         gaps.append("python_execute_sql_missing:" + path)
         return
     argument = call.args[0]
     query_text = _db_python_sql_literal(argument, symbols, shadowed, literal_texts)
-    if name is None or name not in connections:
+    name, driver = _db_python_execute_driver(
+        call.func.value, connections, symbols, shadowed
+    )
+    if driver is None:
         gaps.append("python_execute_receiver_unproven:" + path)
         return
-    driver = connections[name]
     if query_text is None or (
         driver == "sqlalchemy"
         and (not _db_python_contains_text(argument, symbols, shadowed, literal_texts))
@@ -5823,22 +5942,28 @@ def _db_python_execute_native(
             _db_python_forget_escaped_schema((name,), literal_texts)
         gaps.append("python_dynamic_or_unwrapped_sql:" + path)
         return
-    if driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"} and re.fullmatch(
-        "\\s*(?:PRAGMA\\s+foreign_keys\\s*=\\s*ON|PRAGMA\\s+journal_mode\\s*=\\s*WAL|PRAGMA\\s+table_info\\s*\\(\\s*[A-Za-z_][A-Za-z_0-9]*\\s*\\)|BEGIN\\s+IMMEDIATE)\\s*;?\\s*",
-        query_text,
-        re.IGNORECASE,
-    ):
-        return
-    try:
-        statements = parse_sql(sqlglot, query_text, dialect)
-    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
-        gaps.append("python_sql_parse_error:" + path)
-        return
+    script = call.func.attr == "executescript"
+    workspace_dialect = dialect
+    dialect = (
+        "postgres"
+        if driver == "psycopg"
+        else "sqlite"
+        if driver in _SQLITE_DRIVERS
+        else dialect
+    )
     if (
-        driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
-        and len(statements) != 1
+        driver in _SQLITE_DRIVERS
+        and not script
+        and _dca._db_sqlite_control(query_text, path, digest, call.lineno, queries)
     ):
-        gaps.append("python_sqlite_multiple_statements_unsupported:" + path)
+        return
+    statements, error = _db_statement_batch(
+        query_text, dialect, driver, script, sqlglot, exp, parse_sql
+    )
+    if error:
+        if script:
+            _db_python_forget_escaped_schema((name,), literal_texts)
+        gaps.append(error + ":" + path)
         return
     for index, statement in enumerate(statements, 1):
         location = {
@@ -5847,146 +5972,29 @@ def _db_python_execute_native(
             "line": call.lineno,
             "statement": index,
         }
+        parsed = statement, exp, dialect
+        output = location, queries, gaps
+        args = parsed, driver, name, literal_texts, output, query, read_statement
         _db_python_executed_statement(
-            statement,
-            exp,
-            dialect,
-            driver,
-            name,
-            literal_texts,
-            location,
-            queries,
-            gaps,
-            parse_sql=parse_sql,
-            query=query,
-            read_statement=read_statement,
+            *args, foreign_schema=workspace_dialect != dialect
         )
 
 
-def _db_python_executed_statement(
-    statement,
-    exp,
-    dialect,
-    driver,
-    name,
-    bindings,
-    location,
-    queries,
-    gaps,
-    *,
-    parse_sql,
-    query,
-    read_statement,
-):
-    if isinstance(statement, (exp.Select, exp.Insert, exp.Update, exp.Delete)):
-        _db_python_scoped_query(
-            statement,
-            exp,
-            dialect,
-            driver,
-            name,
-            bindings,
-            location,
-            queries,
-            gaps,
-            parse_sql=parse_sql,
-            query=query,
-            read_statement=read_statement,
-        )
-    elif (
-        driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
-        and isinstance(statement, exp.Create)
-        and (statement.kind == "TABLE")
-        and isinstance(statement.this, exp.Schema)
-        and (not statement.args.get("exists"))
-    ):
-        _db_python_scoped_create(
-            statement,
-            exp,
-            dialect,
-            name,
-            bindings,
-            location,
-            queries,
-            gaps,
-            parse_sql=parse_sql,
-            query=query,
-            read_statement=read_statement,
-        )
-    else:
-        schemas = dict(bindings.get(("sqlite_receiver_schemas",), {}))
-        schemas.pop(name, None)
-        bindings["sqlite_receiver_schemas",] = schemas
-        gaps.append("python_executed_non_query_unsupported:" + location["path"])
+# The policy verifier refuses a larger capture, so rereading more cannot help it.
+MAX_VERIFIER_BYTES = 32 * 1024 * 1024
 
 
-def _db_python_scoped_query(
-    statement,
-    exp,
-    dialect,
-    driver,
-    name,
-    bindings,
-    location,
-    queries,
-    gaps,
-    *,
-    parse_sql,
-    query,
-    read_statement,
-):
-    location["kind"] = (
-        "sqlite" if driver in {"sqlite_memory", "sqlite_uncertain"} else driver
-    ) + "_execute"
-    query(statement, exp, dialect, location, queries, gaps)
-    if driver == "sqlite_memory":
-        queries[-1]["private_schema_only"] = True
-    if driver == "sqlite_uncertain" or name in bindings.get(
-        ("sqlite_escaped_receivers",), set()
-    ):
-        queries[-1]["schema_unknown"] = True
-    scoped = bindings.get(("sqlite_receiver_schemas",), {}).get(name, {})
-    relevant = {
-        table: deepcopy(scoped[table])
-        for table in queries[-1]["tables"]
-        if table in scoped
-    }
-    if relevant:
-        queries[-1]["scoped_tables"] = relevant
-
-
-def _db_python_scoped_create(
-    statement,
-    exp,
-    dialect,
-    name,
-    bindings,
-    location,
-    queries,
-    gaps,
-    *,
-    parse_sql,
-    query,
-    read_statement,
-):
-    if name in bindings.get(("sqlite_escaped_receivers",), set()):
-        gaps.append("python_connection_escaped_schema_unproven:" + location["path"])
-        return
-    key = ("sqlite_receiver_schemas",)
-    schemas = dict(bindings.get(key, {}))
-    local_tables = deepcopy(schemas.get(name, {}))
-    read_statement(
-        statement,
-        exp,
-        location["path"],
-        location["sha256"],
-        location["statement"],
-        dialect,
-        local_tables,
-        [],
-        queries,
-        gaps,
-        line=location["line"],
-    )
-    schemas[name] = local_tables
-    bindings[key] = schemas
+def with_discarded_sources(workspace, bindings, source_bytes, read_source):
+    """Restore discarded sources only when their captured digest still matches."""
+    if sum(row.get("bytes", 0) for row in bindings) > MAX_VERIFIER_BYTES:
+        return source_bytes
+    restored = dict(source_bytes)
+    for row in bindings:
+        path = workspace / row["path"]
+        if isinstance(restored.get(path), bytes):
+            continue
+        try:
+            restored[path] = read_source(workspace, row["path"])
+        except (OSError, RuntimeAuditError):
+            continue
+    return restored

@@ -24,6 +24,14 @@ from .fixture_scope_value_audit import (
     _reference_store_closed_methods,
     _reference_tensor_literals,
 )
+import importlib.util
+import json
+import math
+import os
+import platform
+import sys
+import sysconfig
+from pathlib import Path, PurePosixPath
 
 _PROVIDER_ASSUMPTIONS = (
     "CANONICAL_CPYTHON_PICKLE",
@@ -339,8 +347,6 @@ class _ProviderV4Graph:
 
 
 def _provider_v4_scalar(value):
-    import math
-
     kind = type(value)
     if kind not in {str, bytes, int, float, bool, type(None)}:
         return None
@@ -1452,7 +1458,6 @@ def _provider_v4_resolve_symbol(path, name, trees, visited=()):
 
 
 def _provider_v4_resolve_from_import(path, name, trees, node, visited):
-    from pathlib import PurePosixPath
     from .credential_role_constructor_provider import binding_occurrences
 
     if any(alias.name == "*" for alias in node.names):
@@ -1844,11 +1849,6 @@ def _provider_profile_error(message):
 
 def _provider_runtime_identity():
     """Fingerprint only local interpreter artifacts, never import target code."""
-    import importlib.util
-    import platform
-    import sys
-    import sysconfig
-    from pathlib import Path
 
     if platform.python_implementation() != "CPython" or sys.version_info[:3] != (
         3,
@@ -1888,10 +1888,6 @@ def _provider_runtime_identity():
 
 def provider_runtime_identity_v3():
     """Return the v3 pickle plus canonical enum, typing, and runtime artifact identities."""
-    import platform
-    import sys
-    import sysconfig
-    from pathlib import Path
     from .finite_capture import _provider_runtime_identity
 
     base = _provider_runtime_identity()
@@ -1945,8 +1941,6 @@ def provider_runtime_identity_v3():
 
 def provider_runtime_identity_v4():
     """Bind protocol, container, enum, typing and optional hook runtime sources."""
-    import sysconfig
-    from pathlib import Path
     from .finite_capture import provider_runtime_identity_v3
 
     base = provider_runtime_identity_v3()
@@ -2004,8 +1998,6 @@ def _provider_digest(value):
 
 
 def _provider_artifact_module_identity(path):
-    from pathlib import PurePosixPath
-
     parts = list(PurePosixPath(path).parts)
     if not parts or PurePosixPath(path).suffix != ".py":
         return None
@@ -2020,8 +2012,6 @@ def _provider_artifact_module_identity(path):
 
 
 def _provider_artifacts_valid(artifacts, *, module_identity_required=False):
-    from pathlib import PurePosixPath
-
     if not isinstance(artifacts, dict) or not 1 <= len(artifacts) <= 64:
         return False
     for path, digest in artifacts.items():
@@ -2135,10 +2125,6 @@ def _provider_v4_native_binding(contract):
     conditional assumptions, never assertions about a target deployment.
     """
     import importlib.metadata
-    import os
-    import sys
-    import sysconfig
-    from pathlib import Path
 
     if (
         contract.get("native_artifacts") != _NATIVE_EMPTY_MAPPING
@@ -2174,7 +2160,6 @@ def provider_native_sources_clear(contract, sources):
     """Captured import candidates contradict installed-native selection premises."""
     if "native_artifacts" not in contract:
         return True
-    from pathlib import PurePosixPath
 
     return not any(
         "multidict" in PurePosixPath(path.casefold()).parts
@@ -2201,7 +2186,6 @@ def provider_analysis_profile(
     """Declare conditional assumptions; this alone never proves a negative."""
     from .runtime_audit_common import canonical_bytes
     from .finite_capture import _provider_runtime_identity
-    import json
 
     if (
         not isinstance(analysis_profile, str)
@@ -2252,7 +2236,6 @@ def provider_analysis_profile(
 def _provider_analysis_profile_v2(provider_contracts):
     from .runtime_audit_common import canonical_bytes
     from .finite_capture import _provider_runtime_identity
-    import json
 
     if (
         not isinstance(provider_contracts, tuple)
@@ -2339,7 +2322,6 @@ def _provider_model_descriptor(model):
 def provider_contract_view(profile, contract_sha256):
     """Return one canonical v2 contract view; never choose by model success."""
     from .runtime_audit_common import canonical_bytes
-    import json
 
     if (
         not isinstance(profile, dict)
@@ -2613,7 +2595,6 @@ def _provider_record_constructor(cls, derived, annotation_names):
 
 
 def _provider_record_export(contract, trees):
-    from pathlib import PurePosixPath
     from .credential_role_constructor_provider import binding_occurrences
 
     if contract["model"]["id"] in {_PROVIDER_MODEL_V3["id"], _PROVIDER_MODEL_V4["id"]}:
@@ -3136,8 +3117,6 @@ def _provider_v3_export_packages_closed(export_path, target_path, trees):
 
 
 def _provider_v3_package_initializers_present(path, trees):
-    from pathlib import PurePosixPath
-
     parts = PurePosixPath(path).parts
     for end in range(1, len(parts)):
         init = PurePosixPath(*parts[:end], "__init__.py").as_posix()
@@ -3229,8 +3208,6 @@ def _provider_v3_reexport_module_closed(tree):
 
 
 def _provider_v3_import_from_path(source_path, statement, trees):
-    from pathlib import PurePosixPath
-
     source = PurePosixPath(source_path)
     package = source.parent.parts
     if statement.level:
@@ -3252,7 +3229,6 @@ def _provider_v3_import_from_path(source_path, statement, trees):
 
 
 def _provider_import_target(statement, name, suffix, contract, trees):
-    from pathlib import PurePosixPath
     from .credential_role_constructor_provider import binding_occurrences
 
     export = contract["export"]
@@ -3459,8 +3435,6 @@ def _provider_constructor_import_is_closed(
 
 
 def _provider_import_target_v2(statement, name, suffix, contract, trees):
-    from pathlib import PurePosixPath
-
     export = contract["export"]
     path = PurePosixPath(export["path"])
     target_module = ".".join(
@@ -3511,8 +3485,6 @@ def _provider_import_name_matches(statement, name, suffix, target_module, symbol
 
 
 def _provider_v2_preload_path(package_path, target_path, trees):
-    from pathlib import PurePosixPath
-
     pending, visited = [package_path], set()
     while pending:
         parent_path = pending.pop(0)
@@ -3536,8 +3508,6 @@ def _provider_v2_preload_path(package_path, target_path, trees):
 
 
 def _provider_v2_top_level_imports(statement, source_path):
-    from pathlib import PurePosixPath
-
     path = PurePosixPath(source_path)
     package = path.parent if path.name == "__init__.py" else path.parent
     if (
@@ -3591,8 +3561,6 @@ def _provider_v2_child_name_stable(tree, child_name):
 
 
 def _provider_v2_target_binding_stable(package_path, target_path, trees):
-    from pathlib import PurePosixPath
-
     package_parts = PurePosixPath(package_path).parent.parts
     target_parts = PurePosixPath(target_path)
     target_parent = target_parts.parent.parts
@@ -4966,9 +4934,6 @@ def _provider_v3_cast_return_shape(method, cast_name):
 
 
 def _provider_v3_typing_cast_source_closed():
-    import sysconfig
-    from pathlib import Path
-
     try:
         path = Path(sysconfig.get_path("stdlib")) / "typing.py"
         source = path.read_bytes()

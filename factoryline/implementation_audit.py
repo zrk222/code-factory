@@ -1,7 +1,12 @@
 """AST-only implementation contracts and hash-bound project contract helpers."""
 
 import ast
-from hashlib import sha256
+from . import fast_ast_nodes
+from .atomic_review_audit import (
+    fast_stable_import_index,
+    select_contract_candidates,
+    _push_ast_children as _push_ast_children,
+)
 
 from .ops_telemetry import _measure_phase, _measured_phase
 
@@ -357,7 +362,7 @@ def _method_contract(node, parents):
         isinstance(item, ast.Call)
         and isinstance(item.func, ast.Name)
         and item.func.id == owner.name
-        for item in ast.walk(scope)
+        for item in fast_ast_nodes(scope)
     ):
         return False
     if "subclasses must override" in documentation or (
@@ -383,7 +388,7 @@ def _shadowed_error(scope):
             and (item.asname or item.name.split(".")[0]) == "NotImplementedError"
         )
         or (isinstance(item, ast.arg) and item.arg == "NotImplementedError")
-        for item in ast.walk(scope)
+        for item in fast_ast_nodes(scope)
     )
 
 
@@ -513,23 +518,32 @@ def _group_decorator(decorator, definitions, aliases, visiting):
     )
 
 
-def bind_project_contracts(root, snapshots, contexts, edges, resolved_imports=None):
-    """Resolve direct local imported bases from the already hash-bound snapshots."""
-    from .review_audits import _oracle_imports
+def _bind_resolved_contracts(root, snapshots, contexts, edges, resolved):
+    """Apply the caller's import inventory without resolving or reading project files."""
 
-    eligible = {p.resolve(): p for p in snapshots} if not resolved_imports else {}
-    resolved = resolved_imports or {
-        path: _oracle_imports(root, path, tree, eligible)
-        for path, tree in snapshots.items()
-    }
     with _measure_phase("source_index", enabled=bool(snapshots)):
-        candidates = [path for path in snapshots if resolved[path]]
-    indexes = {path: _stable_import_index(snapshots[path]) for path in candidates}
-    blocked = _unsafe_project_bases(snapshots, resolved, indexes)
-    for path, index in indexes.items():
-        tree, imports = snapshots[path], resolved[path]
+        sub_paths, pairs, srcs, needed = select_contract_candidates(snapshots, resolved)
+    if not pairs:
+        return
+    indexes = {path: _stable_import_index(snapshots[path]) for path in needed}
+    blocked = _unsafe_project_bases(
+        {p: snapshots[p] for p in needed},
+        resolved,
+        indexes,
+        target_pairs=pairs,
+        target_sources=srcs,
+    )
+    for path in sub_paths:
         _bind_file_contracts(
-            root, path, tree, imports, snapshots, contexts, edges, blocked, index
+            root,
+            path,
+            snapshots[path],
+            resolved[path],
+            snapshots,
+            contexts,
+            edges,
+            blocked,
+            indexes[path],
         )
 
 
@@ -576,7 +590,7 @@ def _bind_imported_base(root, path, child, source, symbol, tree, contexts, edges
         or isinstance(n, ast.Name)
         and isinstance(n.ctx, (ast.Store, ast.Del))
         and n.id == symbol
-        for n in ast.walk(tree)
+        for n in fast_ast_nodes(tree)
     ):
         return
     methods = {
@@ -606,34 +620,33 @@ def _bind_imported_base(root, path, child, source, symbol, tree, contexts, edges
         )
 
 
-@_measured_phase("source_index")
-def _stable_import_index(tree):
-    imports, unstable, module_calls = {}, set(), {}
-    for statement in tree.body:
-        if isinstance(statement, (ast.Import, ast.ImportFrom)):
-            for alias in statement.names:
-                local = alias.asname or alias.name.split(".")[0]
-                imports.setdefault(local, []).append(statement.lineno)
-    for node in ast.walk(tree):
-        _track_import_binding(node, unstable, module_calls)
-    return imports, unstable, module_calls
-
-
-def _track_import_binding(node, unstable, module_calls):
-    if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-        unstable.add(node.id)
+def _track_import_binding(node, unstable, module_calls, imports=None):
+    if imports is not None and isinstance(node, (ast.Import, ast.ImportFrom)):
+        for alias in node.names:
+            name = alias.asname or alias.name.partition(".")[0]
+            imports.setdefault(name, []).append(node.lineno)
+    elif isinstance(node, ast.Call):
+        fn = node.func
+        if isinstance(fn, ast.Name):
+            unstable.add(fn.id)
+        elif isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
+            module_calls.setdefault(fn.value.id, set()).add(fn.attr)
     elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         unstable.add(node.name)
-    elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
-        if isinstance(node.value, ast.Name):
+    elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        if isinstance(node.ctx, (ast.Store, ast.Del)):
             unstable.add(node.value.id)
-    elif isinstance(node, ast.Call):
-        if isinstance(node.func, ast.Name):
-            unstable.add(node.func.id)
-        elif isinstance(node.func, ast.Attribute) and isinstance(
-            node.func.value, ast.Name
-        ):
-            module_calls.setdefault(node.func.value.id, set()).add(node.func.attr)
+
+
+def _stock_ast_fields():
+    from . import _ORIG_ITER_CHILD_NODES as children, _ORIG_ITER_FIELDS as fields
+
+    return ast.iter_fields is fields and ast.iter_child_nodes is children
+
+
+@_measured_phase("source_index")
+def _stable_import_index(tree):
+    return fast_stable_import_index(tree, _track_import_binding, _stock_ast_fields())
 
 
 def _stable_import_contract(tree, local, before, index=None):
@@ -645,15 +658,15 @@ def _stable_import_contract(tree, local, before, index=None):
 def _stable_base_contract(tree, owner):
     return not any(
         (
-            isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == owner.name
-            and node is not owner
+            isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and n.name == owner.name
+            and n is not owner
         )
         or (
-            isinstance(node, ast.alias)
-            and (node.asname or node.name.split(".")[0]) == owner.name
+            isinstance(n, ast.alias)
+            and (n.asname or n.name.split(".")[0]) == owner.name
         )
-        for node in ast.walk(tree)
+        for n in fast_ast_nodes(tree)
     )
 
 
@@ -684,6 +697,27 @@ def _concrete_contract_method(node):
     nodes = list(_contract_body_nodes(body))
     if any(_placeholder_statement(n) for n in nodes):
         return False
+    # A validator may have no return, assignment, or call statement: its
+    # entire contract is to reject an invalid receiver/argument state.
+    if len(body) == 1 and isinstance(guard := body[0], ast.If):
+        parameters = [arg.arg for arg in node.args.posonlyargs + node.args.args]
+        condition = guard.test
+        if isinstance(condition, ast.Attribute):
+            receiver = condition.value
+        else:
+            receiver = condition
+            parameters = parameters[1:]
+        if (
+            isinstance(receiver, ast.Name)
+            and receiver.id in parameters
+            and not guard.orelse
+            and len(guard.body) == 1
+            and isinstance(rejection := guard.body[0], ast.Raise)
+            and isinstance(rejection.exc, ast.Call)
+            and isinstance(rejection.exc.func, ast.Name)
+            and rejection.exc.func.id in {"AssertionError", "ValueError", "TypeError"}
+        ):
+            return True
     return any(
         isinstance(n, (ast.Return, ast.Assign, ast.AnnAssign))
         or (isinstance(n, ast.Expr) and isinstance(n.value, (ast.Call, ast.Await)))
@@ -739,62 +773,27 @@ def _stable_api_origin(node, parents, aliases, targets):
         and isinstance(item.ctx, (ast.Store, ast.Del))
         and ast.unparse(item).split(".")[0] in roots
         for scope in scopes
-        for item in ast.walk(scope)
+        for item in fast_ast_nodes(scope)
     )
 
 
-def _unsafe_project_bases(snapshots, resolved, indexes=None):
+def _unsafe_project_bases(
+    snapshots, resolved, indexes=None, *, target_pairs=None, target_sources=None
+):
     if indexes is None:
         indexes = {path: _stable_import_index(tree) for path, tree in snapshots.items()}
     blocked = set()
     for path, tree in snapshots.items():
         for local, (source, symbol) in resolved[path].items():
             if symbol is not None:
+                if target_pairs is not None and (source, symbol) not in target_pairs:
+                    continue
                 if not _stable_import_contract(
                     tree, local, float("inf"), indexes[path]
                 ):
                     blocked.add((source, symbol))
                 continue
+            if target_sources is not None and source not in target_sources:
+                continue
             blocked.update((source, attr) for attr in indexes[path][2].get(local, ()))
     return blocked
-
-
-class _BoundSourceBytes:
-    def __init__(self, root, data, bindings):
-        self.root, self.data = root, data
-        self.expected = {row["path"]: row["sha256"] for row in bindings}
-
-    def get(self, path):
-        """Read source bytes only when they match the original scan identity."""
-        from .review_audits import _security_source_bytes, ReviewAuditError, MAX_BYTES
-        from .runtime_audit_common import RuntimeAuditError
-        from .deep_audit_io import local_file
-
-        relative = path.relative_to(self.root).as_posix()
-        expected = self.expected.get(relative)
-        if expected is None:
-            raise RuntimeAuditError(
-                "SOURCE_IDENTITY_MISSING", "Snapshot has no original source identity"
-            )
-        data = self.data.get(path)
-        if data is None:
-            if (
-                path.is_symlink()
-                or local_file(self.root, relative).stat().st_size > MAX_BYTES
-            ):
-                raise RuntimeAuditError(
-                    "SOURCE_BOUNDARY_INVALID", "Snapshot exceeds source boundary"
-                )
-            data = _security_source_bytes(self.root, relative)
-        if len(data) > MAX_BYTES or sha256(data).hexdigest() != expected:
-            raise ReviewAuditError(
-                "Source changed before snapshot parsing: " + relative
-            )
-        return data
-
-
-def bound_snapshots(root, files, data, bindings):
-    """Parse only byte snapshots bound to the original source manifest."""
-    from .review_audits import _oracle_snapshots
-
-    return _oracle_snapshots(root, files, _BoundSourceBytes(root, data, bindings))

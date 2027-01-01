@@ -10,9 +10,11 @@ commands, prompts, logs, or user identifiers.
 from __future__ import annotations
 
 
+import ast
+import codecs
 import copy
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime
 from hashlib import sha256
 from html import escape
 import json
@@ -20,172 +22,114 @@ import os
 from pathlib import Path
 import re
 import sys
-from typing import Any, Callable
+import stat
+import io
+import zipfile
+from . import appforge_store_media as media
+import zlib
+from .runtime_audit_common import _stable_read_identity
+from typing import Any
 from .e2e_proof import (
+    FIRST_PROOF_MAX_COPY_BYTES,
+    FIRST_PROOF_MAX_FUNCTION_LINES as FIRST_PROOF_MAX_FUNCTION_LINES,
+    FIRST_PROOF_MAX_SITES as FIRST_PROOF_MAX_SITES,
+    FIRST_PROOF_SKIP_DIRS,
+    _first_proof_copy as _copy_proof_tree,
+    _first_proof_function,
+    first_proof_apply_site as first_proof_apply_site,
+    first_proof_mutation_sites as first_proof_mutation_sites,
     E2EProofError,
     validate_e2e_proof_receipt,
     verify_e2e_proof,
     write_e2e_proof_artifacts,
 )
-from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
-from .cli_foundations import _SCRIPT_LANGUAGE_SUFFIXES
+from .first_lap import (
+    SCAN_BASELINE_PATH as SCAN_BASELINE_PATH,
+    SCAN_BASELINE_SCHEMA as SCAN_BASELINE_SCHEMA,
+    load_scan_baseline as load_scan_baseline,
+    scan_baseline_expiry as scan_baseline_expiry,
+    write_scan_baseline as write_scan_baseline,
+    _finding_coordinate as _finding_coordinate,
+    _finding_scan_order as _finding_scan_order,
+)
+from .repo_coordination import (
+    git_environment_without_overrides as _t3_git_environment,
+    run_workspace_git as _janitor_git,
+)
+from .run_metrics import (
+    ADOPTION_EVENT_SCHEMA as ADOPTION_EVENT_SCHEMA,
+    MILESTONES as MILESTONES,
+    AdoptionError as AdoptionError,
+    _SHA256,
+    _iso,
+    _utc,
+    record_adoption_event as record_adoption_event,
+)
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _sha
-from . import CodedError
+import importlib.util
+import shutil
+import subprocess
+import time
+from .e2e_proof import run_supervised_command
+from .repo_coordination import workspace_path_without_links as _janitor_inside
+from .workspace_advisor import _workspace_inventory
+from .update_check import user_cache_path
+from itertools import islice
+from subprocess import SubprocessError
+from tempfile import TemporaryDirectory
+from unicodedata import category
+
+from .repo_scan_lanes import (
+    _WORKER_CONFIG as _WORKER_CONFIG,
+    _analyzer_failure_message as _analyzer_failure_message,
+    _architecture_health_lane as _architecture_health_lane,
+    _bind_file_policy as _bind_file_policy,
+    _candidate_inventory_lane as _candidate_inventory_lane,
+    _deep_audit_report as _deep_audit_report,
+    _digest as _digest,
+    _documentation_integrity_lane as _documentation_integrity_lane,
+    _finish_polyglot,
+    _mixed_security_report as _mixed_security_report,
+    _native_domain_projection as _native_domain_projection,
+    _native_static_projection as _native_static_projection,
+    _native_worker_lane as _native_worker_lane,
+    _non_python_security_lane as _non_python_security_lane,
+    _observed_native_lane as _observed_native_lane,
+    _pattern_guard_path_lane as _pattern_guard_path_lane,
+    _polyglot_coverage as _polyglot_coverage,
+    _python_audit_lanes as _python_audit_lanes,
+    _receipt_inventory as _receipt_inventory,
+    _revalidate_worker_plan,
+    _repo_scan_next_actions as _repo_scan_next_actions,
+    _repo_scan_state as _repo_scan_state,
+    _requirement_runtime_lanes as _requirement_runtime_lanes,
+    _scan_identity_projection as _scan_identity_projection,
+    _scan_static_security as _scan_static_security,
+    _seal_repo_scan_result as _seal_repo_scan_result,
+    _start_polyglot,
+    _state_for_findings as _state_for_findings,
+    _supply_chain_lane as _supply_chain_lane,
+    _validate_scan_profile as _validate_scan_profile,
+    _validated_oracle_options as _validated_oracle_options,
+    _workflow_integrity_lane as _workflow_integrity_lane,
+    accept_scan_findings as accept_scan_findings,
+    attach_stable_finding_ids as attach_stable_finding_ids,
+    inspect_worker_config as inspect_worker_config,
+    project_readiness as project_readiness,
+    scan_gate as scan_gate,
+)
+from .runtime_coverage import (
+    FIRST_PROOF_OTHER_TEST_PATTERNS as FIRST_PROOF_OTHER_TEST_PATTERNS,
+    proof_test_language,
+)
+from . import is_sha256_hex, sha256_hex
+from .contract import write_atomic_json
 
 
 FIRST_PROOF_SCHEMA = "factory.first-proof.v1"
 PROOF_CARD_SCHEMA = "factory.proof-card.v1"
-ADOPTION_EVENT_SCHEMA = "factory.adoption-event.v1"
 ADOPTION_STATUS_SCHEMA = "factory.adoption-status.v1"
-MILESTONES = frozenset(
-    {
-        "first_proof_completed",
-        "proof_receipt_saved",
-        "proof_card_saved",
-        "seven_day_return",
-    }
-)
-_SHA256 = re.compile(r"^[a-f0-9]{64}$")
-
-
-class AdoptionError(CodedError):
-    """Malformed or tampered adoption evidence."""
-
-
-def _project_native_worker_execution(result: dict[str, Any]) -> None:
-    """Remove only run-envelope fields from the native worker result schema."""
-    for key in (
-        "run_id",
-        "parent_run",
-        "sequence",
-        "event_sha256",
-        "updated_at",
-        "review_evidence_path",
-    ):
-        result.pop(key, None)
-    enrollment = result.get("action_enrollment")
-    if isinstance(enrollment, dict):
-        enrollment.pop("actions_sha256", None)
-        for action in enrollment.get("actions", []):
-            if isinstance(action, dict):
-                action.pop("run_id", None)
-                action.pop("action_id", None)
-    for lane in result.get("lanes", []):
-        if isinstance(lane, dict):
-            lane.pop("action_id", None)
-
-
-def _project_native_observation(domain: object) -> None:
-    if isinstance(domain, dict) and isinstance(domain.get("result"), dict):
-        domain["result"].pop("run_id", None)
-
-
-def _scan_identity_projection(result: dict[str, Any]) -> dict[str, Any]:
-    """Return deterministic scan content while excluding run receipt evidence."""
-    identity = copy.deepcopy(result)
-    identity.pop("scan_sha256", None)
-    identity.pop("run_receipt_sha256", None)
-    deep_audit = identity.get("deep_audit")
-    if isinstance(deep_audit, dict):
-        deep_audit.pop("telemetry", None)
-        deep_audit.pop("audit_sha256", None)
-        for lane in deep_audit.get("lanes", []):
-            if isinstance(lane, dict) and isinstance(lane.get("result"), dict):
-                if lane.get("measurement_id") == "native_worker_execution":
-                    _project_native_worker_execution(lane["result"])
-                if lane.get("measurement_id") in {
-                    "runtime_coverage",
-                    "dependencies_and_supply_chain",
-                }:
-                    _project_native_observation(
-                        lane["result"].get("native_observations")
-                    )
-        native_domains = deep_audit.get("native_domains")
-        if isinstance(native_domains, dict):
-            for domain in native_domains.get("domains", []):
-                _project_native_observation(domain)
-            for finding in native_domains.get("findings", []):
-                if isinstance(finding, dict):
-                    finding.pop("run_id", None)
-    return identity
-
-
-def _utc(value: datetime | None = None) -> datetime:
-    instant = value or datetime.now(timezone.utc)
-    if instant.tzinfo is None:
-        instant = instant.replace(tzinfo=timezone.utc)
-    return instant.astimezone(timezone.utc)
-
-
-def _iso(value: datetime | None = None) -> str:
-    return _utc(value).isoformat().replace("+00:00", "Z")
-
-
-_INVENTORY_IGNORED_DIRS = frozenset(
-    {
-        ".git",
-        ".hg",
-        ".svn",
-        ".factory",
-        ".venv",
-        "venv",
-        "node_modules",
-        "dist",
-        "build",
-        "__pycache__",
-    }
-)
-
-
-def _workspace_inventory(workspace: Path, *, limit: int = 10_000) -> dict[str, Any]:
-    """Collect only relative file metadata for an immediate, safe assessment."""
-    rows: list[dict[str, Any]] = []
-    truncated = False
-    for directory, dirnames, filenames in os.walk(workspace, followlinks=False):
-        dirnames[:] = sorted(
-            name for name in dirnames if name not in _INVENTORY_IGNORED_DIRS
-        )
-        for name in sorted(filenames):
-            path = Path(directory) / name
-            try:
-                relative = path.relative_to(workspace).as_posix()
-                size = path.stat().st_size
-            except (OSError, ValueError):
-                continue
-            rows.append({"path": relative, "bytes": size})
-            if len(rows) >= limit:
-                truncated = True
-                break
-        if truncated:
-            break
-    suffixes = {
-        "python": (".py",),
-        **_SCRIPT_LANGUAGE_SUFFIXES,
-        "docs": (".md", ".rst"),
-        "go": (".go",),
-        "rust": (".rs",),
-        "java": (".java",),
-        "kotlin": (".kt", ".kts"),
-        "c_cpp": (".c", ".h", ".cpp", ".hpp", ".cc"),
-        "csharp": (".cs",),
-        "ruby": (".rb",),
-        "php": (".php",),
-        "swift": (".swift",),
-        "shell": (".sh", ".ps1", ".bash"),
-    }
-    counts = {
-        key: sum(row["path"].lower().endswith(extensions) for row in rows)
-        for key, extensions in suffixes.items()
-    }
-    return {
-        "state": "ASSESSED" if rows else "INCOMPLETE",
-        "files_discovered": len(rows),
-        "files_truncated": truncated,
-        "file_types": counts,
-        "inventory_sha256": _sha(rows),
-        "scope": "relative file names and byte sizes only; source contents were not read",
-    }
 
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> Path:
@@ -283,9 +227,6 @@ def run_first_proof_typescript(
     root: Path, manifest_path: Path, *, out_dir: Path | None = None
 ) -> dict[str, Any]:
     """Run one reviewed ForgeLine proof using its disposable workspace."""
-    from tempfile import TemporaryDirectory
-
-    from .contract import write_atomic_json
 
     root = root.resolve(strict=True)
     manifest_file = _workspace_path(root, manifest_path)
@@ -346,6 +287,13 @@ def _card_facts(receipt: dict[str, Any]) -> dict[str, Any]:
     else:
         outcome = "PROOF_BLOCKED"
         headline = "The declared proof did not complete"
+    # Recognize the bundled command in older demo receipts as well as new ones.
+    if validated["manifest"]["positive"]["argv"][1:] == [
+        "-I",
+        "-c",
+        _FIRST_PROOF_DEMO_POSITIVE,
+    ]:
+        headline = FIRST_PROOF_DEMO_HEADLINE
     core = {
         "schema": PROOF_CARD_SCHEMA,
         "evidence_schema": validated["schema"],
@@ -377,7 +325,7 @@ def _card_facts(receipt: dict[str, Any]) -> dict[str, Any]:
 
 
 def _card_markdown(card: dict[str, Any]) -> str:
-    return "\n".join(
+    body = "\n".join(
         [
             "# Code Factory Proof Card",
             "",
@@ -399,6 +347,9 @@ def _card_markdown(card: dict[str, Any]) -> str:
             "",
         ]
     )
+    if card["outcome"] in {"HOLLOW_TEST_DETECTED", "PROOF_BLOCKED"}:
+        body += "\n[Weigh the release decision in SUDHI](https://sudhi.app/?ref=cf-receipt)\n"
+    return body
 
 
 def _card_svg(card: dict[str, Any]) -> str:
@@ -510,6 +461,29 @@ def proof_card_from_receipt(
             "E_PROOF_CARD_SOURCE", f"receipt is not a valid E2E proof: {exc}"
         ) from exc
     return write_proof_card(receipt, _workspace_path(workspace, out_dir))
+
+
+def _read_verified_pair(root, source):
+    from .live_activity import linked_first_proof
+
+    path = _janitor_inside(root, Path(source))
+    if path.name != "activation.json" or not (pair := linked_first_proof(path.parent)):
+        raise ValueError(
+            "Select a completed non-demo First Proof activation and its linked evidence"
+        )
+    _, activation, proof = pair
+    if activation.get("proof_card_sha256") != _card_facts(proof)["card_sha256"]:
+        raise ValueError("Proof Card and receipt disagree")
+    return activation, proof
+
+
+def export_first_proof_pairs(root, sources, out, *, learn=False):
+    """Require verified activation and proof bytes before writing public data."""
+    from .receipt_index import export_mutations
+
+    return export_mutations(
+        root, sources, out, read_pair=_read_verified_pair, learn=learn
+    )
 
 
 def _completion_card_json(path: Path) -> tuple[dict[str, Any], str]:
@@ -958,43 +932,6 @@ def _completion_card_candidate_is_current(
     )
 
 
-def record_adoption_event(
-    root: Path,
-    milestone: str,
-    *,
-    evidence_sha256: str | None = None,
-    observed_at: datetime | None = None,
-) -> dict[str, Any]:
-    """Append one allowlisted, identity-free local activation milestone."""
-    if milestone not in MILESTONES:
-        raise AdoptionError(
-            "E_ADOPTION_MILESTONE",
-            f"milestone must be one of {', '.join(sorted(MILESTONES))}",
-        )
-    if evidence_sha256 is not None and not _SHA256.fullmatch(evidence_sha256):
-        raise AdoptionError(
-            "E_ADOPTION_EVIDENCE", "evidence_sha256 must be a lowercase SHA-256 digest"
-        )
-    core = {
-        "schema": ADOPTION_EVENT_SCHEMA,
-        "milestone": milestone,
-        "observed_at": _iso(observed_at),
-        "evidence_sha256": evidence_sha256,
-        "privacy": "local aggregate milestone only; no project, path, prompt, log, command, user, or provider identity",
-    }
-    event = {**core, "event_sha256": _sha(core)}
-    stamp = core["observed_at"].replace(":", "").replace("-", "")
-    path = (
-        Path(root).resolve()
-        / ".factory"
-        / "adoption"
-        / "events"
-        / f"{stamp}-{milestone}-{event['event_sha256'][:12]}.json"
-    )
-    _atomic_json(path, event)
-    return {"event": event, "path": str(path)}
-
-
 def _load_events(root: Path) -> list[dict[str, Any]]:
     directory = Path(root).resolve() / ".factory" / "adoption" / "events"
     events: list[dict[str, Any]] = []
@@ -1076,826 +1013,6 @@ def export_adoption_status(root: Path, out: Path) -> dict[str, Any]:
     return {"status": payload, "path": path.relative_to(workspace).as_posix()}
 
 
-SCHEMA = "factory.deep-repository-audit.v1"
-
-
-def _digest(value: Any) -> str:
-    encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return sha256(encoded).hexdigest()
-
-
-def _lane(
-    measurement_id: str,
-    *,
-    state: str,
-    applicable: bool,
-    result: Any = None,
-    basis: str,
-    next_action: str,
-    denominator_state: str = "DECLARED",
-) -> dict[str, Any]:
-    measurement_state = {
-        "PASS": "MEASURED",
-        "HEALTHY": "MEASURED",
-        "CLEAN": "MEASURED",
-        "OBSERVED": "MEASURED",
-        "NOT_APPLICABLE": "NOT_APPLICABLE",
-        "NOT_RUN": "NOT_MEASURED",
-        "INCOMPLETE": "NOT_MEASURED",
-        "BLOCKED": "BLOCKED",
-        "INVALID": "BLOCKED",
-        "REVIEW_REQUIRED": "REVIEW_REQUIRED",
-    }.get(state, "NOT_MEASURED")
-    return {
-        "measurement_id": measurement_id,
-        "state": state,
-        "measurement_state": measurement_state,
-        "applicability_state": "APPLICABLE" if applicable else "NOT_APPLICABLE",
-        "denominator_state": denominator_state,
-        "basis": basis,
-        "result": result,
-        "next_action": next_action,
-    }
-
-
-def _safe(call: Callable[[], Any], *, error_action: str) -> tuple[Any, str | None]:
-    try:
-        return call(), None
-    except Exception as exc:  # analyzers must not hide a failed lane
-        return {
-            "state": "INVALID",
-            "message": _analyzer_failure_message(exc),
-        }, error_action
-
-
-def _analyzer_failure_message(error):
-    """Expose bounded analyzer input errors without serializing arbitrary failures."""
-    from .review_audits import ReviewAuditError
-
-    message = "Analyzer failed: " + type(error).__name__
-    if isinstance(error, ReviewAuditError):
-        detail = " ".join(str(error).split())[:500]
-        if detail:
-            message += ": " + detail
-    return message
-
-
-def _manifest_paths(root: Path) -> list[str]:
-    names = (
-        "pyproject.toml",
-        "requirements.txt",
-        "requirements.lock",
-        "poetry.lock",
-        "uv.lock",
-        "Pipfile.lock",
-        "package.json",
-        "package-lock.json",
-        "pnpm-lock.yaml",
-        "yarn.lock",
-        "go.mod",
-        "go.sum",
-        "Cargo.toml",
-        "Cargo.lock",
-        "pom.xml",
-        "build.gradle",
-        "build.gradle.kts",
-        "Gemfile.lock",
-    )
-    ignored = {".git", ".factory", ".venv", "venv", "node_modules", "dist", "build"}
-    found: list[str] = []
-    for directory, dirnames, filenames in os.walk(root, followlinks=False):
-        dirnames[:] = sorted(
-            name
-            for name in dirnames
-            if name not in ignored and not (Path(directory) / name).is_symlink()
-        )
-        for name in sorted(filenames):
-            path = Path(directory) / name
-            if name in names and not path.is_symlink():
-                found.append(path.relative_to(root).as_posix())
-    return sorted(found)
-
-
-def _receipt_inventory(
-    root: Path, *, patterns: tuple[str, ...]
-) -> list[dict[str, Any]]:
-    """Inventory bounded worker receipts without treating presence as proof."""
-    evidence_root = root / ".factory"
-    if not evidence_root.is_dir():
-        return []
-    rows: list[dict[str, Any]] = []
-    from .deep_audit_io import local_file
-
-    for path in evidence_root.rglob("*"):
-        if not any(path.match(pattern) for pattern in patterns) or not path.is_file():
-            continue
-        relative = path.relative_to(root).as_posix()
-        try:
-            verified_path = local_file(root, relative)
-            with verified_path.open("rb") as stream:
-                payload = stream.read(16 * 1024 * 1024 + 1)
-        except (OSError, UnicodeError, ValueError):
-            continue
-        if len(payload) > 16 * 1024 * 1024:
-            continue
-        parsed_schema = None
-        if path.suffix.lower() == ".json":
-            try:
-                parsed = json.loads(payload.decode("utf-8"))
-                if isinstance(parsed, dict):
-                    parsed_schema = parsed.get("schema")
-            except (UnicodeError, json.JSONDecodeError):
-                parsed_schema = None
-        rows.append(
-            {
-                "path": relative,
-                "sha256": sha256(payload).hexdigest(),
-                "schema": parsed_schema,
-                "verification": "PRESENT_UNVERIFIED",
-            }
-        )
-        if len(rows) >= 256:
-            break
-    return sorted(rows, key=lambda row: row["path"])
-
-
-def _state_for_findings(
-    result: dict[str, Any], *, clean: str = "PASS", advisory_findings: bool = False
-) -> str:
-    if result.get("state") in {"BLOCKED", "INVALID"}:
-        return "BLOCKED"
-    if str(result.get("state", "")).upper() in {
-        "INCOMPLETE",
-        "NOT_RUN",
-        "INSUFFICIENT_EVIDENCE",
-    }:
-        return "INCOMPLETE"
-    if result.get("decision") == "REVIEW_REQUIRED":
-        return "REVIEW_REQUIRED"
-    if result.get("findings"):
-        return "REVIEW_REQUIRED" if advisory_findings else "BLOCKED"
-    if result.get("regressions"):
-        return "BLOCKED"
-    return clean
-
-
-def _python_audit_lanes(
-    workspace: Path,
-    python_count: int,
-    tenant_contract: str,
-    oracle_options: dict[str, str] | None = None,
-    max_files: int | None = None,
-) -> list[dict[str, Any]]:
-    lanes: list[dict[str, Any]] = []
-    if python_count:
-        from .review_audits import (
-            load_tenant_read_contract,
-            security_evals,
-            security_scan,
-        )
-
-        try:
-            calls, bindings, contract = load_tenant_read_contract(
-                workspace, tenant_contract
-            )
-            security = security_scan(
-                workspace,
-                max_files=max_files,
-                tenant_read_calls=tuple(calls),
-                tenant_read_bindings=tuple(bindings),
-                tenant_read_scopes=contract.get("scoped_reads"),
-                tenant_policy_applies=contract.get("policy_applies", False),
-                **(oracle_options or {}),
-            )
-            security_state = _state_for_findings(
-                security,
-                clean=security.get("state", "INVALID"),
-                advisory_findings=True,
-            )
-        except Exception as exc:
-            security = {
-                "state": "INVALID",
-                "message": _analyzer_failure_message(exc),
-            }
-            security_state = "BLOCKED"
-        lanes.append(
-            _lane(
-                "python_ast_security",
-                state=security_state,
-                applicable=True,
-                result=security,
-                basis=f"Python AST security, hollow-test, tenant-contract and alias-aware checks over the {max_files or MAX_SECURITY_SOURCE_FILES}-file scanner boundary.",
-                next_action=security.get(
-                    "action_summary", "Resolve Python security or test-oracle findings."
-                ),
-                denominator_state="MEASURED"
-                if security_state != "BLOCKED"
-                else "DECLARED",
-            )
-        )
-        evals, error = _safe(
-            security_evals,
-            error_action="Repair the scanner self-evaluation fixtures and rerun.",
-        )
-        if error:
-            evals["next_action"] = error
-        lanes.append(
-            _lane(
-                "scanner_self_evaluation",
-                state="PASS" if evals.get("state") == "PASS" else "BLOCKED",
-                applicable=True,
-                result=evals,
-                basis="Adversarial and safe-control fixtures for scanner rule behavior; separate from repository findings.",
-                next_action=evals.get(
-                    "action_summary", "Repair failed scanner self-evaluations."
-                ),
-            )
-        )
-    else:
-        lanes.extend(
-            [
-                _lane(
-                    "python_ast_security",
-                    state="NOT_APPLICABLE",
-                    applicable=False,
-                    basis="No Python source was discovered.",
-                    next_action="Run a language-specific security lane for each detected non-Python language.",
-                    denominator_state="MEASURED",
-                ),
-                _lane(
-                    "scanner_self_evaluation",
-                    state="NOT_APPLICABLE",
-                    applicable=False,
-                    basis="Python scanner self-evaluation is not applicable without Python source.",
-                    next_action="Use the applicable language-specific verifier suite.",
-                    denominator_state="MEASURED",
-                ),
-            ]
-        )
-
-    return lanes
-
-
-def _native_worker_lane(
-    workspace: Path, config: str | None, applicable: bool
-) -> dict[str, Any]:
-    """Execute authorized native worker plans discovered in the workspace."""
-    action = "Configure .factory/native-worker-config.json with a signed execution manifest, authorization and pinned trust root."
-    default_config = workspace / ".factory/native-worker-config.json"
-    if config is None and (default_config.exists() or default_config.is_symlink()):
-        config = ".factory/native-worker-config.json"
-    if config is None:
-        return _lane(
-            "native_worker_execution",
-            state="NOT_RUN" if applicable else "NOT_APPLICABLE",
-            applicable=applicable,
-            basis="Isolated native scanners require explicit signed authorization.",
-            next_action=action,
-        )
-    from .deep_audit import scan_deep_audit
-    from .deep_audit_io import LIMIT, local_file, strict_json
-    from .runtime_audit_common import require_digest
-
-    def execute() -> dict:
-        path = local_file(workspace, config)
-        with path.open("rb") as stream:
-            raw = stream.read(LIMIT + 1)
-        if len(raw) > LIMIT:
-            raise ValueError("Worker configuration exceeds byte budget")
-        settings = strict_json(raw)
-        required = {
-            "manifest",
-            "manifest_sha256",
-            "authorization",
-            "trust_root",
-            "trust_root_sha256",
-        }
-        scope = settings.pop("scope", "full")
-        if set(settings) != required or scope not in ("full", "local-static"):
-            raise ValueError(
-                "Worker configuration fields or scope do not match the execution contract"
-            )
-        return scan_deep_audit(
-            workspace,
-            local_file(workspace, settings["manifest"]),
-            require_digest(settings["manifest_sha256"], "manifest_sha256"),
-            authorization=local_file(workspace, settings["authorization"]),
-            trust_root=local_file(workspace, settings["trust_root"]),
-            trust_root_sha256=require_digest(
-                settings["trust_root_sha256"], "trust_root_sha256"
-            ),
-            **({"local_static": True} if scope == "local-static" else {}),
-        )
-
-    result, error = _safe(execute, error_action=action)
-    state = "BLOCKED" if error else "INCOMPLETE"
-    if not error and result.get("analysis_complete") is True:
-        state = "REVIEW_REQUIRED"
-    return _lane(
-        "native_worker_execution",
-        state=state,
-        applicable=True,
-        result=result,
-        basis="Worker execution reports the boundary declared by its signed manifest, with authorization and trust-root checks.",
-        next_action=action
-        if error
-        else "Inspect native gaps and repairs; obtain independent agent review for this run before release.",
-    )
-
-
-def _candidate_inventory_lane(
-    inventory: dict[str, Any], source_count: int
-) -> dict[str, Any]:
-    truncated = inventory.get("files_truncated")
-    return _lane(
-        "candidate_inventory",
-        state="PASS" if source_count and not truncated else "INCOMPLETE",
-        applicable=True,
-        result=inventory,
-        basis="Bounded relative-path inventory with byte sizes and stable digest.",
-        next_action=(
-            "Resolve an empty or truncated candidate inventory before trusting any lane."
-            if not source_count or truncated
-            else "Inventory is bound; continue through every applicable lane."
-        ),
-        denominator_state="MEASURED",
-    )
-
-
-def _architecture_health_lane(workspace: Path) -> dict[str, Any]:
-    policy_path = workspace / "architecture-policy.json"
-    if not policy_path.is_file():
-        return _lane(
-            "architecture_health",
-            state="NOT_APPLICABLE",
-            applicable=False,
-            basis="No architecture-policy.json was supplied by this repository.",
-            next_action="Add a reviewed architecture policy if architecture budgets are required.",
-            denominator_state="UNDECLARED",
-        )
-    from .architecture_health import evaluate_architecture_health
-
-    result, error = _safe(
-        lambda: evaluate_architecture_health(workspace, policy_path, strict=True),
-        error_action="Repair the architecture policy or runner error, then rerun.",
-    )
-    if error:
-        result["next_action"] = error
-    return _lane(
-        "architecture_health",
-        state=_state_for_findings(result, clean=result.get("decision", "INVALID")),
-        applicable=True,
-        result=result,
-        basis="Strict architecture budgets, file-size guards, boundaries, changelog and cadence policy.",
-        next_action=result.get("next_action", "Resolve architecture findings."),
-    )
-
-
-def _pattern_guard_path_lane(workspace: Path, source_count: int) -> dict[str, Any]:
-    review_policy = workspace / ".factory" / "review-audits.json"
-    if not review_policy.is_file():
-        return _lane(
-            "pattern_and_guard_path_audit",
-            state="NOT_MEASURED",
-            applicable=bool(source_count),
-            basis="No .factory/review-audits.json manifest was supplied.",
-            next_action="Create a project review-audits manifest before treating pattern coverage as measured.",
-            denominator_state="UNDECLARED",
-        )
-    from .review_audits import audit_code
-
-    result, error = _safe(
-        lambda: audit_code(workspace, ".factory/review-audits.json", tool="all"),
-        error_action="Repair or bind the project review-audits manifest, then rerun.",
-    )
-    if error:
-        result["next_action"] = error
-    return _lane(
-        "pattern_and_guard_path_audit",
-        state=_state_for_findings(result),
-        applicable=True,
-        result=result,
-        basis="Manifest-bound patterns and guard paths; unlisted paths are not silently counted as clean.",
-        next_action=result.get(
-            "next_action", "Resolve each pattern or guard-path finding."
-        ),
-    )
-
-
-def _non_python_security_lane(
-    workspace: Path, languages: list[str], execution: dict[str, Any] | None = None
-) -> dict[str, Any]:
-    """Project the in-process scan_deep_audit result, never a receipt file."""
-    non_python = [name for name in languages if name not in {"python", "docs"}]
-    receipts = _receipt_inventory(
-        workspace,
-        patterns=(
-            "*.sarif",
-            "*codeql*.json",
-            "*semgrep*.json",
-            "*gitleaks*.json",
-            "*trivy*.json",
-        ),
-    )
-    result = {"receipts": receipts, "verification": "UNVERIFIED"}
-    state = "NOT_MEASURED" if non_python else "NOT_APPLICABLE"
-    if non_python and execution and execution.get("candidate_sha256"):
-        from .deep_audit_io import inventory_candidate
-
-        inventory = inventory_candidate(workspace)
-        current = (
-            not inventory["gaps"]
-            and not any(
-                row.get("code")
-                in {"SOURCE_CHANGED_DURING_RUN", "CANDIDATE_DRIFT", "SNAPSHOT_DRIFT"}
-                for row in execution.get("gaps", [])
-            )
-            and inventory["candidate_sha256"] == execution["candidate_sha256"]
-        )
-        workers = [
-            row for row in execution.get("lanes", []) if row.get("family") == "static"
-        ]
-        source_paths = {row["path"] for row in inventory["files"]}
-        observed = [
-            row
-            for row in workers
-            if current
-            and row.get("state") == "OBSERVED"
-            and not row.get("gaps")
-            and row.get("obligations")
-            and row.get("covered_paths")
-            and set(row["covered_paths"]) <= source_paths
-            and all(
-                _SHA256.fullmatch(str(row.get(key, "")))
-                for key in ("report_sha256", "coverage_sha256", "challenge_sha256")
-            )
-        ]
-        covered = {path for row in observed for path in row.get("covered_paths", [])}
-        language_results = []
-        for language in non_python:
-            group = {
-                "c_cpp": {"c", "cpp"},
-                "shell": {"shell", "powershell"},
-            }.get(language, {language})
-            sources = [row for row in inventory["files"] if row["language"] in group]
-            complete = bool(sources) and all(row["path"] in covered for row in sources)
-            language_results.append(
-                {
-                    "language": language,
-                    "sources": sources,
-                    "state": "REVIEW_REQUIRED" if complete else "INCOMPLETE",
-                }
-            )
-        state = (
-            "REVIEW_REQUIRED"
-            if all(row["state"] == "REVIEW_REQUIRED" for row in language_results)
-            and len(observed) == len(workers)
-            else "INCOMPLETE"
-        )
-        result.update(
-            languages=language_results,
-            workers=[
-                {key: value for key, value in row.items() if key != "action_id"}
-                for row in workers
-            ],
-            candidate_sha256=execution["candidate_sha256"],
-            sources=inventory["files"],
-            source_current=current,
-            remaining_gaps=execution.get("gaps", []),
-            findings=[
-                finding for row in observed for finding in row.get("findings", [])
-            ],
-            verification="SCOPED" if state == "REVIEW_REQUIRED" else "INCOMPLETE",
-        )
-    return _lane(
-        "non_python_security",
-        state=state,
-        applicable=bool(non_python),
-        result=result,
-        basis="The bundled AST lane does not cover non-Python source languages; native observations are bounded by captured paths and obligations.",
-        next_action=(
-            "Run and verify language-specific CodeQL/Semgrep or equivalent worker receipts for: "
-            + ", ".join(non_python)
-            if non_python
-            else "No non-Python source was discovered."
-        ),
-        denominator_state=("SCOPED" if state == "REVIEW_REQUIRED" else "UNMEASURED")
-        if non_python
-        else "MEASURED",
-    )
-
-
-def _documentation_integrity_lane(
-    documentation_count: int,
-) -> dict[str, Any]:
-    applicable = bool(documentation_count)
-    return _lane(
-        "documentation_integrity",
-        state="NOT_MEASURED" if applicable else "NOT_APPLICABLE",
-        applicable=applicable,
-        result={"files_discovered": documentation_count},
-        basis="Documentation was inventoried separately from executable source; links, examples and product claims need explicit documentation checks.",
-        next_action=(
-            "Run canonical-document, link, example and claim-boundary checks for the documentation set."
-            if applicable
-            else "No supported documentation files were discovered."
-        ),
-        denominator_state="UNMEASURED" if applicable else "MEASURED",
-    )
-
-
-def _workflow_integrity_lane(workspace: Path) -> dict[str, Any]:
-    workflow_dir = workspace / ".github" / "workflows"
-    if not workflow_dir.is_dir() or not list(workflow_dir.glob("*.y*ml")):
-        return _lane(
-            "workflow_integrity",
-            state="NOT_APPLICABLE",
-            applicable=False,
-            basis="No GitHub workflow files were discovered.",
-            next_action="Declare a CI profile if external workflow integrity is in scope.",
-            denominator_state="MEASURED",
-        )
-    from .workflow_audit import audit_action_pins
-
-    result, error = _safe(
-        lambda: audit_action_pins(workspace),
-        error_action="Repair workflow evidence and rerun.",
-    )
-    if error:
-        result["next_action"] = error
-    return _lane(
-        "workflow_integrity",
-        state=_state_for_findings(result),
-        applicable=True,
-        result=result,
-        basis="GitHub workflow syntax and immutable action/container reference pinning.",
-        next_action=result.get(
-            "next_action", "Pin every workflow action to an immutable revision."
-        ),
-    )
-
-
-def _requirement_runtime_lanes(
-    workspace: Path, code_count: int
-) -> list[dict[str, Any]]:
-    from .attribution import requirement_coverage
-    from .runtime_coverage import read_runtime_coverage_report
-
-    requirement = requirement_coverage(workspace)
-    applies = bool(requirement.get("applicable"))
-    requirement_lane = _lane(
-        "requirement_to_test_coverage",
-        state=(
-            "PASS"
-            if requirement.get("status") == "complete"
-            else "NOT_APPLICABLE"
-            if not applies
-            else "INCOMPLETE"
-        ),
-        applicable=applies,
-        result=requirement,
-        basis="Requirement manifest to non-hollow smoke-test mapping when an app blueprint declares it.",
-        next_action=(
-            "Resolve uncovered requirements."
-            if applies
-            else "No app requirement manifest declared."
-        ),
-        denominator_state="MEASURED" if applies else "UNDECLARED",
-    )
-
-    runtime = read_runtime_coverage_report(workspace, include_files=True)
-    runtime_state = (
-        "PASS"
-        if runtime.get("state") == "OBSERVED"
-        and runtime.get("receipt_status") == "VERIFIED"
-        else "NOT_MEASURED"
-        if runtime.get("state") == "NOT_RUN"
-        else "INCOMPLETE"
-    )
-    runtime_lane = _lane(
-        "runtime_coverage",
-        state=runtime_state,
-        applicable=bool(code_count),
-        result=runtime,
-        basis="Hash-bound Coverage.py statement and branch evidence; runtime counts do not prove correctness.",
-        next_action="Run the project tests with the documented coverage profile and bind a clean receipt.",
-        denominator_state=(
-            "MEASURED" if runtime.get("state") == "OBSERVED" else "UNMEASURED"
-        ),
-    )
-    return [requirement_lane, runtime_lane]
-
-
-def _supply_chain_lane(workspace: Path) -> dict[str, Any]:
-    manifests = _manifest_paths(workspace)
-    receipts = _receipt_inventory(
-        workspace,
-        patterns=(
-            "*.sbom.json",
-            "*osv*.json",
-            "*supply-chain*.json",
-            "*provenance*.json",
-        ),
-    )
-    has_manifests = bool(manifests)
-    return _lane(
-        "dependencies_and_supply_chain",
-        state="NOT_MEASURED" if has_manifests else "NOT_APPLICABLE",
-        applicable=has_manifests,
-        result={
-            "manifests": manifests,
-            "worker_receipts": receipts,
-            "verification": "UNVERIFIED",
-        },
-        basis="Dependency manifests were inventoried; advisory, SBOM and provenance workers require explicit receipts.",
-        next_action=(
-            "Generate a pinned SBOM and run OSV/advisory/provenance workers."
-            if has_manifests
-            else "No supported dependency manifest was discovered."
-        ),
-        denominator_state="UNMEASURED" if has_manifests else "MEASURED",
-    )
-
-
-def _native_domain_projection(lanes: list[dict[str, Any]]) -> dict[str, Any]:
-    """Project fresh engine output, never receipt filenames, into bounded domains."""
-    execution = next(
-        row.get("result") or {}
-        for row in lanes
-        if row["measurement_id"] == "native_worker_execution"
-    )
-    domains = []
-    findings = []
-    for family in (
-        "static",
-        "secrets",
-        "configuration",
-        "dependencies",
-        "runtime",
-        "fuzz",
-    ):
-        workers = [
-            row for row in execution.get("lanes", []) if row.get("family") == family
-        ]
-        observed = [
-            row
-            for row in workers
-            if row.get("state") == "OBSERVED" and not row.get("gaps")
-        ]
-        current = bool(execution.get("candidate_sha256")) and not any(
-            row.get("code")
-            in {"SOURCE_CHANGED_DURING_RUN", "CANDIDATE_DRIFT", "SNAPSHOT_DRIFT"}
-            for row in execution.get("gaps", [])
-        )
-        state = (
-            "REVIEW_REQUIRED"
-            if observed and len(observed) == len(workers) and current
-            else "INCOMPLETE"
-            if workers
-            else "NOT_RUN"
-        )
-        domains.append(
-            _lane(
-                "native_" + family,
-                state=state,
-                applicable=True,
-                result={
-                    "workers": workers,
-                    "observed_workers": len(observed) if current else 0,
-                    "run_id": execution.get("run_id"),
-                    "candidate_sha256": execution.get("candidate_sha256"),
-                    "manifest_sha256": execution.get("manifest_sha256"),
-                    "execution_gaps": execution.get("gaps", []),
-                    "source_current": current,
-                    "authority": "none",
-                },
-                basis="Validated native execution observations cover only the recorded paths and obligations; not whole-domain approval.",
-                next_action="Review findings and worker coverage/challenge gaps; supply missing source-bound obligations and rerun affected workers.",
-                denominator_state="SCOPED" if observed and current else "UNMEASURED",
-            )
-        )
-        for worker in workers:
-            findings.extend(
-                {
-                    **finding,
-                    "family": family,
-                    "engine": worker["engine"],
-                    "candidate_sha256": execution.get("candidate_sha256"),
-                    "run_id": execution.get("run_id"),
-                    "source_current": current,
-                    "worker_state": worker["state"],
-                    "report_sha256": worker.get("report_sha256"),
-                }
-                for finding in worker.get("findings", [])
-            )
-    targets = {
-        "dependencies": "dependencies_and_supply_chain",
-        "runtime": "runtime_coverage",
-    }
-    for family, target in targets.items():
-        lane = next(row for row in lanes if row["measurement_id"] == target)
-        domain = next(
-            row for row in domains if row["measurement_id"] == "native_" + family
-        )
-        lane["result"]["native_observations"] = domain
-    return {"domains": domains, "findings": findings, "authority": "none"}
-
-
-def _deep_audit_report(
-    lanes: list[dict[str, Any]],
-    python_count: int,
-    languages: list[str],
-    max_files: int | None = None,
-) -> dict[str, Any]:
-    applicable = [lane for lane in lanes if lane["applicability_state"] == "APPLICABLE"]
-    blocked = [lane for lane in applicable if lane["measurement_state"] == "BLOCKED"]
-    unmeasured = [
-        lane for lane in applicable if lane["measurement_state"] == "NOT_MEASURED"
-    ]
-    review_required = [
-        lane for lane in applicable if lane["measurement_state"] == "REVIEW_REQUIRED"
-    ]
-    measured = [lane for lane in applicable if lane["measurement_state"] == "MEASURED"]
-    state = (
-        "BLOCKED"
-        if blocked
-        else "INCOMPLETE"
-        if unmeasured or review_required
-        else "PASS"
-    )
-    return {
-        "schema": SCHEMA,
-        "state": state,
-        "scope": {
-            "root": ".",
-            "python_source_limit": max_files or MAX_SECURITY_SOURCE_FILES,
-            "python_source_discovered": python_count,
-            "languages": languages,
-        },
-        "lanes": lanes,
-        "native_domains": _native_domain_projection(lanes),
-        "coverage": {
-            "applicable": len(applicable),
-            "measured": len(measured),
-            "blocked": len(blocked),
-            "unmeasured": len(unmeasured),
-            "review_required": len(review_required),
-            "not_applicable": len(lanes) - len(applicable),
-            "audit_rate": round(len(measured) / len(applicable), 4)
-            if applicable
-            else None,
-        },
-        "claim_boundary": "Full local orchestration of available evidence lanes; not a penetration test, runtime certification, or release approval.",
-        "next_actions": [
-            lane["next_action"] for lane in [*blocked, *unmeasured, *review_required]
-        ],
-    }
-
-
-def _observed_native_lane(recorder, name, operation):
-    from .operations import measured_span
-
-    attributes = {"operation": name}
-    try:
-        with measured_span(recorder, name, attributes=attributes) as parent_id:
-            result = operation()
-            result_sha256 = _digest(result)
-            attributes["result_sha256"] = result_sha256
-            rows = result if isinstance(result, list) else [result]
-            for row in rows:
-                recorder.span(
-                    row["measurement_id"],
-                    parent_span_id=parent_id,
-                    attributes={
-                        "kind": "lane_result_observation",
-                        "result_sha256": result_sha256
-                        if row is result
-                        else _digest(row),
-                        "lane_state": row["state"],
-                    },
-                )
-        return rows
-    except Exception as exc:
-        failed = _lane(
-            name,
-            state="BLOCKED",
-            applicable=True,
-            basis=_analyzer_failure_message(exc),
-            next_action="Repair the failed local analyzer and rerun its affected checks.",
-        )
-        recorder.span(
-            name + ".failure",
-            parent_span_id=recorder._active.get(),
-            status="ERROR",
-            attributes={
-                "kind": "lane_result_observation",
-                "result_sha256": _digest(failed),
-                "lane_state": "BLOCKED",
-            },
-        )
-        return [failed]
-
-
 def run_deep_repository_audit(
     root: Path,
     inventory: dict[str, Any],
@@ -1938,7 +1055,9 @@ def run_deep_repository_audit(
         ),
         (
             "documentation",
-            lambda: _documentation_integrity_lane(int(file_types.get("docs", 0))),
+            lambda: _documentation_integrity_lane(
+                workspace, int(file_types.get("docs", 0))
+            ),
         ),
         ("workflows", lambda: _workflow_integrity_lane(workspace)),
         ("runtime", lambda: _requirement_runtime_lanes(workspace, code_count)),
@@ -1950,12 +1069,14 @@ def run_deep_repository_audit(
     ]
     lanes = []
     if any(name not in {"python", "docs"} for name in languages):
-        operations.sort(key=lambda operation: operation[0] == "languages")
+        priority = {"inventory": 0, "workers": 1, "languages": 2}
+        operations.sort(key=lambda operation: priority.get(operation[0], 3))
     with measured_span(recorder, "repository_audit"):
         for name, operation in operations:
             lanes.extend(_observed_native_lane(recorder, name, operation))
             if name == "workers":
                 execution = lanes[-1].get("result")
+        _revalidate_worker_plan(workspace, worker_config, execution, lanes)
     report = _deep_audit_report(lanes, python_count, languages, max_files)
     report["telemetry"] = {
         "schema": "factory.scan-telemetry.v1",
@@ -1965,148 +1086,6 @@ def run_deep_repository_audit(
     }
     report["audit_sha256"] = _digest(report)
     return report
-
-
-def _native_static_projection(payload):
-    """Reject malformed native projections without discarding prior analyzer evidence."""
-    if isinstance(payload, dict):
-        findings, languages = payload.get("findings", []), payload.get("languages", [])
-        valid_findings = isinstance(findings, list) and all(
-            isinstance(row, dict) for row in findings
-        )
-        valid_languages = isinstance(languages, list) and all(
-            isinstance(row, dict)
-            and isinstance(row.get("language"), str)
-            and row["language"]
-            for row in languages
-        )
-        if valid_findings and valid_languages:
-            return payload, None
-    return (
-        {},
-        "E_NATIVE_PROJECTION: malformed native static projection; native findings were not admitted.",
-    )
-
-
-def _mixed_security_sources(workspace, python, native):
-    from .deep_audit_io import _source_bytes, digest
-
-    native_sources = native.get("sources", [])
-    findings = native.get("findings", [])
-    if len({row["path"] for row in native_sources}) != len(native_sources):
-        raise ValueError("duplicate native source binding")
-    if (native_sources or findings) and (
-        native.get("source_current") is not True
-        or digest(native_sources) != native.get("candidate_sha256")
-    ):
-        raise ValueError("native source inventory is not current and bound")
-    sources = {}
-    for row in [*python.get("sources", []), *native_sources]:
-        binding = {"path": row["path"], "sha256": row["sha256"]}
-        if binding["path"] in sources and sources[binding["path"]] != binding:
-            raise ValueError("conflicting source bindings")
-        sources[binding["path"]] = binding
-    for binding in sources.values():
-        raw, _ = _source_bytes(workspace, binding["path"])
-        if sha256(raw).hexdigest() != binding["sha256"]:
-            raise ValueError("source binding changed")
-    identities = [
-        (row.get("lane_id"), row.get("finding_id", row.get("id"))) for row in findings
-    ]
-    if any(not isinstance(key, str) or not key for _, key in identities) or len(
-        set(identities)
-    ) != len(identities):
-        raise ValueError("missing or duplicate native finding identity")
-    for row in findings:
-        if sources.get(row.get("path"), {}).get("sha256") != row.get(
-            "source_sha256"
-        ) or not row.get("source_sha256"):
-            raise ValueError("native finding source is unbound")
-    return [sources[path] for path in sorted(sources)]
-
-
-def _mixed_security_report(workspace, python, native, projection_error=None):
-    """Assemble observations without extending the Python producer's policy or seals."""
-    error = projection_error
-    native_findings = native.get("findings", [])
-    try:
-        sources = _mixed_security_sources(workspace, python, native)
-    except (OSError, ValueError, TypeError, KeyError) as exc:
-        error = "E_NATIVE_PROJECTION: " + _analyzer_failure_message(exc)
-        sources = python.get("sources", [])
-    if error:
-        native_findings = []
-    findings = [*python.get("findings", []), *native_findings]
-    result = {
-        "schema": "factory.mixed-security-audit.v1",
-        "marker": "MIXED_SECURITY_AUDIT_INCOMPLETE",
-        "state": python["state"]
-        if python.get("state") in {"INVALID", "BLOCKED"}
-        else "INVALID"
-        if error
-        else "INCOMPLETE",
-        "findings": findings,
-        "finding_counts": dict(
-            sorted(
-                Counter(
-                    row.get("code")
-                    or row.get("rule_id")
-                    or row.get("id")
-                    or "UNCLASSIFIED"
-                    for row in findings
-                ).items()
-            )
-        ),
-        "sources": sources,
-        "source_binding_count": len(sources),
-        "source_manifest_sha256": _digest(sources),
-        "candidate_sha256": native.get("candidate_sha256"),
-        "candidate_scope": "native_execution_inventory",
-        "python_ast_security": python,
-        "policy_scope": "python_ast_security",
-        "python_finding_conservation": python.get("finding_conservation", {}),
-        "finding_conservation": {
-            "state": "FAILED" if error else "UNASSESSED",
-            "scope": "mixed_diagnostic_identity_multiplicity",
-            "expected_raw_rows": len(python.get("findings", []))
-            + len(native.get("findings", [])),
-            "physical_raw_rows": len(findings),
-            "python_rows": len(python.get("findings", [])),
-            "native_raw_rows": len(native_findings),
-            "native_policy_state": "UNASSESSED",
-        },
-        "policy_scopes": {
-            "native_static": {
-                "state": "UNASSESSED",
-                "raw_rows": len(native_findings),
-                "admitted_rows": None,
-            }
-        },
-        "languages": native.get("languages", []),
-        "audit_coverage": {
-            "complete": False,
-            "measurement_state": "incomplete",
-            "python_ast_security": python.get("audit_coverage", {}),
-            "native_static": {
-                "measurement_state": native.get("verification", "UNAVAILABLE")
-            },
-        },
-        "claim_boundary": "Python policy and producer seals apply only to python_ast_security. Native rows are source-bound observations, not supported defects or release approval.",
-        "action_summary": "Review source-bound findings and remaining language obligations; native observations grant no approval.",
-    }
-    for key in (
-        "message",
-        "oracle_context",
-        "finding_tier_report",
-        "action_packets",
-        "selected_defect_policy",
-        "defect_policy_decision",
-    ):
-        if key in python:
-            result[key] = python[key]
-    if error:
-        result["native_projection_error"] = error
-    return {**result, "audit_sha256": _digest(result)}, error
 
 
 def _scan_security_and_deep_audit(
@@ -2181,129 +1160,342 @@ def _scan_security_and_deep_audit(
         )
 
 
-def _scan_static_security(
-    workspace: Path,
-    inventory: dict[str, Any],
-    oracle_options: dict[str, str] | None = None,
-    max_files: int | None = None,
-    source_partition: tuple[int, int] | None = None,
-) -> dict[str, Any]:
-    python_count = int(inventory.get("file_types", {}).get("python", 0))
-    if not python_count:
-        return {
-            "state": "NO_SOURCES",
-            "findings": [],
-            "audit_coverage": {"measurement_state": "not_applicable"},
-            "action_summary": "No eligible Python sources were found; no static security conclusions were drawn.",
-        }
-    try:
-        from .review_audits import load_tenant_read_contract, security_scan
-
-        calls, bindings, contract = load_tenant_read_contract(
-            workspace, ".factory/tenant-read-contract.json"
-        )
-        return security_scan(
-            workspace,
-            max_files=max_files,
-            source_partition=source_partition,
-            tenant_read_calls=tuple(calls),
-            tenant_read_bindings=tuple(bindings),
-            tenant_read_scopes=contract.get("scoped_reads"),
-            tenant_policy_applies=contract.get("policy_applies", False),
-            **(oracle_options or {}),
-        )
-    except Exception as exc:
-        return {
-            "state": "INVALID",
-            "message": _analyzer_failure_message(exc),
-            "findings": [],
-            "audit_coverage": {"measurement_state": "invalid"},
-        }
-
-
-def _repo_scan_state(
-    deep_audit: dict[str, Any] | None,
-    static_security: dict[str, Any],
-    deep: bool,
-    inventory: dict[str, Any],
-) -> tuple[str, str]:
-    from .pytest_collection_audit import _UNAVAILABLE_COLLECTION_INPUTS
-
-    python_security = static_security.get("python_ast_security", static_security)
-    collection = python_security.get("oracle_context", {}).get(
-        "static_pytest_collection", {}
+def _input_summary(paths, checked, total):
+    bindings = sorted((p, checked[p]) for p in paths if p in checked)
+    return dict(
+        discovered=total,
+        checked=len(bindings),
+        checked_paths=[path for path, _ in bindings],
+        missing_paths=sorted(paths - checked.keys()),
+        missing=total - len(bindings),
+        manifest_sha256=_digest(bindings),
+        scope="local_file_policy",
+        authority="none",
     )
-    if collection.get("state") in _UNAVAILABLE_COLLECTION_INPUTS:
-        return "BLOCKED", "BLOCKED"
-    if any(
-        str(finding.get("severity", "")).upper() in {"CRITICAL", "HIGH"}
-        for finding in static_security.get("findings", [])
-    ):
-        return "BLOCKED", "BLOCKED"
-    if static_security.get("schema") == "factory.mixed-security-audit.v1":
-        if static_security.get("state") in {
-            "INVALID",
-            "BLOCKED",
-        } or python_security.get("regressions"):
-            return "BLOCKED", "BLOCKED"
-        if deep_audit is None or deep_audit["state"] == "PASS":
-            return "INCOMPLETE", "INCOMPLETE"
-    if deep_audit is not None:
-        state = deep_audit["state"]
-        return state, state
-    findings = static_security.get("findings", [])
-    if static_security.get("state") in {"BLOCKED", "INVALID"}:
-        return "BLOCKED", "BLOCKED"
-    if findings:
-        return "INCOMPLETE", "INCOMPLETE"
-    if static_security.get("regressions"):
-        return "BLOCKED", "BLOCKED"
-    return "INCOMPLETE", "INCOMPLETE"
 
 
-def _validated_oracle_options(
-    options: dict[str, str] | None,
-    python_count: int,
-) -> dict[str, str]:
-    """Reject silently unused or partial oracle evidence before orchestration."""
-    if not options:
-        return {}
-    required = {
-        "oracle_evidence",
-        "oracle_trust_root",
-        "oracle_trust_sha256",
-        "oracle_environment_sha256",
+def _bind_local_inputs(scan, source_partition):
+    if scan.get("deep_audit") and not source_partition:
+        scan["local_inputs"] = _local_input_evidence(scan)
+
+
+def _document_summary(docs, checked, count, excluded):
+    """Reconcile the inventory without awarding coverage for excluded cache rows."""
+    if len(docs) != count:
+        return {**_input_summary(set(), checked, count), "excluded_paths": []}
+    result = _input_summary(docs - excluded, checked, count)
+    result["missing"] -= len(excluded)
+    result["excluded_paths"] = sorted(excluded)
+    return result
+
+
+def _excluded_cache_document(row, policy):
+    return (
+        row.get("reason_code") == "tool_cache"
+        and row.get("handling") == "excluded"
+        and any(
+            row["path"].startswith(f + "/") for f in policy.get("scope_exclusions", {})
+        )
+    )
+
+
+def _local_input_evidence(scan):
+    """Join only the sealed policy snapshot. No independent or worker credit."""
+    policy = scan["file_policy"]
+    lanes = {
+        r["measurement_id"]: r.get("result") or {} for r in scan["deep_audit"]["lanes"]
     }
-    if set(options) != required or any(
-        not isinstance(value, str) or not value.strip() for value in options.values()
-    ):
-        raise ValueError(
-            "Runtime oracle evidence requires all four nonempty oracle options"
-        )
-    if not python_count:
-        raise ValueError("Runtime oracle evidence requires Python sources in the scan")
-    return dict(options)
-
-
-def _repo_scan_next_actions(deep_audit, static_security) -> list[str]:
-    """Preserve audit guidance and surface the specific tenant-read action first."""
-    actions = (
-        list(deep_audit["next_actions"])
-        if deep_audit is not None
-        else [
-            "Run applicable workers and bind clean, commit-scoped receipts before treating the result as complete.",
-            "Review every finding and unmeasured lane before making a merge or release decision.",
-        ]
+    manifests = set(lanes.get("dependencies_and_supply_chain", {}).get("manifests", []))
+    count = scan["assessment"]["file_types"].get("docs", 0)
+    docs, checked, seen = set(), {}, set()
+    excluded = set()
+    valid = policy.get("digest") == _sha(
+        {k: v for k, v in policy.items() if k != "digest"}
     )
-    if any(
-        finding.get("code") == "SECURITY_TENANT_READ_UNDECLARED"
-        for finding in static_security.get("findings", [])
+    for row in policy["files"] if valid else ():
+        path = row["path"]
+        if path in seen:
+            checked.pop(path, None)
+            excluded.discard(path)
+            continue
+        seen.add(path)
+        if path.lower().endswith((".md", ".rst")) and not row.get("directory"):
+            docs.add(path)
+            if _excluded_cache_document(row, policy):
+                excluded.add(path)
+        if "reason_code" in row or row.get("truncated"):
+            continue
+        if is_sha256_hex(row.get("sha256")):
+            checked[path] = row["sha256"]
+    return dict(
+        documentation=_document_summary(docs, checked, count, excluded),
+        dependencies=_input_summary(manifests, checked, len(manifests)),
+    )
+
+
+def _identify_scan_findings(static_security, deep_audit, workspace):
+    """Add IDs without mutating the evidence shared with a deep audit."""
+    if isinstance(static_security.get("findings"), list):
+        if deep_audit is not None:
+            static_security = copy.deepcopy(static_security)
+        attach_stable_finding_ids(static_security["findings"], workspace)
+    return static_security
+
+
+def _bind_scan_scope(result, workspace, scan_scope, bind_static_scope):
+    """Describe changed-file measurement and bind eligible full static scans."""
+    if scan_scope:
+        result.update(scan_scope, results=result["static_security"].get("findings", []))
+        if scan_scope["scope"] == "changed":
+            result["evidence_limits"].insert(
+                0,
+                "Only current working bytes at changed paths were measured. Cross-file context "
+                "and runtime lanes are unmeasured. Use --staged to inspect exact index bytes.",
+            )
+    if bind_static_scope:
+        result["static_scope_sha256"] = _sha(["static-only", str(workspace)])
+
+
+def _jar_container(data, limit):
+    """Validate a single bounded Java archive without extraction or class loading."""
+    if (
+        not data.startswith(b"PK\x03\x04")
+        or data[-22:-18] != b"PK\x05\x06"
+        or data[-2:] != bytes(2)
     ):
-        actions.insert(
-            0,
-            "Review the observed potential ORM read for tenant scope; if tenant isolation applies, declare it in .factory/tenant-read-contract.json and bind its tenant scope.",
+        return False
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        entries = archive.infolist()
+        if len(entries) > 256 or sum(e.file_size for e in entries) > limit:
+            return False
+        names = set()
+        for e in entries:
+            name = e.filename
+            if (
+                e.flag_bits & 1
+                or e.compress_type not in (0, 8)
+                or e.orig_filename != name
+                or name in names
+                or not re.fullmatch(r"[\w$.-]+(?:/[\w$.-]+)*", name)
+                or ".." in name.split("/")
+                or stat.S_ISLNK(e.external_attr >> 16)
+            ):
+                return False
+            names.add(name)
+            with archive.open(e) as stream:
+                raw = stream.read(e.file_size + 1)
+            if len(raw) != e.file_size:
+                return False
+            if name == "META-INF/MANIFEST.MF":
+                if not raw.startswith(b"Manifest-Version: "):
+                    return False
+            elif name == "META-INF/LICENSE":
+                raw.decode("utf-8")
+            elif (
+                not name.endswith(".class")
+                or len(raw) < 10
+                or raw[:4] != b"\xca\xfe\xba\xbe"
+            ):
+                return False
+        return "META-INF/MANIFEST.MF" in names and any(
+            n.endswith(".class") for n in names
         )
-    return actions
+
+
+def _small_container(path, raw, limit, checks):
+    suffix = path.suffix.lower()
+    if suffix == ".jar":
+        return _jar_container(raw, limit)
+    if suffix == ".gz" and path.stem.endswith(".json"):
+        decoder = zlib.decompressobj(31)
+        data = decoder.decompress(raw, limit + 1)
+        if len(data) > limit or not decoder.eof or decoder.unused_data:
+            return False
+        parsed, _, _ = checks._policy_format_cached(data, path.stem, None)
+        return (
+            parsed.get("kind") == "json"
+            and not parsed.get("error")
+            and not parsed.get("signals")
+        )
+    parser = {
+        ".gif": media._gif_container,
+        ".mp3": media._mp3_container,
+        ".jpg": media._jpeg_container,
+        ".pdf": media._pdf_container,
+    }.get(suffix)
+    return parser and parser(raw)
+
+
+def _media_digest(root, row, limits, checks):
+    path = _janitor_inside(root, Path(row["path"]))
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_size != row["bytes"]:
+        return None
+    digest = sha256()
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        opened = os.fstat(stream.fileno())
+
+        def read(n):
+            if n > before.st_size - stream.tell():
+                raise ValueError("truncated media")
+            data = b"".join(stream.read(min(n - i, 65536)) for i in range(0, n, 65536))
+            if len(data) != n:
+                raise ValueError("short media read")
+            digest.update(data)
+            return data
+
+        suffix = path.suffix.lower()
+        if suffix == ".png":
+            valid = media._png_stream(read, limits["total_bytes"])
+        elif suffix == ".mp4":
+            valid = media._mp4_stream(read, before.st_size, limits["bytes_per_file"])
+        elif before.st_size <= limits["bytes_per_file"]:
+            valid = _small_container(
+                path, read(before.st_size), limits["bytes_per_file"], checks
+            )
+        else:
+            return None
+        if not valid or stream.tell() != before.st_size:
+            return None
+        after = os.fstat(stream.fileno())
+    current = _janitor_inside(root, path).lstat()
+    if _stable_read_identity(before, opened, after, current, windows=os.name == "nt"):
+        return digest.hexdigest()
+
+
+def _ignored_outputs(root, rows, groups, checks):
+    excluded = set()
+    if groups and len(groups) <= 64:
+        paths = {p for pair in groups for group in pair for p in group}
+        try:
+            tracked = checks._tracked_names(root)
+            if tracked is not None:
+                ignored = checks.git_inventory_names(
+                    root, False, ignored=True, pathspecs=tuple(sorted(paths))
+                )
+                for outputs, peers in groups:
+                    if not all(
+                        p in ignored
+                        and p in rows
+                        and not checks._is_tracked(p, tracked)
+                        for p in outputs + peers
+                    ):
+                        continue
+                    if not all(rows[p].get("bytes") for p in peers):
+                        continue
+                    for p in outputs + peers:
+                        info = _janitor_inside(root, Path(p)).lstat()
+                        if (
+                            not stat.S_ISREG(info.st_mode)
+                            or info.st_nlink != 1
+                            or info.st_size != rows[p]["bytes"]
+                        ):
+                            break
+                    else:
+                        excluded.update(outputs)
+        except (OSError, ValueError):
+            excluded.clear()
+    return excluded
+
+
+def _tool_output_rows(root, inputs, checks, static):
+    """Inventory only. Never read local signing keys or claim signature verification."""
+    key = "registry_store/.signing.key"
+    rows = {r["path"]: r for r in inputs if not r.get("reason_code")}
+    groups = []
+    selected = {n for n in rows if Path(n).name.lower() == ".signing.key"}
+    if not selected and not any(n.endswith("/store.lock") for n in rows):
+        return {}
+    sources = static.get("python_ast_security", static).get("sources", [])
+    hashes = {
+        s["path"]: s.get("sha256")
+        for s in sources
+        if isinstance(s, dict) and "path" in s
+    }
+    for name, row in rows.items():
+        if re.fullmatch(r"\.forge/[\w-]+/store\.lock", name) and row.get("bytes") == 0:
+            folder = name[:-10]
+            groups.append(([name], [folder + "state.json", folder + "receipts.jsonl"]))
+        match = re.fullmatch(
+            r"registry_store/[A-Za-z0-9][A-Za-z0-9_-]*-([a-f0-9]{12})\.py\.sig", name
+        )
+        if (
+            match
+            and row.get("bytes") == 64
+            and rows.get(key, {}).get("bytes") == 32
+            and (hashes.get(name[:-4]) or "")[:12] == match[1]
+        ):
+            groups.append(([name, key], [name[:-4]]))
+    excluded = _ignored_outputs(root, rows, groups, checks)
+    selected.update(excluded)
+    return {
+        n: dict(
+            path=n,
+            bytes=rows[n]["bytes"],
+            handling="excluded" if n in excluded else "sensitive",
+            reason_code="ignored_tool_output" if n in excluded else "sensitive",
+            reason="Ignored local tool output. Contents not inspected."
+            if n in excluded
+            else "Signing key requires separate review. Contents not inspected.",
+        )
+        for n in selected
+    }
+
+
+def _inventory_policy(root, inputs, count, checks, options):
+    extra = _tool_output_rows(root, inputs, checks, options["static"])
+    selected = [r for r in inputs if r["path"] not in extra] if extra else inputs
+    report = checks.check_file_policy(root, selected, count, **options)
+    if not extra:
+        return report
+    files = sorted([*report["files"], *extra.values()], key=lambda r: r["path"])
+    return checks.policy_receipt(files, report["leads"])
+
+
+def _finish_file_policy(root, report, checks):
+    """Check remaining media after the source pages have been joined."""
+    files, limits = report["files"], report["limits"]
+    # Container evidence has an independent streaming allowance, never source credit.
+    remaining = limits["total_bytes"]
+    for row in files:
+        suffix = Path(row["path"]).suffix.lower()
+        if (
+            row.get("reason_code") not in {"oversize", "binary", "archive"}
+            or suffix
+            not in {".png", ".mp4", ".jpg", ".mp3", ".gif", ".gz", ".jar", ".pdf"}
+            or row["bytes"] > remaining
+        ):
+            continue
+        remaining -= row["bytes"]
+        try:
+            digest = _media_digest(root, row, limits, checks)
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            zlib.error,
+            zipfile.BadZipFile,
+            NotImplementedError,
+            EOFError,
+            RecursionError,
+        ):
+            continue
+        if digest and row.get("sha256", digest) == digest:
+            row.pop("reason")
+            row.pop("reason_code")
+            row.update(
+                handling=suffix[1:] + "_container",
+                language="media"
+                if suffix not in {".pdf", ".gz", ".jar"}
+                else "container",
+                sha256=digest,
+                media_scope="container_structure",
+                stream_budget_bytes=limits["total_bytes"],
+            )
+    return checks.policy_receipt(
+        sorted(files, key=lambda r: r["path"]), report["leads"]
+    )
 
 
 def run_repo_scan(
@@ -2314,6 +1506,9 @@ def run_repo_scan(
     oracle_options: dict[str, str] | None = None,
     max_files: int | None = None,
     source_partition: tuple[int, int] | None = None,
+    bind_static_scope: bool = False,
+    worktree: bool = False,
+    scan_scope: dict | None = None,
 ) -> dict[str, Any]:
     """Run every local audit lane unless explicitly restricted to static checks.
 
@@ -2321,23 +1516,30 @@ def run_repo_scan(
     workspace, but a clean result remains incomplete until the project supplies
     applicable runtime/test evidence.
     """
-    if worker_config is not None and not deep:
-        raise ValueError("--worker-config requires --deep")
-    if source_partition and (deep or oracle_options):
-        raise ValueError(
-            "--partition requires --static-only without runtime oracle evidence"
-        )
+    _validate_scan_profile(
+        worker_config, deep, source_partition, oracle_options, worktree
+    )
     from .review_audits import _validate_source_file_limit
 
+    finish = _finish_file_policy if max_files is None else None
     max_files = _validate_source_file_limit(max_files)
     workspace = Path(root).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     from .ops_telemetry import _measure_phase
 
+    file_inputs = []
     with _measure_phase("source_inventory"):
-        inventory = _workspace_inventory(workspace)
+        supporting = (scan_scope or {}).get("supporting_inputs", {})
+        inventory = _workspace_inventory(
+            workspace,
+            policy=file_inputs,
+            **({"supporting_inputs": supporting} if supporting else {}),
+        )
     oracle_options = _validated_oracle_options(
         oracle_options, int(inventory.get("file_types", {}).get("python", 0))
+    )
+    preview = _start_polyglot(
+        workspace, inventory, file_inputs, max_files, source_partition, deep
     )
     from .pytest_collection_audit import advisory_collection_context
 
@@ -2354,6 +1556,7 @@ def run_repo_scan(
             max_files,
             source_partition,
         )
+    static_security = _identify_scan_findings(static_security, deep_audit, workspace)
     state, verdict = _repo_scan_state(deep_audit, static_security, deep, inventory)
     result = {
         "schema": "factory.repo-scan.v1",
@@ -2371,39 +1574,46 @@ def run_repo_scan(
         ],
         "next_actions": _repo_scan_next_actions(deep_audit, static_security),
     }
-    return _seal_repo_scan_result(result, security_error, source_partition)
-
-
-def _seal_repo_scan_result(result, security_error, source_partition) -> dict[str, Any]:
-    """Bind scanner errors and partition limits into the returned receipt."""
-    if security_error:
-        result["static_security_error"] = security_error
-    if source_partition:
-        index, count = source_partition
-        inventory = result["assessment"]
-        result["source_partition"] = {
-            "index": index,
-            "count": count,
-            "scope": "partial_python_static",
-            "workspace_inventory_python_files": inventory["file_types"]["python"],
-            "workspace_inventory_truncated": bool(inventory["files_truncated"]),
+    _bind_scan_scope(
+        result,
+        workspace,
+        scan_scope,
+        bind_static_scope and not deep and not source_partition,
+    )
+    _bind_file_policy(
+        workspace,
+        result,
+        file_inputs,
+        max_files,
+        source_partition,
+        finish,
+        _inventory_policy,
+    )
+    security_error = _finish_polyglot(
+        workspace, result, file_inputs, preview, supporting, security_error
+    )
+    _bind_local_inputs(result, source_partition)
+    if worktree:
+        result["worktree"] = {
+            "state": "UNCOMMITTED",
+            "policy_sha256": result["file_policy"]["digest"],
+            "release_approval": False,
         }
         result["evidence_limits"].insert(
-            0,
-            "Partial source scan. Files and context outside this partition are unmeasured.",
+            0, "Working files only. No commit binding or release approval."
         )
-    identity = (
-        result if result["deep_audit"] is None else _scan_identity_projection(result)
-    )
-    result["scan_sha256"] = _sha(identity)
-    result["run_receipt_sha256"] = _sha(result)
-    return result
+    return _seal_repo_scan_result(result, security_error, source_partition, file_inputs)
 
 
 FIRST_PROOF_ORIGINAL = "    return subtotal >= 50"
 FIRST_PROOF_MUTATION = "    return False"
 FIRST_PROOF_ASSERTION = "assert isinstance(free_shipping(60), bool)"
 FIRST_PROOF_STRONG_ASSERTION = "assert free_shipping(60) is True"
+FIRST_PROOF_DEMO_HEADLINE = "BUILT-IN SAMPLE, not your code"
+_FIRST_PROOF_DEMO_POSITIVE = (
+    f"def free_shipping(subtotal):\n{FIRST_PROOF_ORIGINAL}\n"
+    f"{FIRST_PROOF_ASSERTION}\n{FIRST_PROOF_STRONG_ASSERTION}"
+)
 
 
 def run_first_proof(
@@ -2421,7 +1631,10 @@ def run_first_proof(
     manifest = {
         "schema": "factory.e2e_proof_manifest.v1",
         "id": run_id,
-        "approval": {"state": "approved", "approved_by": "local-first-proof-user"},
+        "approval": {
+            "state": "approved",
+            "approved_by": "factoryline-bundled-sample-policy",
+        },
         "working_directory": ".",
         "timeout_seconds": 30,
         "network_egress": "not_granted",
@@ -2430,10 +1643,7 @@ def run_first_proof(
                 sys.executable,
                 "-I",
                 "-c",
-                (
-                    f"def free_shipping(subtotal):\n{FIRST_PROOF_ORIGINAL}\n"
-                    f"{FIRST_PROOF_ASSERTION}\n{FIRST_PROOF_STRONG_ASSERTION}"
-                ),
+                _FIRST_PROOF_DEMO_POSITIVE,
             ]
         },
         "negative": {
@@ -2512,35 +1722,9 @@ def run_first_proof(
 # test that runs the changed line and still passes does not check what that line
 # does. The caller's files are never modified; both copies are deleted afterwards.
 
-FIRST_PROOF_SKIP_DIRS = frozenset(
-    {
-        ".git",
-        ".hg",
-        ".svn",
-        ".venv",
-        "venv",
-        "env",
-        ".env",
-        "node_modules",
-        ".factory",
-        "__pycache__",
-        ".tox",
-        ".nox",
-        ".mypy_cache",
-        ".pytest_cache",
-        ".ruff_cache",
-        "build",
-        "dist",
-        "site-packages",
-        ".eggs",
-    }
-)
 FIRST_PROOF_MAX_TEST_FILES = 400
 FIRST_PROOF_MAX_CANDIDATES = 40
 FIRST_PROOF_MAX_TRIES = 5
-FIRST_PROOF_MAX_SITES = 24
-FIRST_PROOF_MAX_COPY_BYTES = 300 * 1024 * 1024
-FIRST_PROOF_MAX_FUNCTION_LINES = 120
 FIRST_PROOF_RUN_TIMEOUT_SECONDS = 60
 FIRST_PROOF_SEARCH_BUDGET_SECONDS = 30
 FIRST_PROOF_NOT_LOADED_EXIT = 86
@@ -2553,6 +1737,8 @@ os.chdir(copy)
 for extra in (os.path.join(copy, "src"), copy):
     if os.path.isdir(extra):
         sys.path.insert(0, extra)
+# Same-size mutants may share a filesystem timestamp. Never cache a trial.
+sys.dont_write_bytecode = True
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 try:
     import pytest
@@ -2574,11 +1760,24 @@ def _trace(frame, event, arg):
     lines.add(frame.f_lineno)
     return _local
 def _scan():
-    for mod in list(sys.modules.values()):
-        path = getattr(mod, "__file__", None)
-        if path and os.path.realpath(path) == target:
+    if seen["loaded"]:
+        return
+    paths = [getattr(mod, "__file__", None) for mod in list(sys.modules.values())]
+    # The usual import uses the exact absolute path. Confirm it once before
+    # resolving every dependency. Keep the fallback for aliases and symlinks.
+    if any(type(path) is str and path == target for path in paths):
+        if os.path.realpath(target) == target:
             seen["loaded"] = True
+            return
+    seen["loaded"] = any(path and os.path.realpath(path) == target for path in paths)
 class _Check:
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_makereport(self, item, call):
+        if call.when == "call" and call.excinfo:
+            seen["assertion_failed"] = (
+                call.excinfo.errisinstance(AssertionError)
+                and os.path.realpath(call.excinfo.traceback[-1].path) == os.path.realpath(item.path)
+            )
     def pytest_sessionfinish(self, session, exitstatus):
         _scan()
     def pytest_collection_finish(self, session):
@@ -2590,93 +1789,75 @@ class _Check:
 code = int(pytest.main([nodeid, "-q", "-x", "-p", "no:cacheprovider", "-p", "no:langsmith_plugin", "-p", "no:pytest_anchorpy", "-p", "no:faker", "-p", "no:typeguard", "-p", "no:pytest_cov", "--rootdir", copy], plugins=[_Check()]))
 sys.settrace(None)
 with open(marker, "w", encoding="utf-8") as handle:
-    json.dump({"loaded": seen["loaded"] or bool(lines), "exit": code, "lines": sorted(lines)}, handle)
+    json.dump({**seen, "loaded": seen["loaded"] or bool(lines), "exit": code, "lines": sorted(lines)}, handle)
 sys.exit(code if seen["loaded"] or code != 0 else 86)
 """
 
 
-def _first_proof_flip_ops() -> dict[type, type]:
-    import ast
-
-    pairs = [
-        (ast.Gt, ast.LtE),
-        (ast.Lt, ast.GtE),
-        (ast.Eq, ast.NotEq),
-        (ast.In, ast.NotIn),
-        (ast.Is, ast.IsNot),
-    ]
-    flips: dict[type, type] = {}
-    for left, right in pairs:
-        flips[left], flips[right] = right, left
-    return flips
+def _changed_test_hints(changed):
+    changed_tests = set()
+    stems = set()
+    for name in changed or ():
+        if not name.endswith(".py"):
+            continue
+        path = Path(name)
+        if path.name.startswith("test_") or path.name.endswith("_test.py"):
+            changed_tests.add(name)
+        else:
+            stems.add(path.stem)
+    return changed_tests, stems
 
 
-def _first_proof_site_kind(node: Any, flips: dict[type, type]) -> int | None:
-    """0 = comparison, 1 = and/or, 2 = non-None return; None when not mutable."""
-    import ast
+def _first_proof_inventory(root: Path, test=None, *, sources=None, changed=None):
+    """Count test-name hints and retain only bounded Python inputs for this invocation."""
+    files, preferred, counts, errors = [], [], Counter(), Counter()
+    changed_tests, stems = _changed_test_hints(changed)
+    selected = test.split("::", 1)[0] if test else None
+    total = 0
+    for folder, dirs, names in os.walk(
+        root, onerror=lambda _: errors.update(["unreadable"])
+    ):
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if d not in FIRST_PROOF_SKIP_DIRS and d not in {"target", ".build"}
+        )
+        if sources is not None:
+            from .deep_audit_io import LANGUAGE_BY_SUFFIX
 
-    if isinstance(node, ast.Compare) and type(node.ops[0]) in flips:
-        return 0
-    if isinstance(node, ast.BoolOp):
-        return 1
-    if isinstance(node, ast.Return) and node.value is not None:
-        if not (isinstance(node.value, ast.Constant) and node.value.value is None):
-            return 2
-    return None
-
-
-def first_proof_mutation_sites(func: Any) -> list[dict[str, Any]]:
-    """Mutable sites in one function: walk index, kind and absolute line number."""
-    import ast
-
-    flips = _first_proof_flip_ops()
-    sites = []
-    for index, node in enumerate(ast.walk(func)):
-        kind = _first_proof_site_kind(node, flips)
-        if kind is not None:
-            sites.append({"index": index, "kind": kind, "line": node.lineno})
-    sites.sort(key=lambda site: (site["kind"], site["line"], site["index"]))
-    return sites[:FIRST_PROOF_MAX_SITES]
-
-
-def first_proof_apply_site(
-    source: str, func: Any, site: dict[str, Any]
-) -> tuple[str, str, str]:
-    """Return (original, broken, new module source) for one mutation site."""
-    import ast
-
-    clone = copy.deepcopy(func)
-    node = list(ast.walk(clone))[site["index"]]
-    before = ast.unparse(node)
-    if site["kind"] == 0:
-        flips = _first_proof_flip_ops()
-        node.ops = [flips[type(node.ops[0])]()] + node.ops[1:]
-    elif site["kind"] == 1:
-        node.op = ast.Or() if isinstance(node.op, ast.And) else ast.And()
-    else:
-        node.value = ast.Constant(value=None)
-    after = ast.unparse(node)
-    lines = source.splitlines(keepends=True)
-    start = min([func.lineno] + [d.lineno for d in func.decorator_list]) - 1
-    end = func.end_lineno or func.lineno
-    indent = " " * func.col_offset
-    body = "".join(
-        indent + line + "\n" if line else "\n"
-        for line in ast.unparse(clone).splitlines()
-    )
-    return before, after, "".join(lines[:start]) + body + "".join(lines[end:])
-
-
-def _first_proof_test_files(root: Path) -> list[Path]:
-    found: list[Path] = []
-    for current, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in FIRST_PROOF_SKIP_DIRS)
-        for name in sorted(files):
+            sources.update(
+                LANGUAGE_BY_SUFFIX.get(Path(n).suffix.lower()) for n in names
+            )
+        folder_name = os.path.basename(folder)
+        for name in sorted(names):
             if name.endswith(".py") and (
                 name.startswith("test_") or name.endswith("_test.py")
             ):
-                found.append(Path(current) / name)
-    return found[:FIRST_PROOF_MAX_TEST_FILES]
+                path = Path(folder) / name
+                if selected and path.relative_to(root).as_posix() != selected:
+                    continue
+                total += 1
+                if (
+                    changed
+                    and (
+                        path.relative_to(root).as_posix() in changed_tests
+                        or path.stem.removeprefix("test_").removesuffix("_test")
+                        in stems
+                    )
+                    and len(preferred) < FIRST_PROOF_MAX_TEST_FILES
+                ):
+                    preferred.append(path)
+                elif len(files) < FIRST_PROOF_MAX_TEST_FILES:
+                    files.append(path)
+            elif language := proof_test_language(name, folder_name):
+                counts[language] += 1
+    files = (preferred + files)[:FIRST_PROOF_MAX_TEST_FILES]
+    return files, {
+        "python_test_files": len(files),
+        "omitted_python_files": total - len(files),
+        "unreadable_directories": errors["unreadable"],
+        "other_language_test_files": dict(sorted(counts.items())),
+    }
 
 
 def _first_proof_bases(root: Path, test_path: Path) -> list[Path]:
@@ -2691,62 +1872,226 @@ def _first_proof_bases(root: Path, test_path: Path) -> list[Path]:
 
 
 def _first_proof_resolve_module(
-    bases: list[Path], dotted: str
+    bases: list[Path], dotted: str, cache: dict | None = None
 ) -> tuple[Path, Path] | None:
+    """Test files share most imports, so one run looks each path up once."""
+    known = {} if cache is None else cache.setdefault("first-proof-paths", {})
     parts = dotted.split(".")
     for base in bases:
         for path in (
             base.joinpath(*parts).with_suffix(".py"),
             base.joinpath(*parts, "__init__.py"),
         ):
-            if path.is_file():
-                return path, base.parent if base.name == "src" else base
+            if path not in known:
+                known[path] = path.is_file()
+            if known[path]:
+                return (
+                    path,
+                    base.parent
+                    if base.name == "src" and base.parent in bases
+                    else base,
+                )
     return None
 
 
-def _first_proof_imports(
-    tree: Any, root: Path, test_path: Path
-) -> dict[str, tuple[Path, str, Path]]:
-    """Map names a test can call to (module file, function, import root)."""
-    import ast
-
-    bases = _first_proof_bases(root, test_path)
-    names: dict[str, tuple[Path, str, Path]] = {}
+def _import_records(tree: Any) -> list[list[Any]]:
+    """Top-level absolute imports as plain data: (bound name, imported name) pairs."""
+    records: list[list[Any]] = []
     for node in tree.body:
         if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            found = _first_proof_resolve_module(bases, node.module)
-            for alias in node.names if found else []:
-                names[alias.asname or alias.name] = (found[0], alias.name, found[1])
+            pairs = [[a.asname or a.name, a.name] for a in node.names]
+            records.append(["from", node.module, pairs])
         elif isinstance(node, ast.Import):
-            for alias in node.names:
-                found = _first_proof_resolve_module(bases, alias.name)
-                if found is not None:
-                    key = (alias.asname or alias.name) + ".*"
-                    names[key] = (found[0], "*", found[1])
+            pairs = [[a.name, a.asname or a.name] for a in node.names]
+            records.append(["import", pairs])
+    return records
+
+
+def _resolve_imports(
+    records: list[list[Any]], root: Path, test_path: Path, cache: dict | None = None
+) -> dict[str, tuple[Path, str, Path]]:
+    """Map names a test can call to (module file, function, import root)."""
+    bases = _first_proof_bases(root, test_path)
+    names: dict[str, tuple[Path, str, Path]] = {}
+    for record in records:
+        if record[0] == "from":
+            found = _first_proof_resolve_module(bases, record[1], cache)
+            for bound, name in record[2] if found else []:
+                names[bound] = (found[0], name, found[1])
+            continue
+        for dotted, bound in record[1]:
+            found = _first_proof_resolve_module(bases, dotted, cache)
+            if found is not None:
+                names[bound + ".*"] = (found[0], "*", found[1])
     return names
 
 
-def _first_proof_calls(
-    test: Any, names: dict[str, tuple[Path, str, Path]]
-) -> list[tuple[Path, str, Path]]:
-    import ast
+def _call_records(test: Any) -> list[list[str]]:
+    """Each distinct call a test makes, in ``ast.walk`` order.
 
-    calls: list[tuple[Path, str, Path]] = []
+    Dropping a repeat cannot change First Proof's pick: a call rejected once is
+    rejected again, and the first accepted call ends the search.
+    """
+    records: list[list[str]] = []
+    seen: set[tuple[str, ...]] = set()
     for node in ast.walk(test):
         func = node.func if isinstance(node, ast.Call) else None
-        if isinstance(func, ast.Name) and func.id in names:
-            calls.append(names[func.id])
+        if isinstance(func, ast.Name):
+            record = ["n", func.id]
         elif isinstance(func, ast.Attribute):
-            owner = ast.unparse(func.value) + ".*"
-            if owner in names:
-                calls.append((names[owner][0], func.attr, names[owner][2]))
-    return calls
+            record = ["a", ast.unparse(func.value) + ".*", func.attr]
+        else:
+            continue
+        if tuple(record) not in seen:
+            seen.add(tuple(record))
+            records.append(record)
+    return records
+
+
+def _record_target(record: list[str], names: dict) -> tuple[Path, str, Path] | None:
+    if record[0] == "n":
+        return names.get(record[1])
+    owner = names.get(record[1])
+    return (owner[0], record[2], owner[2]) if owner else None
+
+
+def _test_file_facts(data: bytes) -> dict[str, Any] | None:
+    """Imports and tests of one test file, derived from its bytes alone."""
+    try:
+        text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        tree = ast.parse(text)
+    except (SyntaxError, UnicodeDecodeError, ValueError):
+        return None
+    tests = [
+        [name, _first_proof_asserts(test), _call_records(test)]
+        for name, test in _first_proof_tests(tree)
+    ]
+    return {"imports": _import_records(tree), "tests": tests}
+
+
+def _proof_test_facts(test_path: Path, cache: dict) -> dict[str, Any] | None:
+    return _proof_facts(test_path, "test", _test_file_facts, cache)
+
+
+def _proof_function_span(module: Path, name: str, cache: dict) -> list[int] | None:
+    """First and last line of a breakable top-level function, or None.
+
+    The answer comes from ``_first_proof_function`` once per module content and
+    is kept in the content cache, so later runs skip parsing the module.
+    """
+    spans = _proof_facts(module, "module", lambda _data: {}, cache)
+    if spans is None:
+        return None
+    if name not in spans:
+        target = _first_proof_function(module, name, cache)
+        func = target[0] if target else None
+        spans[name] = func and [func.lineno, func.end_lineno or func.lineno]
+        digest = cache.get(("first-proof-digest", "module", module))
+        cache.setdefault(_CACHE_DIRTY, {})[digest] = spans
+    return spans[name]
+
+
+FIRST_PROOF_CACHE_ENV = "FACTORY_FIRST_PROOF_CACHE"
+FIRST_PROOF_CACHE_MAX_BYTES = 64 * 1024 * 1024
+FIRST_PROOF_CACHE_ENTRY_MAX_BYTES = 2 * 1024 * 1024
+_CACHE_DIRTY = "first-proof-cache-dirty"
+
+
+def _proof_cache_dir() -> Path | None:
+    """Per-user folder of content-keyed First Proof facts; None when turned off."""
+    setting = os.environ.get(FIRST_PROOF_CACHE_ENV, "").strip()
+    if setting.lower() in {"0", "off", "false", "no"}:
+        return None
+    return Path(setting) if setting else user_cache_path().parent / "first-proof"
+
+
+def _proof_cache_salt(cache: dict) -> bytes:
+    """Facts follow the code that derives them: an edit to it starts afresh."""
+    if "first-proof-salt" not in cache:
+        here = Path(__file__)
+        digest = sha256()
+        for path in (here, here.with_name("e2e_proof.py")):
+            digest.update(path.read_bytes())
+        cache["first-proof-salt"] = digest.digest()
+    return cache["first-proof-salt"]
+
+
+def _proof_facts(path: Path, kind: str, build, cache: dict) -> Any:
+    """Facts derived from one file's bytes: from memory, the disk cache or ``build``."""
+    key = ("first-proof-facts", kind, path)
+    if key not in cache:
+        cache[key] = _proof_facts_load(path, kind, build, cache)
+    return cache[key]
+
+
+def _proof_facts_load(path: Path, kind: str, build, cache: dict) -> Any:
+    try:
+        data = None if path.is_symlink() else path.read_bytes()
+    except OSError:
+        data = None
+    if data is None:
+        return None
+    seed = _proof_cache_salt(cache) + kind.encode() + b"\0" + data
+    digest = sha256(seed).hexdigest()
+    cache[("first-proof-digest", kind, path)] = digest
+    stored = _proof_cache_read(digest)
+    if stored is not None:
+        return stored["facts"]
+    facts = build(data)
+    cache.setdefault(_CACHE_DIRTY, {})[digest] = facts
+    return facts
+
+
+def _proof_cache_read(digest: str) -> dict[str, Any] | None:
+    folder = _proof_cache_dir()
+    if folder is None:
+        return None
+    try:
+        stored = json.loads((folder / f"{digest}.json").read_bytes())
+    except (OSError, ValueError):
+        return None
+    valid = isinstance(stored, dict) and stored.get("digest") == digest
+    return stored if valid and "facts" in stored else None
+
+
+def _proof_cache_flush(cache: dict) -> None:
+    """Write new facts atomically, then keep the folder within its byte budget."""
+    dirty = cache.pop(_CACHE_DIRTY, {})
+    folder = _proof_cache_dir()
+    if not dirty or folder is None:
+        return
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        for digest, facts in dirty.items():
+            body = json.dumps({"digest": digest, "facts": facts}, separators=(",", ":"))
+            if len(body) <= FIRST_PROOF_CACHE_ENTRY_MAX_BYTES:
+                temp = folder / f".{digest}.{os.getpid()}.tmp"
+                temp.write_text(body, encoding="utf-8")
+                os.replace(temp, folder / f"{digest}.json")
+        _proof_cache_prune(folder)
+    except OSError:
+        return
+
+
+def _proof_cache_prune(folder: Path) -> None:
+    """Drop the oldest entries once the folder passes its byte budget."""
+    entries = sorted(
+        (entry.stat().st_mtime, entry.stat().st_size, entry.path)
+        for entry in os.scandir(folder)
+        if entry.is_file()
+    )
+    total = sum(size for _mtime, size, _path in entries)
+    if total <= FIRST_PROOF_CACHE_MAX_BYTES:
+        return
+    for _mtime, size, path in entries:
+        if total <= FIRST_PROOF_CACHE_MAX_BYTES * 3 // 4:
+            return
+        os.remove(path)
+        total -= size
 
 
 def _first_proof_asserts(test: Any) -> bool:
     """A bare assert, or a unittest-style self.assert*/pytest.raises call."""
-    import ast
-
     for node in ast.walk(test):
         if isinstance(node, ast.Assert):
             return True
@@ -2759,8 +2104,6 @@ def _first_proof_asserts(test: Any) -> bool:
 
 
 def _first_proof_is_test_class(node: Any) -> bool:
-    import ast
-
     if not isinstance(node, ast.ClassDef):
         return False
     bases = {ast.unparse(base).rsplit(".", 1)[-1] for base in node.bases}
@@ -2768,8 +2111,6 @@ def _first_proof_is_test_class(node: Any) -> bool:
 
 
 def _first_proof_tests(tree: Any) -> list[tuple[str, Any]]:
-    import ast
-
     tests: list[tuple[str, Any]] = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name.startswith("test"):
@@ -2783,64 +2124,65 @@ def _first_proof_tests(tree: Any) -> list[tuple[str, Any]]:
     return tests
 
 
-def _first_proof_parse(path: Path, cache: dict[Path, Any]) -> Any:
-    import ast
-
-    if path not in cache:
-        try:
-            text = path.read_text(encoding="utf-8")
-            cache[path] = (text, ast.parse(text))
-        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
-            cache[path] = None
-    return cache[path]
-
-
-def _first_proof_function(module: Path, func_name: str, cache: dict[Path, Any]) -> Any:
-    """The top-level function, if small enough to explain and has a mutable site."""
-    import ast
-
-    parsed = _first_proof_parse(module, cache)
-    tree = parsed[1] if parsed else None
-    func = next(
-        (
-            n
-            for n in (tree.body if tree else [])
-            if isinstance(n, ast.FunctionDef) and n.name == func_name
-        ),
-        None,
-    )
-    if func is None or not first_proof_mutation_sites(func):
-        return None
-    span = (func.end_lineno or func.lineno) - func.lineno
-    return func if span <= FIRST_PROOF_MAX_FUNCTION_LINES else None
+def _proof_targets(calls, names, seen, keep_repeat):
+    """Prefer new targets, retaining one fallback for a distinct test node."""
+    repeat = None
+    for record in calls:
+        target = _record_target(record, names)
+        if target is None:
+            continue
+        if target[:2] not in seen:
+            yield target, False
+        elif keep_repeat and repeat is None:
+            repeat = target
+    if repeat:
+        yield repeat, True
 
 
 def _first_proof_test_candidates(
-    root: Path, test_path: Path, cache: dict[Path, Any], seen: set[tuple[Path, str]]
+    root: Path,
+    test_path: Path,
+    cache: dict[Path, Any],
+    seen: set[tuple[Path, str]],
+    repeats: list[dict[str, Any]],
+    wanted=None,
+    changed=None,
 ) -> list[dict[str, Any]]:
-    parsed = _first_proof_parse(test_path, cache)
-    if parsed is None:
+    facts = _proof_test_facts(test_path, cache)
+    if facts is None:
         return []
-    names = _first_proof_imports(parsed[1], root, test_path)
+    names = _resolve_imports(facts["imports"], root, test_path, cache)
+    if changed is not None:
+        names = _changed_imports(root, names, changed)
+    if not names:
+        return []
     rel = test_path.relative_to(root).as_posix()
+    own = test_path.resolve()
     out = []
-    for test_name, test in _first_proof_tests(parsed[1]):
-        for module, func_name, base in _first_proof_calls(test, names):
-            if (module, func_name) in seen or module.resolve() == test_path.resolve():
+    for test_name, asserts, calls in facts["tests"]:
+        if wanted and not _first_proof_matches(f"{rel}::{test_name}", wanted):
+            continue
+        for target, repeated in _proof_targets(
+            calls, names, seen, len(repeats) < FIRST_PROOF_MAX_CANDIDATES
+        ):
+            module, func_name, base = target
+            if module.resolve() == own:
                 continue
-            if _first_proof_function(module, func_name, cache) is None:
+            scope = _proof_function_scope(root, module, func_name, cache, changed)
+            if scope is None:
                 continue
             seen.add((module, func_name))
-            out.append(
+            bucket = repeats if repeated else out
+            bucket.append(
                 {
                     "nodeid": f"{rel}::{test_name}",
                     "base": base.relative_to(root).as_posix(),
                     "nodeid_in_base": test_path.relative_to(base).as_posix()
                     + "::"
                     + test_name,
-                    "module_file": module.relative_to(root).as_posix(),
+                    **scope,
                     "function": func_name,
-                    "asserts": _first_proof_asserts(test),
+                    "asserts": asserts,
                 }
             )
             break
@@ -2884,34 +2226,27 @@ def _first_proof_rank(candidate: dict[str, Any]) -> tuple[int, int]:
 
 
 def find_first_proof_candidates(root: Path) -> list[dict[str, Any]]:
-    """List (test, function under test) pairs in deterministic order."""
-    root = Path(root).resolve()
-    out: list[dict[str, Any]] = []
-    seen: set[tuple[Path, str]] = set()
-    cache: dict[Path, Any] = {}
-    for test_path in _first_proof_test_files(root):
-        out.extend(_first_proof_test_candidates(root, test_path, cache, seen))
+    """List bounded pytest candidates, ranked after selecting the requested scope."""
+    return _proof_selection(Path(root).resolve())[0]
+
+
+def _proof_selection(root, changed=None, test=None):
+    files, survey = _first_proof_inventory(root, test, changed=changed)
+    cache, seen, out, repeats = {}, set(), [], []
+    for path in files:
+        candidates = _first_proof_test_candidates(
+            root, path, cache, seen, repeats, test, changed
+        )
+        out.extend(candidates)
         if len(out) >= FIRST_PROOF_MAX_CANDIDATES:
             break
-    return sorted(out[:FIRST_PROOF_MAX_CANDIDATES], key=_first_proof_rank)
-
-
-FIRST_PROOF_OTHER_TEST_PATTERNS = {
-    "JavaScript/TypeScript": (
-        ".test.js",
-        ".test.ts",
-        ".spec.js",
-        ".spec.ts",
-        ".test.tsx",
-        ".spec.tsx",
-        ".test.jsx",
-        ".test.mjs",
-    ),
-    "Go": ("_test.go",),
-    "Java": ("Test.java", "Tests.java"),
-    "Ruby": ("_spec.rb", "_test.rb"),
-    "PHP": ("Test.php",),
-}
+    if not out:
+        _survey_reasons(root, files, survey, cache)
+    _proof_cache_flush(cache)
+    primary = sorted(out[:FIRST_PROOF_MAX_CANDIDATES], key=_first_proof_rank)
+    remaining = FIRST_PROOF_MAX_CANDIDATES - len(primary)
+    primary.extend(sorted(repeats, key=_first_proof_rank)[:remaining])
+    return primary, survey
 
 
 def _first_proof_matches(nodeid: str, wanted: str) -> bool:
@@ -2924,96 +2259,145 @@ def _first_proof_matches(nodeid: str, wanted: str) -> bool:
     )
 
 
-def first_proof_survey(root: Path) -> dict[str, Any]:
-    """Why no test qualified: counts of tests seen and the reason each was skipped."""
+def first_proof_survey(
+    root: Path, *, include_sources: bool = False, inspect_tests: bool = True
+) -> dict[str, Any]:
+    """Report bounded Python discovery and non-executing test filename hints."""
     root = Path(root).resolve()
-    cache: dict[Path, Any] = {}
-    files = _first_proof_test_files(root)
-    reasons = [
-        r for path in files for r in _first_proof_skip_reasons(root, path, cache)
-    ]
-    return {
-        "python_test_files": len(files),
-        "python_tests": len(reasons),
-        "no_repo_function_call": reasons.count("no_repo_function_call"),
-        "function_not_breakable": reasons.count("function_not_breakable"),
-        "other_language_test_files": _first_proof_other_tests(root),
-    }
+    sources = Counter() if include_sources else None
+    files, survey = _first_proof_inventory(root, sources=sources)
+    if sources is not None:
+        survey["source_hints"] = {
+            lang: count
+            for lang, count in sources.items()
+            if lang
+            not in (None, "configuration", "data", "dependency", "document-code")
+        }
+    if inspect_tests:
+        _survey_reasons(root, files, survey, {})
+    return survey
+
+
+def _survey_reasons(root, files, survey, cache):
+    reasons = Counter(
+        reason
+        for path in files
+        for reason in _first_proof_skip_reasons(root, path, cache)
+    )
+    survey.update(
+        python_tests=sum(reasons.values()),
+        no_repo_function_call=reasons["no_repo_function_call"],
+        function_not_breakable=reasons["function_not_breakable"],
+        unreadable_python_files=sum(
+            cache.get(("first-proof-facts", "test", path)) is None for path in files
+        ),
+    )
+    _proof_cache_flush(cache)
 
 
 def _first_proof_skip_reasons(
     root: Path, test_path: Path, cache: dict[Path, Any]
 ) -> list[str]:
     """One entry per test in the file: why it would be skipped, or 'usable'."""
-    parsed = _first_proof_parse(test_path, cache)
-    if parsed is None:
+    facts = _proof_test_facts(test_path, cache)
+    if facts is None:
         return []
-    names = _first_proof_imports(parsed[1], root, test_path)
+    names = _resolve_imports(facts["imports"], root, test_path, cache)
     return [
-        _first_proof_skip_reason(_first_proof_calls(test, names), cache)
-        for _name, test in _first_proof_tests(parsed[1])
+        _first_proof_skip_reason(
+            [hit for record in calls if (hit := _record_target(record, names))], cache
+        )
+        for _name, _asserts, calls in facts["tests"]
     ]
 
 
 def _first_proof_skip_reason(calls: list, cache: dict[Path, Any]) -> str:
     if not calls:
         return "no_repo_function_call"
-    usable = any(_first_proof_function(m, f, cache) is not None for m, f, _b in calls)
+    usable = any(_proof_function_span(m, f, cache) is not None for m, f, _b in calls)
     return "usable" if usable else "function_not_breakable"
 
 
 def _first_proof_other_tests(root: Path) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for _current, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in FIRST_PROOF_SKIP_DIRS]
-        for name in files:
-            for language, suffixes in FIRST_PROOF_OTHER_TEST_PATTERNS.items():
-                if name.endswith(suffixes):
-                    counts[language] = counts.get(language, 0) + 1
-    return counts
+    return _first_proof_inventory(root)[1]["other_language_test_files"]
 
 
 def first_proof_changed_lines(root: Path, since: str) -> dict[str, set[int]]:
     """Compare the merge base with current tracked bytes, including index edits."""
-    import subprocess
 
-    def git(*args: str):
+    def git(*args: str, env: dict[str, str] | None = None):
         return subprocess.run(
-            ["git", "-C", str(root), *args],
+            ["git", "-C", str(root), "-c", "core.quotePath=false", *args],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
             check=False,
+            env=env,
         )
 
+    diff_args = _FIRST_PROOF_DIFF_ARGS
+    if not since.startswith("-"):
+        # One process: git resolves the revision and its merge base itself. An
+        # unknown revision fails here at once; only a missing merge base falls
+        # back to the slower pinned comparison below.
+        fast = git(
+            "diff",
+            "--merge-base",
+            *diff_args,
+            since + "^{commit}",
+            "--",
+            env={**os.environ, "LC_ALL": "C"},
+        )
+        if fast.returncode == 0:
+            return _first_proof_parse_diff(fast.stdout)
+        if "merge base" not in fast.stderr.lower():
+            raise _first_proof_base_unavailable(since)
     revision = git("rev-parse", "--verify", "--end-of-options", since + "^{commit}")
     if revision.returncode == 0:
         pinned = revision.stdout.strip()
         merge_base = git("merge-base", pinned, "HEAD")
         baseline = merge_base.stdout.strip() if merge_base.returncode == 0 else pinned
-        done = git(
-            "diff",
-            "-U0",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            baseline,
-            "--",
-        )
+        done = git("diff", *diff_args, baseline, "--")
         if done.returncode == 0:
             return _first_proof_parse_diff(done.stdout)
-    raise AdoptionError(
+    raise _first_proof_base_unavailable(since)
+
+
+def _first_proof_base_unavailable(since: str) -> AdoptionError:
+    return AdoptionError(
         "E_FIRST_PROOF_BASE_UNAVAILABLE",
         f"git cannot compare with {since}; fetch it first (for example"
         " actions/checkout with fetch-depth: 0)",
     )
 
 
+_FIRST_PROOF_DIFF_ARGS = (
+    "-U0",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+)
+
+
+def _first_proof_diff_path(header: str) -> str | None:
+    name = header.removesuffix("\t")
+    if name.startswith('"') and name.endswith('"'):
+        raw = name[1:-1].encode("utf-8", errors="surrogateescape")
+        name = codecs.escape_decode(raw)[0].decode("utf-8", errors="surrogateescape")
+    return name[2:] if name.startswith("b/") else None
+
+
 def _first_proof_parse_diff(diff: str) -> dict[str, set[int]]:
     changed: dict[str, set[int]] = {}
     path = None
-    for line in diff.splitlines():
-        if line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else None
+    in_header = True
+    for line in diff.split("\n"):
+        if line.startswith("diff --git "):
+            path, in_header = None, True
+        elif in_header and line.startswith("+++ "):
+            path, in_header = _first_proof_diff_path(line[4:]), False
         elif line.startswith("@@") and path is not None:
             match = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
             if match:
@@ -3033,31 +2417,42 @@ def first_proof_candidates_since(root: Path, since: str) -> list[dict[str, Any]]
 def _first_proof_candidates_for_lines(
     root: Path, changed: dict[str, set[int]]
 ) -> list[dict[str, Any]]:
-    cache: dict[Path, Any] = {}
-    out = []
-    for candidate in find_first_proof_candidates(root):
-        touched = changed.get(candidate["module_file"], set())
-        func = _first_proof_function(
-            root / candidate["module_file"], candidate["function"], cache
-        )
-        span = (
-            set(range(func.lineno, (func.end_lineno or func.lineno) + 1))
-            if func is not None
-            else set()
-        )
-        if touched & span:
-            out.append({**candidate, "changed_lines": sorted(touched & span)})
-    return out
+    return _proof_selection(root, changed)[0]
+
+
+def _changed_imports(root, names, changed):
+    return {
+        name: binding
+        for name, binding in names.items()
+        if changed.get(binding[0].relative_to(root).as_posix())
+    }
+
+
+def _proof_function_scope(root, module, name, cache, changed):
+    """Check the diff before allowing a call to take this test's one candidate slot."""
+    bounds = _proof_function_span(module, name, cache)
+    if bounds is None:
+        return None
+    path = module.relative_to(root).as_posix()
+    if changed is None:
+        return {"module_file": path}
+    start, end = bounds
+    lines = sorted(n for n in changed[path] if start <= n <= end)
+    return {"module_file": path, "changed_lines": lines} if lines else None
 
 
 def first_proof_python(root: Path, explicit: str | None = None) -> str:
     """Prefer an explicit interpreter, the active virtualenv, the project's, then PATH.
 
-    Code Factory's own environment (for example the one uvx creates) never counts:
-    it does not have the project's test dependencies.
+    Skip Code Factory's own environment when it lacks pytest.
     """
+    return _first_proof_interpreter(root, explicit)[0]
+
+
+def _first_proof_interpreter(root: Path, explicit: str | None) -> tuple[str, bool]:
+    """Return the selected interpreter and whether it came from PATH."""
     if explicit:
-        return explicit
+        return explicit, False
     active = os.environ.get("VIRTUAL_ENV", "")
     candidates = (
         [Path(active) / "bin" / "python", Path(active) / "Scripts" / "python.exe"]
@@ -3073,8 +2468,9 @@ def first_proof_python(root: Path, explicit: str | None = None) -> str:
         candidates.append(Path(root) / rel)
     for path in candidates:
         if path.is_file() and not _first_proof_own_python(path):
-            return str(path)
-    return _first_proof_path_python() or sys.executable
+            return str(path), False
+    path_interpreter = _first_proof_path_python()
+    return path_interpreter or sys.executable, path_interpreter is not None
 
 
 def _first_proof_own_python(path: Path) -> bool:
@@ -3094,67 +2490,47 @@ def _first_proof_own_python(path: Path) -> bool:
 
 
 def _first_proof_own_lacks_pytest() -> bool:
-    import importlib.util
-
     return importlib.util.find_spec("pytest") is None
 
 
 def _first_proof_path_python() -> str | None:
-    """The first python3/python on PATH outside Code Factory's own environment."""
-    import shutil
+    """The first PATH python with pytest outside our own environment, else the first one.
 
+    The first python on PATH can be another tool's runtime that lacks pytest.
+    """
+
+    found = []
     for folder in os.environ.get("PATH", "").split(os.pathsep):
         for name in ("python3", "python"):
-            found = shutil.which(name, path=folder) if folder else None
-            if found and not _first_proof_own_python(Path(found)):
-                return found
-    return None
+            path = shutil.which(name, path=folder) if folder else None
+            if path and path not in found and not _first_proof_own_python(Path(path)):
+                found.append(path)
+    usable = next((p for p in found[:6] if _first_proof_has_pytest(p)), None)
+    return usable or (found[0] if found else None)
 
 
-def _first_proof_copy_one(
-    src_file: Path, dst_file: Path, total: int, *, hardlink: bool
-) -> int:
-    import shutil
-
-    if src_file.is_symlink():
-        if dst_file.exists() or dst_file.is_symlink():
-            dst_file.unlink()
-        os.symlink(os.readlink(src_file), dst_file)
-        return total
+def _first_proof_has_pytest(python: str) -> bool:
     try:
-        st = src_file.stat()
-    except OSError:
-        return total
-    total += st.st_size
-    if total > FIRST_PROOF_MAX_COPY_BYTES:
-        raise AdoptionError(
-            "E_FIRST_PROOF_REPO_TOO_LARGE",
-            "repository is too large to copy for a first proof",
+        return (
+            subprocess.run(
+                [python, "-c", "import pytest"], capture_output=True, timeout=10
+            ).returncode
+            == 0
         )
-    if hardlink:
-        try:
-            dst_file.unlink(missing_ok=True)
-            os.link(src_file, dst_file)
-            return total
-        except OSError:
-            pass
-    shutil.copy2(src_file, dst_file)
-    return total
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
-def _first_proof_copy(root: Path, dest: Path, *, hardlink: bool = False) -> None:
-    total = 0
-    dest.mkdir(parents=True, exist_ok=True)
-    for current, dirs, files in os.walk(root, topdown=True):
-        dirs[:] = [d for d in dirs if d not in FIRST_PROOF_SKIP_DIRS]
-        rel = os.path.relpath(current, root)
-        target_dir = dest if rel == "." else dest / rel
-        target_dir.mkdir(parents=True, exist_ok=True)
-        for name in files:
-            if not name.endswith(".pyc"):
-                total = _first_proof_copy_one(
-                    Path(current) / name, target_dir / name, total, hardlink=hardlink
-                )
+def _first_proof_copy(
+    root: Path, dest: Path, *, hardlink: bool = False, exclude: Path | None = None
+) -> None:
+    _copy_proof_tree(
+        root,
+        dest,
+        hardlink=hardlink,
+        exclude=exclude,
+        max_bytes=FIRST_PROOF_MAX_COPY_BYTES,
+    )
 
 
 def _first_proof_marker(path: Path) -> dict[str, Any] | None:
@@ -3201,23 +2577,51 @@ def _first_proof_trace_outcome(
     return None if marker.get("loaded") else "imports_installed_copy"
 
 
+def _executed_helper_sites(func, path, cache, executed):
+    """Consider executed, direct same-module calls only, in source order."""
+    names = {
+        call.func.id
+        for call in ast.walk(func)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.lineno in executed
+        and call.func.id != func.name
+    }
+    for node in cache[path][1].body:
+        if not isinstance(node, ast.FunctionDef) or node.name not in names:
+            continue
+        match = _first_proof_function(path, node.name, cache)
+        if match and match[0] is node:
+            yield from (
+                (node, site)
+                for site in match[1]
+                if site["kind"] < 2 and site["line"] in executed
+            )
+
+
 def _first_proof_choose_site(
     setup: dict[str, Any], candidate: dict[str, Any], executed: set[int]
-) -> tuple[str, str, str, int] | None:
+) -> tuple[str, str, str, str, int] | None:
     """Mutate a site on a line the test executed, preferring lines this change touched."""
     path = setup["original"] / candidate["module_file"]
-    func = _first_proof_function(path, candidate["function"], {})
-    source = path.read_text(encoding="utf-8")
-    sites = [
-        site
-        for site in (first_proof_mutation_sites(func) if func is not None else [])
-        if site["line"] in executed
-    ]
-    changed = set(candidate.get("changed_lines", ()))
-    sites.sort(key=lambda site: site["line"] not in changed)
-    if not sites:
+    cache: dict[Path, Any] = {}
+    target = _first_proof_function(path, candidate["function"], cache)
+    if target is None:
         return None
-    return (*first_proof_apply_site(source, func, sites[0]), sites[0]["line"])
+    func, all_sites = target
+    source, _ = cache[path]
+    sites = [site for site in all_sites if site["line"] in executed]
+    changed = set(candidate.get("changed_lines", ()))
+    semantic = [(func, site) for site in sites if site["kind"] < 2]
+    if not semantic and sites:
+        semantic.extend(_executed_helper_sites(func, path, cache, executed))
+    choices = semantic or [(func, site) for site in sites if site["kind"] == 3]
+    choices = choices or [(func, site) for site in sites]
+    choices.sort(key=lambda choice: choice[1]["line"] not in changed)
+    if not choices:
+        return None
+    owner, site = choices[0]
+    return (*first_proof_apply_site(source, owner, site), owner.name, site["line"])
 
 
 def _first_proof_trace(
@@ -3227,8 +2631,6 @@ def _first_proof_trace(
     index: int,
     candidate: dict[str, Any],
 ) -> tuple[str | None, set[int]]:
-    from .e2e_proof import run_supervised_command
-
     marker_path = destination / f"trace-{index}.json"
     facts = run_supervised_command(
         _first_proof_argv(setup, candidate, setup["original"], marker_path, "trace"),
@@ -3274,12 +2676,20 @@ def _first_proof_pair(
         destination / f"first-proof-{index}.manifest.json", manifest
     )
     proof = verify_e2e_proof(workspace, manifest_path, parallel=True)
+    late = {
+        "E2E_POSITIVE_TIMEOUT": "timed_out",
+        "E2E_NEGATIVE_TIMEOUT": "inconclusive_mutation_timeout",
+    }.get(proof["marker"])
+    if late:
+        return {"outcome": late}, proof
     negative = _first_proof_marker(markers["negative"]) or {}
     if proof["marker"] not in {"HOLLOW_E2E_TEST", "E2E_PROOF_PASS"}:
         return {"outcome": "test_failed_on_your_code"}, proof
     if not negative.get("loaded"):
         return {"outcome": "inconclusive_mutation_not_loaded"}, proof
     hollow = proof["marker"] == "HOLLOW_E2E_TEST"
+    if not hollow and not negative.get("assertion_failed"):
+        return {"outcome": "inconclusive_mutation_error"}, proof
     return {"outcome": "hollow" if hollow else "caught"}, proof
 
 
@@ -3302,7 +2712,10 @@ def _first_proof_try(
     choice = None if outcome else _first_proof_choose_site(setup, candidate, executed)
     if outcome or choice is None:
         return {**row, "outcome": outcome or "function_not_exercised"}, None
-    original, broken, broken_source, line = choice
+    original, broken, broken_source, owner, line = choice
+    if broken == "return None":
+        return {**row, "outcome": "no_executed_semantic_mutation"}, None
+    row["function"] = f"{candidate['module_file']}:{owner}"
     target = setup["broken"] / candidate["module_file"]
     pristine = target.read_text(encoding="utf-8")
     # Unlink before writing so a hardlinked mirror never mutates setup["original"].
@@ -3338,19 +2751,35 @@ def _first_proof_not_runnable(
         )
     elif reasons == {"project_folder_too_large"}:
         hint = "the project folder holding these tests is too large to copy for a first proof"
-    elif reasons == {"function_not_exercised"}:
-        hint = "the tests found do not execute a line that can be changed in the function they call"
+    elif reasons <= {"function_not_exercised", "no_executed_semantic_mutation"}:
+        hint = "the tests found do not execute a supported semantic mutation site in the target module"
+    elif "timed_out" in reasons:
+        late = sum(row["outcome"] == "timed_out" for row in tried)
+        hint = (
+            f"{late} of {len(tried)} candidate tests ran out of time"
+            f" ({FIRST_PROOF_RUN_TIMEOUT_SECONDS} seconds each). Close other heavy"
+            " programs and try again. If it happens again, check for a test that waits"
+            " or loops"
+        )
+    elif "inconclusive_mutation_timeout" in reasons:
+        hint = (
+            "a test passed on your code, but the copy broken on purpose never finished"
+            f" within {FIRST_PROOF_RUN_TIMEOUT_SECONDS} seconds, so it proves nothing"
+            " either way"
+        )
+    elif "inconclusive_mutation_error" in reasons:
+        hint = "the mutation caused an error without a failed test assertion"
     else:
         hint = (
-            f"none of {len(tried)} candidate tests passed on your unchanged code with"
-            f" {python}; pass --python with the project's interpreter"
+            f"none of {len(tried)} candidate tests passed on your current code with"
+            f" {python}. If they fail for you too, fix them first; otherwise pass"
+            " --python with the project's interpreter"
         )
     return AdoptionError("E_FIRST_PROOF_NOT_RUNNABLE", hint)
 
 
 def _first_proof_stop(tried: list, chosen: object, started: float) -> bool:
     """Stop after five tries, or once a result exists and the time budget is spent."""
-    import time
 
     spent = time.monotonic() - started
     return len(tried) >= FIRST_PROOF_MAX_TRIES or (
@@ -3363,8 +2792,9 @@ WHOLE_REPO = "\0whole"
 
 def _first_proof_copy_whole(workspace: Path, setup: dict[str, Any]) -> set[str]:
     """Copy the whole repository when it fits; mirror broken/ via hardlinks when possible."""
+    out_dir = setup["original"].parent.parent
     try:
-        _first_proof_copy(workspace, setup["original"])
+        _first_proof_copy(workspace, setup["original"], exclude=out_dir)
         _first_proof_copy(setup["original"], setup["broken"], hardlink=True)
     except AdoptionError:
         return set()
@@ -3383,7 +2813,11 @@ def _first_proof_try_copied(
     base = candidate["base"]
     if WHOLE_REPO not in copied and base not in copied:
         try:
-            _first_proof_copy(workspace / base, setup["original"] / base)
+            _first_proof_copy(
+                workspace / base,
+                setup["original"] / base,
+                exclude=setup["original"].parent.parent,
+            )
             _first_proof_copy(
                 setup["original"] / base, setup["broken"] / base, hardlink=True
             )
@@ -3403,10 +2837,6 @@ def _first_proof_search(
     setup: dict[str, Any],
     candidates: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], tuple[dict[str, Any], dict[str, Any]] | None]:
-    import shutil
-
-    import time
-
     tried: list[dict[str, Any]] = []
     chosen: tuple[dict[str, Any], dict[str, Any]] | None = None
     started = time.monotonic()
@@ -3415,9 +2845,12 @@ def _first_proof_search(
         for candidate in candidates:
             if _first_proof_stop(tried, chosen, started):
                 break
-            row, proof = _first_proof_try_copied(
-                workspace, destination, setup, len(tried), candidate, copied
-            )
+            from .live_activity import processing_file
+
+            with processing_file(candidate["module_file"]):
+                row, proof = _first_proof_try_copied(
+                    workspace, destination, setup, len(tried), candidate, copied
+                )
             tried.append(row)
             if proof is not None and row["outcome"] in {"hollow", "caught"}:
                 keep = chosen and (
@@ -3429,16 +2862,96 @@ def _first_proof_search(
     return tried, chosen
 
 
-def _select_first_proof_candidates(
-    workspace: Path,
-    since: str | None,
-    changed_lines: dict[str, set[int]] | None,
-) -> list[dict[str, Any]]:
-    if changed_lines is not None:
-        return _first_proof_candidates_for_lines(workspace, changed_lines)
-    if since:
-        return first_proof_candidates_since(workspace, since)
-    return find_first_proof_candidates(workspace)
+def _select_first_proof_candidates(workspace, since, changed_lines, test):
+    if changed_lines is None and since:
+        changed_lines = first_proof_changed_lines(workspace, since)
+    candidates, survey = _proof_selection(workspace, changed_lines, test)
+    if candidates:
+        return candidates, survey
+    exc = _discovery_error(survey, test, since, changed_lines)
+    exc.discovery = survey
+    if exc.code == "E_FIRST_PROOF_NO_CHANGED_CANDIDATE":
+        exc.uncovered = _first_proof_changed_functions(workspace, changed_lines or {})
+    raise exc
+
+
+def _first_proof_changed_functions(root: Path, changed: dict[str, set[int]]) -> list:
+    """Changed non-test Python functions whose name and module no pytest file mentions.
+
+    Private helpers are usually tested through their module's public callers, and a
+    function a test names but cannot mutate lacks an eligible proof, not a test.
+    """
+    names = _first_proof_changed_names(root, changed)
+    if not names:
+        return []
+    files, _ = _first_proof_inventory(Path(root))
+    mentioned = set()
+    for path in files:
+        try:
+            mentioned.update(_IDENTIFIER.findall(path.read_text(encoding="utf-8")))
+        except (OSError, UnicodeDecodeError):
+            return []
+    return [
+        name
+        for name in names
+        if name.rsplit(":", 1)[1] not in mentioned
+        and Path(name.rsplit(":", 1)[0]).stem not in mentioned
+    ][:20]
+
+
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _first_proof_changed_names(root: Path, changed: dict[str, set[int]]) -> list:
+    names = []
+    for rel, lines in sorted(changed.items()):
+        parts = Path(rel).parts
+        if (
+            not rel.endswith(".py")
+            or "tests" in parts
+            or Path(rel).name.startswith("test_")
+        ):
+            continue
+        try:
+            tree = ast.parse((Path(root) / rel).read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, ValueError):
+            continue
+        names += [
+            f"{rel}:{node.name}"
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and any(node.lineno <= n <= (node.end_lineno or node.lineno) for n in lines)
+        ]
+    return sorted(set(names))
+
+
+def _discovery_error(survey, test, since, changed_lines):
+    if any(
+        survey[key]
+        for key in (
+            "omitted_python_files",
+            "unreadable_directories",
+            "unreadable_python_files",
+        )
+    ):
+        return AdoptionError(
+            "E_FIRST_PROOF_INCOMPLETE",
+            "Test discovery was incomplete. Select a readable pytest file with --test or use --mine to choose a proof.",
+        )
+    if test:
+        return AdoptionError(
+            "E_FIRST_PROOF_TEST_NOT_FOUND",
+            f"{test} has no eligible pytest test calling a repository function that can be mutated. Use --mine to inspect candidates.",
+        )
+    if since or changed_lines is not None:
+        return AdoptionError(
+            "E_FIRST_PROOF_NO_CHANGED_CANDIDATE",
+            "No eligible pytest test matched the changed lines.",
+        )
+    return AdoptionError(
+        "E_FIRST_PROOF_NO_CANDIDATE",
+        "no pytest test calls a function defined in this repository",
+    )
 
 
 def run_first_proof_on_repo(
@@ -3456,23 +2969,9 @@ def run_first_proof_on_repo(
     With ``since``, only tests of functions that the change since that ref touched.
     """
     workspace = Path(root).resolve()
-    candidates = _select_first_proof_candidates(workspace, since, changed_lines)
-    if test:
-        candidates = [c for c in candidates if _first_proof_matches(c["nodeid"], test)]
-        if not candidates:
-            raise AdoptionError(
-                "E_FIRST_PROOF_TEST_NOT_FOUND",
-                f"{test} is not a pytest test here that calls a function defined in this repository",
-            )
-    if not candidates:
-        raise AdoptionError(
-            "E_FIRST_PROOF_NO_CHANGED_CANDIDATE"
-            if since or changed_lines is not None
-            else "E_FIRST_PROOF_NO_CANDIDATE",
-            f"no test calls a function changed since {since}"
-            if since
-            else "no pytest test calls a function defined in this repository",
-        )
+    candidates, discovery = _select_first_proof_candidates(
+        workspace, since, changed_lines, test
+    )
     instant = _utc(observed_at)
     run_id = instant.strftime("first-proof-%Y%m%dT%H%M%SZ")
     destination = _workspace_path(
@@ -3481,18 +2980,41 @@ def run_first_proof_on_repo(
     destination.mkdir(parents=True, exist_ok=True)
     runner = destination / "first_proof_runner.py"
     runner.write_text(FIRST_PROOF_RUNNER, encoding="utf-8")
+    interpreter, from_path = _first_proof_interpreter(workspace, python)
     setup = {
-        "python": first_proof_python(workspace, python),
+        "python": interpreter,
         "runner": runner,
         "run_id": run_id,
         "original": destination / "work" / "original",
         "broken": destination / "work" / "broken",
     }
-    tried, chosen = _first_proof_search(workspace, destination, setup, candidates)
+    tried, chosen = _first_proof_search_with_retry(
+        workspace, destination, setup, candidates, from_path=from_path
+    )
     if chosen is None:
         raise _first_proof_not_runnable(tried, setup["python"])
-    return _first_proof_finish(
+    result = _first_proof_finish(
         workspace, destination, chosen, tried, setup["python"], instant
+    )
+    return {**result, "discovery": discovery}
+
+
+def _first_proof_search_with_retry(
+    workspace, destination, setup, candidates, *, from_path
+):
+    tried, chosen = _first_proof_search(workspace, destination, setup, candidates)
+    if chosen is None and from_path and _first_proof_can_retry(setup["python"], tried):
+        setup["python"] = sys.executable
+        return _first_proof_search(workspace, destination, setup, candidates)
+    return tried, chosen
+
+
+def _first_proof_can_retry(interpreter: str, tried: list[dict[str, Any]]) -> bool:
+    """Retry a missing runner once when the current interpreter supplies pytest."""
+    return (
+        {row["outcome"] for row in tried} == {"pytest_missing"}
+        and Path(interpreter).absolute() != Path(sys.executable).absolute()
+        and not _first_proof_own_lacks_pytest()
     )
 
 
@@ -3596,13 +3118,16 @@ def _t3_checkpoint_identity(root: Path, path: Path) -> dict[str, str]:
         for key in ("base_commit", "candidate_commit")
     ):
         raise ValueError("Checkpoint commits must be exact Git object IDs")
+    from .live_activity import record_live_checkpoint
+
+    record_live_checkpoint(root, record)
     return record
 
 
 def _t3_checkpoint_sources(
     root: Path, checkpoint: dict, dest: Path
 ) -> tuple[dict, list[dict]]:
-    from .cli_ops import _janitor_blob, _janitor_capture, _janitor_git
+    from .cli_ops import _janitor_blob, _janitor_capture
 
     env = _t3_git_environment()
     base, candidate = checkpoint["base_commit"], checkpoint["candidate_commit"]
@@ -3619,10 +3144,7 @@ def _t3_checkpoint_sources(
     diff = _janitor_git(
         root,
         "diff",
-        "-U0",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
+        *_FIRST_PROOF_DIFF_ARGS,
         base,
         candidate,
         "--",
@@ -3631,17 +3153,7 @@ def _t3_checkpoint_sources(
     return _first_proof_parse_diff(diff.decode("utf-8")), packets
 
 
-def _t3_git_environment() -> dict[str, str]:
-    return {
-        key: value
-        for key, value in os.environ.items()
-        if not key.upper().startswith("GIT_")
-    }
-
-
 def _t3_git_normalizes_eol(root: Path, names: list[str], env: dict[str, str]) -> bool:
-    from .cli_ops import _janitor_git
-
     if not names:
         return True
     raw = _janitor_git(
@@ -3677,8 +3189,6 @@ def _t3_git_normalizes_eol(root: Path, names: list[str], env: dict[str, str]) ->
 
 
 def _t3_checkpoint_fresh(root: Path, packets: list[dict]) -> bool:
-    from .cli_ops import _janitor_git, _janitor_inside
-
     env = _t3_git_environment()
     names = {item["path"] for item in packets}
     files = _janitor_git(
@@ -3714,9 +3224,9 @@ def _t3_checkpoint_proof(
     checkpoint: dict,
     python: str | None,
     selection: dict[str, str],
-) -> tuple[str, dict | None, list[dict]]:
-    from tempfile import TemporaryDirectory
-
+    recheck_node: str | None,
+) -> tuple[str, dict | None, list[dict], dict | None]:
+    target = None
     with TemporaryDirectory(prefix="factory-t3-proof-") as directory:
         snapshot = Path(directory)
         changed, packets = _t3_checkpoint_sources(root, checkpoint, snapshot)
@@ -3733,7 +3243,8 @@ def _t3_checkpoint_proof(
                 run = run_first_proof_on_repo(
                     snapshot,
                     python=first_proof_python(root, python),
-                    changed_lines=changed,
+                    changed_lines=None if recheck_node else changed,
+                    test=recheck_node,
                 )
             except AdoptionError as exc:
                 if exc.code != "E_FIRST_PROOF_NO_CHANGED_CANDIDATE":
@@ -3744,9 +3255,16 @@ def _t3_checkpoint_proof(
                     "HOLLOW_TEST_DETECTED": "MISSED",
                 }[run["activation"]["marker"]]
                 proof = run["proof"]
+                subject = run["activation"]["subject"]
+                target = {
+                    "test": subject["test"],
+                    "challenge_sha256": _sha(
+                        [subject["function"], subject["mutation"]]
+                    ),
+                }
     if not _t3_checkpoint_fresh(root, packets):
         raise ValueError("Worktree changed while the checkpoint proof was running")
-    return result, proof, packets
+    return result, proof, packets, target
 
 
 def _t3_reviewed_snapshot(
@@ -3811,8 +3329,6 @@ def _validate_t3_checkpoint_proof(data: dict) -> None:
 
 
 def _t3_worktree_head(root: Path) -> str:
-    from .cli_ops import _janitor_git
-
     return (
         _janitor_git(
             root, "rev-parse", "--verify", "HEAD^{commit}", env=_t3_git_environment()
@@ -3862,6 +3378,22 @@ def _read_selected_t3_proof(
     return receipt
 
 
+def _checkpoint_request(root, checkpoint, store, manifests, recheck_node, status_only):
+    selection = {
+        key: _workspace_path(root, value).relative_to(root).as_posix()
+        for key, value in manifests.items()
+        if value is not None
+    }
+    if len(selection) > 1:
+        raise ValueError("Select one reviewed manifest per checkpoint")
+    path = store.expanduser() / (_sha(checkpoint) + ".json")
+    if recheck_node is not None:
+        if not recheck_node or selection or status_only:
+            raise ValueError("Repair requires one Python test")
+        path = path.with_name(_sha([checkpoint, recheck_node]) + ".repair.json")
+    return path, selection
+
+
 def t3_checkpoint_first_proof(
     root: Path,
     input_path: Path,
@@ -3871,21 +3403,17 @@ def t3_checkpoint_first_proof(
     status_only: bool = False,
     typescript_manifest: Path | None = None,
     native_manifest: Path | None = None,
+    recheck_node: str | None = None,
 ) -> dict:
     """Run once on an exact T3 checkpoint pair or read its still-current outcome."""
     root = root.resolve(strict=True)
     checkpoint = _t3_checkpoint_identity(root, input_path)
-    if typescript_manifest is not None and native_manifest is not None:
-        raise ValueError("Select one reviewed manifest per checkpoint")
-    selection = {
-        key: _workspace_path(root, value).relative_to(root).as_posix()
-        for key, value in (
-            ("typescript_manifest", typescript_manifest),
-            ("native_manifest", native_manifest),
-        )
-        if value is not None
-    }
-    path = store.expanduser() / (_sha(checkpoint) + ".json")
+    manifests = dict(
+        typescript_manifest=typescript_manifest, native_manifest=native_manifest
+    )
+    path, selection = _checkpoint_request(
+        root, checkpoint, store, manifests, recheck_node, status_only
+    )
     if status_only or path.exists():
         return _read_selected_t3_proof(path, root, checkpoint, selection)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -3901,8 +3429,8 @@ def t3_checkpoint_first_proof(
         if path.is_file():
             return _read_selected_t3_proof(path, root, checkpoint, selection)
         worktree_head = _t3_worktree_head(root)
-        result, proof, packets = _t3_checkpoint_proof(
-            root, checkpoint, python, selection
+        result, proof, packets, target = _t3_checkpoint_proof(
+            root, checkpoint, python, selection, recheck_node
         )
         if _t3_worktree_head(root) != worktree_head:
             raise ValueError("Worktree HEAD changed while First Proof was running")
@@ -3914,6 +3442,8 @@ def t3_checkpoint_first_proof(
             "source_packets": packets,
             "worktree_head": worktree_head,
         }
+        if target:
+            receipt["repair_target"] = target
         receipt.update(selection)
         receipt["receipt_sha256"] = _sha(receipt)
         _atomic_json(path, receipt)
@@ -3927,8 +3457,6 @@ _T3_MISSION_RECEIPT_LIMIT = 128
 
 
 def _t3_mission_scope(root: Path, checkpoint: dict) -> dict:
-    from .cli_ops import _janitor_git
-
     env = _t3_git_environment()
     workspace = _janitor_git(root, "rev-parse", "--show-toplevel", env=env)
     if Path(workspace.decode("utf-8").strip()).resolve(strict=True) != root:
@@ -3970,7 +3498,6 @@ def _t3_mission_binding(path: Path, mission_id: str, feature: str | None) -> str
 
 
 def _t3_mission_stages(root: Path, feature: str) -> list[dict]:
-    from itertools import islice
     from .cli_ops import _janitor_inside
     from .contract import LAYOUT, Receipt
 
@@ -4085,7 +3612,6 @@ def _t3_matching_decision_inputs(
     root: Path, head: str, bindings: dict[str, str]
 ) -> bool:
     """Match current table inputs to their exact checkpoint commit."""
-    from subprocess import SubprocessError
 
     from .cli_ops import _janitor_inside, _janitor_private_git
 
@@ -4116,8 +3642,8 @@ def _t3_mission_decision(
     root: Path, feature: str, head: str, candidate: str
 ) -> dict | None:
     """Read the Studio decision receipt for this feature as advisory T3 evidence."""
-    from . import sha256_hex
-    from .studio import StudioRequestError, _decision_in_force
+    from .continuous_proof import _decision_in_force
+    from .studio_evidence import StudioRequestError
 
     relative = f"specs/{feature}.yaml"
     path = root / relative
@@ -4149,7 +3675,162 @@ def _t3_mission_decision(
     ):
         row["state"] = "drifted"
         row["changed"] = ["checkpoint inputs"]
+        row.pop("shadow_review", None)
+        if "oracle_replay" in row:
+            row["oracle_replay"] = {
+                "state": "blocked",
+                "next_action": "Verify oracle pins at this mission checkpoint.",
+            }
     return {**row, "next_argv": next_argv}
+
+
+def _t3_delivery_candidate(root: Path) -> dict | None:
+    """Use the latest initialized AppForge project, including nested kit paths."""
+    from .appforge_evidence_kit import _candidate_input, appforge_init_projection
+    from .revenue_evidence import receipt_paths, receipts_by_age
+
+    fallback = Path(".factory/appforge/release-candidate.json")
+    records = list(islice(receipt_paths(root, "appforge-init-receipt.json"), 101))
+    if not records:
+        return (
+            _candidate_input(root, fallback)[0] if (root / fallback).is_file() else None
+        )
+    if len(records) > 100:
+        raise ValueError("AppForge init receipt inventory exceeds 100 entries")
+    latest = receipts_by_age(records)[-1]
+    latest.resolve(strict=True).relative_to(root)
+    if latest.stat().st_size > 1_048_576:
+        raise ValueError("AppForge init receipt is oversized")
+    summary = appforge_init_projection(root, inventory=(latest,))["latest"]
+    if summary is None:
+        raise ValueError("AppForge initialization receipt failed verification")
+    current, _ = _candidate_input(root, latest.with_name("release-candidate.json"))
+    if summary["candidate"] != current["candidate"] or summary.get(
+        "mobile_workflow"
+    ) != current.get("mobile_workflow"):
+        raise ValueError("AppForge initialization candidate changed")
+    return current
+
+
+def _t3_mission_delivery(root: Path, head: str, checkpoint_commit: str) -> dict | None:
+    """Expose current AppForge evidence in the same local checkpoint mission."""
+    from .appforge_design import appforge_checkpoint_delivery
+    from .revenueforge import RevenueForgeError
+
+    command = ["factory", "appforge", "next", "--root", "."]
+    try:
+        current = _t3_delivery_candidate(root)
+        if current is None:
+            return None
+        if current["candidate"]["source_commit"] != head or head != checkpoint_commit:
+            return {"state": "drifted", "next_argv": command}
+        projected = appforge_checkpoint_delivery(root, current)
+    except (RevenueForgeError, OSError, ValueError):
+        return {"state": "blocked", "next_argv": command}
+    latest = projected.get("selected_delivery_evidence")
+    if latest is None:
+        return {"state": projected["delivery_state"], "next_argv": command}
+    return {
+        "state": "verified",
+        "receipt_path": latest["path"],
+        "receipt_sha256": latest["receipt_sha256"],
+        "provider_returns": latest["provider_returns"],
+        "next_argv": command,
+    }
+
+
+def _t3_summary_text(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    return "".join(" " if category(ch) in {"Cc", "Cf"} else ch for ch in value).strip()[
+        :250
+    ]
+
+
+def _t3_decision_summary(decision: dict) -> list[str]:
+    state = decision.get("state")
+    oracle = decision.get("oracle_replay", {})
+    signed = state == "active" and oracle.get("state") == "verified"
+    suffix = " · signed replay verified" if signed else ""
+    lines = [f"Decisions · {_t3_summary_text(state)}{suffix}"]
+    if next_action := _t3_summary_text(oracle.get("next_action")):
+        lines.append(f"  {next_action}")
+    review = decision.get("shadow_review", {})
+    if state == "active" and review.get("state") == "recorded":
+        receipt = _t3_summary_text(review.get("receipt_path"))
+        lines.append(f"  Shadow review recorded · owner review required · {receipt}")
+    return lines
+
+
+def _t3_delivery_summary(delivery: dict) -> list[str]:
+    labels = {
+        "verified": "mobile evidence verified",
+        "awaiting_evidence": "waiting for exports and checks",
+        "drifted": "candidate changed",
+        "blocked": "evidence needs review",
+    }
+    state = delivery.get("state")
+    lines = [f"Release evidence · {labels.get(state, 'status unavailable')}"]
+    if state == "verified" and (
+        receipt := _t3_summary_text(delivery.get("receipt_path"))
+    ):
+        lines.append(f"  Receipt {receipt}")
+    lines.append("  Next: factory appforge next --root .")
+    return lines
+
+
+def _t3_check_summary(activity):
+    check = (activity or {}).get("daily_check")
+    if not check:
+        return []
+    if check["state"] != "snapshot_match":
+        return ["Daily check · recheck this revision in Project Actions"]
+    review = check["review"]
+    guidance = review.get("next_action")
+    if check.get("milestone") == "checkpoint":
+        guidance = "Waiting for human approval. Open Code Factory activity to review."
+    elif check.get("milestone") == "repair":
+        guidance = "Repair verified. Review the new proof before merging."
+    labels = [
+        name.upper() if name == "ux" else name.title()
+        for name, result in review.get("lenses", {}).items()
+        if result["state"] == "attention"
+    ]
+    return [
+        f"Daily check · {check['scope']} · {check['verdict']} · {check['elapsed_ms']} ms"
+        f" · receipt {check['receipt_sha256'][:12]}",
+        *(["Needs attention · " + ", ".join(labels)] if labels else []),
+        *([guidance] if guidance else []),
+    ]
+
+
+def _t3_workspace_summary(activity):
+    from .live_activity import t3_workspace_summary
+
+    return t3_workspace_summary(activity)
+
+
+def _t3_mission_summary(
+    feature, commit, feedback, decision, delivery, activity=None
+) -> str:
+    """Render concise terminal readback from the same validated mission fields."""
+    action = _t3_summary_text(feedback.get("next_human_action"))
+    name = _t3_summary_text(feature) or "unbound"
+    status = _t3_summary_text(feedback.get("status")) or "pending"
+    check = (activity or {}).get("daily_check", {})
+    if status == "CAUGHT" and check and check.get("verdict") != "PASS":
+        action = ""
+    return "\n".join(
+        [
+            f"Mission {name} · checkpoint {commit[:8]}",
+            *_t3_check_summary(activity),
+            f"First Proof · {status}",
+            *([f"Next: {action}"] if action else []),
+            *(_t3_decision_summary(decision) if decision else []),
+            *(_t3_delivery_summary(delivery) if delivery else []),
+            *_t3_workspace_summary(activity),
+        ]
+    )
 
 
 def t3_current_mission(
@@ -4188,6 +3869,10 @@ def t3_current_mission(
     feedback = _t3_mission_feedback(
         _t3_checkpoint_read(proof_path, root, checkpoint), head
     )
+    from .live_activity import workspace_activity
+
+    delivery = _t3_mission_delivery(root, head, checkpoint["candidate_commit"])
+    activity = workspace_activity(root, checkpoint=checkpoint, verified_head=head)
     if _t3_worktree_head(root) != head:
         raise ValueError("Worktree HEAD changed while reading the mission")
     return {
@@ -4208,6 +3893,16 @@ def t3_current_mission(
         ),
         "recorded_stages": stages,
         "decision_proof": decision,
+        "delivery_proof": delivery,
+        "workspace_activity": activity,
+        "operator_summary": _t3_mission_summary(
+            feature,
+            checkpoint["candidate_commit"],
+            feedback,
+            decision,
+            delivery,
+            activity,
+        ),
         "markers": [
             "MISSION_ADVISORY",
             "MISSION_FEEDBACK",
@@ -4222,3 +3917,10 @@ def t3_current_mission(
         "graph_command": ["factory", "graph", "ops", "--root", "."],
         "authority": "advisory",
     }
+
+
+def safe_fix_source(source: str, findings: list[dict]) -> tuple[str, list[dict]]:
+    """Compatibility entry point for the reviewed source-repair engine."""
+    from .repair_loop import safe_fix_source as reviewed_fix_source
+
+    return reviewed_fix_source(source, findings)

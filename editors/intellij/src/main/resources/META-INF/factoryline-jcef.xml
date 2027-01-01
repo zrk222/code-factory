@@ -1,0 +1,8 @@
+<idea-plugin>
+    <!-- Loaded only when the bundled Web Browser (JCEF) plugin is installed. From 2026.2 the
+         JCEF classes live in that plugin instead of the core classloader, so the Code Factory
+         Live panel registers from here and the rest of the plugin keeps working without JCEF. -->
+    <extensions defaultExtensionNs="com.intellij">
+        <postStartupActivity implementation="app.factoryline.intellij.FactoryLineLiveStartup"/>
+    </extensions>
+</idea-plugin>

@@ -32,7 +32,7 @@ Architect verdict: PASS
   T5 owns the envelope envelopes/full-stack-ux-harness-v1.json, whose seal uses
   normalized LF specification text after approved contract edits.
 - T6 modifies tests/test_full_stack_ux_harness.py, smoke/full-stack-ux-harness-v1.json,
-  tests/test_full_stack_ux_spec.py and full-stack-ux-harness-v1.ssat.yaml.
+  tests/test_full_stack_ux_spec.py and specs/ssat/full-stack-ux-harness-v1.ssat.yaml.
   Checkpoint: full focused suite, actual Chromium positive and negative
   controls, cleanup/privacy tests, SpecLine drift and Forge smoke/stub challenge.
 - T7 modifies CHANGELOG.md, README.md and docs/RELEASE_CHANNELS.md to summarize

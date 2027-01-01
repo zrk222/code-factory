@@ -34,6 +34,30 @@
     "effective_at": "2026-09-21T15:01:54Z",
     "one_time_exceptions": [
       {
+        "version": "1.5.1",
+        "channel": "vscode",
+        "candidate_tag": "vscode-v1.5.1",
+        "environment": "vscode-marketplace",
+        "owner_request": "Publish 1.5.1 now with a one-time editor cadence exception",
+        "monthly_cap": false
+      },
+      {
+        "version": "1.5.1",
+        "channel": "vscode",
+        "candidate_tag": "vscode-v1.5.1",
+        "environment": "openvsx",
+        "owner_request": "Publish 1.5.1 now with a one-time editor cadence exception",
+        "monthly_cap": false
+      },
+      {
+        "version": "1.5.1",
+        "channel": "jetbrains",
+        "candidate_tag": "jetbrains-v1.5.1",
+        "environment": "jetbrains-marketplace",
+        "owner_request": "Publish 1.5.1 now with a one-time editor cadence exception",
+        "monthly_cap": false
+      },
+      {
         "version": "0.48.1",
         "channel": "core",
         "candidate_tag": "v0.48.1",
@@ -257,6 +281,263 @@
         "candidate_tag": "v0.52.6",
         "environment": "pypi",
         "owner_request": "publish the new release 0.52.6 with all upgrades and polish included with optimized held-out recall/precision"
+      },
+      {
+        "version": "0.52.7",
+        "channel": "core",
+        "candidate_tag": "v0.52.7",
+        "environment": "pypi",
+        "owner_request": "Cut 0.52.7 to ship the merged wave"
+      },
+      {
+        "version": "0.52.8",
+        "channel": "core",
+        "candidate_tag": "v0.52.8",
+        "environment": "pypi",
+        "owner_request": "expedite 0.52.8 to get the fixed constraint published"
+      },
+      {
+        "version": "0.52.9",
+        "channel": "core",
+        "candidate_tag": "v0.52.9",
+        "environment": "pypi",
+        "owner_request": "Publish Code Factory 0.52.9 with a one-time cadence exception"
+      },
+      {
+        "version": "0.52.10",
+        "channel": "core",
+        "candidate_tag": "v0.52.10",
+        "environment": "pypi",
+        "owner_request": "Publish 0.52.10 with the integrated fixes and a one-time cadence exception"
+      },
+      {
+        "version": "0.52.11",
+        "channel": "core",
+        "candidate_tag": "v0.52.11",
+        "environment": "pypi",
+        "owner_request": "Approve the v0.52.11 core-only exception"
+      },
+      {
+        "version": "0.52.12",
+        "channel": "core",
+        "candidate_tag": "v0.52.12",
+        "environment": "pypi",
+        "owner_request": "Publish 0.52.12 with a one-time core-only cadence exception, keeping all tests and signing"
+      },
+      {
+        "version": "0.53.0",
+        "channel": "core",
+        "candidate_tag": "v0.53.0",
+        "environment": "pypi",
+        "owner_request": "Approve the v0.53.0 core-only cadence exception for GitHub and PyPI"
+      },
+      {
+        "version": "0.53.1",
+        "channel": "core",
+        "candidate_tag": "v0.53.1",
+        "environment": "pypi",
+        "owner_request": "Approve the v0.53.1 core-only exception"
+      },
+      {
+        "version": "2.0.0",
+        "channel": "vscode",
+        "candidate_tag": "vscode-v2.0.0",
+        "environment": "vscode-marketplace",
+        "owner_request": "Publish 2.0.0 now with a one-time editor cadence exception",
+        "monthly_cap": false
+      },
+      {
+        "version": "2.0.0",
+        "channel": "vscode",
+        "candidate_tag": "vscode-v2.0.0",
+        "environment": "openvsx",
+        "owner_request": "Publish 2.0.0 now with a one-time editor cadence exception",
+        "monthly_cap": false
+      },
+      {
+        "version": "2.0.0",
+        "channel": "jetbrains",
+        "candidate_tag": "jetbrains-v2.0.0",
+        "environment": "jetbrains-marketplace",
+        "owner_request": "Publish 2.0.0 now with a one-time editor cadence exception",
+        "monthly_cap": false
+      },
+      {
+        "version": "0.54.0",
+        "channel": "core",
+        "candidate_tag": "v0.54.0",
+        "environment": "pypi",
+        "owner_request": "Approve the v0.54.0 core-only exception"
+      },
+      {
+        "version": "0.54.1",
+        "channel": "core",
+        "candidate_tag": "v0.54.1",
+        "environment": "pypi",
+        "owner_request": "Approve the v0.54.1 core-only exception"
+      },
+      {
+        "version": "0.54.2",
+        "channel": "core",
+        "candidate_tag": "v0.54.2",
+        "environment": "pypi",
+        "owner_request": "Publish 0.54.2 with a one-time core-only exception after all checks and signing pass"
+      },
+      {
+        "version": "0.55.0",
+        "channel": "core",
+        "candidate_tag": "v0.55.0",
+        "environment": "pypi",
+        "owner_request": "WHEN DONE ALL REMAINING TASKS, MERGE ALL AND PUBLISH 0.55.0 RELEASE WITH MY EXCEPTION APPROAL FOR GH/PYPI/META MUSE/HF AND REST ON FRIDAY TO ALL OTHER PLATFORMS"
+      },
+      {
+        "version": "0.56.0",
+        "channel": "core",
+        "candidate_tag": "v0.56.0",
+        "environment": "pypi",
+        "owner_request": "EXCEPTION IS APPROVED FOR 0.56.0 WHEN ALL PRS ARE MERGED"
+      },
+      {
+        "version": "0.56.1",
+        "channel": "core",
+        "candidate_tag": "v0.56.1",
+        "environment": "pypi",
+        "owner_request": "these speed up fixes and all claude unpublished work, needs to be all included in 0.56.1 and approved exception for this"
+      },
+      {
+        "version": "0.56.2",
+        "channel": "core",
+        "candidate_tag": "v0.56.2",
+        "environment": "pypi",
+        "owner_request": "Approve v0.56.2 core cadence exception as zrk222"
+      },
+      {
+        "version": "2.1.1",
+        "channel": "vscode",
+        "candidate_tag": "vscode-v2.1.1",
+        "environment": "vscode-marketplace",
+        "owner_request": "Approve v0.56.3 core and 2.1.1 editor cadence exceptions as zrk222",
+        "monthly_cap": true
+      },
+      {
+        "version": "2.1.1",
+        "channel": "vscode",
+        "candidate_tag": "vscode-v2.1.1",
+        "environment": "openvsx",
+        "owner_request": "Approve v0.56.3 core and 2.1.1 editor cadence exceptions as zrk222",
+        "monthly_cap": true
+      },
+      {
+        "version": "2.1.1",
+        "channel": "jetbrains",
+        "candidate_tag": "jetbrains-v2.1.1",
+        "environment": "jetbrains-marketplace",
+        "owner_request": "Approve v0.56.3 core and 2.1.1 editor cadence exceptions as zrk222",
+        "monthly_cap": true
+      },
+      {
+        "version": "2.1.2",
+        "channel": "jetbrains",
+        "candidate_tag": "jetbrains-v2.1.2",
+        "environment": "jetbrains-marketplace",
+        "owner_request": "Approve JetBrains-only 2.1.2 and its one-time cadence exception as zrk222",
+        "monthly_cap": true
+      },
+      {
+        "version": "0.56.3",
+        "channel": "core",
+        "candidate_tag": "v0.56.3",
+        "environment": "pypi",
+        "owner_request": "Approve v0.56.3 core and 2.1.1 editor cadence exceptions as zrk222",
+        "monthly_cap": true
+      },
+      {
+        "version": "0.56.4",
+        "channel": "core",
+        "candidate_tag": "v0.56.4",
+        "environment": "pypi",
+        "owner_request": "approed",
+        "monthly_cap": true
+      },
+      {
+        "version": "0.56.5",
+        "channel": "core",
+        "candidate_tag": "v0.56.5",
+        "environment": "pypi",
+        "owner_request": "Approve these exact cadence exceptions as zrk222",
+        "monthly_cap": true
+      },
+      {
+        "version": "2.1.5",
+        "channel": "vscode",
+        "candidate_tag": "vscode-v2.1.5",
+        "environment": "vscode-marketplace",
+        "owner_request": "Approve the 2.1.5 editor cadence exceptions as zrk222",
+        "monthly_cap": true
+      },
+      {
+        "version": "2.1.5",
+        "channel": "vscode",
+        "candidate_tag": "vscode-v2.1.5",
+        "environment": "openvsx",
+        "owner_request": "Approve the 2.1.5 editor cadence exceptions as zrk222",
+        "monthly_cap": true
+      },
+      {
+        "version": "2.1.5",
+        "channel": "jetbrains",
+        "candidate_tag": "jetbrains-v2.1.5",
+        "environment": "jetbrains-marketplace",
+        "owner_request": "Approve the 2.1.5 editor cadence exceptions as zrk222",
+        "monthly_cap": true
+      },
+      {
+        "version": "0.56.6",
+        "channel": "core",
+        "candidate_tag": "v0.56.6",
+        "environment": "pypi",
+        "owner_request": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
+        "monthly_cap": true
+      },
+      {
+        "version": "0.56.7",
+        "channel": "core",
+        "candidate_tag": "v0.56.7",
+        "environment": "pypi",
+        "owner_request": "Keep the original tag and approve a one-time v0.56.7 core cadence exception for the corrected release",
+        "monthly_cap": true
+      },
+      {
+        "version": "0.56.8",
+        "channel": "core",
+        "candidate_tag": "v0.56.8",
+        "environment": "pypi",
+        "owner_request": "Approve the one-time core v0.56.8 cadence exception as zrk222",
+        "monthly_cap": true
+      },
+      {
+        "version": "2.1.6",
+        "channel": "vscode",
+        "candidate_tag": "vscode-v2.1.6+build.1",
+        "environment": "vscode-marketplace",
+        "owner_request": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
+        "monthly_cap": true
+      },
+      {
+        "version": "2.1.6",
+        "channel": "vscode",
+        "candidate_tag": "vscode-v2.1.6+build.1",
+        "environment": "openvsx",
+        "owner_request": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
+        "monthly_cap": true
+      },
+      {
+        "version": "2.1.6",
+        "channel": "jetbrains",
+        "candidate_tag": "jetbrains-v2.1.6",
+        "environment": "jetbrains-marketplace",
+        "owner_request": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
+        "monthly_cap": true
       }
     ]
   },

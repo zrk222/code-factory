@@ -275,11 +275,16 @@ test('static Requests TLS facts decide both polarities and retain unresolved pro
         [key, { type: 'boolean', probability: probabilities[index] }])) });
     };
     const predictions = controls.map(([, , prediction]) => prediction);
-    const report = await evaluateCases(cases, rubric, { live: true, apiKey: 'mock',
-      profile: 'security_actionability', sourceRoot: root, fetchImpl, trueThreshold: 0.85, falseThreshold: 0.15 });
-    assert.deepEqual(report.results.map(row => row.prediction), predictions);
-    assert.deepEqual(report.results.map(row => row.provider_verified), [true, true, true, true]);
-    assert.equal(report.results[1].fact_probabilities.verification_enabled, 0.85);
+    // Each control holds the evidence fixed and injects a different response.
+    const results = [];
+    for (const control of cases) {
+      const report = await evaluateCases([control], rubric, { live: true, apiKey: 'mock',
+        profile: 'security_actionability', sourceRoot: root, fetchImpl, trueThreshold: 0.85, falseThreshold: 0.15 });
+      results.push(report.results[0]);
+    }
+    assert.deepEqual(results.map(row => row.prediction), predictions);
+    assert.deepEqual(results.map(row => row.provider_verified), [true, true, true, true]);
+    assert.equal(results[1].fact_probabilities.verification_enabled, 0.85);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -349,6 +354,47 @@ test('path guard fact review refutes a missing local guard or leaves the review 
     const lowThreshold = await evaluateCases([item], rubric, { ...options,
       trueThreshold: 0.4, falseThreshold: 0.2, fetchImpl: fetchImpl(0.5) });
     assert.equal(lowThreshold.results[0].prediction, null);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('one live actionability trial owns an approval across callers and repeated cases never dispatch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jev-once-'));
+  try {
+    const item = await informedFixture(root);
+    const framework = fileURLToPath(new URL('../factoryline/data/judge_framework.json', import.meta.url));
+    const input = join(root, 'cases.json'), budget = join(root, 'budget.json');
+    const archiveRoot = join(root, 'journal');
+    const args = ['--cases', input, '--rubric', framework, '--profile', 'security_actionability', '--live', '--budget-policy', budget];
+    await writeFile(input, JSON.stringify([item]));
+    const { rubric: selected } = await loadTrial(input, framework, 'security_actionability', undefined, root);
+    await writeFile(budget, JSON.stringify(fixtureBudget([item], selected)));
+    let calls = 0;
+    const context = { archiveRoot, archiveBoundary: root, env: { AI_GATEWAY_API_KEY: 'fixture' },
+      fetchImpl: async (_, request) => {
+        calls++;
+        assert.deepEqual(JSON.parse(request.body).state, item.state);
+        return answer(0.96);
+      } };
+    const both = await Promise.allSettled([runCliRaw(args, context), runCliRaw(args, context)]);
+    assert.equal(calls, 1);
+    const report = both.find(row => row.status === 'fulfilled').value;
+    assert.equal(report.results[0].prediction, true);
+    assert.equal((await verifyJournal(join(archiveRoot, report.tracking.journal_filename))).state, 'VERIFIED');
+    assert.equal(both.find(row => row.status === 'rejected').reason.code, 'review_already_reserved');
+    const retry = join(root, 'retry.json');
+    await assert.rejects(runCliRaw([...args, '--out', retry], context), /review_already_reserved/);
+    assert.equal(JSON.parse(await readFile(retry, 'utf8')).provider_requests, 0);
+    const duplicate = [item, { ...item, id: 'same-input' }];
+    await writeFile(input, JSON.stringify(duplicate));
+    await writeFile(budget, JSON.stringify(fixtureBudget(duplicate, selected)));
+    await assert.rejects(runCliRaw(args, context), /duplicate_review_context/);
+    assert.equal(calls, 1);
+    const distinct = [item, { ...item, id: 'new-criterion', state: { ...item.state, requirement: 'Does the evidence establish the specified behavior?' } }];
+    await writeFile(input, JSON.stringify(distinct));
+    await writeFile(budget, JSON.stringify(fixtureBudget(distinct, selected)));
+    context.fetchImpl = async () => { calls++; return answer(0.96); };
+    assert.equal((await runCliRaw(args, context)).metrics.decided, 2);
+    assert.equal(calls, 3);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -707,6 +753,8 @@ test('security actionability profile dispatches only candidate-bound source cont
     assert.equal(report.results[0].prediction, true);
     assert.equal(report.results[0].advisory_label, 'ACTIONABLE');
     for (const [probability, sufficient, label] of [[0.01, 0.99, 'NOT_ACTIONABLE'], [0.99, 0.4, 'INSUFFICIENT_EVIDENCE']]) {
+      await writeFile(policyPath, JSON.stringify({ ...fixtureBudget([item], selected.rubric),
+        approval_reference: `independent-response-control-${probability}` }));
       const followup = await runCliRaw(['--cases', casesPath, '--rubric', rubricPath,
         '--profile', 'security_actionability', '--budget-policy', policyPath, '--live'], {
         env: { AI_GATEWAY_API_KEY: 'mock' }, archiveRoot, archiveBoundary: dir,

@@ -6,6 +6,7 @@ from .fixture_scope_value_audit import (
     _TestScopeContractEpoch as _TestScopeContractEpoch,
 )
 import hashlib
+import re
 from pathlib import Path
 
 from . import credential_role_identity_effects as _legacy
@@ -13,6 +14,19 @@ from .captured_security_audit import (
     _captured_hmac_operands,
     source_role_distribution_domain as source_role_distribution_domain,
 )
+from . import review_audits
+from . import review_audits as audit
+from .credential_role_method_use_getter_audit import _member_mutated
+from .credential_role_method_use_getter_audit import _source_test_scope_evidence
+from .finite_capture import captured_call_scalar
+from .finite_capture import captured_literal_branch_field_transfer
+from .finite_capture import captured_scalar_guard
+from .finite_capture import captured_value_use_closure
+from .import_context import captured_django_management_contract
+from .review_audits import tomllib
+from .review_integrity import source_binding_helpers
+from .semantic_credential_sensor import _signing_rejection_or_reflection
+from .semantic_credential_sensor import _signing_resolve_module
 
 
 def application_value_role_evidence(index, path, literal, assignment, secret):
@@ -41,14 +55,12 @@ def application_value_role_evidence(index, path, literal, assignment, secret):
 
 def application_test_scope_role_evidence(index, path, assignment, secret):
     """Recompute test-invocation scope independently of crypto validity."""
-    from .credential_role_method_use_getter_audit import _source_test_scope_evidence
 
     return _source_test_scope_evidence(index, path, assignment, secret)
 
 
 def django_test_domain_evidence(context, path, observation, selected):
     """Join a configured test owner to transactional consumers, never to a path hint."""
-    from . import mock_fixture_provenance as fixture
 
     if selected.get("model") != "django.admin.feedback.v1":
         return None
@@ -72,8 +84,6 @@ def django_test_domain_evidence(context, path, observation, selected):
     if not _django_test_domain_routes(index, path):
         return None
     bootstrap = _django_test_domain_wsgi(index, path, roots)
-    from .import_context import captured_django_management_contract
-    from .semantic_credential_sensor import _signing_resolve_module
 
     management = {
         other: source.inventory[other]
@@ -160,7 +170,6 @@ def _django_test_project_settings(index):
         _pytest_config_uses_custom_collection,
         captured_pytest_configuration,
     )
-    from .review_audits import tomllib
 
     captured = index["configuration_bytes"]
     if {
@@ -187,8 +196,6 @@ def _django_test_project_settings(index):
 
 
 def _django_test_domain_profile(index, path):
-    from . import mock_fixture_provenance as fixture
-
     parsed = _django_test_project_settings(index)
     if parsed is None:
         return None
@@ -220,8 +227,6 @@ def _django_test_domain_profile(index, path):
 
 
 def _django_test_apps(index, path, roots):
-    from . import mock_fixture_provenance as fixture
-
     apps = {}
     for name in (
         _legacy._fixture_literal_setting(index["modules"][path], "INSTALLED_APPS") or []
@@ -240,8 +245,6 @@ def _django_test_apps(index, path, roots):
 
 
 def _django_test_profile_dependency(project):
-    import re
-
     metadata = project.get("project", {})
     if not isinstance(metadata, dict):
         return False
@@ -266,8 +269,6 @@ def _django_test_profile_dependency(project):
 
 
 def _django_test_domain_routes(index, path):
-    from . import mock_fixture_provenance as fixture
-
     name = _legacy._fixture_literal_setting(index["modules"][path], "ROOT_URLCONF")
     if not isinstance(name, str):
         return False
@@ -287,8 +288,6 @@ def _django_test_domain_routes(index, path):
 
 
 def _django_test_domain_wsgi(index, settings_path, roots):
-    from . import mock_fixture_provenance as fixture
-
     application = _legacy._fixture_literal_setting(
         index["modules"][settings_path], "WSGI_APPLICATION"
     )
@@ -326,8 +325,6 @@ def _django_test_domain_counteredges(
     management=(),
     owners=None,
 ):
-    from . import mock_fixture_provenance as fixture
-
     declarations = project.get("project", {})
     if (
         not isinstance(declarations, dict)
@@ -384,8 +381,6 @@ def _django_test_domain_counteredges(
 
 
 def _django_test_dynamic_model_edge(index, path, models):
-    from . import mock_fixture_provenance as fixture
-
     labels = {module.split(".")[-2] for module in models}
     for call in (
         n for n in ast.walk(index["modules"][path]) if isinstance(n, ast.Call)
@@ -416,13 +411,11 @@ def _django_test_dynamic_model_edge(index, path, models):
 
 def _django_transactional_owners(index, roots, patterns):
     """Join every collected test lifecycle to its captured class-use closure."""
-    from . import mock_fixture_provenance as fixture
 
     maps = _legacy._fixture_class_maps(index)
     if maps is None:
         return None
     from .credential_role_constructor_provider import ClassChainMemo
-    from . import review_audits as audit
 
     source = index["source"]
     previous = getattr(source, "class_chain_memo", None)
@@ -520,8 +513,6 @@ def _django_transactional_local_closure(index, path, roots):
 
 
 def _django_transactional_class_uses_closed(index, classes, fixture):
-    from .semantic_credential_sensor import _signing_rejection_or_reflection
-
     source = index["source"]
     modules = {fixture._django_name(index, path) for path, _ in classes}
     for path, tree in index["modules"].items():
@@ -566,8 +557,6 @@ def _django_transactional_class_uses_closed(index, classes, fixture):
 
 
 def _django_test_unowned_effect(index, path, owners):
-    from . import mock_fixture_provenance as fixture
-
     parents = index["source"].parents[path]
     collected = (owners or {}).get(path, frozenset())
     for call in (
@@ -589,8 +578,6 @@ def _django_test_unowned_effect(index, path, owners):
 
 
 def _django_test_bootstrap(index, path, operation, setting):
-    from . import mock_fixture_provenance as fixture
-
     calls = [n for n in ast.walk(index["modules"][path]) if isinstance(n, ast.Call)]
     names = [fixture._django_expr(index, path, n.func) for n in calls]
     return (
@@ -609,7 +596,6 @@ def _django_test_bootstrap(index, path, operation, setting):
 
 def _app_digest_provider_binding(index, path, owner, call):
     """Resolve both caller-visible and terminal providers before value projection."""
-    from . import mock_fixture_provenance as fixture
 
     selected = fixture._app_source_symbol(index, path, call.func, owner)
     if selected is None or not isinstance(selected[1], ast.FunctionDef):
@@ -629,8 +615,6 @@ def _app_digest_provider_binding(index, path, owner, call):
 
 
 def _app_digest_call(index, path, owner, call, actual, secret):
-    from . import mock_fixture_provenance as fixture
-
     selected = _app_digest_provider_binding(index, path, owner, call)
     if selected is None:
         return None
@@ -672,8 +656,6 @@ def _app_digest_call(index, path, owner, call, actual, secret):
 
 
 def _app_digest_provider_closed(index, path, owner, call, target, helper):
-    from . import mock_fixture_provenance as fixture, review_audits as audit
-
     canonical = fixture._app_expression_name(index, path, call.func, owner)
     key = (
         "digest-provider-closed",
@@ -785,7 +767,6 @@ def _app_digest_wrapper_return(helper, values):
 
 def _app_digest_algorithm_argument(node, aliases, parents):
     """Only the stable HMAC digestmod slot borrows a digest constructor."""
-    from . import review_audits as audit
 
     call = parents.get(id(node))
     if isinstance(call, ast.keyword):
@@ -852,7 +833,6 @@ def _app_digest_test_owner(index, path, function, parents, fixture):
         for name in assertions | {"__getattribute__", "__getattr__"}
     ):
         return None
-    from . import review_audits as audit
 
     if any(
         _legacy._class_binding._captured_terminal_provider_mutation(
@@ -879,7 +859,6 @@ def _app_digest_test_owner(index, path, function, parents, fixture):
 
 def _app_digest_unrelated_provider_argument(node, aliases, parents, canonical):
     """An exact sibling API argument does not expose the protected namespace."""
-    from . import review_audits as audit
 
     selected = node
     while (
@@ -967,8 +946,6 @@ def _app_digest_receiver_aliases(method, receiver, parents):
 
 
 def _app_digest_operation_witnesses(index, path, owner, operations, witnesses, parents):
-    from . import mock_fixture_provenance as fixture
-
     contract = _app_digest_test_owner(index, path, owner, parents, fixture)
     if contract is None:
         return None
@@ -986,8 +963,6 @@ def _app_digest_operation_witnesses(index, path, owner, operations, witnesses, p
 
 
 def _app_digest_result_closure(function, call, parents, receiver, assertions):
-    from .finite_capture import captured_value_use_closure
-
     def oracle(scope, value):
         parent = parents.get(id(value))
         if (
@@ -1046,7 +1021,6 @@ def _app_signing_constructor_flow(index, path, function, call, actual, seen=()):
     This describes a key consumer, not a benign credential: the caller must
     separately close ownership, paired generation and verification lifetimes.
     """
-    from . import mock_fixture_provenance as fixture
 
     if (
         not isinstance(call, ast.Call)
@@ -1182,8 +1156,6 @@ def _app_signing_constructor_transfer(index, chain, caller_path, caller, call, a
 
 
 def _app_signing_metadata_assignments(index, path, constructor, receiver):
-    from . import mock_fixture_provenance as fixture
-
     ignored, fields = set(), set()
     parents = index["source"].parents[path]
     for statement in constructor.body:
@@ -1216,8 +1188,6 @@ def _app_signing_metadata_assignments(index, path, constructor, receiver):
 
 
 def _app_metadata_logger_result(index, path, function):
-    from . import mock_fixture_provenance as fixture
-
     parameters = [*function.args.posonlyargs, *function.args.args]
     if not parameters:
         return False
@@ -1262,7 +1232,6 @@ def _app_metadata_logger_result(index, path, function):
 
 def _app_metadata_logging_environment_closed(index):
     """Reject captured logger factories, manager access and logging-provider exports."""
-    from . import mock_fixture_provenance as fixture
 
     if not _app_signing_terminal_stable(index, "logging"):
         return False
@@ -1406,8 +1375,6 @@ def _app_signing_provider_model_closed(index, chain, imports):
 
 
 def _app_class_metadata_operands(index, selected, aliases):
-    from . import review_audits as audit
-
     result = []
     for path, tree in index["modules"].items():
         for node in ast.walk(tree):
@@ -1424,7 +1391,6 @@ def _app_class_metadata_operands(index, selected, aliases):
 
 
 def _app_class_metadata_consumer(index, path, actual):
-    from . import mock_fixture_provenance as fixture
     from .review_integrity import bind_source_call
 
     parents = index["source"].parents[path]
@@ -1492,7 +1458,6 @@ def _app_metadata_header_inert(index, path, function):
 
 def _app_metadata_annotation_inert(index, path, node):
     """Explicit unmodified stdlib annotation models, never arbitrary evaluation."""
-    from . import mock_fixture_provenance as fixture
 
     if isinstance(node, ast.Constant):
         return node.value is None or isinstance(node.value, str)
@@ -1580,7 +1545,6 @@ def _app_builtin_annotation_inert(index, path, node):
 
 def _app_signing_transfer_chain(index, path, owner, seen=()):
     """Close source inheritance; ABCMeta is an explicit non-transforming model."""
-    from . import mock_fixture_provenance as fixture
 
     key = (path, id(owner))
     if key in seen or len(seen) >= 8 or owner.decorator_list:
@@ -1609,9 +1573,6 @@ def _app_signing_transfer_chain(index, path, owner, seen=()):
 
 
 def _app_signature_terminal(index, path, function, call, actual):
-    from . import mock_fixture_provenance as fixture
-    from . import review_audits as audit
-
     args = [
         *call.args[:1],
         *(kw.value for kw in call.keywords if kw.arg == "signing_secret"),
@@ -1643,8 +1604,6 @@ def _app_signature_terminal(index, path, function, call, actual):
 
 
 def _app_signing_terminal_stable(index, canonical):
-    from . import review_audits as audit
-
     key = ("signing-terminal-stable", canonical, _app_source_role_epoch(index))
     cache = index.setdefault("profiles", {})
     if key in cache:
@@ -1790,7 +1749,6 @@ def _app_signing_parameter_field(index, path, constructor, formal, known_scalars
 
 def _app_bound_field_transfer(index, path, call, caller, field):
     """Bind one captured constructor store to the exact caller argument root."""
-    from . import mock_fixture_provenance as fixture
     from .review_integrity import bind_source_call
 
     selected = fixture._app_source_symbol(index, path, call.func, caller)
@@ -1877,7 +1835,6 @@ def _app_select_bound_field_transfer(
 
 def _app_header_list_transfer(index, constructor_transfer):
     """Prove a finite map projection keeps each caller-owned list unchanged."""
-    from . import mock_fixture_provenance as fixture
 
     transfer = constructor_transfer["transfer"]
     call = transfer.value
@@ -2068,9 +2025,7 @@ def _app_request_verification_projection(
 def _app_request_transfer_inputs(
     index, test_path, test_method, process_call, process_method
 ):
-    from . import mock_fixture_provenance as fixture
     from .review_integrity import bind_source_call
-    from .finite_capture import captured_call_scalar
 
     process_args = [
         *process_method.args.posonlyargs,
@@ -2238,8 +2193,6 @@ def _app_process_body_read(method, request_name):
 def _app_request_success_observation(
     index, path, test_method, process_call, next_name, bound, expected_status=200
 ):
-    from . import mock_fixture_provenance as fixture
-
     parents = index["source"].parents[path]
     assignment = parents.get(id(process_call))
     if not isinstance(assignment, ast.Assign) or len(assignment.targets) != 1:
@@ -2502,7 +2455,6 @@ def _app_request_verification_prefix_closed(
     index, path, method, request, condition, reads
 ):
     """Reject bypasses and intervening writes on the selected request path."""
-    from .finite_capture import captured_scalar_guard
 
     parents = index["source"].parents[path]
     owner = parents.get(id(method))
@@ -2557,8 +2509,6 @@ def _app_request_verification_prefix_closed(
 def _app_literal_branch_field_transfer(
     index, path, constructor, bound, caller_path, caller, field
 ):
-    from .finite_capture import captured_literal_branch_field_transfer
-
     return captured_literal_branch_field_transfer(
         index["source"],
         path,
@@ -2682,8 +2632,6 @@ def _app_verifier_property_flow(index, path, owner, getter, constructor):
 
 
 def _app_verifier_property_header(index, path, getter):
-    from . import mock_fixture_provenance as fixture
-
     if getter.args.defaults or any(
         value is not None for value in getter.args.kw_defaults
     ):
@@ -2817,7 +2765,6 @@ def _app_signature_verification_arguments(call):
 
 def _app_object_signing_uses(index, path, owner, assignment, secret):
     """Keep unsupported capability owners active until their lifetime closes."""
-    from . import mock_fixture_provenance as fixture
 
     references = _app_object_origin_references(index, path, owner, assignment, secret)
     if references is None:
@@ -2948,8 +2895,6 @@ def _app_object_signing_pair(index, path, owner, operations):
 
 
 def _app_object_pair_results_closed(index, path, owner, signers, verifiers):
-    from .finite_capture import captured_value_use_closure
-
     parents = index["source"].parents[path]
     if not signers or not verifiers:
         return False
@@ -3046,8 +2991,6 @@ def _app_object_signer_receiver_closed(index, path, owner, field):
 
 
 def _app_object_verifier_receiver_closed(index, path, function, constructor, rows):
-    from . import mock_fixture_provenance as fixture
-
     parents = index["source"].parents[path]
     statement = parents.get(id(constructor))
     target = _legacy.assignment_target(statement)
@@ -3162,7 +3105,6 @@ def _app_fixed_verification_request(
 
 
 def _app_fixed_request_literal_input(index, path, function, call, method):
-    from . import mock_fixture_provenance as fixture
     from .review_integrity import bind_source_call
 
     parameters = [*method.args.posonlyargs, *method.args.args, *method.args.kwonlyargs]
@@ -3381,7 +3323,6 @@ def _app_property_verification_operations(index, path, method, rows):
 
 def _app_terminal_verifier_operations(index, path, function, constructor):
     """A key-bearing terminal object may only perform boolean verification."""
-    from . import mock_fixture_provenance as fixture
 
     parents = index["source"].parents[path]
     statement = parents.get(id(constructor))
@@ -3449,8 +3390,6 @@ def _app_object_receiver_projection_closed(projection, fields, parents):
 
 
 def _app_object_signing_witness(index, path, owner, assignment, secret, uses, rows):
-    from . import mock_fixture_provenance as fixture
-
     source = index["source"]
     return {
         "eligible": True,
@@ -3486,7 +3425,6 @@ def _app_object_signing_witness(index, path, owner, assignment, secret, uses, ro
 
 def _app_signing_authority(index, path, assignment, secret):
     """Prove one source-owned key crosses closed signing/verification edges."""
-    from . import mock_fixture_provenance as fixture
 
     source = index["source"]
     if not source.validate(path):
@@ -3546,7 +3484,6 @@ def _app_signing_authority(index, path, assignment, secret):
 
 def _app_signing_origin_scopes(index, path, assignment, secret):
     """Keep scalar origins separate from their exact lexical consumers."""
-    from . import mock_fixture_provenance as fixture
 
     source = index["source"]
     parents = source.parents[path]
@@ -3580,7 +3517,6 @@ def _app_class_signing_scopes(index, path, owner, assignment, secret):
     A test-class name is not a benign-role proof. Explicit class exports,
     instance escapes, inheritance, hooks, writes and unbound consumers decline.
     """
-    from . import mock_fixture_provenance as fixture
 
     if (
         not owner.name.startswith("Test")
@@ -3636,7 +3572,6 @@ def _app_class_signing_scopes(index, path, owner, assignment, secret):
 
 def _app_signing_source_references(index):
     """Build one generation-bound reference view, shared by class-slot demands."""
-    from . import review_audits as audit
 
     key = ("signing-source-references", _app_source_role_epoch(index))
     cache = index.setdefault("profiles", {})
@@ -3740,7 +3675,6 @@ def _app_signing_namespace_projection(nodes):
 
 def _app_signing_origin_namespace_private(index, path, imports):
     """A declaring module import exposes its class namespace until closed."""
-    from . import mock_fixture_provenance as fixture
 
     origin = fixture._django_name(index, path)
     if not origin:
@@ -3870,8 +3804,6 @@ def _app_signing_scope_edges(index, path, owner, loads):
 
 
 def _app_signing_key_edge(index, path, owner, call, actual):
-    from . import mock_fixture_provenance as fixture
-
     if any(isinstance(arg, ast.Starred) for arg in call.args) or any(
         kw.arg is None for kw in call.keywords
     ):
@@ -3975,8 +3907,6 @@ def _app_wrapper_key_operations(index, selected_path, method, uses, bound):
 
 
 def _app_wrapper_key_operation(index, selected_path, method, use, parents):
-    from . import mock_fixture_provenance as fixture
-
     operation = parents.get(id(use))
     if isinstance(operation, ast.keyword):
         operation = parents.get(id(operation))
@@ -3992,8 +3922,6 @@ def _app_wrapper_key_operation(index, selected_path, method, use, parents):
 
 
 def _app_signing_callee(index, path, owner, call):
-    from . import mock_fixture_provenance as fixture
-
     if not isinstance(call.func, ast.Attribute):
         return None
     target = _app_signing_callee_target(index, path, owner, call, fixture)
@@ -4086,7 +4014,6 @@ def _app_signing_callee_method(
 
 def _app_signing_receivers_closed(index, path, owner, operations):
     """Only verified calls may consume a constructed wrapper capability."""
-    from . import mock_fixture_provenance as fixture
 
     source = index["source"]
     parents = source.parents[path]
@@ -4202,8 +4129,6 @@ def _app_signing_class_source_closed(
 def _app_signing_class_node_closed(
     index, path, node, parents, selected, member, permitted_references, spellings
 ):
-    from . import mock_fixture_provenance as fixture
-
     if (
         isinstance(node, ast.Attribute)
         and node.attr == member
@@ -4259,9 +4184,7 @@ def _app_signing_provider_closed(index):
 
 
 def _app_signing_provider_module_closed(index, path, tree):
-    from . import mock_fixture_provenance as fixture
     from .finite_capture import finite_provider_mutation_index
-    from . import review_audits as audit
 
     if fixture._django_provider_root_shadowed(index["module_paths"], "jwt"):
         return False
@@ -4347,7 +4270,6 @@ def _app_source_role_epoch(index):
 
 def _app_signing_exception_projection(index, path, node, parents):
     """A modeled raises context consumes an exception value, not its namespace."""
-    from . import mock_fixture_provenance as fixture
 
     if not isinstance(node, (ast.Name, ast.Attribute)) or not isinstance(
         node.ctx, ast.Load
@@ -4377,7 +4299,6 @@ def _app_signing_results_closed(owner, operations, parents):
     Decoded claims are not the signing capability. Their later use is outside
     this literal's key-role proof and does not establish payload privacy.
     """
-    from . import mock_fixture_provenance as fixture
 
     tokens = _app_signing_encoded_tokens(owner, operations, parents, fixture)
     if not tokens or not _app_signing_decoded_tokens_closed(operations, tokens):
@@ -4434,15 +4355,16 @@ def _app_signing_token_loads_closed(owner, operations, parents, tokens):
 
 def _app_factory_test_authority(index, path, assignment, secret):
     """Bound a newly created factory authority to its local APIClient exercise."""
-    from . import mock_fixture_provenance as fixture
 
     context = _app_factory_test_context(index, path, assignment, secret, fixture)
     if context is None:
         return None
     source, function, parents, nodes = context
     creates = _app_factory_creation_calls(index, path, function, secret, nodes, fixture)
+    if not creates:
+        return None
     requests = _app_factory_client_requests(index, path, function)
-    if not creates or not requests:
+    if not requests:
         return None
     exercised, request_permitted = _app_factory_exercised_requests(
         function, secret, requests, parents
@@ -4645,8 +4567,6 @@ def _app_factory_material_use(node, call, parents):
 
 
 def _app_factory_authority_uses_closed(index, path, function, creation, requests):
-    from . import mock_fixture_provenance as fixture
-
     parents = index["source"].parents[path]
     statement = parents.get(id(creation))
     if isinstance(statement, ast.Expr) and statement in function.body:
@@ -4702,8 +4622,6 @@ def _app_factory_literal_assertion(assertion, secret):
 
 
 def _app_factory_test_decorators(index, path, function):
-    from . import mock_fixture_provenance as fixture
-
     for decorator in function.decorator_list:
         expression = decorator.func if isinstance(decorator, ast.Call) else decorator
         name = fixture._app_expression_name(index, path, expression)
@@ -4721,8 +4639,6 @@ def _app_factory_test_decorators(index, path, function):
 
 
 def _app_factory_provider(index, path, function, call):
-    from . import mock_fixture_provenance as fixture
-
     if call.args or any(kw.arg is None for kw in call.keywords):
         return None
     selection = _app_factory_provider_selection(index, path, function, call, fixture)
@@ -4827,7 +4743,6 @@ def _app_factory_classes_closed(index, selected, chain, imports, model_assignmen
 
 def _app_factory_declaration_closed(index, path, owner, *, factory):
     """Decline executable/custom descriptors and hooks until their effects resolve."""
-    from . import mock_fixture_provenance as fixture
 
     if owner.decorator_list or owner.keywords:
         return False
@@ -4923,8 +4838,6 @@ def _app_factory_provider_closed(index, path, canonical):
 
 
 def _app_factory_module_provider_closed(index, path, tree, canonical):
-    from . import mock_fixture_provenance as fixture
-
     parents = index["source"].parents[path]
     if not fixture._app_provider_unchanged(index, path, tree, canonical):
         return False
@@ -4946,8 +4859,6 @@ def _app_factory_module_provider_closed(index, path, tree, canonical):
 
 
 def _app_factory_client_requests(index, path, function):
-    from . import mock_fixture_provenance as fixture
-
     clients = []
     for statement in function.body:
         requests = _app_factory_assigned_client_requests(
@@ -4955,10 +4866,11 @@ def _app_factory_client_requests(index, path, function):
         )
         if requests:
             clients.extend(requests)
-    if _app_factory_provider_closed(index, path, "rest_framework.test.APIClient"):
-        clients.extend(
-            _app_factory_inline_client_requests(index, path, function, fixture)
-        )
+    inline = _app_factory_inline_client_requests(index, path, function, fixture)
+    if inline and _app_factory_provider_closed(
+        index, path, "rest_framework.test.APIClient"
+    ):
+        clients.extend(inline)
     return clients
 
 
@@ -5055,7 +4967,6 @@ def _app_factory_response_asserted(function, call, parents):
     ):
         return False
     name = statement.targets[0].id
-    from . import mock_fixture_provenance as fixture
 
     if fixture._app_local_assignment(function, name) is not statement:
         return False
@@ -5087,8 +4998,6 @@ def application_plaintext_effect_evidence(index, path, literal, assignment, secr
 
 
 def _application_effect_cache_key(index, path, assignment):
-    from . import mock_fixture_provenance as fixture
-
     source = index["source"]
     inventory = tuple(
         sorted((source.relative(p), digest) for p, digest in source.inventory.items())
@@ -5115,8 +5024,6 @@ def _application_effect_cache_key(index, path, assignment):
 def _application_plaintext_effect_evidence_uncached(
     index, path, literal, assignment, secret
 ):
-    from . import mock_fixture_provenance as fixture
-
     function = index["source"].parents[path].get(id(assignment))
     if (
         not isinstance(function, ast.FunctionDef)
@@ -5199,7 +5106,6 @@ def _app_local_crypto_roundtrip(index, path, function, secret):
         return None
     token, encrypt = token_assignment.targets[0].id, token_assignment.value
     instance = encrypt.func.value.id
-    from . import mock_fixture_provenance as fixture
 
     instance_assignment = fixture._app_local_assignment(function, instance)
     if not instance_assignment or not isinstance(instance_assignment.value, ast.Call):
@@ -5305,8 +5211,6 @@ def _app_crypto_roundtrip_provider(index, pair):
     methods = _app_crypto_methods(path, owner, source)
     if methods is None:
         return None
-    from .credential_role_method_use_getter_audit import _member_mutated
-    from . import review_audits
 
     if (
         any(_member_mutated(owner, name) for name in methods if name != "__init__")
@@ -5351,7 +5255,6 @@ def _app_crypto_roundtrip_provider(index, pair):
 
 def _app_crypto_provider_imports(index):
     """Resolve captured source imports for the shared constructor-provider closure."""
-    from . import mock_fixture_provenance as fixture
 
     imports = {}
     for path, tree in index["modules"].items():
@@ -5400,8 +5303,6 @@ def _app_crypto_module_imports_for_statement(index, rows, fixture, scoped):
 
 
 def _app_crypto_fixture_constructor_inert(index, pair):
-    from . import mock_fixture_provenance as fixture
-
     assignment = pair["instance_assignment"]
     call = assignment.value if isinstance(assignment, ast.Assign) else None
     return bool(
@@ -5465,8 +5366,6 @@ def _app_crypto_method_arguments(method, names):
 
 
 def _app_crypto_aesgcm_call(index, path, function, call):
-    from . import mock_fixture_provenance as fixture
-
     return bool(
         isinstance(call, ast.Call)
         and fixture._app_expression_name(index, path, call.func, function)
@@ -5664,8 +5563,6 @@ def _app_crypto_decrypt(index, path, owner, method):
 
 
 def _app_plaintext_test_uses(index, path, function, secret, pair):
-    from . import mock_fixture_provenance as fixture
-
     if not _app_roundtrip_token_closed(index, path, function, pair):
         return None
     roots = [
@@ -5692,8 +5589,6 @@ def _app_plaintext_test_uses(index, path, function, secret, pair):
 
 
 def _app_roundtrip_token_closed(index, path, function, pair):
-    from . import mock_fixture_provenance as fixture
-
     token = pair["decrypt"].args[0]
     assignment = (
         fixture._app_local_assignment(function, token.id)
@@ -5720,8 +5615,6 @@ def _app_roundtrip_token_closed(index, path, function, pair):
 
 
 def _app_credential_source_row(index, path, node, role, name=""):
-    from . import mock_fixture_provenance as fixture
-
     source = index["source"]
     return {
         "path": source.relative(path),
@@ -5735,8 +5628,6 @@ def _app_credential_source_row(index, path, node, role, name=""):
 def _app_incomplete_plaintext_evidence(
     index, path, assignment, function, secret, reason
 ):
-    from . import mock_fixture_provenance as fixture
-
     origin = _app_credential_source_row(
         index, path, assignment, "plaintext_credential_origin", secret
     )
@@ -5764,7 +5655,6 @@ def _app_incomplete_plaintext_evidence(
 
 def application_identity_helper_epoch():
     """Bind every moved application audit predicate and its core callees."""
-    from .review_integrity import source_binding_helpers
 
     return (
         *source_binding_helpers(),
@@ -5969,3 +5859,7 @@ def application_identity_helper_epoch():
         _legacy.summarize_identity_effect,
         application_identity_helper_epoch,
     )
+
+
+# Fixture initialization reads our complete helper epoch, including on a cold import.
+from . import mock_fixture_provenance as fixture  # noqa: E402

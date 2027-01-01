@@ -28,7 +28,7 @@ approval boundaries; it does not claim to predict every future product domain.
 | Triage | Product need rejected | Preserve rationale; no promotion | Product Owner | Decision receipt; stop |
 | Triage | Product need deferred | Preserve rationale; no promotion | Product Owner | Decision receipt; revisit later |
 | Triage | Product need approved | Bind signal, triage, dock, and owner | Product Owner | Owner decision; promote |
-| Product Graph | Requirements or Gherkin missing | Write needs-input PRD draft; no mission | Human approval | Add missing product facts |
+| Product Graph | Requirements or Gherkin missing | Write needs-input PRD draft; no mission | Human approval | Add missing facts. Mark fenced scenarios `gherkin` or `feature` and [close the fence](PRODUCT_MISSIONS.md). |
 | Product Graph | Advisory actor, outcome, or UX gap | Compile but retain visible gap inventory | Human or auto-resolve review | Review gap before mission execution |
 | Product Graph | Complete supplied facts | Create stable requirements and bindings | Deterministic compiler | Product Graph; plan slices |
 | Slicing | Every requirement assigned once | Emit dependency-ordered vertical slices | Deterministic compiler | Value-slice receipt |
@@ -50,7 +50,7 @@ approval boundaries; it does not claim to predict every future product domain.
 | PR | Completion verified | Draft evidence-linked review packet | Reviewer | Review outcome, risk, screenshots, gates, rollback |
 | PR | Unproven claim remains | Label explicitly; do not promote to fact | Reviewer | Add evidence or remove claim |
 | Release | Merge, publish, deploy, signing, connector, or message requested | Require separate human authority | Release owner | Platform-specific approval and receipt |
-| Provider route | User selects provider/model and IDE | Enforce verified BYOK policy, quality floor, mission budget, credential presence, and cache rail | Mission owner/operator | `factory.provider-route.v1`; no provider call authority |
+| Provider route | User selects provider/model and IDE | Enforce verified BYOK policy, quality floor, mission budget, credential presence, and cache rail | Mission owner/operator | `factory.provider-route.v2`; no provider call authority |
 | Human interrupt | Owner pauses active creator or validator work | Preserve the chain, bind a revised-plan receipt, clear worker identity on resume | Mission owner | `factory.mission.human-interrupt.v1` plus plan revision receipt |
 | Release | Worker container route | Require reviewed image, registry, smoke input, host adapter, and rollback | Release owner | `container-host` route receipt |
 | Release | Web split-hosting route | Verify frontend, API, health, browser, and cross-origin behavior independently | Release owner | `split-hosting` route receipt |

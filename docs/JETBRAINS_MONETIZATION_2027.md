@@ -4,7 +4,7 @@
 
 FactoryLine's local proof core remains free. Optional **Freemium** Marketplace
 tiers are planned for **January 1, 2027**. Founding Proof Pro is grandfathered
-at **USD 5.95/month or USD 60/year**; standard Proof Pro is planned at
+at **USD 12.95/month or USD 139.95/year**; standard Proof Pro is planned at
 **USD 9/month or USD 90/year**; AppForge Builder is planned at **USD 24/month
 or USD 240/year**, with hosted execution metered separately. These future prices
 are not active and must not be shown as current before JetBrains approval.
@@ -25,7 +25,7 @@ Use this text on the Marketplace listing, README, release notes, and upgrade FAQ
 
 > **The local proof core stays free.** Subject to Marketplace approval,
 > FactoryLine AI Proof adds optional paid tiers on January 1, 2027. Founding
-> Proof Pro remains **$5.95/month or $60/year** for eligible early adopters;
+> Proof Pro remains **$12.95/month or $139.95/year** for eligible early adopters;
 > standard Proof Pro is planned at **$9/month or $90/year**, and AppForge Builder
 > at **$24/month or $240/year**. New users will receive a planned 30-day trial. The
 > open-source repository remains available; only the optional 2027.1.0
@@ -42,7 +42,7 @@ actually approves.
 
 | Field | Launch value | State |
 |---|---:|---|
-| Founding Proof Pro | USD 5.95/month or USD 60/year | grandfathered; not active |
+| Founding Proof Pro | USD 12.95/month or USD 139.95/year | grandfathered; not active |
 | Standard Proof Pro | USD 9/month or USD 90/year | scheduled; not active |
 | AppForge Builder | USD 24/month or USD 240/year | scheduled; hosted execution separate |
 | Effective date | 2027-01-01 | owner-approved |
@@ -126,13 +126,13 @@ two-business-day review window, send the prepared evidence below to
 - Clear the current unapproved listing update.
 - Publish 0.8.1 as the current free activation release only after clearance.
 - Replace concept art with real IDE screenshots and record the new baseline.
-- Keep the $5.95 monthly / $60 annual notice visibly marked as future-only.
+- Keep the $12.95 monthly / $139.95 annual notice visibly marked as future-only.
 
 ### October 1-31, 2026
 
 - Select trader status and complete vendor/trader/banking information.
 - Confirm the Freemium model and `PFACTORYLINE` Product Code with JetBrains.
-- Keep the owner-approved annual price at USD 60 per named seat; community
+- Keep the owner-approved annual price at USD 139.95 per named seat; community
   programs require their own approval.
 
 ### November 1-30, 2026
@@ -169,7 +169,7 @@ two-business-day review window, send the prepared evidence below to
 
 ```powershell
 python scripts/jetbrains_marketplace_status.py --plugin-id 33009 --require-clear --json
-python -m pytest -q tests/test_codex_metadata.py::test_pending_metadata_is_not_hidden_by_an_approved_version tests/test_codex_metadata.py::test_metadata_review_does_not_impersonate_a_queued_binary_update tests/test_codex_metadata.py::test_expected_version_must_be_present_approved_and_listed tests/test_codex_metadata.py::test_cli_require_clear_uses_distinct_pending_exit_code tests/test_codex_metadata.py::test_cli_can_require_only_an_open_binary_submission_slot tests/test_codex_metadata.py::test_cli_rejects_a_queued_binary_update tests/test_codex_metadata.py::test_cli_reports_unavailable_without_claiming_clear tests/test_publication_metadata.py tests/test_release_decision.py::test_intellij_workflow_cancels_superseded_commits_on_same_ref tests/test_release_decision.py::test_manifest_round_trip_binds_archive_and_release_inputs tests/test_release_decision.py::test_manifest_accepts_immutable_ci_retry_build_metadata tests/test_release_decision.py::test_manifest_rejects_tampered_archive tests/test_release_decision.py::test_manifest_rejects_mutable_or_malformed_inputs tests/test_release_decision.py::test_manifest_rejects_wrong_plugin_identity tests/test_release_decision.py::test_manifest_rejects_tag_plugin_version_mismatch tests/test_release_decision.py::test_intellij_required_checks_are_emitted_for_every_pull_request tests/test_release_decision.py::test_intellij_heavy_validation_is_scoped_without_suppressing_required_statuses tests/test_release_decision.py::test_marketplace_measurement_reports_only_observed_download_movement tests/test_release_decision.py::test_marketplace_measurement_requires_a_well_formed_baseline
+python -m pytest -q tests/test_change_review.py::test_pending_metadata_is_not_hidden_by_an_approved_version tests/test_change_review.py::test_metadata_review_does_not_impersonate_a_queued_binary_update tests/test_change_review.py::test_expected_version_must_be_present_approved_and_listed tests/test_change_review.py::test_cli_require_clear_uses_distinct_pending_exit_code tests/test_change_review.py::test_cli_can_require_only_an_open_binary_submission_slot tests/test_change_review.py::test_cli_rejects_a_queued_binary_update tests/test_change_review.py::test_cli_reports_unavailable_without_claiming_clear tests/test_publication_metadata.py tests/test_release_integrity.py::test_intellij_workflow_cancels_superseded_commits_on_same_ref tests/test_release_integrity.py::test_manifest_round_trip_binds_archive_and_release_inputs tests/test_release_integrity.py::test_manifest_accepts_immutable_ci_retry_build_metadata tests/test_release_integrity.py::test_manifest_rejects_tampered_archive tests/test_release_integrity.py::test_manifest_rejects_mutable_or_malformed_inputs tests/test_release_integrity.py::test_manifest_rejects_wrong_plugin_identity tests/test_release_integrity.py::test_manifest_rejects_tag_plugin_version_mismatch tests/test_release_integrity.py::test_intellij_required_checks_are_emitted_for_every_pull_request tests/test_release_integrity.py::test_intellij_heavy_validation_is_scoped_without_suppressing_required_statuses tests/test_release_integrity.py::test_marketplace_measurement_reports_only_observed_download_movement tests/test_release_integrity.py::test_marketplace_measurement_requires_a_well_formed_baseline
 Set-Location editors/intellij
 .\gradlew.bat check buildPlugin verifyPlugin marketplacePreflight
 ```
@@ -188,7 +188,7 @@ dated evidence reference:
 3. Product Code registered;
 4. license implementation and state tests green;
 5. Freemium ZIP sealed and independently verified;
-6. Sales Info submitted with $5.95 monthly / $60 annual per-seat pricing and trial;
+6. Sales Info submitted with $12.95 monthly / $139.95 annual per-seat pricing and trial;
 7. Freemium binary and model approved by JetBrains;
 8. public price notice, FAQ, and terms live;
 9. named support and rollback owner ready.

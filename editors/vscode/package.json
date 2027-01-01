@@ -2,8 +2,11 @@
   "name": "factoryline-vscode",
   "displayName": "FactoryLine",
   "description": "Review AI-assisted changes with source-bound findings and evidence from Code Factory.",
-  "version": "1.4.0",
+  "version": "2.1.6",
   "publisher": "zrk222",
+  "sponsor": {
+    "url": "https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00"
+  },
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -50,16 +53,19 @@
     "verifier-calibration"
   ],
   "activationEvents": [
+    "onStartupFinished",
     "onView:factorylineEvidence",
     "onCommand:factoryline.auditWorkspace",
     "onCommand:factoryline.copyAuditSummary",
     "onCommand:factoryline.assemble",
     "onCommand:factoryline.continue",
+    "onCommand:factoryline.continuePersisted",
     "onCommand:factoryline.verify",
     "onCommand:factoryline.openMeter",
     "onCommand:factoryline.openSavings",
     "onCommand:factoryline.openLatestReceipt",
     "onCommand:factoryline.openStudio",
+    "onCommand:factoryline.openLiveActivity",
     "onCommand:factoryline.openProductMissions",
     "onCommand:factoryline.openGraphOps",
     "onCommand:factoryline.openRequirementEvidence",
@@ -93,6 +99,10 @@
     },
     "commands": [
       {
+        "command": "factoryline.openLiveActivity",
+        "title": "FactoryLine: Open Live Activity"
+      },
+      {
         "command": "factoryline.auditWorkspace",
         "title": "FactoryLine: Run CF + ForgeLine Audits",
         "icon": "$(beaker)"
@@ -109,6 +119,10 @@
       {
         "command": "factoryline.continue",
         "title": "FactoryLine: Continue Assembly to Next Boundary"
+      },
+      {
+        "command": "factoryline.continuePersisted",
+        "title": "FactoryLine: Track or Resume Persisted Intent"
       },
       {
         "command": "factoryline.verify",
@@ -174,13 +188,13 @@
   },
   "scripts": {
     "compile": "tsc -p . && node scripts/bundle.mjs",
-    "test": "node --test scripts/audit-lockfile.test.mjs scripts/packaging-glob.test.cjs && node --test ../proof-client/test/client.test.cjs && npm run compile && node ./dist/test/receipt.test.js",
+    "test": "node --test scripts/audit-lockfile.test.mjs scripts/packaging-glob.test.cjs && node --test ../proof-client/test/client.test.cjs && npm run compile && node ./dist/test/receipt.test.js && node ./dist/test/decision_board.test.js && node --test ./dist/test/live.test.js",
     "audit": "node scripts/audit-lockfile.mjs",
     "package": "npm run test && vsce package --no-dependencies"
   },
   "overrides": {
-    "brace-expansion": "5.0.12",
-    "minimatch": "11.0.10",
+    "brace-expansion": "5.1.6",
+    "minimatch": "11.0.31",
     "@azure/msal-node": "7.1.1",
     "tinyglobby": "$tinyglobby"
   },

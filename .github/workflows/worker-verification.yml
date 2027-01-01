@@ -5,6 +5,7 @@ on:
       - deploy/deep-adapters/**
       - .dockerignore
       - factoryline/__init__.py
+      - factoryline/agent_contract.py
       - factoryline/assembly_process.py
       - factoryline/audit_taxonomy.py
       - factoryline/data/junie_pack.json
@@ -21,7 +22,8 @@ on:
       - scripts/verify_worker_cves*.mjs
       - scripts/verify_semgrep_surface.mjs
       - scripts/verify_php_interfile.mjs
-      - scripts/php_registered_pair.mjs
+      - scripts/php_registered_pair*.mjs
+      - scripts/verify_osv_feed_pin*.mjs
       - scripts/verify_polyglot_qualification.mjs
       - scripts/semgrep_mutation_controls*.mjs
       - scripts/recall_*.mjs
@@ -44,6 +46,7 @@ on:
       - deploy/deep-adapters/**
       - .dockerignore
       - factoryline/__init__.py
+      - factoryline/agent_contract.py
       - factoryline/assembly_process.py
       - factoryline/audit_taxonomy.py
       - factoryline/data/junie_pack.json
@@ -60,7 +63,8 @@ on:
       - scripts/verify_worker_cves*.mjs
       - scripts/verify_semgrep_surface.mjs
       - scripts/verify_php_interfile.mjs
-      - scripts/php_registered_pair.mjs
+      - scripts/php_registered_pair*.mjs
+      - scripts/verify_osv_feed_pin*.mjs
       - scripts/verify_polyglot_qualification.mjs
       - scripts/semgrep_mutation_controls*.mjs
       - scripts/recall_*.mjs
@@ -188,6 +192,7 @@ jobs:
           node --test scripts/select_worker_targets.test.mjs scripts/verify_worker_cves.test.mjs
           scripts/verify_osv_worker.test.mjs scripts/semgrep_mutation_controls.test.mjs
           scripts/recall_harness.test.mjs scripts/recall_codeql_pairs.test.mjs scripts/recall_observer.test.mjs
+          scripts/php_registered_pair.test.mjs scripts/verify_osv_feed_pin.test.mjs
   sink-coverage-controls:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -301,7 +306,11 @@ jobs:
           coverage = bundle["artifacts"]["coverage.json"]
           assert coverage["source_accounting"]["policy_excluded_paths"] == ["vendor/ignored.py"]
           assert coverage["source_accounting"]["measured_paths"] == ["app.py"]
-          assert coverage["errors"] == ["NATIVE_CHALLENGES_REQUIRED"]
+          assert coverage["source_accounting"]["state"] == "INCOMPLETE"
+          assert coverage["source_accounting"]["required_paths"] == ["app.py", "vendor/ignored.py"]
+          assert coverage["source_accounting"]["missing_paths"] == ["vendor/ignored.py"]
+          assert sorted(coverage["errors"]) == ["NATIVE_CHALLENGES_REQUIRED", "NATIVE_SOURCE_ACCOUNTING_REQUIRED"]
+          assert "SEMGREP_NATIVE_SOURCES_MISSING" in observed["gaps"]
           assert observed["state"] == "INCOMPLETE" and "OBLIGATION_COVERAGE_MISSING" in observed["gaps"]
           assert "SEMGREP_NATIVE_RULE_EXECUTION_UNVERIFIED" not in observed["gaps"]
           assert any(row["rule_id"].endswith("python.sink-param-to-path") for row in observed["findings"])

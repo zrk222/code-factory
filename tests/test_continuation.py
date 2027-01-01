@@ -20,7 +20,9 @@ from factoryline.live_feedback import LiveFeedbackError, run_live_feedback
 from factoryline.senior_assurance import _source_digest
 
 
-def _release_contract_fixture(root, feature, required_stages, *, path=None):
+def _release_contract_fixture(
+    root, feature, required_stages, *, path=None, sources=(), candidate=None
+):
     from factoryline.oracle_firewall import capture_intent_handoff, seal_oracle_contract
     from factoryline.release_contract import _sha
 
@@ -59,7 +61,7 @@ def _release_contract_fixture(root, feature, required_stages, *, path=None):
         "approval_rationale": "A human reviewed the release boundary.",
         "scope_paths": ["."],
         "handoff": handoff["path"],
-        "sources": [],
+        "sources": list(sources),
         "requirements": [rule("intent", "Preserve the approved intent.")],
         "forbidden_behaviors": [rule("weaken", "Do not weaken a required gate.")],
         "gates": [
@@ -106,11 +108,306 @@ def _release_contract_fixture(root, feature, required_stages, *, path=None):
         "required_stages": required_stages,
         "approved_by": "Release Owner",
     }
+    if candidate is not None:
+        core["candidate"] = candidate
     contract = {**core, "policy_digest": _sha(core)}
     destination = path or root / "custom" / f"{feature}.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(contract), encoding="utf-8")
     return destination, contract
+
+
+@pytest.fixture
+def package_intent(tmp_path):
+    import subprocess
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    (tmp_path / "app.py").write_text("print(1)\n", encoding="utf-8")
+    git("add", "app.py")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=cf@example.invalid",
+        "commit",
+        "-qm",
+        "app",
+    )
+    candidate = {"source_commit": git("rev-parse", "HEAD"), "source_version": "1.2.3"}
+    package = tmp_path / "boardroom.aab"
+    package.write_bytes(b"verified candidate artifact")
+    manifest = tmp_path / "package.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema": "factory.release-package.v1",
+                "candidate": candidate,
+                "package": {
+                    "path": package.name,
+                    "sha256": hashlib.sha256(package.read_bytes()).hexdigest(),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    contract, _ = _release_contract_fixture(
+        tmp_path,
+        "feature",
+        ["specline:strict"],
+        candidate=candidate,
+        sources=[
+            {
+                "id": "release-package",
+                "origin": "human_confirmed",
+                "path": manifest.name,
+            }
+        ],
+    )
+    directory = tmp_path / ".factory/continuation/feature"
+    return contract, package, directory
+
+
+def test_persisted_package_waits_and_resumes_exact_verified_intent(
+    tmp_path, monkeypatch, capsys, package_intent
+):
+    from factoryline.cli import main
+    from factoryline.continuation import persist_release_intent, persisted_intent_view
+
+    contract, package, directory = package_intent
+    run_id = "b" * 32
+    phase = ["waiting_for_human", "completed"]
+    artifact_bytes = package.read_bytes()
+    package.unlink()
+
+    def assembly(root, feature, *, release_contract_path):
+        assert release_contract_path == contract
+        competing = persist_release_intent(root, feature)
+        assert competing["status"] == "BLOCKED" and "busy" in competing["detail"]
+        status = phase.pop(0)
+        if status == "completed":
+            package.write_bytes(artifact_bytes)
+        return {
+            "status": status,
+            "run_id": run_id,
+            "paused_at": "architecture_approval",
+        }
+
+    def strict_release(root, feature, **args):
+        assert args == {
+            "strict_release": True,
+            "release_contract_path": contract,
+            "sequence_run_id": run_id,
+        }
+        return {
+            "release_ready": True,
+            "release_contract": json.loads(contract.read_text(encoding="utf-8")),
+            "sequence": {"ok": True, "stages": [{"receipt_sha256": "c" * 64}]},
+        }
+
+    monkeypatch.setattr("factoryline.continuation.continue_assembly", assembly)
+    monkeypatch.setattr("factoryline.verification.verify_feature", strict_release)
+    argv = [
+        "continue",
+        "feature",
+        "--persist-intent",
+        "--root",
+        str(tmp_path),
+        "--summary-json",
+    ]
+    assert (
+        main([*argv, "--release-contract", str(contract), "--package", str(package)])
+        == 3
+    )
+    waiting = json.loads(capsys.readouterr().out)
+    assert waiting["status"] == "WAITING_FOR_HUMAN"
+    assert waiting["checkpoint"] == "architecture_approval"
+    assert waiting["resume_argv"] == [
+        "factory",
+        "continue",
+        "feature",
+        "--persist-intent",
+    ]
+    assert (
+        persisted_intent_view(tmp_path, "feature")["checkpoint"]
+        == "architecture_approval"
+    )
+    assert persisted_intent_view(tmp_path, "feature")["run_id"] == run_id
+    from factoryline.live_activity import LiveActivity
+    from factoryline.studio import _ActivityHandler
+
+    active = LiveActivity(tmp_path, run_id, "feature", 1)
+    active.start()
+    active.finish("waiting_for_human", paused_at="architecture_approval")
+    status = _ActivityHandler._package_status(None, tmp_path)
+    assert status["checkpoint"] == "architecture_approval"
+    assert status["status"] == "WAITING_FOR_HUMAN"
+    assert "resume_argv" not in status and "package" not in status
+    assert not (directory / "deliverable").exists()
+
+    assert main(argv) == 0
+    ready = json.loads(capsys.readouterr().out)
+    delivered = tmp_path / ready["package"]
+    assert ready["status"] == "LOCAL_PACKAGE_READY"
+    assert delivered.read_bytes() == package.read_bytes()
+    assert json.loads((directory / "package-receipt.json").read_text()) == ready
+    view = persisted_intent_view(tmp_path, "feature")
+    assert view["package_sha256"] == ready["package_sha256"]
+    assert view["sequence_receipts_sha256"] == ready["sequence_receipts_sha256"]
+    assert "package" not in view
+    assert (
+        main(
+            [
+                "continue",
+                "feature",
+                "--root",
+                str(tmp_path),
+                "--intent-status",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out) == view
+    assert main(argv) == 0
+    assert json.loads(capsys.readouterr().out) == ready
+
+    delivered.write_bytes(b"different release")
+    assert persisted_intent_view(tmp_path, "feature") is None
+    assert main(argv) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "BLOCKED"
+    assert delivered.read_bytes() == b"different release"
+
+
+def test_persisted_package_blocks_incomplete_release_and_changed_inputs(
+    tmp_path, monkeypatch, package_intent
+):
+    from factoryline.continuation import persist_release_intent, persisted_intent_view
+
+    contract, package, directory = package_intent
+    calls = []
+
+    def assembly(*args, **kwargs):
+        calls.append(1)
+        return {"status": "completed", "run_id": "b" * 32}
+
+    monkeypatch.setattr("factoryline.continuation.continue_assembly", assembly)
+    result = persist_release_intent(tmp_path, "feature", contract, package)
+    assert result["status"] == "BLOCKED"
+    assert "strict release" in result["detail"]
+    assert "SEQUENCE_PLAN_MISSING" in result["detail"]
+    assert not (directory / "completed-run.json").exists()
+    assert (directory / "intent.json").is_file()
+    assert not (directory / "deliverable").exists()
+
+    copied_contract = contract.with_name("copied.json")
+    copied_contract.write_bytes(contract.read_bytes())
+    assert (
+        persist_release_intent(tmp_path, "feature", copied_contract)["status"]
+        == "BLOCKED"
+    )
+    alias = package.with_name("other.aab")
+    alias.write_bytes(package.read_bytes())
+    assert (
+        persist_release_intent(tmp_path, "feature", package=alias)["status"]
+        == "BLOCKED"
+    )
+    alias.unlink()
+    try:
+        alias.symlink_to(package)
+    except OSError:
+        pass
+    else:
+        result = persist_release_intent(tmp_path, "feature", package=alias)
+        assert result["status"] == "BLOCKED" and "symbolic links" in result["detail"]
+    package.write_bytes(b"different release")
+    assert persist_release_intent(tmp_path, "feature")["status"] == "BLOCKED"
+    assert persisted_intent_view(tmp_path, "feature") is None
+    package.unlink()
+    assert persist_release_intent(tmp_path, "feature")["status"] == "BLOCKED"
+    assert calls == [1]
+
+
+def test_persisted_package_rejects_missing_oracle_before_assembly(
+    tmp_path, monkeypatch, package_intent
+):
+    from factoryline.continuation import persist_release_intent
+
+    contract, package, directory = package_intent
+    declared = json.loads(contract.read_text(encoding="utf-8"))
+    (tmp_path / declared["oracle_contract"]).unlink()
+    monkeypatch.setattr(
+        "factoryline.continuation.continue_assembly",
+        lambda *args, **kwargs: pytest.fail(
+            "missing Oracle must block before Assembly"
+        ),
+    )
+    assert (
+        persist_release_intent(tmp_path, "feature", contract, package)["status"]
+        == "BLOCKED"
+    )
+    assert not (directory / "intent.json").exists()
+
+
+@pytest.mark.parametrize("staged", [True, False])
+def test_persisted_package_refuses_dirty_candidate(tmp_path, package_intent, staged):
+    import subprocess
+    from factoryline.continuation import persist_release_intent
+
+    contract, package, directory = package_intent
+    (tmp_path / "app.py").write_text("print(2)\n", encoding="utf-8")
+    if staged:
+        subprocess.run(["git", "add", "app.py"], cwd=tmp_path, check=True)
+    result = persist_release_intent(tmp_path, "feature", contract, package)
+    assert result["status"] == "BLOCKED" and "tracked" in result["detail"]
+    assert not (directory / "intent.json").exists()
+
+
+def test_persisted_package_retries_delivery_from_completed_run(
+    tmp_path, monkeypatch, package_intent
+):
+    from factoryline.continuation import persist_release_intent, persisted_intent_view
+
+    contract, package, directory = package_intent
+    artifact = package.read_bytes()
+    package.unlink()
+    run_id = "b" * 32
+    monkeypatch.setattr(
+        "factoryline.continuation.continue_assembly",
+        lambda *args, **kwargs: {"status": "completed", "run_id": run_id},
+    )
+    monkeypatch.setattr(
+        "factoryline.continuation._strict_package_evidence", lambda *args: "c" * 64
+    )
+    result = persist_release_intent(tmp_path, "feature", contract, package)
+    assert result["status"] == "BLOCKED" and result["run_id"] == run_id
+    assert (directory / "completed-run.json").exists()
+    assert not (directory / "deliverable").exists()
+    package.write_bytes(artifact)
+    with monkeypatch.context() as drift:
+        drift.setattr(
+            "factoryline.continuation._strict_package_evidence", lambda *args: "d" * 64
+        )
+        changed = persist_release_intent(tmp_path, "feature")
+        assert (
+            changed["status"] == "BLOCKED" and "sequence changed" in changed["detail"]
+        )
+        assert not (directory / "deliverable").exists()
+    monkeypatch.setattr(
+        "factoryline.continuation.continue_assembly",
+        lambda *args, **kwargs: pytest.fail("retry must reuse completed Assembly run"),
+    )
+    result = persist_release_intent(tmp_path, "feature")
+    assert result["status"] == "LOCAL_PACKAGE_READY" and result["run_id"] == run_id
+    checkpoint = directory / "completed-run.json"
+    original = checkpoint.read_bytes()
+    checkpoint.unlink()
+    assert persisted_intent_view(tmp_path, "feature") is None
+    assert persist_release_intent(tmp_path, "feature")["status"] == "BLOCKED"
+    checkpoint.write_bytes(original)
+    assert persist_release_intent(tmp_path, "feature") == result
 
 
 def _pause_custom_contract(tmp_path, monkeypatch):
@@ -153,6 +450,20 @@ def test_feature_inference_requires_exactly_one_candidate(tmp_path):
     with pytest.raises(ContinuationError) as error:
         resolve_feature(tmp_path, None)
     assert error.value.candidates == ["only", "other"]
+
+
+def test_assembly_and_resume_share_nested_and_legacy_contract_resolution(tmp_path):
+    from factoryline.contract import _ssat_contract
+
+    nested = tmp_path / "specs" / "ssat" / "feature.ssat.yaml"
+    nested.parent.mkdir(parents=True)
+    legacy = tmp_path / "feature.ssat.yaml"
+    canonical = tmp_path / "specs" / legacy.name
+    for candidate in (legacy, nested, canonical):
+        candidate.write_text("schema: x", encoding="utf-8")
+        assert resolve_ssat(tmp_path, "feature") == candidate
+        assert _ssat_contract(tmp_path, "feature") == candidate
+    assert resolve_ssat(tmp_path, "feat") is None
 
 
 def test_ssat_resolution_prefers_specs_and_never_fuzzy_matches(tmp_path):
@@ -647,6 +958,88 @@ def test_assemble_rejects_missing_custom_contract_before_stages(
     assert payload["code"] == "RELEASE_CONTRACT_INPUT_INVALID"
     assert str(tmp_path) not in payload["message"]
     assert calls == []
+
+
+def test_restart_binds_failed_stage_archive_and_current_candidate(
+    tmp_path, monkeypatch
+):
+    from factoryline import assembly, release_candidate
+    from factoryline.release_contract import _sha
+
+    feature = "feature"
+    path, old = _release_contract_fixture(tmp_path, feature, ["specline:strict"])
+    archive = tmp_path / "prior.json"
+    archive.write_bytes(path.read_bytes())
+    _, digest = assembly._read_release_contract(tmp_path, feature, path)
+    write = assembly._write_release_checkpoint
+    write(
+        tmp_path,
+        feature,
+        "failed",
+        path,
+        old,
+        digest,
+        {"checkpoint_parent_revision": 0, "halted_at": "specline:strict"},
+        dry_run=False,
+    )
+    records = assembly._release_checkpoint_records(tmp_path, feature)
+    core = {k: v for k, v in old.items() if k != "policy_digest"}
+    core["candidate"] = {
+        "source_commit": "a" * 40,
+        "source_version": "1.0.0",
+        "artifact_versions": {"python": "1.0.0"},
+    }
+
+    def update(**kwargs):
+        updated = {**core, **kwargs}
+        path.write_text(
+            json.dumps({**updated, "policy_digest": _sha(updated)}), encoding="utf-8"
+        )
+
+    update()
+    monkeypatch.setattr(
+        release_candidate, "source_snapshot", lambda _: {"ok": True, "commit": "a" * 40}
+    )
+
+    def restart():
+        return assembly._restart_policy(tmp_path, feature, path, archive, records)
+
+    with pytest.raises(ValueError, match="has changed"):
+        assembly.resolve_continuation_release_contract(tmp_path, feature, path)
+    update(approved_by="Different Owner")
+    with pytest.raises(ValueError, match="requirements"):
+        restart()
+    update()
+    original = archive.read_bytes()
+    archive.write_bytes(original + b" ")
+    with pytest.raises(ValueError, match="archived policy"):
+        restart()
+    archive.write_bytes(original)
+    _, new, new_hash, prior = restart()
+    assert prior == "failed"
+    write(
+        tmp_path,
+        feature,
+        "next",
+        path,
+        new,
+        new_hash,
+        {
+            "checkpoint_parent_revision": 1,
+            "replaces_failed_run": prior,
+            "paused_at": "author_spec",
+        },
+        dry_run=False,
+    )
+    records = sorted(
+        assembly._release_checkpoint_records(tmp_path, feature),
+        key=lambda r: r["revision"],
+    )
+    assert [r["run_id"] for r in records] == ["failed", "next"]
+    assert records[0]["_failed_stage"] == "specline:strict"
+    archive.write_bytes(path.read_bytes())
+    with pytest.raises(ValueError, match="human pause"):
+        restart()
 
 
 def test_checkpoint_inventory_ambiguity_blocks_before_stages(tmp_path, monkeypatch):
@@ -1595,3 +1988,401 @@ def test_fix_cli_stopped_rejects_history_before_unbounded_read(
     result = json.loads(capsys.readouterr().err)
     assert code == 2
     assert result["authority"] == "none"
+
+
+@pytest.mark.parametrize(
+    "old_behavior",
+    ["assertion", "already_passes", "import_error"],
+)
+def test_incident_regression_requires_exact_committed_proof(tmp_path, old_behavior):
+    import subprocess
+    from time import monotonic
+
+    from factoryline import compat_sha
+    from factoryline.live_feedback import (
+        load_incident_regression,
+        verify_incident_regression,
+    )
+
+    root = tmp_path / "repo"
+    root.mkdir()
+
+    def git(*args):
+        return (
+            subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.PIPE)
+            .decode()
+            .strip()
+        )
+
+    git("init")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    source = root / "sample.py"
+    test = root / "test_sample.py"
+    old_source = {
+        "assertion": "def answer(): return 1\n",
+        "already_passes": "def answer(): return 2  # older\n",
+        "import_error": "import fixture_missing_dependency_for_incident\ndef answer(): return 1\n",
+    }
+    source.write_text(old_source[old_behavior], encoding="utf-8")
+    test.write_text("def test_answer(): pass\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "deployment")
+    deployment = git("rev-parse", "HEAD")
+    source.write_text("def answer(): return 2\n", encoding="utf-8")
+    test.write_text(
+        "from sample import answer\n\ndef test_answer(): assert answer() == 2\n",
+        encoding="utf-8",
+    )
+    git("add", ".")
+    git("commit", "-m", "revision")
+    head = git("rev-parse", "HEAD")
+    incident_path = tmp_path / "incident.json"
+    raw = json.dumps(
+        {
+            "schema": "factory.incident-regression.v1",
+            "incident_id": "INC-123",
+            "deployment_revision": deployment,
+            "affected_file": "sample.py",
+            "test_nodeid": "test_sample.py::test_answer",
+            "changed_function": "answer",
+            "acceptance": "Check the answer for a handled request.",
+        }
+    ).encode()
+    incident_path.write_bytes(raw)
+    pin = hashlib.sha256(raw).hexdigest()
+    incident = load_incident_regression(incident_path, pin)
+    with pytest.raises(ValueError, match="digest"):
+        load_incident_regression(incident_path, "0" * 64)
+    subject = {
+        "function": "sample.py:answer",
+        "test": "test_sample.py::test_answer",
+        "interpreter": sys.executable,
+    }
+    core = {
+        "schema": "factory.first-proof.v1",
+        "marker": "TEST_CAUGHT_BREAK",
+        "demo": False,
+        "subject": subject,
+        "proof_receipt_sha256": "a" * 64,
+    }
+    snapshot = {
+        "base": deployment,
+        "head": head,
+        "paths": ["sample.py", "test_sample.py"],
+    }
+
+    def verify(activation, *, context=None, time_limit=None):
+        return verify_incident_regression(
+            root,
+            incident,
+            activation,
+            snapshot=context or snapshot,
+            deadline=monotonic() + 150 if time_limit is None else time_limit,
+        )
+
+    activation = {**core, "receipt_sha256": compat_sha(core)}
+    generated = root / ".factory/adoption/first-proof"
+    generated.mkdir(parents=True)
+    (generated / "activation.json").write_text("{}", encoding="utf-8")
+    if old_behavior != "assertion":
+        with pytest.raises(
+            ValueError, match="Previous deployment module did not fail by assertion"
+        ):
+            verify(activation)
+        assert incident_path.read_bytes() == raw
+        return
+    result = verify(activation)
+    assert result["negative_control"]["incident_record_sha256"] == pin
+    assert (
+        result["negative_control"]["first_proof_activation_sha256"]
+        == activation["receipt_sha256"]
+    )
+    assert result["negative_control"]["deployment_revision"] == deployment
+    assert result["negative_control"]["snapshot_revision"] == head
+    assert result["negative_control"]["current"]["outcome"] == "passed"
+    assert (
+        result["negative_control"]["deployment_module"]["outcome"] == "assertion_failed"
+    )
+    assert (
+        result["negative_control"]["current"]["module_sha256"]
+        != result["negative_control"]["deployment_module"]["module_sha256"]
+    )
+    assert result["state"] == "VERIFIED"
+    assert result["incident_id"] == "INC-123" and result["record_sha256"] == pin
+    assert result["first_proof_activation_sha256"] == activation["receipt_sha256"]
+    assert "acceptance" not in result and incident_path.read_bytes() == raw
+    with pytest.raises(ValueError, match="exact incident"):
+        verify({**activation, "observed_at": "changed"})
+    other = {**core, "subject": {**subject, "test": "test_sample.py::unrelated"}}
+    with pytest.raises(ValueError, match="exact incident"):
+        verify({**other, "receipt_sha256": compat_sha(other)})
+    with pytest.raises(ValueError, match="contents have not changed"):
+        verify(activation, context={**snapshot, "base": head})
+    with pytest.raises(ValueError, match="deadline"):
+        verify(activation, time_limit=monotonic() - 1)
+    source.write_text("uncommitted drift\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="snapshot changed"):
+        verify(activation)
+
+
+def test_persisted_package_uses_real_strict_sequence_receipts(
+    tmp_path, monkeypatch, capsys, package_intent
+):
+    from test_assembly import STAGES, _bound_ship_fixture
+
+    from factoryline import verification
+    from factoryline.cli import main
+    from factoryline.contract import Receipt
+    from factoryline.release_contract import _sha
+
+    contract, package, _ = package_intent
+    feature = "feature"
+    run_id = "a" * 32
+    policy = json.loads(contract.read_text(encoding="utf-8"))
+    policy.pop("policy_digest")
+    policy["required_stages"] = STAGES
+    policy["policy_digest"] = _sha(policy)
+    contract.write_text(json.dumps(policy), encoding="utf-8")
+
+    ticks = iter(f"2026-11-23T08:00:{tick:02d}+00:00" for tick in range(60))
+    monkeypatch.setattr(verification, "_now", lambda: next(ticks))
+    manifest = verification.declare_sequence(tmp_path, feature, run_id, STAGES)
+    ship_outputs = _bound_ship_fixture(tmp_path, feature, monkeypatch)
+    for position, stage_id in enumerate(STAGES, 1):
+        verification.record_intent(tmp_path, feature, run_id, position)
+        module, stage = stage_id.split(":")
+        receipt_path = Receipt(
+            module,
+            stage,
+            feature,
+            True,
+            inputs={
+                **verification.sequence_binding(manifest, position),
+                "oracle_contract_sha256": policy["oracle_contract_sha256"],
+                "release_contract_policy_digest": policy["policy_digest"],
+            },
+            outputs=ship_outputs if stage_id == "forgeline:ship" else {},
+            ts=verification._now(),
+        ).write(tmp_path)
+        verification.record_outcome(tmp_path, feature, run_id, position, receipt_path)
+
+    completed_runs = iter([{"status": "completed", "run_id": run_id}])
+    monkeypatch.setattr(
+        "factoryline.continuation.continue_assembly",
+        lambda *args, **kwargs: next(completed_runs),
+    )
+    argv = [
+        "continue",
+        feature,
+        "--root",
+        str(tmp_path),
+        "--persist-intent",
+        "--summary-json",
+    ]
+    assert (
+        main([*argv, "--release-contract", str(contract), "--package", str(package)])
+        == 0
+    )
+    ready = json.loads(capsys.readouterr().out)
+    assert ready["status"] == "LOCAL_PACKAGE_READY"
+    assert ready["run_id"] == run_id
+    delivered = tmp_path / ready["package"]
+    assert delivered.read_bytes() == package.read_bytes()
+
+    assert main(argv) == 0
+    assert json.loads(capsys.readouterr().out) == ready
+    assert delivered.read_bytes() == package.read_bytes()
+
+    from factoryline.live_activity import LiveActivity
+    from factoryline.studio import _ActivityHandler
+
+    activity = LiveActivity(tmp_path, run_id, feature, len(STAGES))
+    activity.start()
+    assert _ActivityHandler._package_status(None, tmp_path) == {"status": "UNVERIFIED"}
+    activity.finish("completed")
+    status = _ActivityHandler._package_status(None, tmp_path)
+    assert (
+        status["status"] == "LOCAL_PACKAGE_READY"
+        and status["receipt"] == ready["state_sha256"]
+    )
+    other = LiveActivity(tmp_path, "b" * 32, feature, len(STAGES))
+    other.start()
+    other.finish("completed")
+    assert _ActivityHandler._package_status(None, tmp_path) == {"status": "UNVERIFIED"}
+
+    receipt_path.write_text("{}", encoding="utf-8")
+    assert main(argv) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "BLOCKED"
+    assert delivered.read_bytes() == package.read_bytes()
+
+
+def test_intent_status_and_stop_hook_never_launch_stages(tmp_path, monkeypatch, capsys):
+    import io
+    import sys
+    from factoryline.cli import main
+    from factoryline import continuation
+
+    flags = ["continue", "feature", "--root", str(tmp_path)]
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("status must not run or persist the assembly")
+
+    monkeypatch.setattr(continuation, "continue_assembly", forbidden)
+    monkeypatch.setattr(continuation, "persist_release_intent", forbidden)
+    assert continuation.intent_status(tmp_path, "feature") == {"state": "not_started"}
+    assert main([*flags, "--intent-status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"state": "not_started"}
+    assert main([*flags, "--intent-status", "--persist-intent"]) == 2
+    capsys.readouterr()
+    assert not (tmp_path / ".factory" / "continuation" / "feature").exists()
+    directory = tmp_path / ".factory" / "continuation" / "feature"
+    directory.mkdir(parents=True)
+    assert continuation.intent_status(tmp_path, "feature") == {"state": "stale"}
+
+    def decide(active, **custom):
+        event = dict(hook_event_name="Stop", stop_hook_active=active, cwd=str(tmp_path))
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({**event, **custom})))
+        assert main([*flags, "--stop-hook"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    assert decide(False)["decision"] == "block"
+    assert decide(True) == {}
+    for status in ("WAITING_FOR_HUMAN", "LOCAL_PACKAGE_READY", "BLOCKED"):
+        monkeypatch.setattr(
+            continuation, "persisted_intent_view", lambda *args: dict(status=status)
+        )
+        response = decide(False, last_assistant_message="Not a directive")
+        assert ("decision" in response) == (status == "BLOCKED")
+        assert "Not a directive" not in str(response)
+    with pytest.raises(ValueError, match="roots must match"):
+        continuation._stop_decision(
+            {},
+            dict(hook_event_name="Stop", cwd=str(tmp_path.parent)),
+            tmp_path,
+            "feature",
+        )
+    with pytest.raises(ValueError):
+        continuation.intent_status(tmp_path, "../other")
+
+
+def test_polymath_handoff_binds_the_current_receipt_and_never_relays_user_text(
+    tmp_path, monkeypatch, capsys
+):
+    from argparse import Namespace
+    from factoryline import continuation, live_activity
+
+    report = dict(
+        receipt_sha256="a" * 64,
+        receipt_bound=True,
+        review=dict(
+            priority="reliability",
+            repair="hsf",
+            next_action="untrusted",
+            lenses={
+                name: dict(state="limited")
+                for name in (
+                    "correctness",
+                    "security",
+                    "performance",
+                    "ux",
+                    "reliability",
+                )
+            },
+        ),
+    )
+    context = dict(state="match", receipt="a" * 64)
+    monkeypatch.setattr(live_activity, "_review_context", lambda root, check: context)
+    monkeypatch.setattr(
+        live_activity, "_workspace_operations", lambda root: ([], report)
+    )
+    result = continuation._polymath_handoff(tmp_path, "sample")
+    assert "HSF" in result and "untrusted" not in result
+    report["receipt_sha256"] = "b" * 64
+    assert not continuation._polymath_handoff(tmp_path, "sample")
+    context["state"] = "changed"
+    report["receipt_sha256"] = context["receipt"]
+    assert not continuation._polymath_handoff(tmp_path, "sample")
+    args = Namespace(
+        persist_intent=False,
+        dry_run=False,
+        package=None,
+        release_contract=None,
+        usage_json=None,
+        feature="sample",
+        root=tmp_path,
+        stop_hook=False,
+    )
+    assert continuation.intent_readback(args) == 0
+    assert json.loads(capsys.readouterr().out) == {"state": "not_started"}
+
+
+@pytest.mark.parametrize(
+    ("evidence", "message"),
+    [
+        ("missing", "evidence is missing"),
+        ("unbound", "evidence is unverified"),
+        ("failed", "request an authorized retest"),
+    ],
+)
+def test_stop_hook_separates_audit_checkpoints_from_local_retries(
+    tmp_path, monkeypatch, evidence, message
+):
+    from factoryline import cli_first_lap, continuation, live_activity as live
+    from factoryline import repo_coordination as git
+
+    lane = dict(lane="red_team", state="BLOCK", notes="PRIVATE_REPORT")
+    if evidence == "failed":
+        lane.update(verdict="failed", receipt_sha256="b" * 64)
+    snapshot = dict(
+        base="a" * 40, head="b" * 40, change_sha256="c" * 64, paths=["app.py"]
+    )
+    report = cli_first_lap._seal_check(
+        dict(
+            schema="factory.check.v1",
+            task="fix",
+            scope="pr",
+            verdict="BLOCK",
+            elapsed_ms=5,
+            budget_seconds=10,
+            snapshot=snapshot,
+            security_controls=dict(missing_required=["red_team"]),
+            lanes=[] if evidence == "missing" else [lane],
+        )
+    )
+    monkeypatch.setattr(git, "_check_snapshot", lambda *_: snapshot)
+    monkeypatch.setattr(git, "_check_git", lambda *_: b"b" * 40 + b"\nmain\n")
+    with live.app_scope(live.client_app("claude")):
+        op = live.LiveOperation(
+            live.live_directory(tmp_path, create=True), "factory", "check", "claude"
+        )
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        live.record_daily_check(tmp_path, report)
+        op.record(status="finished", exit_code=2)
+    reads = []
+    original = live._workspace_operations
+
+    def read(root):
+        reads.append(root)
+        return original(root)
+
+    monkeypatch.setattr(live, "_workspace_operations", read)
+    event = dict(hook_event_name="Stop", cwd=str(tmp_path), stop_hook_active=False)
+    view = dict(status="BLOCKED")
+
+    def decide():
+        return continuation._stop_decision(view, event, tmp_path, "sample")
+
+    response = decide()
+    assert response["decision"] == "block" and message in response["reason"]
+    assert report["receipt_sha256"] in response["reason"]
+    assert "Do not start an audit" in response["reason"]
+    assert "--persist-intent" not in str(response) and "PRIVATE_REPORT" not in str(
+        response
+    )
+    assert reads == [tmp_path]
+    snapshot["change_sha256"] = "d" * 64
+    assert "RED-TEAM" not in decide()["reason"]
+    event["stop_hook_active"] = True
+    assert decide() == {}
+    assert reads == [tmp_path, tmp_path]

@@ -1,0 +1,6 @@
+{
+  "name": "code-factory-live",
+  "version": "1.0.1",
+  "author": {"name": "Richard Katz"},
+  "description": "Use local Code Factory checks by default in Claude Code. Requires a factory CLI with agent claude-start and agent stop-gate."
+}

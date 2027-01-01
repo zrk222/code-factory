@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 import textwrap
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
 from factoryline.review_audits import security_scan
+from conftest import run_script
 
 
 @pytest.mark.parametrize("capture", ["ast-only", "missing", "incomplete"])
@@ -197,7 +199,13 @@ def test_security_scan_reports_statically_truthy_assertions(
         f"def compute(): return 1\ndef test_behavior():\n    {assertion}\n",
         encoding="utf-8",
     )
-    report = security_scan(tmp_path, cache_enabled=False)
+    expected = (
+        pytest.warns(SyntaxWarning, match="assertion is always true")
+        if assertion == "assert (compute(), expected)"
+        else nullcontext()
+    )
+    with expected:
+        report = security_scan(tmp_path, cache_enabled=False)
     findings = [
         item
         for item in report["findings"]
@@ -232,7 +240,8 @@ def test_specific_local_defect_survives_an_independent_strong_assertion(tmp_path
         "    assert (compute(), 1)\n",
         encoding="utf-8",
     )
-    report = security_scan(tmp_path, cache_enabled=False)
+    with pytest.warns(SyntaxWarning, match="assertion is always true"):
+        report = security_scan(tmp_path, cache_enabled=False)
     findings = [
         item
         for item in report["findings"]
@@ -265,17 +274,54 @@ def test_discarded_comparison_requires_whole_body_completion(tmp_path, body, exp
         assert report["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
 
 
-def test_comparison_result_consumed_with_side_effect_is_not_discarded(tmp_path):
-    (tmp_path / "test_effect.py").write_text(
-        "seen = []\n"
-        "def inspect():\n    seen.append('called')\n    return 1\n"
-        "def test_effect():\n"
-        "    seen.append(inspect() == 1)\n"
-        "    assert seen == ['called', True]\n",
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2"),
+    [
+        pytest.param(
+            "seen = []\n"
+            "def inspect():\n    seen.append('called')\n    return 1\n"
+            "def test_effect():\n"
+            "    seen.append(inspect() == 1)\n"
+            "    assert seen == ['called', True]\n",
+            "QUALITY_WEAK_TEST_ORACLE",
+            "test_effect.py",
+            id="test_comparison_result_consumed_with_side_effect_is_not_discarded",
+        ),
+        pytest.param(
+            "import click\ncli = None\n"
+            "def test_cli():\n    global cli\n"
+            "    @click.command()\n    def cli():\n        assert compute() == 7\n"
+            "    globals().get('cli')\n"
+            "def teardown_function():\n    cli.main([], standalone_mode=False)\n",
+            "QUALITY_WEAK_TEST_ORACLE",
+            "test_cli.py",
+            id="test_global_callback_binding_is_not_proven_uninvoked",
+        ),
+        pytest.param(
+            "def isinstance(value, expected): return value == expected\n"
+            "def object(): return 'ok'\n"
+            "def test_provider(): assert isinstance(object(), str)\n",
+            "QUALITY_WEAK_TEST_ORACLE",
+            "test_provider.py",
+            id="test_shadowed_type_providers_are_not_treated_as_universal_builtin",
+        ),
+        pytest.param(
+            "def test_case(obj):\n    assert obj is not obj\n",
+            "QUALITY_HOLLOW_TEST",
+            "test_identity.py",
+            id="test_inverse_self_identity_is_not_hollow",
+        ),
+    ],
+)
+def test_comparison_result_consumed_with_side_effect_is_not_discarded_cases(
+    case_0, case_1, case_2, tmp_path
+):
+    (tmp_path / case_2).write_text(
+        case_0,
         encoding="utf-8",
     )
     report = security_scan(tmp_path, cache_enabled=False)
-    assert "QUALITY_WEAK_TEST_ORACLE" not in report["finding_counts"]
+    assert case_1 not in report["finding_counts"]
 
 
 def test_real_stacked_click_callback_remains_actionable(tmp_path):
@@ -298,19 +344,6 @@ def test_real_stacked_click_callback_remains_actionable(tmp_path):
     assert findings[0]["severity"] == "MEDIUM"
     assert "never invoked or referenced" in findings[0]["message"]
     assert findings[0]["facts"]["whole_test_oracle"] == "UNASSESSED"
-
-
-def test_global_callback_binding_is_not_proven_uninvoked(tmp_path):
-    (tmp_path / "test_cli.py").write_text(
-        "import click\ncli = None\n"
-        "def test_cli():\n    global cli\n"
-        "    @click.command()\n    def cli():\n        assert compute() == 7\n"
-        "    globals().get('cli')\n"
-        "def teardown_function():\n    cli.main([], standalone_mode=False)\n",
-        encoding="utf-8",
-    )
-    report = security_scan(tmp_path, cache_enabled=False)
-    assert "QUALITY_WEAK_TEST_ORACLE" not in report["finding_counts"]
 
 
 @pytest.mark.parametrize(
@@ -352,17 +385,6 @@ def test_meaningful_click_callback_is_not_downgraded(tmp_path):
     report = security_scan(tmp_path, cache_enabled=False)
     assert "QUALITY_WEAK_TEST_ORACLE" not in report["finding_counts"]
     assert "QUALITY_UNKNOWN_TEST_ORACLE" not in report["finding_counts"]
-
-
-def test_shadowed_type_providers_are_not_treated_as_universal_builtin(tmp_path):
-    (tmp_path / "test_provider.py").write_text(
-        "def isinstance(value, expected): return value == expected\n"
-        "def object(): return 'ok'\n"
-        "def test_provider(): assert isinstance(object(), str)\n",
-        encoding="utf-8",
-    )
-    report = security_scan(tmp_path, cache_enabled=False)
-    assert "QUALITY_WEAK_TEST_ORACLE" not in report["finding_counts"]
 
 
 @pytest.mark.parametrize(
@@ -732,14 +754,6 @@ def test_nonidentity_or_unstable_name_comparisons_remain_unknown(tmp_path, sourc
     assert report["finding_counts"] == {"QUALITY_UNKNOWN_TEST_ORACLE": 1}
 
 
-def test_inverse_self_identity_is_not_hollow(tmp_path):
-    (tmp_path / "test_identity.py").write_text(
-        "def test_case(obj):\n    assert obj is not obj\n", encoding="utf-8"
-    )
-    report = security_scan(tmp_path, cache_enabled=False)
-    assert "QUALITY_HOLLOW_TEST" not in report["finding_counts"]
-
-
 @pytest.mark.parametrize(
     "binding,error",
     [
@@ -762,8 +776,7 @@ def test_coroutine_binding_counterexamples_really_raise(tmp_path, binding, error
         + binding
         + "def test_case(): compute()\n"
     )
-    namespace = {}
-    exec(compile(source, "<binding-counterexample>", "exec"), namespace)
+    namespace = vars(run_script(source))
     with pytest.raises(error):
         namespace["test_case"]()
     (tmp_path / "test_binding.py").write_text(source, encoding="utf-8")
@@ -1410,3 +1423,23 @@ def test_local_empty_class_helper_changes_invalidate_cached_observations(
     else:
         monkeypatch.setattr(original, "__code__", replacement.__code__)
     assert scanner._oracle_context_cache_key(tmp_path, [], {}) != before
+
+
+@pytest.mark.parametrize(
+    "name", ["_inert_method_body", "_closed_method_signature", "fixture_registration"]
+)
+def test_mock_helper_owner_rebinding_invalidates_oracle_cache(
+    tmp_path, monkeypatch, name
+):
+    from factoryline import fixture_scope_value_audit as owner
+    from factoryline import mock_fixture_provenance as facade
+    from factoryline import review_audits as scanner
+
+    original = getattr(facade, name)
+    assert getattr(owner, name) is original
+    before = scanner._oracle_context_cache_key(tmp_path, [], {})
+    with monkeypatch.context() as changes:
+        changes.setattr(owner, name, lambda *args: None)
+        assert getattr(facade, name) is original
+        assert scanner._oracle_context_cache_key(tmp_path, [], {}) != before
+    assert scanner._oracle_context_cache_key(tmp_path, [], {}) == before

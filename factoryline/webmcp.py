@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
+
+from . import __version__
+from .protocol import _RULE_FIXES, _scan_findings
 
 
 WEBMCP_SPEC_STATUS = "draft-community-group-report"
@@ -144,9 +148,13 @@ def webmcp_manifest() -> dict[str, Any]:
     """Return the deterministic progressive-enhancement contract."""
     return {
         "schema": "factory.webmcp.manifest.v1",
+        "core_version": __version__,
         "marker": "FACTORY_WEBMCP_PROGRESSIVE_READ_ONLY",
         "spec_status": WEBMCP_SPEC_STATUS,
-        "transport": "document.modelContext",
+        "transport": "window.toolManager",
+        "standard_transport": "navigator.modelContext",
+        "fallback_transport": "document.modelContext",
+        "live_tools": [_live_contract(name, desc) for name, desc in LIVE_READS.items()],
         "tools": [
             {
                 **tool,
@@ -169,5 +177,243 @@ def webmcp_manifest() -> dict[str, Any]:
             "credential": False,
             "connector": False,
         },
-        "claim_boundary": "progressive browser tool discovery over the currently loaded local Graph Ops snapshot; unsupported browsers retain the normal UI",
+        "claim_boundary": "Read-only page snapshots. Live shows the last workspace Jev trial separately from current checks. Unsupported browsers retain the normal UI.",
     }
+
+
+LIVE_READS = {
+    "factory.live_status": "Read the current seven bricks and advisory Jev state.",
+    "factory.capabilities": "Read available tools and issue one single-use detail ticket.",
+    "factory.findings": "Filter stable observations and reviewable proposals.",
+    "factory.coverage": "Read numbered coverage gaps and reasons.",
+    "factory.timeline": "Read recorded repair pairs from local history.",
+    "factory.scan.delta": "Compare current evidence with the last observed pass.",
+    "factory.proof.verify": "Verify the integrity of a pasted local proof card.",
+    "factory.prepare": "Prepare a review draft without submitting it.",
+}
+_FILTERS = {
+    "severity": ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNKNOWN"),
+    "lane": ("static", "text", "native", "pattern"),
+    "baseline": ("new", "accepted", "unknown"),
+}
+_LIMIT = 96
+
+
+def _live_contract(name, description):
+    props = {}
+    required = []
+    if name == "factory.live_status":
+        props["since"] = {"type": "string", "maxLength": 64}
+    elif name != "factory.capabilities":
+        props["ticket"] = {"type": "string", "maxLength": 64}
+        required.append("ticket")
+    if name == "factory.findings":
+        props.update(
+            {k: {"type": "string", "enum": list(v)} for k, v in _FILTERS.items()}
+        )
+    if name in ("factory.findings", "factory.coverage"):
+        props["offset"] = {"type": "integer", "minimum": 0, "maximum": 100000}
+    if name == "factory.proof.verify":
+        props["card"] = {"type": "object"}
+        required.append("card")
+    if name == "factory.prepare":
+        props["kind"] = {"type": "string", "enum": ["recheck", "baseline", "waiver"]}
+        required.append("kind")
+    return {
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": props,
+            "required": required,
+            "additionalProperties": False,
+        },
+        "outputSchema": {"type": "object"},
+        "annotations": {"readOnlyHint": True, "untrustedContentHint": True},
+    }
+
+
+def _available_fixes(root, scan, proposals):
+    # Never re-scan or walk the repo. Check at most eight already hashed sources.
+    static = scan.get("static_security") or {}
+    targets = {
+        r.get("path")
+        for r in static.get("findings", [])[:_LIMIT]
+        if r.get("finding_id")
+    }
+    if not targets:
+        return set()
+    sources = [s for s in static.get("sources", []) if s.get("path") in targets]
+    if len(sources) > 8 or sum(s.get("bytes", 0) for s in sources) > 262144:
+        return None
+
+    try:
+        return {
+            e["fid"]
+            for e in proposals(
+                root, {"static_security": {**static, "sources": sources}}
+            )
+        }
+    except (OSError, TypeError, KeyError, ValueError):
+        return None
+
+
+def _lane_ids(scan):
+    return {
+        id(row): lane
+        for key, lane in (
+            ("static_security", "static"),
+            ("text_integrity", "text"),
+            ("fast_checks", "pattern"),
+        )
+        for row in (scan.get(key) or {}).get("findings", [])
+    }
+
+
+def _index_item(row, lane, accepted, fixes):
+    fid = row.get("finding_id")
+    known = isinstance(fid, str) and re.fullmatch("[a-f0-9]{64}", fid)
+    compared = known and accepted is not None and lane != "pattern"
+    return [
+        fid if known else None,
+        row.get("severity"),
+        lane,
+        ("accepted" if fid in accepted else "new") if compared else "unknown",
+        row.get("code") if row.get("code") in _RULE_FIXES else None,
+        fid in fixes if known and fixes is not None and lane == "static" else None,
+    ]
+
+
+def scan_index(scan, root, proposals):
+    """Read existing evidence once, never copy excerpts or acceptance rationales."""
+    gate = scan.get("gate") or {}
+    accepted = (
+        {r.get("finding_id") for r in gate.get("accepted_findings", [])}
+        if gate.get("baseline")
+        else None
+    )
+    rows = _scan_findings(scan) + list(
+        (scan.get("fast_checks") or {}).get("findings", [])
+    )
+    lanes = _lane_ids(scan)
+    fixes = _available_fixes(root, scan, proposals)
+    items = [
+        _index_item(row, lanes.get(id(row), "native"), accepted, fixes)
+        for row in rows[:_LIMIT]
+    ]
+    return {"total": len(rows), "items": items}
+
+
+def compact_review(lane):
+    """Group file ordinals by reason to fit the bounded local telemetry record."""
+    index = lane.get("review_index")
+    if not isinstance(index, dict):
+        return None
+    groups = {}
+    files = (lane.get("file_policy") or {}).get("files", [])
+    for i, row in enumerate(files, 1):
+        code = row.get("reason_code")
+        if code and code != "python_lane":
+            groups.setdefault(code, []).append(i)
+    return {
+        **index,
+        "gaps": groups,
+        "files": len(files),
+        "omitted": lane.get("omitted", 0),
+    }
+
+
+def _safe_observation(item):
+    fid, level, lane, status, code, fix = item
+    if fid is not None and not re.fullmatch("[a-f0-9]{64}", fid):
+        raise ValueError
+    if lane not in _FILTERS["lane"] or status not in _FILTERS["baseline"]:
+        raise ValueError
+    return dict(
+        finding_id=fid,
+        severity=level if level in _FILTERS["severity"] else "UNKNOWN",
+        lane=lane,
+        baseline=status,
+        fix_hint=_RULE_FIXES.get(code),
+        reviewable_fix=fix if type(fix) is bool else None,
+        evidence_class="heuristic" if lane == "pattern" else "deterministic",
+    )
+
+
+def _review_gaps(index, reasons, count):
+    raw_gaps = index["gaps"]
+    if not isinstance(raw_gaps, dict):
+        return None
+    gaps = []
+    for code, ids in raw_gaps.items():
+        if (
+            not isinstance(ids, list)
+            or len(ids) > count
+            or len(gaps) + len(ids) > count
+        ):
+            return None
+        reason = reasons[code]
+        gaps.extend({"file": i, "reason": reason} for i in ids)
+    if not all(type(g["file"]) is int and 1 <= g["file"] <= count for g in gaps):
+        return None
+    return gaps
+
+
+def read_review(index, reasons):
+    """Revalidate the allowlist even for a locally rehashed summary."""
+
+    try:
+        if not isinstance(index, dict):
+            return None
+        total, count, omitted = index["total"], index["files"], index["omitted"]
+        if not all(
+            type(n) is int and 0 <= n <= 100000 for n in (total, count, omitted)
+        ):
+            return None
+        if len(index["items"]) != min(total, _LIMIT):
+            return None
+        gaps = _review_gaps(index, reasons, count)
+        if gaps is None:
+            return None
+        return {
+            "total": total,
+            "items": [_safe_observation(r) for r in index["items"]],
+            "files": count,
+            "gaps": gaps,
+            "omitted": omitted,
+        }
+    except (TypeError, KeyError, ValueError, AttributeError):
+        return None
+
+
+def verified_bricks(lanes, digest, audit):
+    """Project only unanimous, digest-bearing module results. No feature names."""
+    modules = {"specline", "forgeline", "hsf", "prestige"}
+    rows = [row for row in lanes if row.get("lane") == "assembly"]
+    passed = modules.copy() if rows else set()
+    for row in rows:
+        stages = row.get("stages")
+        if (
+            row.get("state") != "PASS"
+            or not digest(row.get("verification_sha256"))
+            or not isinstance(stages, dict)
+        ):
+            return []
+        passed.intersection_update(k for k in modules if stages.get(k) == "passed")
+    passed.update(_standalone_bricks(lanes, digest, audit))
+    return sorted("forge" if k == "forgeline" else k for k in passed)
+
+
+def _standalone_bricks(lanes, digest, audit):
+    for lane, brick in (("appforge", "appforge"), ("red_team", "redteam")):
+        records = [r for r in lanes if r.get("lane") == lane]
+        if (
+            len(records) != 1
+            or records[0].get("state") != "PASS"
+            or not digest(records[0].get("receipt_sha256"))
+        ):
+            continue
+        if lane == "appforge" or (
+            records[0].get("authority") == "observed_external" and audit(records[0])
+        ):
+            yield brick

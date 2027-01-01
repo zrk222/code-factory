@@ -62,6 +62,34 @@ factory senior reuse evidence-reuse-request.json --root . --out .factory/senior/
 factory senior brief .factory/senior/replay.json --out .factory/senior/failure-brief.json
 ```
 
+### Reconcile the Q9 model review offline
+
+Use the original manifest and a trusted model record. Point the command at the
+retained run directory. The repository alone lacks the six private score files.
+
+```powershell
+factory senior benchmark docs/evidence/heldout-recall-manifest-20261210-q9.json --observations docs/evidence/heldout-recall-results-20261212-q9-model.json --confirmation-dir "$env:TEMP/cf-q9-work/claude-run" --json
+```
+
+The directory must contain `q9-hunter-v5-evaluation.json` and
+`q9-router-evaluation.json`. Its `q9-confirm` folder must contain the
+`hunter-confirmed-p1.json`, `hunter-confirmed-single.json`,
+`hunter-confirmed-consensus.json` and `confirmed-precision-consensus.json` records.
+
+Read `outcomes` first. Each registered case appears once. A router recovery
+counts as confirmed even when Hunter lost the case. Partial lane coverage is a
+separate count and can overlap a confirmed case. Recall keeps the registered
+denominator. Precision uses labelled lines and reports unlabelled lines separately.
+Joint positive votes alone cannot establish overall reviewer agreement.
+
+Exit 0 means the recorded counts reconcile. Qualification remains unverified.
+The check cannot authenticate the reviewers, recover missing second-pass evidence
+or verify which individual lines were labelled. Missing or inconsistent inputs
+exit 2. To save a hash-bound receipt, pass a fresh path with `--out`. No source
+checkout of the reviewed projects, network requests, scans or model calls are needed.
+
+### Receipt scope
+
 Each command emits JSON with a schema, stable digest, action summary, and
 `authority: none`; no command, provider upload, deployment, signing, or release
 approval is performed by these adapters. An independent backend and a real

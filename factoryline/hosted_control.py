@@ -23,9 +23,18 @@ from .control_plane import (
     canonical_json,
 )
 from .hosted_identity import HttpTransport, JwksCache, get_jwks
+from .hosted_storage import (
+    SUPPORT_EVIDENCE,
+    PostgresAssuranceStore,
+    checked_cursor,
+    postgres_cursor,
+    delivery_policy,
+    validate_operations_policy,
+)
 from .integrations import principal_from_verified_oidc
 from .pr_assurance import PRAssuranceError, verify_oidc_token
 from . import utc_now as _utcnow
+import sys
 
 
 CONTROL_SCHEMA = "factory.hosted-control.postgres.v1"
@@ -465,12 +474,89 @@ class EnvSecretResolver:
         return value
 
 
+def _service_snapshot(cursor, tenant_id):
+    """Measure matured deliveries and outstanding incidents on a single database clock."""
+    checked_cursor(cursor).execute(
+        """WITH cutoff AS (SELECT statement_timestamp() - interval '5 minutes' AS t)
+           SELECT t, eligible, timely, overdue, stalled FROM cutoff
+           CROSS JOIN LATERAL (
+             SELECT count(*) AS eligible, count(*) FILTER (
+                 WHERE state='published' AND check_run_id > 0
+                 AND published_at BETWEEN created_at AND created_at + interval '5 minutes'
+             ) AS timely FROM factory_check_outbox
+             WHERE tenant_id=%s AND created_at > t - interval '24 hours' AND created_at <= t
+           ) AS deliveries
+           CROSS JOIN LATERAL (
+             SELECT count(*) FILTER (WHERE created_at <= t) AS overdue,
+                    count(*) FILTER (WHERE attempts >= 25 OR state <> 'pending') AS stalled
+             FROM factory_check_outbox WHERE tenant_id=%s AND state <> 'published'
+           ) AS backlog""",
+        (tenant_id, tenant_id),
+    )
+    end, eligible, timely, overdue, stalled = cursor.fetchone()
+    return _service_level(end, eligible, timely, overdue, stalled)
+
+
+def _service_level(end, eligible, timely, overdue, stalled):
+    """A critical backlog overrides a quiet or otherwise healthy rolling period."""
+    state = "MET" if eligible else "INCOMPLETE"
+    if overdue or stalled or timely * 100 < eligible * 99:
+        state = "BREACH"
+    return {
+        "state": state,
+        "window_end": _utc_audit_timestamp(end).isoformat(),
+        "window_hours": 24,
+        "target_percent": 99,
+        "deadline_seconds": 300,
+        "eligible": eligible,
+        "on_time": timely,
+        "overdue": overdue,
+        "exhausted_or_final_attempt": stalled,
+        "next_action": {
+            "INCOMPLETE": "Collect a full delivery interval before judging the objective.",
+            "BREACH": "Inspect delayed or exhausted check deliveries and notify the incident owner.",
+            "MET": "Continue monitoring delivery latency.",
+        }[state],
+    }
+
+
+def _policy_summary(policy):
+    refs = (policy or {}).get("support_evidence", {})
+    missing = sorted(SUPPORT_EVIDENCE.difference(refs))
+    return {
+        "policy": {
+            k: v
+            for k, v in policy.items()
+            if k
+            in (
+                "revision",
+                "policy_sha256",
+                "pause_approvals",
+                "require_approver_role",
+                "max_approval_age_minutes",
+            )
+        }
+        if policy
+        else {"revision": 0},
+        "support": {
+            "status": "EVIDENCE_MISSING" if missing else "REVIEW_REQUIRED",
+            "missing": missing,
+            "references": len(refs),
+            "sla_effective": False,
+        },
+    }
+
+
 class PostgresControlStore:
     """PostgreSQL tenant lifecycle store with forced RLS and hash-linked audit events."""
 
     def __init__(
         self, assurance_store: Any, *, clock: Callable[[], datetime] = _utcnow
     ):
+        if type(assurance_store) is not PostgresAssuranceStore:
+            raise PRAssuranceError(
+                "E_DATABASE_CONFIG", "checked assurance store required"
+            )
         self.assurance_store = assurance_store
         self.clock = clock
 
@@ -493,44 +579,40 @@ class PostgresControlStore:
     def hosted_repair_session_lock(self, tenant_id: str, repair_id: str):
         """Hold the shared dispatch/reconcile lock until this context exits."""
         key = _hosted_repair_lock_key(tenant_id, repair_id)
-        db = None
-        acquired = False
-        try:
-            db = self.assurance_store.connect(self.assurance_store.dsn)
-            with db.cursor() as cursor:
-                cursor.execute("SELECT pg_try_advisory_lock(%s,%s)", key)
-                acquired = bool(cursor.fetchone()[0])
-            db.commit()
-        except Exception as exc:
-            if db is not None:
-                db.close()
-            raise PRAssuranceError(
-                "E_DATABASE", "repair execution guard is unavailable"
-            ) from exc
-        if not acquired:
-            db.close()
-            raise PRAssuranceError(
-                "E_REPAIR_BUSY", "repair execution is active or guarded"
-            )
-        try:
-            yield
-        finally:
+        with self.assurance_store._open() as db:
             try:
-                with db.cursor() as cursor:
-                    cursor.execute("SELECT pg_advisory_unlock(%s,%s)", key)
+                with postgres_cursor(db) as cursor:
+                    checked_cursor(cursor).execute(
+                        "SELECT pg_try_advisory_lock(%s,%s)", key
+                    )
+                    acquired = bool(cursor.fetchone()[0])
+                db.commit()
+            except Exception as exc:
+                raise PRAssuranceError(
+                    "E_DATABASE", "repair execution guard is unavailable"
+                ) from exc
+            if not acquired:
+                raise PRAssuranceError(
+                    "E_REPAIR_BUSY", "repair execution is active or guarded"
+                )
+            try:
+                yield
+            finally:
+                with postgres_cursor(db) as cursor:
+                    checked_cursor(cursor).execute(
+                        "SELECT pg_advisory_unlock(%s,%s)", key
+                    )
                     if cursor.fetchone()[0] is not True:
                         raise PRAssuranceError(
                             "E_DATABASE", "repair execution guard was lost"
                         )
                 db.commit()
-            finally:
-                db.close()
 
     def initialize(self) -> None:
         """Apply the idempotent control schema or raise a classified database refusal."""
         try:
             with self._transaction() as (_db, cursor):
-                cursor.execute(CONTROL_SCHEMA_SQL)
+                checked_cursor(cursor).execute(CONTROL_SCHEMA_SQL)
         except Exception as exc:
             raise PRAssuranceError(
                 "E_DATABASE", "hosted control schema initialization failed"
@@ -546,15 +628,17 @@ class PostgresControlStore:
         resource_id: str,
         payload: dict[str, Any],
     ) -> None:
-        cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (tenant_id,))
-        cursor.execute(
+        checked_cursor(cursor).execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))", (tenant_id,)
+        )
+        checked_cursor(cursor).execute(
             "SELECT event_hash FROM factory_admin_audit WHERE tenant_id=%s ORDER BY sequence DESC LIMIT 1",
             (tenant_id,),
         )
         row = cursor.fetchone()
         previous_hash = str(row[0]) if row else ""
         created_at = _utc_audit_timestamp(self.clock())
-        cursor.execute(
+        checked_cursor(cursor).execute(
             """INSERT INTO factory_admin_audit
                (tenant_id,action,actor,resource_id,payload_json,previous_hash,event_hash,created_at)
                VALUES (%s,%s,%s,%s,%s::jsonb,%s,'pending',%s) RETURNING sequence""",
@@ -579,7 +663,7 @@ class PostgresControlStore:
             previous_hash=previous_hash,
             created_at=created_at,
         )
-        cursor.execute(
+        checked_cursor(cursor).execute(
             "UPDATE factory_admin_audit SET event_hash=%s WHERE tenant_id=%s AND sequence=%s",
             (_admin_audit_event_hash(event), tenant_id, sequence),
         )
@@ -637,14 +721,12 @@ class PostgresControlStore:
             "inserted_by": principal.subject,
         }
         with self._workflow_transaction(tenant_id) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "SELECT pg_advisory_xact_lock(hashtext(%s))",
                 (f"workflow-evidence:{tenant_id}:{selected}",),
             )
-            cursor.execute(
-                "SELECT "
-                + ",".join(WORKFLOW_EVIDENCE_COLUMNS)
-                + " FROM factory_workflow_evidence WHERE tenant_id=%s AND evidence_id=%s FOR UPDATE",
+            checked_cursor(cursor).execute(
+                "SELECT evidence_id,tenant_id,payload_json,payload_sha256,schema,subject_digest,policy_digest,verdict,created_at,inserted_by FROM factory_workflow_evidence WHERE tenant_id=%s AND evidence_id=%s FOR UPDATE",
                 (tenant_id, selected),
             )
             existing = self._workflow_row(cursor.fetchone(), WORKFLOW_EVIDENCE_COLUMNS)
@@ -658,7 +740,7 @@ class PostgresControlStore:
                         "evidence id is already bound to different content",
                     )
                 return self._workflow_evidence_payload(existing)
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 """INSERT INTO factory_workflow_evidence
                    (tenant_id,evidence_id,payload_json,payload_sha256,schema,
                     subject_digest,policy_digest,verdict,created_at,inserted_by)
@@ -681,10 +763,8 @@ class PostgresControlStore:
         """Read one immutable evidence record within the authorized tenant."""
         authorize(principal, "evidence.read", tenant_id)
         with self._workflow_transaction(tenant_id) as (_db, cursor):
-            cursor.execute(
-                "SELECT "
-                + ",".join(WORKFLOW_EVIDENCE_COLUMNS)
-                + " FROM factory_workflow_evidence WHERE tenant_id=%s AND evidence_id=%s",
+            checked_cursor(cursor).execute(
+                "SELECT evidence_id,tenant_id,payload_json,payload_sha256,schema,subject_digest,policy_digest,verdict,created_at,inserted_by FROM factory_workflow_evidence WHERE tenant_id=%s AND evidence_id=%s",
                 (tenant_id, evidence_id),
             )
             row = self._workflow_row(cursor.fetchone(), WORKFLOW_EVIDENCE_COLUMNS)
@@ -701,13 +781,13 @@ class PostgresControlStore:
             raise ControlPlaneError("E_REASON_REQUIRED", "approval reason is required")
         approval_id, requested_at = secrets.token_hex(16), self.clock().isoformat()
         with self._workflow_transaction(tenant_id) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "SELECT 1 FROM factory_workflow_evidence WHERE tenant_id=%s AND evidence_id=%s",
                 (tenant_id, evidence_id),
             )
             if cursor.fetchone() is None:
                 raise ControlPlaneError("E_NOT_FOUND", "evidence not found")
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 """INSERT INTO factory_workflow_approvals
                    (tenant_id,approval_id,evidence_id,requester,reason,status,requested_at)
                    VALUES (%s,%s,%s,%s,%s,'pending',%s)""",
@@ -755,10 +835,8 @@ class PostgresControlStore:
         )  # The SQLite-compatible argument is intentionally non-authoritative.
         authorize(principal, "evidence.read", tenant_id)
         with self._workflow_transaction(tenant_id) as (_db, cursor):
-            cursor.execute(
-                "SELECT "
-                + ",".join(WORKFLOW_APPROVAL_COLUMNS)
-                + " FROM factory_workflow_approvals WHERE tenant_id=%s AND approval_id=%s",
+            checked_cursor(cursor).execute(
+                "SELECT approval_id,tenant_id,evidence_id,requester,reason,status,requested_at,decided_at,approver,decision_reason FROM factory_workflow_approvals WHERE tenant_id=%s AND approval_id=%s",
                 (tenant_id, approval_id),
             )
             row = self._workflow_row(cursor.fetchone(), WORKFLOW_APPROVAL_COLUMNS)
@@ -784,10 +862,8 @@ class PostgresControlStore:
         if not reason.strip():
             raise ControlPlaneError("E_REASON_REQUIRED", "decision reason is required")
         with self._workflow_transaction(tenant_id) as (_db, cursor):
-            cursor.execute(
-                "SELECT "
-                + ",".join(WORKFLOW_APPROVAL_COLUMNS)
-                + " FROM factory_workflow_approvals WHERE tenant_id=%s AND approval_id=%s FOR UPDATE",
+            checked_cursor(cursor).execute(
+                "SELECT approval_id,tenant_id,evidence_id,requester,reason,status,requested_at,decided_at,approver,decision_reason FROM factory_workflow_approvals WHERE tenant_id=%s AND approval_id=%s FOR UPDATE",
                 (tenant_id, approval_id),
             )
             approval = self._workflow_row(cursor.fetchone(), WORKFLOW_APPROVAL_COLUMNS)
@@ -802,7 +878,7 @@ class PostgresControlStore:
                     "E_SELF_APPROVAL", "requester cannot approve its own request"
                 )
             decided_at = self.clock().isoformat()
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 """UPDATE factory_workflow_approvals SET status=%s,decided_at=%s,
                    approver=%s,decision_reason=%s
                    WHERE tenant_id=%s AND approval_id=%s AND status='pending'""",
@@ -891,7 +967,7 @@ class PostgresControlStore:
         binding_bytes = canonical_json(binding)
         binding_sha256 = hashlib.sha256(binding_bytes).hexdigest()
         with self._workflow_transaction(tenant_id) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 """INSERT INTO factory_hosted_repairs
                    (tenant_id,repair_id,workspace_path,approval_path,
                     workflow_approval_id,requester,binding_json,binding_sha256,
@@ -932,7 +1008,7 @@ class PostgresControlStore:
     def get_hosted_repair(self, tenant_id: str, repair_id: str) -> dict[str, Any]:
         """Read one target within the transaction's tenant RLS context."""
         with self._workflow_transaction(tenant_id) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 """SELECT workspace_path,approval_path,workflow_approval_id,
                           requester,binding_json,binding_sha256,status,recovery_json
                    FROM factory_hosted_repairs
@@ -996,7 +1072,7 @@ class PostgresControlStore:
             else "failed"
         )
         with self._workflow_transaction(tenant_id) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 """SELECT status,recovery_json FROM factory_hosted_repairs
                    WHERE tenant_id=%s AND repair_id=%s FOR UPDATE""",
                 (tenant_id, repair_id),
@@ -1019,7 +1095,7 @@ class PostgresControlStore:
                 raise PRAssuranceError(
                     "E_REPAIR_RECOVERY_STATE", "repair is not awaiting recovery"
                 )
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 """UPDATE factory_hosted_repairs
                    SET status=%s,recovery_json=%s::jsonb,finished_at=%s
                    WHERE tenant_id=%s AND repair_id=%s AND status='executing'
@@ -1054,7 +1130,7 @@ class PostgresControlStore:
     ) -> None:
         """Atomically make a registered target single-use before dispatch."""
         with self._workflow_transaction(tenant_id) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 """UPDATE factory_hosted_repairs SET status='executing',claimed_at=%s
                    WHERE tenant_id=%s AND repair_id=%s AND requester=%s
                      AND status='registered' RETURNING repair_id""",
@@ -1079,7 +1155,7 @@ class PostgresControlStore:
         """Persist the terminal state; failed dispatches stay non-replayable."""
         status = "completed" if succeeded else "failed"
         with self._workflow_transaction(tenant_id) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 """UPDATE factory_hosted_repairs SET status=%s,finished_at=%s
                    WHERE tenant_id=%s AND repair_id=%s AND status='executing'""",
                 (status, self.clock(), tenant_id, repair_id),
@@ -1100,10 +1176,8 @@ class PostgresControlStore:
     def _consume_workflow_approval(self, principal, tenant_id, approval, expected):
         fingerprint = hashlib.sha256(canonical_json(expected)).hexdigest()
         with self._workflow_transaction(tenant_id) as (_db, cursor):
-            cursor.execute(
-                "SELECT "
-                + ",".join(WORKFLOW_APPROVAL_COLUMNS)
-                + " FROM factory_workflow_approvals WHERE tenant_id=%s AND approval_id=%s FOR UPDATE",
+            checked_cursor(cursor).execute(
+                "SELECT approval_id,tenant_id,evidence_id,requester,reason,status,requested_at,decided_at,approver,decision_reason FROM factory_workflow_approvals WHERE tenant_id=%s AND approval_id=%s FOR UPDATE",
                 (tenant_id, approval["approval_id"]),
             )
             current = self._workflow_row(cursor.fetchone(), WORKFLOW_APPROVAL_COLUMNS)
@@ -1111,7 +1185,7 @@ class PostgresControlStore:
                 raise ControlPlaneError(
                     "E_APPROVAL_CHANGED", "approval changed during identity check"
                 )
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "SELECT evidence_id,payload_json,payload_sha256 FROM factory_workflow_evidence WHERE tenant_id=%s AND evidence_id=%s",
                 (tenant_id, approval["evidence_id"]),
             )
@@ -1127,7 +1201,7 @@ class PostgresControlStore:
                 else None
             )
             _workflow_approval_evidence(evidence, tenant_id, expected)
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "SELECT fingerprint,tenant_id FROM factory_workflow_approval_uses WHERE tenant_id=%s AND approval_id=%s",
                 (tenant_id, approval["approval_id"]),
             )
@@ -1138,7 +1212,7 @@ class PostgresControlStore:
                         "E_APPROVAL_REPLAY", "approval is bound to another action"
                     )
                 return dict(expected)
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "INSERT INTO factory_workflow_approval_uses VALUES (%s,%s,%s,%s)",
                 (
                     tenant_id,
@@ -1174,7 +1248,7 @@ class PostgresControlStore:
             )
         try:
             with self._transaction() as (_db, cursor):
-                cursor.execute(
+                checked_cursor(cursor).execute(
                     "SELECT display_name FROM factory_tenants WHERE tenant_id=%s FOR UPDATE",
                     (selected,),
                 )
@@ -1190,11 +1264,11 @@ class PostgresControlStore:
                         "marker": "TENANT_EXISTS",
                         "tenant_id": selected,
                     }
-                cursor.execute(
+                checked_cursor(cursor).execute(
                     "INSERT INTO factory_tenants (tenant_id,display_name,created_by) VALUES (%s,%s,%s)",
                     (selected, name, principal.subject),
                 )
-                cursor.execute(
+                checked_cursor(cursor).execute(
                     "SELECT set_config('factory.tenant_id', %s, true)", (selected,)
                 )
                 self._audit(
@@ -1235,7 +1309,7 @@ class PostgresControlStore:
                 "E_IDENTITY_CONFIG", "audience must contain 1-200 characters"
             )
         with self._transaction(selected) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 """INSERT INTO factory_tenant_identity
                    (tenant_id,issuer,audience,jwks_url,updated_by) VALUES (%s,%s,%s,%s,%s)
                    ON CONFLICT (tenant_id) DO UPDATE SET issuer=EXCLUDED.issuer,audience=EXCLUDED.audience,
@@ -1277,12 +1351,12 @@ class PostgresControlStore:
         selected = _authorize(principal, tenant_id, write=True)
         safe = _safe_role_map(mappings)
         with self._transaction(selected) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "DELETE FROM factory_tenant_role_mappings WHERE tenant_id=%s",
                 (selected,),
             )
             for group, role in sorted(safe.items()):
-                cursor.execute(
+                checked_cursor(cursor).execute(
                     """INSERT INTO factory_tenant_role_mappings
                        (tenant_id,directory_group,factory_role,updated_by) VALUES (%s,%s,%s,%s)""",
                     (selected, group, role, principal.subject),
@@ -1316,7 +1390,7 @@ class PostgresControlStore:
             raise PRAssuranceError("E_SECRET_REFERENCE", "secret purpose is invalid")
         safe_reference = _secret_reference(reference)
         with self._transaction(selected) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 """INSERT INTO factory_tenant_secret_refs
                    (tenant_id,purpose,secret_ref,updated_by) VALUES (%s,%s,%s,%s)
                    ON CONFLICT (tenant_id,purpose) DO UPDATE SET secret_ref=EXCLUDED.secret_ref,
@@ -1350,7 +1424,7 @@ class PostgresControlStore:
         created_at = self.clock()
         expires_at = created_at + timedelta(seconds=INSTALLATION_STATE_SECONDS)
         with self._transaction(selected) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 """INSERT INTO factory_installation_states
                    (state_sha256,tenant_id,issued_by,created_at,expires_at) VALUES (%s,%s,%s,%s,%s)""",
                 (digest, selected, principal.subject, created_at, expires_at),
@@ -1389,7 +1463,7 @@ class PostgresControlStore:
                     cursor, tenant_id, issued_by, installation_id
                 )
                 self._consume_installation_state(cursor, digest, now)
-                cursor.execute(
+                checked_cursor(cursor).execute(
                     "SELECT set_config('factory.tenant_id', %s, true)", (tenant_id,)
                 )
                 self._audit(
@@ -1433,7 +1507,7 @@ class PostgresControlStore:
     def _locked_installation_state(
         cursor: Any, digest: str, now: datetime
     ) -> tuple[str, str]:
-        cursor.execute(
+        checked_cursor(cursor).execute(
             """SELECT tenant_id,issued_by,expires_at,used_at FROM factory_installation_states
                WHERE state_sha256=%s FOR UPDATE""",
             (digest,),
@@ -1450,7 +1524,7 @@ class PostgresControlStore:
     def _store_installation_binding(
         cursor: Any, tenant_id: str, issued_by: str, installation_id: int
     ) -> None:
-        cursor.execute(
+        checked_cursor(cursor).execute(
             "SELECT tenant_id FROM factory_installations WHERE installation_id=%s FOR UPDATE",
             (installation_id,),
         )
@@ -1461,14 +1535,14 @@ class PostgresControlStore:
                 "installation is already bound to another tenant",
             )
         if not bound:
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "INSERT INTO factory_installations (installation_id,tenant_id,bound_by) VALUES (%s,%s,%s)",
                 (installation_id, tenant_id, issued_by),
             )
 
     @staticmethod
     def _consume_installation_state(cursor: Any, digest: str, now: datetime) -> None:
-        cursor.execute(
+        checked_cursor(cursor).execute(
             "UPDATE factory_installation_states SET used_at=%s WHERE state_sha256=%s AND used_at IS NULL",
             (now, digest),
         )
@@ -1481,7 +1555,7 @@ class PostgresControlStore:
         """Return public tenant OIDC configuration or raise ``PRAssuranceError``."""
         selected = _tenant_id(tenant_id)
         with self._transaction(selected) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "SELECT issuer,audience,jwks_url FROM factory_tenant_identity WHERE tenant_id=%s",
                 (selected,),
             )
@@ -1496,7 +1570,7 @@ class PostgresControlStore:
         """Return one tenant's directory-group role map or raise ``PRAssuranceError``."""
         selected = _tenant_id(tenant_id)
         with self._transaction(selected) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "SELECT directory_group,factory_role FROM factory_tenant_role_mappings WHERE tenant_id=%s",
                 (selected,),
             )
@@ -1512,7 +1586,7 @@ class PostgresControlStore:
     ) -> tuple[str, str]:
         """Resolve installation routing to a tenant secret reference without reading its value."""
         with self._transaction() as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "SELECT tenant_id FROM factory_installations WHERE installation_id=%s",
                 (installation_id,),
             )
@@ -1523,7 +1597,7 @@ class PostgresControlStore:
             )
         tenant_id = str(row[0])
         with self._transaction(tenant_id) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "SELECT secret_ref FROM factory_tenant_secret_refs WHERE tenant_id=%s AND purpose=%s",
                 (tenant_id, purpose),
             )
@@ -1534,49 +1608,98 @@ class PostgresControlStore:
             )
         return tenant_id, str(reference[0])
 
+    def operations(self, principal: Principal, tenant_id: str, *, update=None) -> dict:
+        """Read tenant delivery health or atomically replace its administrative policy."""
+        selected = _authorize(principal, tenant_id, write=update is not None)
+        if update is not None:
+            validate_operations_policy(update)
+        with self._workflow_transaction(selected) as (_db, cursor):
+            policy = delivery_policy(cursor, selected, edit=update is not None)
+            checked_cursor(cursor).execute(
+                "SELECT status FROM factory_tenants WHERE tenant_id=%s FOR SHARE",
+                (selected,),
+            )
+            if cursor.fetchone() != ("active",):
+                raise PRAssuranceError("E_NOT_FOUND", "active tenant was not found")
+            if update is not None:
+                policy = self._replace_policy(
+                    cursor, selected, principal, policy, update
+                )
+            return {
+                "schema": "factory.hosted.operations.v1",
+                "tenant_id": selected,
+                **_policy_summary(policy),
+                "delivery_slo": _service_snapshot(cursor, selected),
+            }
+
+    def _replace_policy(self, cursor, tenant, principal, previous, update):
+        revision = (previous or {}).get("revision", 0)
+        if revision != update["expected_revision"]:
+            raise PRAssuranceError(
+                "E_POLICY_CONFLICT", "read current policy before updating"
+            )
+        data = dict(update, tenant_id=tenant, revision=revision + 1)
+        del data["expected_revision"]
+        encoded = canonical_json(data)
+        pin = hashlib.sha256(encoded).hexdigest()
+        checked_cursor(cursor).execute(
+            """INSERT INTO factory_delivery_policies
+               (tenant_id,revision,policy_json,policy_sha256) VALUES (%s,%s,%s::jsonb,%s)""",
+            (tenant, revision + 1, encoded.decode(), pin),
+        )
+        self._audit(
+            cursor,
+            tenant_id=tenant,
+            action="delivery_policy.updated",
+            actor=principal.subject,
+            resource_id=pin,
+            payload={"revision": revision + 1},
+        )
+        return {**data, "policy_sha256": pin}
+
     def overview(self, principal: Principal, tenant_id: str) -> dict[str, Any]:
         """Return an allowlisted tenant read model or raise ``PRAssuranceError``."""
         selected = _authorize(principal, tenant_id, write=False)
         with self._transaction(selected) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "SELECT display_name,status FROM factory_tenants WHERE tenant_id=%s",
                 (selected,),
             )
             tenant = cursor.fetchone()
             if not tenant:
                 raise PRAssuranceError("E_NOT_FOUND", "tenant was not found")
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "SELECT 1 FROM factory_tenant_identity WHERE tenant_id=%s", (selected,)
             )
             identity_configured = cursor.fetchone() is not None
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "SELECT factory_role,count(*) FROM factory_tenant_role_mappings WHERE tenant_id=%s GROUP BY factory_role",
                 (selected,),
             )
             role_counts = {str(row[0]): int(row[1]) for row in cursor.fetchall()}
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "SELECT purpose FROM factory_tenant_secret_refs WHERE tenant_id=%s ORDER BY purpose",
                 (selected,),
             )
             secret_purposes = [str(row[0]) for row in cursor.fetchall()]
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 """SELECT sequence,action,actor,resource_id,payload_json,previous_hash,event_hash,created_at
                    FROM factory_admin_audit WHERE tenant_id=%s ORDER BY sequence""",
                 (selected,),
             )
             audit_rows = cursor.fetchall()
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "SELECT state,count(*) FROM factory_check_outbox WHERE tenant_id=%s GROUP BY state",
                 (selected,),
             )
             outbox_counts = {str(row[0]): int(row[1]) for row in cursor.fetchall()}
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "SELECT approval_status,count(*) FROM factory_pr_deliveries WHERE tenant_id=%s GROUP BY approval_status",
                 (selected,),
             )
             approval_counts = {str(row[0]): int(row[1]) for row in cursor.fetchall()}
         with self._transaction() as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 "SELECT installation_id FROM factory_installations WHERE tenant_id=%s ORDER BY installation_id",
                 (selected,),
             )
@@ -1673,3 +1796,195 @@ def issue_installation_state(
 ) -> dict[str, Any]:
     """Issue one 600-second state while storing only its SHA-256 digest."""
     return store.issue_state(principal, tenant_id)
+
+
+_ISOLATION_TESTS = {
+    "tests/test_hosted_control.py": (
+        "test_tenant_isolation_control_denials",
+        "test_local_workspace_lease_and_cache_namespaces",
+        "test_platform_admin_creation_requires_global_scope",
+        "test_invalid_tenant_route_is_rejected",
+        "test_dynamic_tenant_identity_uses_hint_only_for_lookup_then_verifies_every_claim",
+        "test_installation_binding_preserves_existing_tenant",
+        "test_secret_reference_lookup_routes_globally_then_reads_inside_tenant_rls",
+    ),
+    "tests/test_meta_connector_api.py": (
+        "test_tenant_and_subject_isolation",
+        "test_vercel_retention_requires_configured_cron_secret",
+    ),
+}
+_POSTGRES_TEST = "tests/test_hosted_postgres.py"
+_ISOLATION_PINS = {
+    _POSTGRES_TEST: "acdf9cbb63589e2002f46f5ef6210ef56f10ed5109431260eacd33e6f5c32e07",
+    "tests/test_hosted_control.py": "b237b0f04807d77b012370dc0fd15b66ea4e2e46b3d2681dbdd5852a7fd7f572",
+    "tests/test_meta_connector_api.py": "55db095560b168998a9bc606f6b966a73ecf96aff2ce384eb8e96d8b19da0d40",
+}
+
+
+def _isolation_passes(report, nodes):
+    from xml.etree import ElementTree
+    from .enterprise_receipts import EnterpriseReceiptError
+
+    expected = [node.replace(".py::", ".").replace("/", ".") for node in nodes]
+    try:
+        cases = ElementTree.parse(report).findall(".//testcase")
+    except ElementTree.ParseError as exc:
+        raise EnterpriseReceiptError(
+            "E_ISOLATION_AUDIT", "invalid test report"
+        ) from exc
+    passed = [
+        f"{case.get('classname')}.{case.get('name')}" for case in cases if not len(case)
+    ]
+    if sorted(passed) != sorted(expected) or len(cases) != len(expected):
+        raise EnterpriseReceiptError(
+            "E_ISOLATION_AUDIT",
+            "missing, duplicate, skipped or failed isolation checks",
+        )
+
+
+def _isolation_sources(root):
+    from hashlib import sha256
+    from .enterprise_receipts import EnterpriseReceiptError
+
+    paths = (
+        *_ISOLATION_PINS,
+        "factoryline/hosted_api.py",
+        "factoryline/hosted_identity.py",
+        "factoryline/ops_telemetry.py",
+        "factoryline/repo_coordination.py",
+        "factoryline/enterprise_receipts.py",
+        "factoryline/hosted_control.py",
+        "factoryline/hosted_storage.py",
+        "factoryline/pr_assurance.py",
+        "factoryline/cli_enterprise.py",
+        "factoryline/meta_connector_api.py",
+        "api/index.py",
+    )
+    hashes = {
+        path: sha256((root / path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        for path in paths
+    }
+    if any(hashes[path] != expected for path, expected in _ISOLATION_PINS.items()):
+        raise EnterpriseReceiptError(
+            "E_ISOLATION_AUDIT", "regression source differs from reviewed test pin"
+        )
+    return hashes
+
+
+def _tenant_isolation_audit(*, postgres_test_port=None):
+    from .assembly_process import run_cli_detailed
+    from pathlib import Path
+    from hashlib import sha256
+    from tempfile import TemporaryDirectory
+    from .enterprise_receipts import (
+        EnterpriseReceiptError,
+        generate_key_material,
+        sign_payload,
+    )
+
+    from importlib.util import find_spec
+
+    root = Path(__file__).resolve().parent.parent
+    if (
+        find_spec("pytest") is None
+        or not (root / "tests/test_hosted_control.py").is_file()
+    ):
+        raise EnterpriseReceiptError(
+            "E_ISOLATION_AUDIT",
+            "Run from a trusted Code Factory checkout with the dev and enterprise extras installed.",
+        )
+    hashes = _isolation_sources(root)
+    nodes = [
+        f"{path}::{name}" for path, names in _ISOLATION_TESTS.items() for name in names
+    ]
+    database = postgres_test_port is not None
+    if database:
+        if type(postgres_test_port) is not int or not 1 <= postgres_test_port <= 65535:
+            raise EnterpriseReceiptError(
+                "E_ISOLATION_AUDIT", "Invalid local PostgreSQL test port"
+            )
+        nodes.extend(
+            f"{_POSTGRES_TEST}::{name}"
+            for name in (
+                "test_postgres_operations_measures_tenant_scope_and_the_99_percent_boundary",
+                "test_postgres_control_plane_binds_tenant_identity_state_audit_and_redacted_overview",
+                "test_postgres_hosted_repair_registry_is_tenant_scoped_immutable_and_single_use",
+            )
+        )
+    schema = "factory.hosted-tenant-isolation-audit.v1"
+    with TemporaryDirectory() as directory:
+        report = Path(directory) / "observations.xml"
+        config = Path(directory) / "pytest.ini"
+        config.write_text("[pytest]\n", encoding="utf-8")
+        command = [
+            sys.executable,
+            "-I",
+            "-c",
+            "import sys, pytest; sys.path.insert(0, sys.argv.pop(1)); sys.exit(pytest.main())",
+            str(root),
+            "--noconftest",
+            "-c",
+            str(config),
+            f"--rootdir={root}",
+            "-q",
+            "-o",
+            "addopts=",
+            f"--junitxml={report}",
+            *nodes,
+        ]
+        env = {
+            **os.environ,
+            "PYTEST_ADDOPTS": "",
+            "PYTEST_PLUGINS": "",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+            "PYTHONOPTIMIZE": "0",
+        }
+        if database:
+            # Do not inherit libpq host overrides or a configured service.
+            env = {k: v for k, v in env.items() if not k.upper().startswith("PG")}
+            env["PGPASSWORD"] = env.pop("FACTORY_TEST_POSTGRES_PASSWORD", "")
+            env["PGPASSFILE"] = os.devnull
+            env["FACTORY_TEST_POSTGRES_DSN"] = (
+                f"postgresql://postgres@127.0.0.1:{postgres_test_port}/cf_isolation_test?connect_timeout=4"
+            )
+        result = run_cli_detailed(command[0], command[1:], root, env=env, timeout=120)
+        if result["reason"] == "stage timed out":
+            raise EnterpriseReceiptError(
+                "E_ISOLATION_AUDIT", "local pytest exceeded 120 seconds"
+            )
+        if (
+            not (result["ok"] and result["cleanup_confirmed"])
+            or _isolation_sources(root) != hashes
+        ):
+            raise EnterpriseReceiptError(
+                "E_ISOLATION_AUDIT",
+                "local tests failed or source changed during execution",
+            )
+        _isolation_passes(report, nodes)
+        receipt = {
+            "schema": schema,
+            "environment": "local_wsgi_and_postgres_fixture"
+            if database
+            else "local_in_process_wsgi_and_store_fixtures",
+            "postgres_fixture_verified": database,
+            "live_production_pen_test_verified": False,
+            "checks_passed": nodes,
+            "source_sha256_lf": hashes,
+            "junit_sha256": sha256(report.read_bytes()).hexdigest(),
+            "workspace_storage_scope": "distinct_roots_and_explicit_cache_dirs",
+            "shared_cache_tenant_isolation_verified": False,
+            "signer_scope": "ephemeral_local_self_signed",
+        }
+        signer = dict(keyid="local", issuer="local", identity="tenant-isolation-audit")
+        keys = generate_key_material(out_dir=Path(directory), **signer)
+        envelope = sign_payload(
+            receipt,
+            payload_type=schema,
+            private_key_path=Path(keys["private_key"]),
+            **signer,
+        )
+        return {
+            "receipt": receipt,
+            "envelope": envelope,
+            "trust_root": json.loads(Path(keys["trust_root"]).read_bytes()),
+        }

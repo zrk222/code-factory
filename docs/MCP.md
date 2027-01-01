@@ -1,5 +1,17 @@
 # Local MCP proof-context server
 
+Ask for the next check while learning the project, or compare the recorded scope and receipt before reviewing a batch of patches. Run Assembly separately in your trusted workspace.
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+
+Give your agent a short brief before you request the full evidence. In a three-report CLI sample, CF briefs used [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (36,124 to 871) and kept every verdict.
+
+Call `factory.audit_status` without arguments to read the current workspace's
+automatic audit. It reports time, scope, staged evidence hash, coverage state,
+bounded surviving mutation locations and a next action. Check the staged
+result even after a clean save. Missing and stale sessions require a new check.
+The tool cannot start a watcher, run tests, approve work or modify files.
+
 Code Factory exposes its existing local Graph Ops facts through a read-only
 MCP server. Stdio remains the simplest default. An opt-in Streamable HTTP
 adapter supports bounded stateless requests on loopback for local clients that
@@ -97,7 +109,25 @@ consult it before choosing lanes, report unknown applicability as
 The catalog is guidance; it does not run a check or turn missing evidence into
 a pass.
 
-When the current workspace's `origin` points to GitHub and the local GitHub
+Four tools answer with a short form by default so they use less of an
+assistant's context. `factory.graph_ops` returns its summary; request
+`format=json` for the graph. `factory.github_overview` returns each list as
+`columns` and `rows`, names the rest in `omitted_columns`, and uses the schema
+`factory.github-account-overview.brief.v1`. `factory.mission_control_status` and
+`factory.appforge_status` leave out nested schema names, claim boundaries and
+permission blocks in which nothing is granted. For these three, request
+`detail=full` for every field. The answer names what was left out.
+
+For PR triage in a connected IDE, call `factory.github_overview` with
+`{"queue":true}` alone. This mode makes a single read-only GraphQL query for
+the workspace's GitHub.com origin. It returns the base commit, observed PR
+heads, actions and at most one recommendation. It accepts no repository
+override. A missing or stale head cannot authorize a push. The
+[queue guide](GITHUB_PROOF_REVIEW.md#triage-the-queue-before-another-push)
+explains the actions. Reuse a watcher already following the same commit.
+
+For the default inventory mode, when the current workspace's `origin`
+points to GitHub and the local GitHub
 CLI is already connected, any MCP client can request
 `factory.github_overview`. It lists up to the requested number of repositories
 visible to that session, searches open pull requests and issues across GitHub
@@ -227,6 +257,17 @@ credits, or turn on BYOK on the user's behalf.
 
 ### Cursor and OpenCode
 
+Use `factory.status` with `{"activity":true}` to read the current brick states,
+last handoff and next action. Cursor, Claude Code and Copilot clients that
+connect to this server can also read `proof.caught`, `proof.attempted` and
+`proof.latest_caught` in that response. The scope is recent local pairs.
+Treat zero attempts as missing evidence and never as release approval.
+Use `{"readiness":true}` separately for a bounded
+summary of local worker checks and proof activity. Both reads omit filenames
+and grant no authority. Cursor can install a worktree-specific entry with
+`factory mcp install --client cursor --confirmation "INSTALL Cursor MCP"`.
+OpenCode provides `/cf-live` and `/cf-ready` in its native plugin.
+
 Cursor and OpenCode can use the same local proof-context server. OpenCode
 also has a [native FactoryLine plugin](../plugins/code-factory-opencode/README.md)
 with CF and ForgeLine audit tools, session evidence, and post-edit scans.
@@ -241,7 +282,7 @@ the native plugin runs explicit local CLI checks when installed.
 | `factory.status` | Local MCP boundary, version, and tool inventory | Read only |
 | `factory.first_lap_status` | First Lap mission, journey, holdout, and generated-file integrity status | Read only |
 | `factory.agui_review_events` | Bounded AGUI-style review cards and human-interrupt events derived from local First Lap status | Read only |
-| `factory.graph_ops` | Current deterministic Graph Ops snapshot | Read only |
+| `factory.graph_ops` | Compact Graph Ops summary; `format=json` returns the whole snapshot | Read only |
 | `factory.graph_impact` | Impact of 1–50 explicit root-relative changed paths | Read only |
 | `factory.developer_memory` | Exact-diff next-proof guidance with redacted continuity facts and observed local Git contribution context | Read only |
 | `factory.langgraph_assurance` | Compare two existing local LangGraph transition receipts; returns parity or a hash-only incident capsule | Read only |
@@ -278,9 +319,11 @@ the native plugin runs explicit local CLI checks when installed.
 | `factory://status` | The same status payload | Read only |
 | `factory://graph` | The same Graph Ops payload | Read only |
 
-Every tool declares MCP read-only, non-destructive, idempotent, and closed-world
-hints. Root-relative path input is mandatory; absolute paths and parent
-traversal fail with JSON-RPC `-32602`.
+Every tool declares MCP read-only, non-destructive, and idempotent hints. All
+are closed-world except `factory.github_overview`, which declares
+`openWorldHint: true` because it reads GitHub through the connected CLI.
+Root-relative path input is mandatory; absolute paths and parent traversal
+fail with JSON-RPC `-32602`.
 
 `factory.project_scope_review` reports matched keywords and status projections;
 it does not generate an AppForge design or execute SaaS proof. In this package,
@@ -313,7 +356,8 @@ does not claim a full external AGUI transport or open-ended generative UI.
 
 ### Proof-Delta halt telemetry
 
-The `factory.graph_ops` response includes `proof_delta_telemetry` records for
+The `factory.graph_ops` response with `format=json` includes
+`proof_delta_telemetry` records for
 each verified retry packet. A `NO_GAIN_HALT` record is bound to the exact
 candidate and evidence digests and includes the blocker type, candidate/evidence
 change flags, unresolved proof debt, and one fact-derived next action. The same
@@ -393,3 +437,21 @@ coverage, or production readiness is complete.
 
 The target compiler also binds the map path and SHA-256 into
 `.factory/target-compile-receipt.json`.
+
+## Workspace leases
+
+`factory.lease_status` and Live read cooperative leases. They cannot acquire
+or release them. The Python worker that acquires a lease owns it for the
+life of that process or until its TTL expires. A new process, even with the
+same agent name and lease ID, releases zero leases. On a crash, wait for the
+reported expiry. Leases coordinate participating workers. They do not
+provide filesystem access control.
+
+Stop older writers before upgrading. The first writer migrates schema 0
+inside an immediate transaction. Legacy leases keep blocking until expiry.
+An interrupted migration rolls back. Do not run old writers against schema
+1 or downgrade a live database. Unknown schema versions refuse writes and
+report unavailable status. Writers use a three-second busy timeout and report
+the actual journal mode. If WAL is unavailable, SQLite must confirm a DELETE
+rollback journal. If storage cannot lock safely, stop and check the filesystem.
+Never infer that an unavailable lease list means a workspace is free.

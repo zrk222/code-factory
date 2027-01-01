@@ -6,12 +6,32 @@ release-cadence admission. A blocked preflight stops automated publication; it
 does not change the state of an already published GitHub release or a manually
 uploaded artifact.
 
+Keep stable tags within the rolling cadence budget. Between releases, check a
+reviewed, green main commit in an isolated environment. Pin the full commit
+SHA in place of FULL_SHA and use Python 3.11 or later.
+
+```sh
+uvx --python 3.11 --from 'factoryline-code-factory @ git+https://github.com/zrk222/code-factory.git@FULL_SHA' factory check --staged
+```
+
+This builds from source. Record the SHA with the result and use the published,
+attested wheel for release verification. A source snapshot has no release tag.
+
 Required publication checks are the currently configured protected-main CI and
 channel-specific release gates. A scoped AI source review can inform the owner,
 but it is not a required status check, independent human approval, or proof of
 runtime safety. PyPI and Hugging Face environments do not require a second
 human. Keep the release draft until applicable review, quality and publication
 checks are satisfied.
+
+Core publication runs the registered 161-case regression on the approved
+commit, including core-only builds and reused release artifacts. A failed or
+skipped replay blocks publication. Ordinary PRs replay when a registered
+input changes. To recheck a published core tag separately, run
+`gh workflow run registered-recall.yml --ref main -f release_tag=v0.56.1`.
+Download `registered-recall-retention` from that run. Compare the commit
+in `binding.json` to the tag and the SHA-256 to `receipt.json`. These cases
+are exposed regression tests. They do not measure held-out recall.
 
 The PR architecture job also runs `factory audit governance --base <base SHA>`.
 It blocks edits to dated self-audit JSON and the explicit conflicting
@@ -23,17 +43,153 @@ not turn a source merge into release approval.
 | Channel | Artifact or surface | Release path | Success evidence |
 | --- | --- | --- | --- |
 | GitHub | Source tag, wheel, sdist, media and any editor packages included in the selected release mode | Dispatch `publish.yml` with an existing draft tag; its protected publisher attaches the verified bundle and publishes the release after PyPI | Public release URL and green workflow |
-| PyPI | `factoryline-code-factory==0.52.6` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
-| Official MCP Registry | `io.github.zrk222/code-factory` local stdio descriptor | Post-PyPI GitHub OIDC job in `publish.yml` | Public registry entry and green registry job |
+| PyPI | `factoryline-code-factory==0.56.8` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
+| Official MCP Registry | `io.github.zrk222/code-factory` local stdio descriptor | Protected registry workflow after core publication | Public registry entry and green registry job |
 | Hugging Face | Static Code Factory Space | Manually dispatch the `huggingface` environment workflow | Green Space workflow and public Space |
 | Zenodo | Versioned source archive under concept DOI | GitHub release integration | Public version record; concept DOI remains stable |
-| VS Code / Open VSX | `factoryline-vscode-1.4.0.vsix` candidate | Upload VS Code through the Microsoft Marketplace website; use the protected publisher workflow for Open VSX | Installable VSIX and public marketplace version |
-| JetBrains | `factoryline-intellij-1.4.0.zip` candidate | Owner-authorized direct upload after required checks and live Marketplace validation; the protected publisher workflow remains available | Compatible ZIP plus an accepted Marketplace upload receipt; public availability still requires moderation |
-| Devin | `code-factory-evidence` plugin 1.3.6 | Source-pinned contribution to `CognitionAI/devin-marketplace`, after live plugin tool acceptance | Accepted marketplace contribution and indexed entry; a submitted PR is pending review, not public availability |
-| OpenCode | Native `code-factory-opencode` plugin 0.1.0 | Build a self-contained module and install under `.opencode/plugins/`; publish a registry package only after registry authentication and independent receipt | Project plugin loads and CF/ForgeLine lanes run or report exact limits |
+| VS Code / Open VSX | `factoryline-vscode-2.1.6.vsix` candidate | Use the protected publisher workflows for both marketplaces | Installable VSIX and public marketplace version |
+| JetBrains | `factoryline-intellij-2.1.6.zip` candidate | Use the protected publisher or an authorized direct upload after the required checks and live Marketplace validation | Verify the uploaded ZIP, approval and public listing separately |
+| Devin | `code-factory-evidence` plugin 2.1.6 | Source-pinned contribution to `CognitionAI/devin-marketplace`, after live plugin tool acceptance | Accepted marketplace contribution and indexed entry; a submitted PR is pending review, not public availability |
+| OpenCode | Native `code-factory-opencode` plugin 2.1.6 | Build a self-contained module and install under `.opencode/plugins/`; publish a registry package only after registry authentication and independent receipt | Project plugin loads and CF/ForgeLine lanes run or report exact limits |
+| Muse | 2.1.6 candidate. Published [Code Factory Build Audit 2.0.2](https://github.com/zrk222/code-factory/releases/download/v0.55.0/code-factory-build-audit-2.0.2.zip) | The plugin ZIP stays on its original release when core updates | Verify the plugin version locally and record Meta moderation independently |
+| Codex and Claude Code | Code Factory for LangGraph 2.1.6 | Local MCP plugin for core 0.56.8 | A local install does not establish directory approval |
 | Product Hunt | Product page, gallery, and YouTube link | Signed-in maker editor | Public page visibly reflects the new copy/media |
 
-### Core 0.52.6 and editor 1.4.0
+### Verify the release handoff
+
+The approved tag bridge dispatches `publish.yml` on protected `main`.
+The build and preflight run without publishing permissions. A separate
+runner in `release.yml` checks the exact wheel and sdist against the sealed
+`SHA256SUMS.txt`, installs the wheel outside the checkout and exercises the CLI.
+Signing binds the same files, checksum list and release preflight. PyPI
+receives only the wheel and sdist from the verified artifact ID.
+
+Keep the PyPI Trusted Publisher bound to `zrk222/code-factory`, workflow
+`publish.yml`, environment `pypi`. Restrict that GitHub environment to
+`main`. A successful PyPI upload with attestations unlocks publication of
+the existing draft. The MCP Registry job follows successful core publication. For a downloaded wheel,
+run `gh attestation verify path/to/file.whl --repo zrk222/code-factory`.
+
+### Review context sample for approved publications
+
+Use the [beginner](https://github.com/zrk222/code-factory#10-reasons-for-beginners) and [senior engineer](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers) lists for GitHub, PyPI and linked previews. When a channel has room for one example, use this excerpt.
+
+> Leave more room for code in your AI conversation. In one session, two architecture reports and one PR check took 36,124 input tokens. The three CF briefs took 871. That’s [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (97.6%). All three verdicts stayed visible, including the blocked check.
+
+[Compare the same two reports in Codex, Claude Code and Antigravity](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint). The briefs used 3,116 tokens versus 5,247 for the full reports in a local adapter test.
+
+Before publication, refresh the final PR and the linked checkpoint together. Verify the meter timestamps, keep each editor separate, exclude test sessions and label missing host data. Use the same link for GitHub, PyPI, the MCP Registry, WebMCP, Muse, Hugging Face, Zenodo, editor stores and previews.
+
+This measures report size only. Whole-session savings and provider charges are unknown. Use the evidence link for short listings. For Muse, attribute the comparison to the local Code Factory CLI. The hosted connector reads existing summaries.
+
+At the next approved publication, verify the rendered links on GitHub, PyPI, the MCP Registry, Muse, Hugging Face, Zenodo, VS Code, Open VSX, JetBrains, Devin, OpenCode, Codex, Claude Code, DeepSeek Harness, T3 Code and Product Hunt. Keep each channel’s permissions and approval process intact.
+
+<span id="install-all-six-bricks-offline"></span>
+
+### Install the six local bricks offline
+
+Once published, download `code-factory-app-v0.56.1.zip` and its Sigstore bundle from the
+[GitHub release](https://github.com/zrk222/code-factory/releases/tag/v0.56.1).
+Verify the archive before unpacking it.
+
+```text
+python -m sigstore verify identity --bundle code-factory-app-v0.56.1.zip.sigstore.json --cert-identity https://github.com/zrk222/code-factory/.github/workflows/publish.yml@refs/heads/main --cert-oidc-issuer https://token.actions.githubusercontent.com code-factory-app-v0.56.1.zip
+```
+
+Unpack the archive and use CPython 3.11 to run
+`python factory-app/install.py .factory-app`. The installer verifies the wheel
+inventory and installs the core (FactoryLine and AppForge) and four companion
+packages into a new environment without a package index. These are six of the
+seven product bricks. RED-TEAM is an optional hosted service. The wheels target
+Windows x64, Linux x64 with glibc 2.28 or later, and macOS 11 or
+later on Intel and Apple silicon. Run `factory doctor --strict` with the new
+environment on your PATH. Signed native workers retain their workspace trust
+and authorization requirements.
+
+### Editor and plugin candidates 2.1.6
+
+VS Code Marketplace and Open VSX use the same VSIX. JetBrains uses a
+separately verified ZIP. Check the OpenCode tarball against its package
+manifest and the Muse MCP handshake against its plugin version. Devin,
+the session recorder and both LangGraph clients carry the same candidate
+version. Public downloads stay on their released versions until accepted.
+
+Use `vscode-v2.1.6+build.1` for both VSIX channels and `jetbrains-v2.1.6` for the ZIP. Both ship as 2.1.6 and link to core 0.56.7. The original VSIX tag points to the withheld 0.56.6 installer. Only the corrected VSIX build is eligible for the one-time 2.1.6 cadence exception. Each channel still requires its protected checks.
+
+### Previous editor exceptions
+
+The owner approved one-time cadence exceptions for core `v0.56.3` on PyPI
+and `vscode-v2.1.1` on Marketplace and Open VSX. JetBrains already lists
+2.1.1. A separate exception covers only `jetbrains-v2.1.2` for the Live
+watcher and legacy startup changes. Preserve both earlier JetBrains uploads.
+Each channel still requires its exact tag, approved commit, review and verification.
+
+### Editors 2.0.0
+
+VS Code and Open VSX recover scan results after missed file events.
+JetBrains adapts checks to indexing and Power Save Mode and prepares a focused Junie brief. Paid editor features remain off.
+The owner-approved cooldown exception applies only to `vscode-v2.0.0` on VS Code
+Marketplace and Open VSX and `jetbrains-v2.0.0` on JetBrains Marketplace.
+All other release checks and the monthly cap remain in effect.
+
+### Core 0.56.8 candidate
+
+The owner approved a one-time cadence exception for core `v0.56.8` on PyPI.
+After the required checks and release authorization, dispatch with `core_only=true`
+and `cadence_exception_tag=v0.56.8`.
+
+Verify the package hashes for `factoryline-code-factory==0.56.8` on PyPI before updating the MCP Registry and Hugging Face. Record each channel result separately.
+
+### Core 0.56.7 candidate
+
+The original `v0.56.6` tag stays on the unreleased draft. The owner approved
+a separate one-time cadence exception for the corrected core release. Dispatch
+with `core_only=true` and `cadence_exception_tag=v0.56.7` after the required checks.
+
+Verify the package hashes for `factoryline-code-factory==0.56.7` on PyPI before updating the MCP Registry and Hugging Face. Record each channel result separately.
+
+### Core 0.56.4 candidate
+
+The candidate package is `factoryline-code-factory==0.56.4`. Dispatch the
+protected core publisher with `core_only=true` and `cadence_exception_tag=v0.56.4`
+only after the release checks pass. Confirm the PyPI hashes before updating
+the MCP Registry and Hugging Face.
+
+The owner approved a separate one-time cadence exception for core `v0.56.4` only.
+The `v0.56.3` tag stays intact. Its cadence exception cannot authorize this build.
+CI, release review, signatures and the protected PyPI publisher still apply.
+
+### Core 0.56.2
+
+[PyPI](https://pypi.org/project/factoryline-code-factory/0.56.2/) and
+[GitHub](https://github.com/zrk222/code-factory/releases/tag/v0.56.2)
+carry the released core. See the [Claude Code workaround](OVERVIEW.md) for this version.
+
+### Core 0.56.1
+
+The owner approved a one-time cadence exception for core v0.56.1 only, after all open PRs merge.
+Tests, signing and protected publication checks still apply.
+Dispatch `publish.yml` from main for the draft with `release_tag=v0.56.1`,
+`approved_source_sha` set to its full commit, `core_only=true` and
+`cadence_exception_tag=v0.56.1`. Use a fresh build. The automatic tag bridge
+does not pass the exception input. Verify GitHub and PyPI before mirroring
+the exact wheel to Hugging Face. Verify Meta Muse separately. Verify the registry response against the published wheel. Other platforms keep their normal cadence.
+The wheel retains the v4 review files `confirm.md` and `falsify.md` shipped in 0.52.11.
+
+The core wheel and enterprise extra require cryptography 51.0.1 or later in the 51.x series.
+After publication, upgrade existing installations with `python -m pip install --upgrade factoryline-code-factory==0.56.1`.
+The editor builds keep their independent version numbers.
+
+### Core 0.52.10
+
+The standard wheel and offline app include the [AppForge starters](APPFORGE_EVIDENCE_KIT.md),
+[Muse output gate](../specs/meta-connector-rest-v1.md) and Live reporting tile.
+
+### Core 0.52.7 and editor 1.5.0
+
+Core 0.52.7 includes the Q9 static reproduction, sealed PRD intent, tracker
+handoffs, mobile and LangGraph evidence, and CI scope reporting. The core-only
+publication leaves editor packages on their independent release track.
 
 Core 0.52.6 upgrades the held-out lead hunter to `hunter.v5` (hybrid static
 anchors, monolith chunking, expanded Q9 source scope, 1-hop caller context,
@@ -150,6 +306,17 @@ succeeds. Set `core_only=true` when uploading the editors independently. The
 workflow builds and checks fresh Python distributions and excludes editor
 validation and editor assets. Microsoft and JetBrains website uploads keep
 their own package and provider checks.
+
+Core releases from v0.52.8 onward require a fresh core-only build and
+`approved_source_sha` equal to the draft tag's commit on protected main.
+The workflow builds and smokes `code-factory-app-<tag>.zip` with the same
+wheel it sends to PyPI and the validated Intel Mac dependency. It signs,
+attests and uploads the ZIP to GitHub alongside the distributions.
+
+Use `cadence_exception_tag` only for an existing one-time approval that
+matches `release_tag`. The publisher checks the owner and any required
+core-only mode, then retains the source- and run-bound preflight receipt.
+Leave the input blank for ordinary releases.
 
 The owner approved an expedited, core-only exception for v0.50.1. It is bound
 to the candidate tag, owner dispatch, protected PyPI environment, source SHA,
@@ -330,15 +497,13 @@ The package is already bound to publisher `zrk222` and extension name
    normal release reviewers.
 4. Dispatch **Publish VS Code Marketplace extension** for the immutable
    release tag, first with `publish=false`. After the green candidate receipt
-   is reviewed, dispatch it again with `publish=true`.
+   is reviewed, dispatch it again with `publish=true` and keep `web_upload=false` for automatic submission.
 
 The workflow verifies the tag-to-commit binding, restores from the lockfile,
-runs the high-severity audit and tests, seals the VSIX SHA-256, and verifies
-the sealed artifact again before it can call the Marketplace. `vsce` receives
-the environment-scoped `VSCE_PAT` only in the protected publication job. A
-missing credential fails closed at the publish boundary. Replace this PAT path
-with the Marketplace's supported Microsoft Entra automation path before the
-December 1, 2026 global PAT retirement.
+runs the OSV audit and tests, seals the VSIX SHA-256, and verifies the sealed
+artifact before publication. For automatic submission the protected authorization
+job checks that `VSCE_PAT` is present. The protected publication job passes it
+to `vsce`. Confirm acceptance with the Marketplace before recording publication.
 
 ### 0.36.0 Graph Portfolio and Run Admission
 

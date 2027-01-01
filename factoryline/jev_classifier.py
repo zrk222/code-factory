@@ -54,7 +54,7 @@ def build_informed_actionability_case(
     retriever=None,
 ) -> dict[str, Any]:
     """Build the source-bound secondary review packet through the shared context assembler."""
-    from .context_efficiency import build_informed_actionability_case as assemble
+    from .audit_rule_search import build_informed_actionability_case as assemble
 
     return assemble(
         finding,

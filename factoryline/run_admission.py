@@ -104,7 +104,12 @@ def _utc(value: object, field: str) -> datetime:
 def _fingerprint(root: Path) -> str:
     """Hash workspace content while excluding mutable VCS and Factory outputs."""
     records: list[dict[str, str]] = []
-    for path in sorted(root.rglob("*")):
+    candidates = []
+    for directory, subdirectories, files in os.walk(root):
+        # Prune skipped trees instead of walking .git/node_modules and filtering later.
+        subdirectories[:] = [name for name in subdirectories if name not in _SKIP_PARTS]
+        candidates.extend(Path(directory, name) for name in files)
+    for path in sorted(candidates):
         if not path.is_file() or _SKIP_PARTS.intersection(path.relative_to(root).parts):
             continue
         relative = path.relative_to(root).as_posix()
@@ -675,7 +680,7 @@ def _seal_admission_packet(
             "sha256": snapshot.get("base_graph_sha256", snapshot["graph_sha256"])
         },
         "passport": {
-            "path": str(passport_path.relative_to(workspace)),
+            "path": passport_path.relative_to(workspace).as_posix(),
             "sha256": passport["passport_sha256"],
         },
         "request": request,

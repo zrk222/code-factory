@@ -10,6 +10,7 @@ from __future__ import annotations
 
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -18,12 +19,15 @@ from .oracle_firewall import verify_oracle_contract
 from .protocol import ASSEMBLY_STAGE_KEYS
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import canonical_sha as _sha
+from . import CodedRuntimeError
+from subprocess import TimeoutExpired
 
 
 SCHEMA = "factory.release-contract.v1"
 MAX_BYTES = 1_048_576
 CORE_STAGE_IDS = frozenset(f"{module}:{stage}" for module, stage in ASSEMBLY_STAGE_KEYS)
-EXTERNAL_STAGE_IDS = frozenset({"appforge:mobile-evidence", "janitor:guard"})
+MOBILE_STAGE_ID = "appforge:mobile-evidence"
+EXTERNAL_STAGE_IDS = frozenset({MOBILE_STAGE_ID, "janitor:guard", "muse:scope"})
 
 
 def _inside(root: Path, path: Path) -> Path:
@@ -181,7 +185,90 @@ def _mobile_evidence(workspace: Path, path: str, candidate: dict | None):
             "marker": "RELEASE_CONTRACT_EVIDENCE_CANDIDATE_MISMATCH",
             "reason": "AppForge mobile evidence must match the declared release source commit",
         }
+    issue = _explicit_mobile_workflow_issue(workspace, mobile)
+    if issue:
+        return None, issue
     return mobile["receipt_sha256"], None
+
+
+def _explicit_mobile_workflow_issue(workspace: Path, mobile: dict) -> dict | None:
+    """Keep the initialized mobile policy authoritative at the assembly seam."""
+    from .appforge_evidence_kit import _candidate_snapshot
+    from .revenueforge import RevenueForgeError
+
+    configured = workspace / ".factory/appforge/release-candidate.json"
+    try:
+        declared_mobile = _declares_mobile_target(workspace)
+        value, _, digest = (
+            _candidate_snapshot(workspace, configured)
+            if configured.exists()
+            else ({}, None, None)
+        )
+    except (RevenueForgeError, OSError, ValueError) as exc:
+        return {
+            "ok": False,
+            "marker": "RELEASE_CONTRACT_MOBILE_WORKFLOW_INVALID",
+            "reason": str(exc),
+        }
+    initialized = "mobile_workflow" in value
+    candidate_mismatch = initialized and digest != mobile.get("candidate_source_sha256")
+    if (declared_mobile and not initialized) or (
+        initialized
+        and (candidate_mismatch or mobile["release_workflow_required"] is not True)
+    ):
+        return {
+            "ok": False,
+            "marker": "RELEASE_CONTRACT_MOBILE_WORKFLOW_REQUIRED",
+            "reason": "Use the current initialized candidate with approved mobile intent and imported device proof.",
+        }
+    return None
+
+
+def _declares_mobile_target(workspace: Path) -> bool:
+    manifest = workspace / "target_manifest.json"
+    if not manifest.is_file():
+        return False
+    source = _inside(workspace, manifest)
+    if source.stat().st_size > MAX_BYTES:
+        raise ValueError("target manifest exceeds 1 MiB")
+    value = json.loads(source.read_text(encoding="utf-8-sig"))
+    if not isinstance(value, dict):
+        raise ValueError("target manifest must be an object")
+    return value.get("target_kind") == "mobile"
+
+
+def _configured_mobile_workflow(workspace: Path) -> bool:
+    from .appforge_evidence_kit import _candidate_input
+
+    configured = workspace / ".factory/appforge/release-candidate.json"
+    if not configured.exists():
+        return False
+    value, _ = _candidate_input(workspace, configured)
+    return "mobile_workflow" in value
+
+
+def _missing_mobile_stage_issue(workspace: Path, declared: set[str]) -> dict | None:
+    from .revenueforge import RevenueForgeError
+
+    if MOBILE_STAGE_ID in declared:
+        return None
+    try:
+        mobile = _declares_mobile_target(workspace) or _configured_mobile_workflow(
+            workspace
+        )
+    except (RevenueForgeError, OSError, ValueError) as exc:
+        return {
+            "ok": False,
+            "marker": "RELEASE_CONTRACT_MOBILE_WORKFLOW_INVALID",
+            "reason": str(exc),
+        }
+    if mobile:
+        return {
+            "ok": False,
+            "marker": "RELEASE_CONTRACT_MOBILE_WORKFLOW_REQUIRED",
+            "reason": "Declare appforge:mobile-evidence with approved mobile intent and device proof.",
+        }
+    return None
 
 
 def _janitor_evidence_reference(evidence: Any) -> bool:
@@ -196,10 +283,7 @@ def _janitor_evidence_reference(evidence: Any) -> bool:
 
 
 def _janitor_evidence(workspace: Path, evidence: Any, candidate: dict | None):
-    from subprocess import TimeoutExpired
-
-    from . import CodedRuntimeError
-    from .cli_ops import verify_janitor_release_guard
+    from .signed_receipts import verify_janitor_release_guard
     from .enterprise_receipts import EnterpriseReceiptError
 
     if not _janitor_evidence_reference(evidence):
@@ -246,9 +330,61 @@ def _janitor_evidence(workspace: Path, evidence: Any, candidate: dict | None):
     return proof["receipt_sha256"], None
 
 
-def _external_evidence(
-    workspace: Path, declared: set[str], evidence: Any, candidate: dict | None
+def _muse_evidence(
+    workspace: Path, evidence: Any, candidate: dict | None, feature: str | None
 ):
+    from .meta_connector_api import verify_muse_scope
+
+    try:
+        if not isinstance(evidence, dict) or set(evidence) != {"scope", "receipts"}:
+            raise ValueError("invalid Muse evidence reference")
+        pinned = os.environ.get("FACTORY_MUSE_RELEASE_SCOPE_SHA256")
+        if not pinned or pinned != evidence["scope"]["sha256"]:
+            return None, {
+                "ok": False,
+                "marker": "MUSE_SCOPE_UNTRUSTED",
+                "reason": "Pin the approved Muse scope digest in the release environment.",
+            }
+        result = verify_muse_scope(workspace, evidence["scope"], evidence["receipts"])
+    except (KeyError, OSError, TypeError, ValueError):
+        return None, {
+            "ok": False,
+            "marker": "MUSE_SCOPE_INVALID",
+            "reason": "Provide the current scope and signed receipt bundle with their hashes.",
+        }
+    if result["feature"] != feature or result["source_commit"] != (candidate or {}).get(
+        "source_commit"
+    ):
+        return None, {
+            "ok": False,
+            "marker": "MUSE_SCOPE_CANDIDATE_MISMATCH",
+            "reason": "Use the approved scope for this mission and source commit.",
+        }
+    if result["state"] != "COMPLETE":
+        return None, {
+            "ok": False,
+            "marker": "MUSE_SCOPE_INCOMPLETE",
+            "reason": (
+                "Supply signed reads that match the approved Muse expected output."
+                if result["schema"] == "factory.muse.proof.v1"
+                else "Complete the declared Muse audit reads."
+            ),
+            "coverage": result,
+        }
+    return _sha(result), None
+
+
+def _external_evidence(
+    workspace: Path,
+    declared: set[str],
+    evidence: Any,
+    candidate: dict | None,
+    *,
+    feature: str | None = None,
+):
+    issue = _missing_mobile_stage_issue(workspace, declared)
+    if issue:
+        return None, issue
     required = declared & EXTERNAL_STAGE_IDS
     if not isinstance(evidence, dict) or set(evidence) - required:
         return None, {
@@ -263,10 +399,12 @@ def _external_evidence(
             return None, {
                 "ok": False,
                 "marker": "RELEASE_CONTRACT_EVIDENCE_REQUIRED",
-                "reason": f"{stage} requires a receipt path",
+                "reason": f"{stage} requires an evidence entry",
             }
         if stage == "janitor:guard":
             digest, issue = _janitor_evidence(workspace, item, candidate)
+        elif stage == "muse:scope":
+            digest, issue = _muse_evidence(workspace, item, candidate, feature)
         else:
             digest, issue = _mobile_evidence(workspace, item, candidate)
         if issue:
@@ -295,7 +433,7 @@ def verify_release_contract(
         actual, supplied = binding
         evidence = value.get("evidence", {})
         evidence_digests, result = _external_evidence(
-            workspace, declared_set, evidence, value.get("candidate")
+            workspace, declared_set, evidence, value.get("candidate"), feature=feature
         )
         if result:
             return result
@@ -339,11 +477,14 @@ def _project_contract(workspace: Path, path: Path):
         result = verify_feature(
             workspace, feature, strict_release=True, release_contract_path=path
         )
+        release = result.get("release_contract", {})
         return {
             "path": path.relative_to(workspace).as_posix(),
             "feature": feature,
             "ok": result.get("release_ready") is True,
-            "marker": result.get("release_contract", {}).get("marker"),
+            "marker": release.get("marker"),
+            "external_evidence_sha256": release.get("external_evidence_sha256", {}),
+            **({"muse_coverage": release["coverage"]} if "coverage" in release else {}),
             "blocker_count": len(result.get("blockers", [])),
             **_whole_run_projection(result),
             "next_action": result.get("next_action"),

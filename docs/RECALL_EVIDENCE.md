@@ -15,6 +15,30 @@ pass `--control-timeout 15` to the OpenGrep `controls` or `evaluate` command.
 Both control arms use that budget from their first scan. Advisory scans keep
 their configured budget, and the receipt records the control timeout.
 
+## Paired recall and precision results
+
+Read across each row. Recall credits a case when a confirmed location falls
+inside a reference fix hunk. Model-labelled recall also requires the reviewers
+to accept the location. Precision counts individual lines. On Q15, two model
+labellers and an adjudicator assessed the lines. The registered human audit
+remains at **0/60** and Q16 remains **unscored**.
+
+| Cohort and scoring policy | Detector and ruleset | Recall (registered cases) | Precision (emitted or confirmed lines) |
+| --- | --- | --- | --- |
+| Exposed development, strict fix-hunk, combined | Candidate `37bcd299`, OpenGrep 2.1.0 plus verified CodeQL evidence, rules SHA-256 `4deb62605ff70fc38d6a91c80983606f8929e3fb83ba7fdb0c31bb03414d40fe` | 137/161 (85.1%), denominator includes two unscored cases | Combined precision unmeasured |
+| Exposed development, strict pattern fix-hunk | Candidate `a9a3d1d4`, OpenGrep 2.1.0, rules SHA-256 `ac237cd4252b78c82648f841686e7fd862ab98a34fff62d036ae22fa8097b2aa` | 130/161 (80.7%), denominator includes two unscored cases | 58 TP and 37 FP carried exact labels, 270/365 alerts pending independent labels. Overall precision unresolved |
+| Held-out Q13 + Q14, 2024 Q1 and 2023 Q4, reject-only | Verifier/falsifier v2 at `95e51a06` and `59c82142` | Confirmed 25/60 (41.7%) | Model-labelled 72/77 (93.5%) |
+| Held-out Q15, 2023 Q2/Q3, shared Hunter, reject-only | Verifier/falsifier v2 at `40911fce` | Confirmed and model-labelled 24/60 (40.0%) | Model-labelled 124/124 (100%) |
+| Held-out Q15, 2023 Q2/Q3, shared Hunter, reject-only | Verifier/falsifier v4 at `40911fce`, confirm prompt `543117ea` | Confirmed 33/60 (55.0%), model-labelled 31/60 (51.7%) | Model-labelled 172/180 (95.6%), 7 FP, 1 unclear |
+
+Check the [combined development readback](evidence/recall-exposed-137-20261204.json), [paired pattern evaluation](evidence/recall-exposed-paired-20261204.json), [pattern precision review status](evidence/recall-exposed-precision-review-status-20261204.json), [Q13 result](evidence/heldout-recall-result-q13-2024q1.json), [Q14 result](evidence/heldout-recall-result-q14-2023q4.json), [Q15 registration](evidence/fresh-test-plan-q15-2023q23.json), [Q15 result](evidence/heldout-recall-result-q15-2023q23.json).
+
+The Q13 and Q14 totals pool 10/30 and 15/30 confirmed cases, with 35/39
+and 37/38 model-labelled lines. Q15 compares two detector versions on the
+same 60 cases. The exposed replay uses different inputs, detectors and
+scoring rules. Its gap from Q15 cannot isolate the effect of tuning.
+None of these figures measures false positives on a clean workspace.
+
 ## Registered retention baseline
 
 The OpenGrep retention check pins the advisory identities and source hashes
@@ -74,6 +98,36 @@ review require evidence from the collection and review procedures. Model
 reviewers can share biases even when their signatures authenticate separately.
 Legacy scores report `UNATTESTED`. Signed scores keep review independence
 `UNESTABLISHED` and confer no publication approval.
+
+## Held-out benchmark methodology
+
+For each refresh, assign a custodian and freeze the eligibility criteria,
+language and domain strata, exclusions, cohort membership, runner versions,
+budgets, metrics, and decision rules before scoring. Keep restricted source,
+case membership, blind-ID mappings, and label-level evidence in
+access-controlled storage. Record permitted uses, authorized access, and
+transfers. Give the scoring team blind packets and keep the answer key under
+separate custody. Retire exposed or tuned-on cohorts from future holdout claims.
+Retain the dated registration and evidence hashes so authorized reviewers can
+reconcile a public aggregate with the private record.
+
+A public claim must cite the scored cohort revision and registration or receipt
+digest. Report scope, observed numerator and registered denominator, misses,
+failed or missing observations, exclusions, and uncertainty for each reported
+metric. For precision, also give sample coverage and TP, FP, and unclear counts
+and state how unclear outcomes enter the denominator. Publish negative and
+inconclusive comparisons under the same reporting rules. An absent denominator
+or incomplete reconciliation blocks a qualified result. Keep headline metrics
+at aggregate level and apply disclosure review before releasing a breakdown.
+
+Label model-reviewed results as such, including when reviewer signatures verify.
+Human calibration requires a separately trusted reviewer role, an independently
+approved trust-root digest, a bound complete response, and evidence that
+reviewers were blinded and independent of development and model labels. Record
+the human calibration sample and denominator separately from the primary
+benchmark. Independent audit requires evidence of the auditor's remit, access
+and findings. Signatures establish attribution within the approved trust root.
+Qualify each claim only to the extent supported by its own evidence.
 
 ## Advisory-linked results
 

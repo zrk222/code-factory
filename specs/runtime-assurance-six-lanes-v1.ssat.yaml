@@ -93,14 +93,14 @@ spec_markdown: |
   changed command/scope/profile/policy/budget and child receipt contradictions.
   Local fixture workloads are not native CodeQL/Pact/k6 qualification, a test-level
   sensitivity certificate, independent signer identity, or production performance.
-  Shared fixture contract: tests/test_runtime_audit_contract.py::_proof_agent_fixture
+  Shared fixture contract: tests/test_signed_receipts.py::_proof_agent_fixture
   reuses test_product_missions._pipeline and owner release-owner's local
   approved_execution decision; it commits candidate.txt and runner.py in a
   candidate Git workspace. _runtime_rehearsal_plan reuses signed_plan and
   tests/fixtures/runtime_six_lane_worker.py, substitutes approved state-machine
   and schema adapters, binds owner/consumer payload and SQLite schema digests,
   and selects python_tracemalloc with local performance thresholds. Strict intake
-  comes from test_intake_admission._intake, scoped to those two source files with
+  comes from test_adoption_guide._intake, scoped to those two source files with
   local_only effects. The signed policy is serial, non_mutating and resource_safe;
   declaration includes twelve exact target/known-bad argv entries, profile
   factory.runtime-audit.v1 and runtime-only family applicability. Local HTTP,

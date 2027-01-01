@@ -4,6 +4,7 @@ from __future__ import annotations
 
 
 from copy import deepcopy
+from hashlib import sha256
 from html import escape
 from pathlib import Path, PurePath
 from typing import Any
@@ -12,6 +13,7 @@ import os
 import tempfile
 
 import yaml
+from . import read_yaml
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _sha
 from . import CodedError
@@ -115,20 +117,23 @@ def _artifact_json(
     large_message="JSON input exceeds 1 MiB",
     invalid_message="input must be valid JSON",
     object_message=None,
+    include_digest=False,
 ):
     """Read bounded BOM-tolerant JSON without changing caller validation scope."""
-    if source.stat().st_size > limit:
-        raise RevenueForgeError(prefix + "_INPUT_TOO_LARGE", large_message)
     try:
-        value = json.loads(source.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        with source.open("rb") as stream:
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            raise RevenueForgeError(prefix + "_INPUT_TOO_LARGE", large_message)
+        value = json.loads(raw.decode("utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise RevenueForgeError(prefix + "_INPUT_INVALID", invalid_message) from exc
     if schema is not _ARTIFACT_ANY_SCHEMA:
         if not isinstance(value, dict) or value.get("schema") != schema:
             raise RevenueForgeError(prefix + "_SCHEMA_REJECTED", f"expected {schema}")
     elif object_message is not None and not isinstance(value, dict):
         raise RevenueForgeError(prefix + "_INPUT_INVALID", object_message)
-    return value
+    return (value, sha256(raw).hexdigest()) if include_digest else value
 
 
 def _artifact_receipt_sealed(value: dict[str, Any], schema: str, marker: str) -> bool:
@@ -150,7 +155,7 @@ def _read_yaml(root: Path, path: Path) -> dict[str, Any]:
             "REVENUEFORGE_INPUT_TOO_LARGE", "products input exceeds 1 MiB"
         )
     try:
-        value = yaml.safe_load(source.read_text(encoding="utf-8-sig"))
+        value = read_yaml(source.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise RevenueForgeError(
             "REVENUEFORGE_INPUT_INVALID", "products input is not valid YAML"
@@ -736,3 +741,70 @@ def revenueforge_projection(root: Path) -> dict[str, Any]:
         "integrity": integrity,
         "authority": AUTHORITY,
     }
+
+
+# Consolidated from factoryline/specforge_packet.py
+def specforge_digest(v: object) -> str:
+    """Hash a value with the canonical encoding used for SpecForge delivery."""
+    return sha256(
+        json.dumps(v, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def validate_delivery_packet(spec: dict[str, Any]) -> None:
+    """Reject packets without the exact spec, approval, obligation, and gate fields."""
+    valid = (
+        set(spec) == {"schema", "intent", "approval", "obligations", "required_gates"}
+        and spec.get("schema") == "factory.specline.delivery-packet.v1"
+        and isinstance(spec.get("intent"), dict)
+        and isinstance(spec.get("obligations"), list)
+        and isinstance(spec.get("required_gates"), list)
+        and all(isinstance(item, str) and item for item in spec["required_gates"])
+    )
+    if not valid:
+        raise RevenueForgeError(
+            "SPECFORGE_SPEC_INVALID",
+            "SpecLine packet must contain intent, approval, obligations, and explicit required_gates",
+        )
+
+
+def delivery_packet_findings(spec: dict[str, Any]) -> list[str]:
+    """Report unapproved intent or obligations without a declared required gate."""
+    findings: list[str] = []
+    approval = spec["approval"]
+    if not isinstance(approval, dict) or approval.get("origin") not in {
+        "human_confirmed",
+        "trusted_source",
+    }:
+        findings.append("E_SPECLINE_AUTHORITY_MISSING")
+    obligations = spec["obligations"]
+    if not obligations or not all(
+        isinstance(item, dict)
+        and item.get("id")
+        and item.get("forbidden_behavior")
+        and isinstance(item.get("gate"), str)
+        and item["gate"] in spec["required_gates"]
+        for item in obligations
+    ):
+        findings.append("E_SPECLINE_OBLIGATION_LOOSE")
+    return findings
+
+
+def delivery_state_findings(
+    spec: dict[str, Any], forge: dict[str, Any], digest: str
+) -> list[str]:
+    """Report intent drift, missing gate evidence, or an unverified ForgeLine state."""
+    findings: list[str] = []
+    if (
+        set(forge) != {"schema", "intent_sha256", "state", "gates"}
+        or forge.get("schema") != "factory.forgeline.delivery-state.v1"
+        or forge.get("intent_sha256") != digest
+    ):
+        findings.append("E_FORGELINE_INTENT_DRIFT")
+    gates = forge.get("gates") if isinstance(forge.get("gates"), dict) else {}
+    for gate in spec["required_gates"]:
+        if gates.get(gate) is not True:
+            findings.append("E_FORGELINE_REQUIRED_GATE_MISSING:" + gate)
+    if forge.get("state") != "verified":
+        findings.append("E_FORGELINE_STATE_NOT_VERIFIED")
+    return findings

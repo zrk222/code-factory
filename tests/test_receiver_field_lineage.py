@@ -1,21 +1,23 @@
-"""Shared receiver identity and immutable input provenance remain distinct."""
+"""Regression coverage for receiver field lineage, identity field transport."""
 
 import ast
 import hashlib
+from hashlib import sha256
 from pathlib import Path
 from textwrap import dedent
 from unittest.mock import Mock
 
 import pytest
 
+from factoryline import review_audits as audit
+from factoryline import review_integrity
 from factoryline.credential_role_constructor_provider import SourceSnapshotIndex
 from factoryline.credential_role_identity_effects import (
     _Value,
     summarize_identity_effect,
 )
 from factoryline.review_integrity import bind_security_call_scopes
-from factoryline import review_audits as audit
-from factoryline import review_integrity
+from factoryline.semantic_credential_sensor import signing_configuration_inventory
 
 
 def context(source):
@@ -45,8 +47,12 @@ def test_local_security_snapshot_batch_reuses_receiver_validation(
                 self.label = label
 
             def display(self):
+                import logging
+
                 left = self.label
                 right = self.label
+                # A log call makes both reads observable to the flow analysis.
+                logging.info("%s %s", left, right)
                 return left, right
 
         def ready():
@@ -62,8 +68,8 @@ def test_local_security_snapshot_batch_reuses_receiver_validation(
     monkeypatch.setattr(review_integrity, "local_security_snapshot_batch", batch)
     scan_tree = audit._security_scan_tree
 
-    def scan_then_mutate(root, source_path, tree, *args):
-        rows = scan_tree(root, source_path, tree, *args)
+    def scan_then_mutate(root, source_path, tree, *args, **kwargs):
+        rows = scan_tree(root, source_path, tree, *args, **kwargs)
         tree.body[0].name = "Changed"
         return rows
 
@@ -242,7 +248,9 @@ def test_receiver_counterexamples_do_not_admit(tmp_path, source):
     ],
 )
 def test_standalone_and_nested_self_spelling_does_not_crash(tmp_path, declaration):
-    native(tmp_path, SOURCE + declaration)
+    rows = native(tmp_path, SOURCE + declaration)
+    assert len(rows) == 1 and rows[0]["tier"] == "SUPPORTED_DEFECT"
+    assert "subprocess.call(" in SOURCE.splitlines()[rows[0]["raw_finding"]["line"] - 1]
 
 
 def test_receiver_argument_callback_is_not_ignored(tmp_path):
@@ -288,6 +296,77 @@ def test_unsupported_receiver_owner_skips_helper_epoch(monkeypatch, owner):
     assert not hasattr(index, "class_chain_memo")
 
 
+def test_receiver_namespace_reused_only_for_identical_aliases(monkeypatch):
+    from factoryline import credential_role_method_use_getter_audit as receiver
+    from factoryline.credential_role_constructor_provider import ClassChainMemo
+
+    path, tree, index = context(SOURCE)
+    field = next(
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute)
+        and n.attr == "command"
+        and isinstance(n.ctx, ast.Load)
+    )
+    calls = Mock(wraps=receiver._namespace_effect_unknown)
+    monkeypatch.setattr(receiver, "_namespace_effect_unknown", calls)
+    index.class_chain_memo = memo = ClassChainMemo(index, {}, {}, audit)
+    with memo.analysis_batch() as batch:
+        item = receiver._SelectedReceiverState(field, index, path)
+        assert item.owner_closed() and item.owner_closed()
+        assert calls.call_count == 1
+        item.aliases = {**item.aliases, "ambient": "builtins.globals"}
+        assert not item.owner_closed()
+        assert calls.call_count == 2
+    assert batch.accepted
+
+
+def test_receiver_lookup_shares_walk_preserving_order_and_vetoes(monkeypatch):
+    from factoryline import credential_role_method_use_getter_audit as receiver
+    from factoryline.credential_role_constructor_provider import ClassChainMemo
+
+    source = SOURCE.replace(
+        "    def ready(self):",
+        "    def unused(self):\n        return self.other\n    def ready(self):",
+    )
+    path, tree, index = context(source)
+    fields = {
+        node.attr: node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load)
+    }
+    collect = Mock(wraps=receiver._receiver_calls)
+    monkeypatch.setattr(receiver, "_receiver_calls", collect)
+    index.class_chain_memo = memo = ClassChainMemo(index, {}, {}, audit)
+    with memo.analysis_batch() as batch:
+        with monkeypatch.context() as local:
+            verify = Mock(side_effect=AssertionError("No possible activation"))
+            local.setattr(receiver._SelectedReceiverState, "owner_closed", verify)
+            assert (
+                receiver.selected_receiver_field_value(fields["other"], index, path)
+                is None
+            )
+        # Changing the proof helper invalidates the batch even for a cached lookup.
+        receiver.selected_receiver_field_value(fields["command"], index, path)
+    assert not batch.accepted
+    with memo.analysis_batch() as batch:
+        collect.reset_mock()
+        assert (
+            receiver.selected_receiver_field_value(fields["other"], index, path) is None
+        )
+        assert receiver.selected_receiver_field_value(fields["command"], index, path)
+        collect.assert_called_once_with(tree)
+    assert batch.accepted
+    calls = receiver._receiver_calls(tree)
+    assert calls["go"] == [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "go"
+    ]
+
+
 def test_unsupported_receiver_does_not_hide_helper_drift_in_active_batch(monkeypatch):
     from factoryline import credential_role_method_use_getter_audit as receiver
     from factoryline.credential_role_constructor_provider import ClassChainMemo
@@ -321,8 +400,8 @@ def test_unsupported_receiver_does_not_hide_helper_drift_in_active_batch(monkeyp
 
 def test_receiver_query_reuses_only_current_source_and_helper_epoch(monkeypatch):
     from factoryline.credential_role_method_use_getter_audit import (
-        selected_receiver_field_value,
         _SelectedReceiverState,
+        selected_receiver_field_value,
     )
 
     path, tree, index = context(SOURCE)
@@ -404,8 +483,8 @@ def test_opaque_expression_composes_proven_field_values_without_hiding_callbacks
 
 def test_repeated_field_reads_share_a_proof_but_keep_distinct_source_spans(monkeypatch):
     from factoryline.credential_role_method_use_getter_audit import (
-        selected_receiver_field_value,
         _SelectedReceiverState,
+        selected_receiver_field_value,
     )
 
     source = SOURCE.replace(
@@ -537,3 +616,214 @@ def test_shared_receiver_projection_preserves_proof_or_unknown_roots(proven):
     else:
         assert result.unknown and result.roots == frozenset({"receiver"})
     assert aliases == {"self": _Value(roots=frozenset({"receiver"}))}
+
+
+@pytest.mark.parametrize("expression", ["self.command", '"{}".format(self.command)'])
+def test_typed_field_return_preserves_origin_kind_and_trace(expression):
+    raw = {"module.py": f"def run(self):\n    return {expression}\n".encode()}
+    context = signing_configuration_inventory(
+        raw, {name: sha256(value).hexdigest() for name, value in raw.items()}
+    )
+    index, path = context["index"], Path("module.py")
+    origin = ("ORIGIN", (1, 0, 1, 1), "a" * 64)
+    value = _Value(
+        roots=frozenset({"captured-input"}),
+        inert_kind="scalar",
+        scalar_kind="text",
+        trace=(origin,),
+    )
+    summary = summarize_identity_effect(
+        index.snapshots[path].body[0],
+        path,
+        index,
+        {"self": "receiver"},
+        field_roots={("receiver", "command"): value},
+        ordinary_fields=("command",),
+        role_view=True,
+    )
+    assert summary.return_status == "COMPLETE"
+    projected = summary.return_values[0].value
+    assert projected.roots == value.roots
+    assert projected.inert_kind == "scalar" and projected.scalar_kind == "text"
+    assert origin in projected.trace
+    assert not projected.unknown and not projected.content_unknown
+    # Transporting value evidence does not remove the independent effect gate.
+    assert summary.status != "NO_CLASS_EFFECT"
+
+
+@pytest.mark.parametrize("uncertainty", ["unknown", "content_unknown"])
+def test_typed_field_transport_never_clears_uncertainty(uncertainty):
+    raw = {"module.py": b"def run(self):\n    return self.command\n"}
+    context = signing_configuration_inventory(
+        raw, {name: sha256(value).hexdigest() for name, value in raw.items()}
+    )
+    index, path = context["index"], Path("module.py")
+    value = _Value(roots=frozenset({"captured-input"}), **{uncertainty: True})
+    summary = summarize_identity_effect(
+        index.snapshots[path].body[0],
+        path,
+        index,
+        {"self": "receiver"},
+        field_roots={("receiver", "command"): value},
+        ordinary_fields=("command",),
+        role_view=True,
+    )
+    assert summary.status != "NO_CLASS_EFFECT"
+    assert any(event.uncertain for event in summary.role_events)
+    assert getattr(summary.return_values[0].value, uncertainty)
+
+
+def test_typed_field_overwrite_removes_old_origin():
+    raw = {
+        "module.py": b"def run(self):\n    self.command = 'safe'\n    return self.command\n"
+    }
+    context = signing_configuration_inventory(
+        raw, {name: sha256(value).hexdigest() for name, value in raw.items()}
+    )
+    index, path = context["index"], Path("module.py")
+    value = _Value(
+        roots=frozenset({"captured-input"}), inert_kind="scalar", scalar_kind="text"
+    )
+    summary = summarize_identity_effect(
+        index.snapshots[path].body[0],
+        path,
+        index,
+        {"self": "receiver"},
+        field_roots={("receiver", "command"): value},
+        ordinary_fields=("command",),
+        role_view=True,
+    )
+    assert "captured-input" not in summary.return_values[0].value.roots
+    assert summary.field_writes
+
+
+@pytest.mark.parametrize("typed_scalar", [False, True])
+def test_field_transport_does_not_exempt_opaque_consumer_effects(typed_scalar):
+    raw = {"module.py": b"def run(self):\n    opaque(self.command)\n"}
+    context = signing_configuration_inventory(
+        raw, {name: sha256(value).hexdigest() for name, value in raw.items()}
+    )
+    index, path = context["index"], Path("module.py")
+    value = _Value(
+        roots=frozenset({"selected"}),
+        inert_kind="scalar" if typed_scalar else None,
+        scalar_kind="text" if typed_scalar else None,
+    )
+    summary = summarize_identity_effect(
+        index.snapshots[path].body[0],
+        path,
+        index,
+        {"self": "receiver"},
+        field_roots={("receiver", "command"): value},
+        ordinary_fields=("command",),
+        role_view=True,
+    )
+    assert summary.status != "NO_CLASS_EFFECT"
+    assert summary.escapes or summary.unknowns
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"unknown": True},
+        {"content_unknown": True},
+        {"inert_kind": None},
+        {"class_roots": frozenset({"class-capability"})},
+        {"items": (("nested", _Value(roots=frozenset({"nested-origin"}))),)},
+    ],
+)
+def test_scalar_flow_bridge_rejects_uncertainty_and_nonscalar_capabilities(changes):
+    import ast
+    from dataclasses import replace
+
+    from factoryline.finite_capture import security_structural_value
+
+    origin = ("REQUEST_SOURCE", (1, 0, 1, 5), "a" * 64)
+    value = _Value(
+        roots=frozenset({"source-origin"}),
+        inert_kind="scalar",
+        scalar_kind="text",
+        trace=(origin,),
+    )
+    result = security_structural_value(
+        ast.parse('"prefix" + item', mode="eval").body,
+        {"item": replace(value, **changes)},
+    )
+    assert result.unknown or result.content_unknown
+
+
+def test_generator_capture_keeps_lazy_uses_and_eager_input_separate():
+    import ast
+
+    from factoryline.credential_role_identity_effects import own_function_nodes
+
+    raw = {
+        "module.py": b"def run(self):\n    pending = (consume(self) for item in source(self) if guard(self))\n"
+    }
+    context = signing_configuration_inventory(
+        raw, {name: sha256(value).hexdigest() for name, value in raw.items()}
+    )
+    index, path = context["index"], Path("module.py")
+    function = index.snapshots[path].body[0]
+    calls = {
+        node.func.id
+        for node in own_function_nodes(function, path, index)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    assert calls == {"source"}
+    summary = summarize_identity_effect(
+        function, path, index, {"self": "receiver"}, strict_calls=True, role_view=True
+    )
+    assert summary.status == "UNKNOWN"
+    assert any(event.kind == "nested_capture" for event in summary.role_events)
+
+
+@pytest.mark.parametrize("iterable", ["None", "True", "1", "1.0", "1j", "..."])
+def test_invalid_generator_construction_cannot_prove_receiver_effects(iterable):
+    raw = {
+        "module.py": (
+            "def run(self):\n"
+            f"    pending = (item for item in {iterable})\n"
+            "    return self\n"
+        ).encode()
+    }
+    context = signing_configuration_inventory(
+        raw, {name: sha256(value).hexdigest() for name, value in raw.items()}
+    )
+    index, path = context["index"], Path("module.py")
+    summary = summarize_identity_effect(
+        index.snapshots[path].body[0],
+        path,
+        index,
+        {"self": "receiver"},
+        strict_calls=True,
+        role_view=True,
+    )
+    assert summary.status == "UNKNOWN"
+    assert "unmodeled nested definition-time effects" in summary.unknowns
+    value = ast.literal_eval(iterable)
+    with pytest.raises(TypeError):
+        _ = (item for item in value)
+
+
+@pytest.mark.parametrize(
+    ("expression", "unknown"),
+    [
+        ("(item for item in ())", False),
+        ("(item for item in (1, (2,)))", False),
+        ('(item for item in "text")', False),
+        ('(item for item in b"text")', False),
+        ('(item for item in b"x" * 2)', False),
+        ("(item async for item in ())", True),
+        ("(item for item in source())", True),
+        ("(item for item in unknown)", True),
+    ],
+)
+def test_generator_construction_requires_proven_builtin_iterable(expression, unknown):
+    import ast
+
+    from factoryline.credential_role_identity_effects import _definition_effects_unknown
+
+    assert (
+        _definition_effects_unknown(ast.parse(expression, mode="eval").body) is unknown
+    )

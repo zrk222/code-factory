@@ -1,0 +1,765 @@
+name: doctor-s-class
+language: python
+modules:
+- name: guardrails
+  path: factoryline/guardrails.py
+  functions:
+  - name: _guard_operation
+    args:
+    - raw
+    - host
+    - folder
+    - find
+    - repo_root
+    - client_app
+    returns: Any
+  - name: _host_entry
+    args:
+    - host
+    - event
+    - user
+    returns: dict[str, Any]
+- name: live_activity
+  path: factoryline/live_activity.py
+  functions:
+  - name: client_app
+    args:
+    - host
+    - session
+    returns: str
+  - name: _command_activity
+    args:
+    - operations
+    returns: dict[str, dict]
+  - name: _needs_review
+    args:
+    - row
+    returns: bool
+- name: cli_studio
+  path: factoryline/cli_studio.py
+  functions:
+  - name: _checked_result
+    args:
+    - report
+    returns: Any
+  - name: _local_check_policy
+    args:
+    - root
+    - update
+    returns: Any
+- name: assembly
+  path: factoryline/assembly.py
+  functions:
+  - name: _mission_restart
+    args:
+    - root
+    - feature
+    - archive
+    returns: Any
+  - name: _save_failed_policy
+    args:
+    - root
+    - feature
+    - path
+    - digest
+    returns: Any
+  - name: _automatic_restart
+    args:
+    - root
+    - feature
+    returns: Any
+  - name: _restart_policy
+    args:
+    - workspace
+    - feature
+    - requested
+    - archive
+    - records
+    returns: Any
+- name: ide_playbook
+  path: factoryline/ide_playbook.py
+  functions:
+  - name: _first_open
+    args:
+    - live
+    - root
+    - own
+    returns: tuple[str, str] | None
+  - name: _open_failure
+    args:
+    - folder
+    - session
+    - host
+    - own
+    returns: tuple[str, str] | None
+  - name: _p0_decision
+    args:
+    - raw
+    - host
+    - folder
+    returns: Any
+- name: studio
+  path: factoryline/studio.py
+  functions:
+  - name: _watch_activity
+    args:
+    - server
+    - directory
+    - background
+    returns: Any
+  - name: _viewer_outdated
+    args: []
+    returns: bool
+  - name: _retire_viewer
+    args:
+    - server
+    - directory
+    returns: Any
+- name: cli
+  path: factoryline/cli.py
+  functions:
+  - name: _doctor
+    args:
+    - strict
+    - as_json
+    returns: int
+- name: cli_agent
+  path: factoryline/cli_agent.py
+  functions:
+  - name: _doctor_marker
+    args:
+    - root
+    returns: Path
+  - name: _ensure_doctor
+    args:
+    - root
+    returns: tuple[bool, dict[str, Any]]
+  - name: _host_hook
+    args:
+    - args
+    - raw
+    returns: dict[str, Any]
+  - name: _claude_post_tool
+    args:
+    - event
+    returns: dict[str, Any]
+- name: cli_first_lap
+  path: factoryline/cli_first_lap.py
+  functions:
+  - name: _root_from_argv
+    args:
+    - argv
+    - fallback
+    returns: Path
+  - name: _prepare_mission
+    args:
+    - root
+    - feature
+    - archive
+    returns: Any
+  - name: _mission_flags
+    args:
+    - args
+    - missions
+    returns: Any
+- name: cli_foundations
+  path: factoryline/cli_foundations.py
+  functions:
+  - name: _doctor_parser
+    args:
+    - sub
+    returns: Any
+  - name: _doctor_failures
+    args:
+    - checks
+    returns: list
+- name: cli_bootstrap
+  path: factoryline/cli_bootstrap.py
+  functions:
+  - name: _gated
+    args:
+    - values
+    - run
+    returns: Any
+- name: cli_ops
+  path: factoryline/cli_ops.py
+  functions:
+  - name: janitor_workspace_summary
+    args:
+    - root
+    returns: dict
+- name: cli_setup
+  path: factoryline/cli_setup.py
+  functions:
+  - name: run_doctor
+    args:
+    - cli
+    - strict
+    - as_json
+    - no_cache
+    - options
+    returns: Any
+  - name: _observer
+    args:
+    - root
+    returns: Any
+  - name: _coordination
+    args:
+    - root
+    returns: Any
+  - name: _sink_probe
+    args:
+    - root
+    - scan
+    returns: Any
+  - name: _polyglot_probe
+    args:
+    - root
+    - cli
+    - smoke
+    returns: Any
+  - name: _database_probe
+    args:
+    - root
+    - cli
+    returns: Any
+  - name: _codeql_probe
+    args:
+    - root
+    - cli
+    - inventory
+    returns: Any
+- name: cli_setup_plan
+  path: factoryline/cli_setup_plan.py
+  functions:
+  - name: install_doctor_git_hooks
+    args:
+    - root
+    returns: Any
+  - name: uninstall_doctor_git_hooks
+    args:
+    - root
+    returns: Any
+  - name: verify_doctor_git_hooks
+    args:
+    - root
+    returns: Any
+- name: cli_wrap
+  path: factoryline/cli_wrap.py
+  functions:
+  - name: _ide_coordination
+    args:
+    - root
+    returns: Any
+- name: mcp
+  path: factoryline/mcp.py
+  functions:
+  - name: _context_brief
+    args:
+    - root
+    - arguments
+    returns: dict[str, object]
+- name: mcp_setup
+  path: factoryline/mcp_setup.py
+  functions:
+  - name: workspace_hygiene_status
+    args:
+    - root
+    returns: Any
+- name: runtime_audit_policy
+  path: factoryline/runtime_audit_policy.py
+  functions:
+  - name: recovery_enabled
+    args:
+    - root
+    returns: Any
+  - name: preflight_doctor_trigger
+    args:
+    - repo_root
+    returns: Any
+  - name: automatic_doctor
+    args:
+    - root
+    - command
+    - dispatch
+    - evidence
+    returns: Any
+  - name: _decision
+    args:
+    - checks
+    - strict
+    returns: Any
+  - name: _janitor_repairs
+    args:
+    - root
+    - events
+    - checks
+    returns: Any
+  - name: _check_ide_health
+    args:
+    - root
+    - marker
+    - verify
+    - coordination
+    returns: Any
+- name: update_check
+  path: factoryline/update_check.py
+  functions:
+  - name: probe_factory_hygiene
+    args:
+    - root
+    returns: Any
+  - name: probe_scan_survivability
+    args:
+    - root
+    returns: Any
+  - name: probe_test_runner_and_lanes
+    args:
+    - root
+    returns: Any
+  - name: probe_bounded_scan_smoke
+    args:
+    - root
+    - scan_sample_fn
+    returns: Any
+  - name: probe_online_registry_drift
+    args:
+    - core_version
+    returns: Any
+dependencies:
+- from: assembly
+  to: live_activity
+- from: assembly
+  to: runtime_audit_policy
+- from: cli
+  to: cli_agent
+- from: cli
+  to: cli_first_lap
+- from: cli
+  to: cli_foundations
+- from: cli
+  to: cli_ops
+- from: cli
+  to: cli_studio
+- from: cli
+  to: cli_wrap
+- from: cli
+  to: guardrails
+- from: cli
+  to: update_check
+- from: cli_agent
+  to: cli_first_lap
+- from: cli_agent
+  to: cli_wrap
+- from: cli_agent
+  to: ide_playbook
+- from: cli_agent
+  to: mcp_setup
+- from: cli_bootstrap
+  to: cli
+- from: cli_bootstrap
+  to: cli_agent
+- from: cli_bootstrap
+  to: cli_first_lap
+- from: cli_bootstrap
+  to: cli_ops
+- from: cli_bootstrap
+  to: cli_studio
+- from: cli_bootstrap
+  to: live_activity
+- from: cli_first_lap
+  to: assembly
+- from: cli_first_lap
+  to: cli_foundations
+- from: cli_first_lap
+  to: cli_ops
+- from: cli_first_lap
+  to: cli_setup_plan
+- from: cli_first_lap
+  to: cli_wrap
+- from: cli_first_lap
+  to: live_activity
+- from: cli_ops
+  to: live_activity
+- from: cli_setup
+  to: cli_foundations
+- from: cli_setup
+  to: cli_setup_plan
+- from: cli_setup
+  to: mcp_setup
+- from: cli_setup
+  to: runtime_audit_policy
+- from: cli_setup
+  to: update_check
+- from: cli_studio
+  to: cli_first_lap
+- from: cli_studio
+  to: cli_ops
+- from: cli_studio
+  to: live_activity
+- from: cli_studio
+  to: runtime_audit_policy
+- from: cli_studio
+  to: studio
+- from: cli_wrap
+  to: cli_setup
+- from: cli_wrap
+  to: runtime_audit_policy
+- from: cli_wrap
+  to: update_check
+- from: ide_playbook
+  to: guardrails
+- from: ide_playbook
+  to: live_activity
+- from: mcp
+  to: ide_playbook
+- from: mcp
+  to: live_activity
+- from: mcp
+  to: mcp_setup
+- from: mcp_setup
+  to: mcp
+- from: mcp_setup
+  to: update_check
+- from: runtime_audit_policy
+  to: update_check
+- from: studio
+  to: cli_ops
+- from: studio
+  to: live_activity
+invariants:
+- name: decide_without_execution
+  forbid_pattern: \b(?:subprocess|requests|urllib|httpx|socket|os\.system|eval|exec)\b
+  scopes:
+  - module: runtime_audit_policy
+    symbol: _decision
+    max_lines: 24
+  - module: cli_setup
+    symbol: _codeql_probe
+    max_lines: 48
+  - module: cli_setup
+    symbol: _database_probe
+    max_lines: 55
+- name: hygiene_before_cached_success
+  forbid_pattern: \b(?:eval|exec|os\.system)\s*\(
+  require_pattern: probe_factory_hygiene
+  scopes:
+  - module: runtime_audit_policy
+    symbol: preflight_doctor_trigger
+    max_lines: 70
+  - module: cli_bootstrap
+    symbol: _gated
+    max_lines: 95
+review_scopes:
+- module: live_activity
+  symbol: client_app
+  max_lines: 13
+- module: live_activity
+  symbol: _superseded_attempt
+  max_lines: 10
+- module: live_activity
+  symbol: _command_activity
+  max_lines: 41
+- module: live_activity
+  symbol: _lost_contact
+  max_lines: 7
+- module: live_activity
+  symbol: _needs_review
+  max_lines: 6
+- module: cli_studio
+  symbol: _panel_lines
+  max_lines: 11
+- module: cli_studio
+  symbol: _local_check_policy
+  max_lines: 38
+- module: cli_studio
+  symbol: _checked_result
+  max_lines: 8
+- module: cli_studio
+  symbol: LiveAssistant
+  max_lines: 339
+- module: assembly
+  symbol: _write_release_checkpoint
+  max_lines: 55
+- module: assembly
+  symbol: _mission_guidance
+  max_lines: 20
+- module: assembly
+  symbol: _save_failed_policy
+  max_lines: 25
+- module: assembly
+  symbol: _automatic_restart
+  max_lines: 20
+- module: assembly
+  symbol: _mission_restart
+  max_lines: 19
+- module: assembly
+  symbol: _restart_policy
+  max_lines: 38
+- module: ide_playbook
+  symbol: _first_open
+  max_lines: 32
+- module: ide_playbook
+  symbol: _open_failure
+  max_lines: 21
+- module: ide_playbook
+  symbol: _p0_decision
+  max_lines: 4
+- module: cli_agent
+  symbol: _doctor_marker
+  max_lines: 3
+- module: cli_agent
+  symbol: _ensure_doctor
+  max_lines: 7
+- module: cli_agent
+  symbol: _claude_post_tool
+  max_lines: 34
+- module: cli_agent
+  symbol: _host_hook
+  max_lines: 44
+- module: cli_foundations
+  symbol: _doctor_parser
+  max_lines: 42
+- module: cli_foundations
+  symbol: _check_options
+  max_lines: 164
+- module: cli_foundations
+  symbol: _doctor_failures
+  max_lines: 6
+- module: cli_setup
+  symbol: doctor_ci_template
+  max_lines: 39
+- module: cli_setup
+  symbol: doctor_ide_template
+  max_lines: 12
+- module: cli_setup
+  symbol: _doctor_report
+  max_lines: 23
+- module: cli_setup
+  symbol: doctor_inventory
+  max_lines: 19
+- module: cli_setup
+  symbol: _addons
+  max_lines: 27
+- module: cli_setup
+  symbol: _addon_probe
+  max_lines: 16
+- module: cli_setup
+  symbol: _doctor_action
+  max_lines: 21
+- module: cli_setup
+  symbol: _coordination
+  max_lines: 5
+- module: cli_setup
+  symbol: command_preflight
+  max_lines: 3
+- module: cli_setup
+  symbol: _doctor_probes
+  max_lines: 34
+- module: cli_setup
+  symbol: _doctor_details
+  max_lines: 26
+- module: cli_setup
+  symbol: _print_doctor_summary
+  max_lines: 12
+- module: cli_setup
+  symbol: _doctor_text
+  max_lines: 21
+- module: cli_setup
+  symbol: _doctor_output
+  max_lines: 15
+- module: cli_setup
+  symbol: _automatic
+  max_lines: 4
+- module: cli_setup
+  symbol: _diagnose
+  max_lines: 36
+- module: cli_setup
+  symbol: _active_failures
+  max_lines: 12
+- module: cli_setup
+  symbol: _issue
+  max_lines: 19
+- module: cli_setup
+  symbol: _diagnosis
+  max_lines: 44
+- module: cli_setup
+  symbol: _sink_sources
+  max_lines: 5
+- module: cli_setup
+  symbol: _brief
+  max_lines: 32
+- module: cli_setup
+  symbol: _observe_sink
+  max_lines: 38
+- module: cli_setup
+  symbol: _sink_status
+  max_lines: 4
+- module: cli_setup
+  symbol: _sink_probe
+  max_lines: 29
+- module: cli_setup
+  symbol: _sample_polyglot_file
+  max_lines: 8
+- module: cli_setup
+  symbol: _copy_polyglot
+  max_lines: 10
+- module: cli_setup
+  symbol: _polyglot_smoke
+  max_lines: 21
+- module: cli_setup
+  symbol: _codeql_probe
+  max_lines: 22
+- module: cli_setup
+  symbol: _database_probe
+  max_lines: 21
+- module: cli_setup_plan
+  symbol: apply_setup
+  max_lines: 10
+- module: cli_setup_plan
+  symbol: _setup_lock
+  max_lines: 16
+- module: cli_setup_plan
+  symbol: _doctor_hook_directory
+  max_lines: 14
+- module: cli_setup_plan
+  symbol: _doctor_command
+  max_lines: 6
+- module: cli_setup_plan
+  symbol: _doctor_block
+  max_lines: 10
+- module: cli_setup_plan
+  symbol: _doctor_split
+  max_lines: 25
+- module: cli_setup_plan
+  symbol: _doctor_plan
+  max_lines: 26
+- module: cli_setup_plan
+  symbol: _doctor_write
+  max_lines: 22
+- module: cli_setup_plan
+  symbol: _doctor_apply
+  max_lines: 16
+- module: cli_setup_plan
+  symbol: _doctor_hooks
+  max_lines: 6
+- module: cli_setup_plan
+  symbol: _doctor_hook_plan
+  max_lines: 29
+- module: cli_setup_plan
+  symbol: install_doctor_git_hooks
+  max_lines: 5
+- module: cli_setup_plan
+  symbol: verify_doctor_git_hooks
+  max_lines: 5
+- module: cli_setup_plan
+  symbol: uninstall_doctor_git_hooks
+  max_lines: 3
+- module: cli_setup_plan
+  symbol: _uninstall_block
+  max_lines: 6
+- module: cli_wrap
+  symbol: _ide_coordination
+  max_lines: 4
+- module: cli_wrap
+  symbol: _policy_file
+  max_lines: 5
+- module: update_check
+  symbol: _probe
+  max_lines: 8
+- module: update_check
+  symbol: _UnsafeState
+  max_lines: 2
+- module: update_check
+  symbol: _local_stat
+  max_lines: 11
+- module: update_check
+  symbol: _local_root
+  max_lines: 5
+- module: update_check
+  symbol: _writable
+  max_lines: 7
+- module: update_check
+  symbol: _database_busy
+  max_lines: 10
+- module: update_check
+  symbol: _file_identity
+  max_lines: 9
+- module: update_check
+  symbol: _wal_snapshot
+  max_lines: 33
+- module: update_check
+  symbol: _sqlite_valid
+  max_lines: 15
+- module: update_check
+  symbol: _quick_check_sqlite
+  max_lines: 17
+- module: update_check
+  symbol: _state_batch
+  max_lines: 10
+- module: update_check
+  symbol: _state_entries
+  max_lines: 25
+- module: update_check
+  symbol: _inspect_state
+  max_lines: 26
+- module: update_check
+  symbol: probe_factory_hygiene
+  max_lines: 29
+- module: update_check
+  symbol: _read_cgroup_ram_mib
+  max_lines: 11
+- module: update_check
+  symbol: _git_output
+  max_lines: 6
+- module: update_check
+  symbol: _count_tracked_python_files
+  max_lines: 2
+- module: update_check
+  symbol: _can_fork
+  max_lines: 7
+- module: update_check
+  symbol: _scan_capacity
+  max_lines: 8
+- module: update_check
+  symbol: _source_path
+  max_lines: 11
+- module: update_check
+  symbol: _js_sources
+  max_lines: 12
+- module: update_check
+  symbol: _js_lane
+  max_lines: 4
+- module: update_check
+  symbol: _smoke_candidates
+  max_lines: 7
+- module: update_check
+  symbol: _ast_sample
+  max_lines: 9
+- module: update_check
+  symbol: _sample_metrics
+  max_lines: 15
+- module: update_check
+  symbol: probe_bounded_scan_smoke
+  max_lines: 27
+- module: update_check
+  symbol: _NoRegistryRedirect
+  max_lines: 3
+- module: update_check
+  symbol: _registry_payload
+  max_lines: 15
+- module: update_check
+  symbol: _registry_fetch
+  max_lines: 11
+- module: update_check
+  symbol: probe_online_registry_drift
+  max_lines: 19
+- module: update_check
+  symbol: _copy_sample
+  max_lines: 11
+- module: update_check
+  symbol: codeql_location
+  max_lines: 14
+- module: update_check
+  symbol: _sample_bytes
+  max_lines: 14

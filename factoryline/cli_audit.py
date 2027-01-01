@@ -8,6 +8,9 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+import os
+
+from .failure_guidance import evidence_is_settled
 
 COMMAND_GROUP = "audit"
 OWNER = "quality-security"
@@ -31,13 +34,22 @@ def add_parser(sub: Any) -> None:
             "convergence",
             "governance",
             "workflows",
+            "data",
             "taxonomy",
             "agent-context",
             "actionability",
         ],
     )
-    code_audit.add_argument("--policy", default=".factory/review-audits.json")
+    code_audit.add_argument(
+        "--policy",
+        help="Audit policy. Defaults to .factory/review-audits.json, then review-audits.json.",
+    )
     code_audit.add_argument("--root", default=".")
+    code_audit.add_argument(
+        "--file",
+        action="append",
+        help="audit data only. Local CSV, TSV or JSON export under --root. Repeat for independent files.",
+    )
     code_audit.add_argument("--round", dest="review_round", help="review round JSON")
     code_audit.add_argument("--previous", help="previous convergence receipt")
     code_audit.add_argument(
@@ -196,12 +208,10 @@ def _jev_workspace_path(root, value, *, required=False):
 
 
 def _jev_review_command(args, root):
-    import os
+    from .live_activity import jev_report_name
 
     cases = _jev_workspace_path(root, args.cases, required=True)
-    output = _jev_workspace_path(
-        root, args.out or ".factory/jev/actionability-report.json"
-    )
+    output = _jev_workspace_path(root, args.out or f".factory/jev/{jev_report_name()}")
     if not 1 <= args.timeout_ms <= 60000:
         raise ValueError("JEV timeout must be 1..60000 milliseconds.")
     argv = [
@@ -236,6 +246,7 @@ def _jev_review_command(args, root):
     runner, rubric = _jev_evaluation_assets()
     return {
         "node": _jev_node(),
+        "output": output,
         "argv": [str(runner), "--rubric", str(rubric), *argv],
         "deadline_seconds": deadline,
     }
@@ -248,10 +259,7 @@ def _run_actionability(args: Any) -> int:
     try:
         root = Path(args.root).resolve(strict=True)
         command = _jev_review_command(args, root)
-        output = _jev_workspace_path(
-            root, args.out or ".factory/jev/actionability-report.json"
-        )
-        output.parent.mkdir(parents=True, exist_ok=True)
+        command["output"].parent.mkdir(parents=True, exist_ok=True)
         result = _run_cli_bounded(
             command["node"], command["argv"], root, timeout=command["deadline_seconds"]
         )
@@ -718,8 +726,50 @@ def _finish_bounded_security(args, result):
                 f"{item['severity']} {item['code']}: {item['path']}:{item['line']} — {item['message']}"
             )
         print(result["action_summary"])
+        if gaps := (result.get("database_context") or {}).get("gaps"):
+            print(
+                f"Semantic coverage: partial. {len(gaps)} database detail(s) not verified."
+            )
+            for gap in gaps:
+                print(f"  {ascii(gap)[1:-1]}")
+        if bounded_security_exit_code(args, result) == 0:
+            _print_listed_details(result)
         _print_finding_tier_report(result.get("finding_tier_report"))
     return bounded_security_exit_code(args, result)
+
+
+def _in_test_directory(path):
+    """Match only files below a directory named tests; filenames prove nothing."""
+    parts = path.replace("\\", "/").split("/") if isinstance(path, str) else []
+    return "tests" in parts[:-1] and not {"", ".", ".."} & set(parts)
+
+
+def _only_listed_details_remain(result):
+    """Only advisory test findings may be listed without failing."""
+    from .pytest_collection_audit import pytest_collection_authoritative
+
+    findings = result.get("findings")
+    return (
+        isinstance(findings, list)
+        and bool(findings)
+        and result.get("state") in {"BLOCKED", "FINDINGS"}
+        and all(
+            _in_test_directory(item.get("path"))
+            and item.get("code") != "QUALITY_UNKNOWN_TEST_ORACLE"
+            for item in findings
+        )
+        and evidence_is_settled(result, pytest_collection_authoritative)
+        and (result.get("database_context") or {}).get("status")
+        in {"COMPLETE", "NOT_APPLICABLE"}
+    )
+
+
+def _print_listed_details(result):
+    if result["findings"]:
+        print(
+            f"{len(result['findings'])} finding(s) in test directories are "
+            "listed for review and do not fail this audit."
+        )
 
 
 def bounded_security_exit_code(args, result):
@@ -733,7 +783,16 @@ def bounded_security_exit_code(args, result):
         return 2
     if getattr(args, "defect_policy", "legacy-v1") != "legacy-v1":
         return result.get("defect_policy_decision", {}).get("exit_code", 2)
-    return 0 if result["state"] == "CLEAN" else 2 if result["state"] == "BLOCKED" else 1
+    database = result.get("database_context") or {}
+    if database.get("status") == "INCOMPLETE" or database.get("gaps"):
+        return (
+            2
+            if result.get("state") == "BLOCKED" or getattr(args, "strict", False)
+            else 4
+        )
+    if _only_listed_details_remain(result):
+        return 0
+    return {"CLEAN": 0, "BLOCKED": 2}.get(result["state"], 1)
 
 
 def _print_selected_security_policy(result):
@@ -838,8 +897,58 @@ def _run_code(args: Any) -> int:
     return 0 if result["state"] == "no_structural_findings" else 2
 
 
+def _data_inputs(paths):
+    if not paths or len(paths) > 256:
+        return None
+    files = set()
+    for value in paths:
+        path = Path(value)
+        if (
+            path.anchor
+            or ".." in path.parts
+            or ":" in value
+            or path.suffix.lower() not in {".csv", ".tsv", ".json"}
+        ):
+            return None
+        files.add(path)
+    return sorted(files)
+
+
+def _run_data(args):
+    """Inspect only explicitly selected local exports. Nothing is posted or executed."""
+    from .workspace_advisor import _inventory_policy_entry
+    from .security_sensors.fast_checks import check_file_policy
+
+    files = _data_inputs(args.file)
+    if not files or args.live or args.out:
+        print(
+            json.dumps(
+                dict(
+                    state="INVALID",
+                    code="E_DATA_INPUT",
+                    message="Use 1 to 256 relative --file paths under --root (CSV, TSV or JSON). Use --json for a receipt. No --live or --out.",
+                )
+            ),
+            file=sys.stderr,
+        )
+        return 2
+    root = Path(args.root).resolve()
+    inputs = [_inventory_policy_entry(root / f, f.as_posix()) for f in files]
+    report = check_file_policy(root, inputs, len(files), records_required=True)
+    if args.json:
+        print(json.dumps(report, sort_keys=True))
+    else:
+        from .cli_first_lap import _print_file_policy
+
+        print(f"Local data audit · {report['state']} · review leads only")
+        _print_file_policy(report)
+    return 2 if report["gaps"] else 0
+
+
 def _audit_option_scope_error(args):
     """Apply audit option scope precedence before selecting a handler."""
+    if getattr(args, "file", None) and args.tool != "data":
+        return ("E_DATA_SCOPE", "--file requires audit data")
     if getattr(args, "security_only", False) and (
         args.tool != "security" or getattr(args, "full_repository", False)
     ):
@@ -933,6 +1042,7 @@ def run(args: Any) -> int:
         "governance": _run_governance,
         "fingerprint": _run_fingerprint,
         "workflows": _run_workflows,
+        "data": _run_data,
         "taxonomy": _run_taxonomy,
         "agent-context": _run_agent_context,
         "actionability": _run_actionability,

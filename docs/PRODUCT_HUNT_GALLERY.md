@@ -8,7 +8,7 @@ It is not a duplicate-launch kit.
 Use the files in this exact order:
 
 1. `docs/assets/factoryline-logo-480.png` — current FactoryLine identity.
-2. `docs/assets/marketplace/factoryline-0.44-live-dashboard.png` — actual
+2. `docs/assets/marketplace/factoryline-0.44-live-dashboard.jpg` — actual
    FactoryLine 0.44 live telemetry, waiting-for-human boundary, and
    evidence-backed next actions.
 3. `docs/assets/marketplace/code-factory-60-day-personal-case-study.png` — one

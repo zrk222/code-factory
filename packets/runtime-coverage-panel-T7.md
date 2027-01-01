@@ -1,4 +1,4 @@
-# TASK PACKET T7 — runtime-coverage-panel
+# TASK PACKET T7 â€” runtime-coverage-panel
 <!-- One session. Finish, verify, stop. Context resets after this. -->
 
 ## Your single task
@@ -7,7 +7,7 @@ add pytest-cov 7.x to development dependencies only.
 ## Slice (you may only create/modify files here + tests)
 pyproject.toml
 
-## Files in scope (R_f — read nothing else except context/PROGRESS.md)
+## Files in scope (R_f â€” read nothing else except context/PROGRESS.md)
 - pyproject.toml
 
 ## Governing spec excerpt
@@ -16,7 +16,7 @@ pyproject.toml
 - ADR references: none; extend current pytest-cov, JUnit artifact, Graph Ops snapshot, and loopback token API patterns.
 - Data model: read-only Coverage.py JSON summary plus optional local `factory.runtime-coverage-run.v1` receipt; no database or persisted service state.
 
-### Acceptance (verbatim — do not reinterpret)
+### Acceptance (verbatim â€” do not reinterpret)
 ```gherkin
 Scenario: Valid line and branch coverage is visible
   Given a valid report at `.factory/test-reports/coverage.json` with Coverage.py JSON format version 7, size no larger than 16 MiB, and branch coverage enabled
@@ -43,8 +43,9 @@ Scenario: Coverage evidence remains distinct from static attribution and JUnit
   When Graph Ops displays audit results
   Then runtime statement and branch metrics, JUnit case counts, and `FORGELINE_STATIC_TEST_INTENT` each have a distinct label
   And no metric is described as certification or proof of correctness
+```
 
 ## CONSTITUTION DIGEST: one task only; read ONLY listed files; tests ship with code; never touch skeleton/; never add deps without ADR; never leave stubs; decision logic goes to the factory, not inline; stop and ask on ambiguity.
 
 ## Definition of done
-Run: `rtk proxy python -c "import tomllib;tomllib.load(open('pyproject.toml','rb'));print('pyproject parse PASS')"` — must pass. Then STOP and report the diff summary.
+Run: `rtk proxy python -c "import tomllib;tomllib.load(open('pyproject.toml','rb'));print('pyproject parse PASS')"` â€” must pass. Then STOP and report the diff summary.

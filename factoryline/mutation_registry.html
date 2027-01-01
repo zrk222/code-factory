@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Verify selected breaks · Code Factory</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f8fa;color:#142b3e;font:16px/1.5 system-ui,sans-serif}
+main{max-width:40rem;margin:6vh auto;padding:1.6rem}header{font-size:.8rem;font-weight:750;letter-spacing:.1em;color:#156156}
+article{background:white;border:1px solid #d0dde5;border-radius:1rem;padding:1.25rem;box-shadow:0 8px 20px #14334909}
+h1{font-size:clamp(1.5rem,5vw,2.25rem);line-height:1.12;margin:.7em 0}p{margin:.7rem 0}
+code{overflow-wrap:anywhere;font-size:.85rem}label,summary{font-weight:650}label,input,button{display:block;margin:.65rem 0}
+input,button{font:inherit;padding:.5rem .7rem;border:1px solid #778c98;border-radius:.4rem}
+input{width:100%}button{background:#144a50;color:white}a,summary{color:#075d6b;cursor:pointer}
+output{display:block;font-weight:650;color:#984119}output[data-ok]{color:#13634f}small{display:block;margin-top:1rem}
+</style>
+</head>
+<body>
+<main>
+<header>CODE FACTORY &nbsp; / &nbsp; FIRST PROOF</header>
+<h1>Did the tests catch the break?</h1>
+<article>
+<output id="score" aria-live="polite">Checking the selected receipts…</output>
+<p id="scope">The public receipt contains the reported outcomes and fingerprints of selected local proof pairs.</p>
+<label for="pin">Expected SHA-256</label>
+<input id="pin" autocomplete="off" maxlength="64" spellcheck="false" placeholder="Paste the fingerprint from a trusted source">
+<details><summary>Check an independent witness</summary>
+<p>Get the public key from a trusted source. Paste the detached signature for these exact results.</p>
+<label for="key">Ed25519 public key · hex</label><input autocomplete="off" id="key" maxlength="64" spellcheck="false">
+<label for="sig">Signature · hex</label><input autocomplete="off" id="sig" maxlength="128" spellcheck="false">
+<button type="button" id="verify">Verify signature</button>
+<output id="witness" aria-live="polite">No witness checked.</output>
+</details>
+</article>
+<p><strong>Receipt SHA-256</strong><br><code>__PROOF_PIN__</code></p>
+<a href="receipt.json" download>Download receipt</a>
+<small>These selected pairs cover specific tests only. A digest matches bytes. A signature identifies a key. Neither proves every test ran or authorizes release. Verification runs in this tab without uploading files.</small>
+</main>
+<script type="module">
+__PROOF_SDK__
+const field = id => document.getElementById(id)
+const raw = encoder.encode('__PROOF_BYTES__')
+const pin = "__PROOF_PIN__"
+const status = field("score")
+const witness = field("witness")
+const button = field("verify")
+function unhex(value, length) {
+  if (value.length !== length || !/^[a-fA-F0-9]+$/.test(value)) throw Error("Check key and signature lengths")
+  return Uint8Array.from(value.match(/../g), pair => parseInt(pair, 16))
+}
+async function render() {
+  const expected = field("pin").value
+  const turn = ++renders
+  button.disabled = true
+  delete status.dataset.ok
+  status.textContent = "Checking…"
+  try {
+    if (!expected) {
+      status.textContent = "Unpinned · supply the expected fingerprint"
+      field("scope").textContent = "Get the fingerprint separately from the person who ran First Proof."
+      return
+    }
+    if (expected !== pin) throw Error("Unexpected link")
+    const {caught, total} = await verifyMutations(raw, expected)
+    if (turn !== renders) return
+    if (caught === total) status.dataset.ok = "yes"
+    status.textContent = caught + " of " + total + " selected breaks caught · " + (total - caught) + " missed"
+    field("scope").textContent = "Digest matches the selected outcomes. Request the underlying local receipts to audit execution."
+    button.disabled = false
+  } catch {
+    if (turn !== renders) return
+    status.textContent = "Unverified. Check the receipt, link and browser support."
+    field("scope").textContent = "No result can be relied on until the digest matches."
+  }
+}
+let changes = 0, renders = 0
+function reset() {
+  ++changes
+  delete witness.dataset.ok
+  witness.textContent = "No witness checked."
+}
+for (const id of ["key", "sig"]) field(id).addEventListener("input", reset)
+button.onclick = async () => {
+  reset()
+  const attempt = changes
+  try {
+    await verifyWitness(raw, pin, unhex(field("key").value, 64), unhex(field("sig").value, 128))
+    if (attempt !== changes) return
+    witness.dataset.ok = "yes"
+    witness.textContent = "Signature verified with your public key."
+  } catch {
+    if (attempt === changes) witness.textContent = "Unverified. Check the key, signature and Ed25519 support."
+  }
+}
+function syncPin() {field("pin").value = location.hash.slice(1); reset(); render()}
+field("pin").addEventListener("input", () => {reset(); render()})
+window.addEventListener("hashchange", syncPin)
+syncPin()
+</script>
+</body>
+</html>

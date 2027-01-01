@@ -14,14 +14,18 @@ from __future__ import annotations
 
 
 import json
-import os
 from pathlib import Path
 import re
-import tempfile
 from typing import Any
 
-from .product_missions import ProductMissionError, analyze_product_text
-from .intent_quality import IntentQualityError, require_clear
+from .contract import write_atomic_bytes
+from .prd_grill import (
+    IntentQualityError,
+    ProductMissionError,
+    _question,
+    analyze_product_source,
+    require_clear,
+)
 from . import utc_iso as _now
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import canonical_sha as _sha
@@ -141,7 +145,8 @@ def _relative(
 def _read_prd(root: Path, value: Path | str) -> tuple[Path, str, bytes]:
     path, relative = _relative(root, value, "prd")
     try:
-        source = path.read_bytes()
+        with path.open("rb") as stream:
+            source = stream.read(MAX_SOURCE_BYTES + 1)
         source.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ProductMissionError(
@@ -240,27 +245,14 @@ def _valid_prestige_answers(value: object) -> bool:
 
 
 def _atomic_write(path: Path, data: bytes, *, force: bool) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        if path.read_bytes() == data:
-            return path
-        if not force:
-            raise ProductMissionError(
-                "INTAKE_ARTIFACT_EXISTS", f"refusing to replace {path}; use --force"
-            )
-    handle, temporary = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    return write_atomic_bytes(
+        path,
+        data,
+        force=force,
+        on_exists=lambda: ProductMissionError(
+            "INTAKE_ARTIFACT_EXISTS", f"refusing to replace {path}; use --force"
+        ),
     )
-    try:
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-    return path
 
 
 def _text(value: str, field: str, *, minimum: int = 8, maximum: int = MAX_TEXT) -> str:
@@ -399,7 +391,9 @@ def _markdown(receipt: dict[str, Any]) -> str:
             [
                 f"### {question['id']}",
                 "",
+                *([question["title"]] if "title" in question else []),
                 question["prompt"],
+                *([question["recommendation"]] if "recommendation" in question else []),
                 "",
                 f"**Depends on:** {', '.join(question['depends_on']) if question['depends_on'] else 'nothing'}",
                 "",
@@ -475,26 +469,39 @@ def _sealed_receipt(
     return {**core, hash_field: digest, timestamp_field: _now()}, False
 
 
-def grill_intake(
-    prd_path: Path,
-    root: Path,
-    project: str | None = None,
-    out_path: Path | None = None,
-    force: bool = False,
-) -> dict[str, Any]:
-    """Write a source-bound framework and intent decision worksheet."""
-    workspace = Path(root).resolve()
-    path, relative, source = _read_prd(workspace, prd_path)
-    analysis = analyze_product_text(
+def _intake_returns(analysis):
+    return [
+        _question(gap["code"], gap)
+        for gap in analysis["gaps"]
+        if gap.get("return_to")
+        or (gap["code"] == "ACCEPTANCE_MISSING" and analysis["requirements"])
+    ]
+
+
+def _require_current_intent(workspace, intake):
+    path, _, raw = _read_prd(workspace, intake["source"]["path"])
+    if _sha_bytes(raw) != intake["source"]["sha256"]:
+        raise ProductMissionError(
+            "INTAKE_SOURCE_DRIFT", "PRD changed. Run intake grill again."
+        )
+    analysis, _ = analyze_product_source(raw.decode("utf-8"), source_name=path.name)
+    if questions := _intake_returns(analysis):
+        raise ProductMissionError("INTAKE_GRILL_REQUIRED", questions[0]["title"])
+
+
+def _grill_core(path, relative, source, project=None):
+    analysis, prose = analyze_product_source(
         source.decode("utf-8"), source_name=path.name, project=project
     )
     project_id = _project_id(analysis["project"])
     source_sha = _sha_bytes(source)
-    shortlist = _frameworks(source.decode("utf-8"))
-    core = {
+    shortlist = _frameworks(prose)
+    returned = _intake_returns(analysis)
+    owners = {item["id"] for item in returned}
+    return {
         "schema": INTAKE_GRILL_SCHEMA,
         "project": project_id,
-        "status": "needs_confirmation",
+        "status": "needs_input" if returned else "needs_confirmation",
         "source": {
             "path": relative,
             "name": path.name,
@@ -502,7 +509,10 @@ def grill_intake(
             "bytes": len(source),
         },
         "framework_shortlist": shortlist,
-        "questions": _question_tree(shortlist),
+        "questions": [
+            *returned,
+            *(q for q in _question_tree(shortlist) if q["id"] not in owners),
+        ],
         "observed_product_gaps": analysis["gaps"],
         "markers": [
             "INTAKE_SOURCE_BOUND",
@@ -512,7 +522,30 @@ def grill_intake(
         ],
         "authority": _AUTHORITY,
     }
-    directory = workspace / ".factory" / "intake-grills" / project_id
+
+
+def grill_intake(
+    prd_path: Path,
+    root: Path,
+    project: str | None = None,
+    out_path: Path | None = None,
+    force: bool = False,
+    *,
+    expected_source: dict | None = None,
+) -> dict[str, Any]:
+    """Write a source-bound framework and intent decision worksheet."""
+    workspace = Path(root).resolve()
+    path, relative, source = _read_prd(workspace, prd_path)
+    core = _grill_core(path, relative, source, project)
+    source_sha = core["source"]["sha256"]
+    if expected_source is not None and expected_source != {
+        "path": relative,
+        "sha256": source_sha,
+    }:
+        raise ProductMissionError(
+            "INTAKE_SOURCE_DRIFT", "Review the changed source again."
+        )
+    directory = workspace / ".factory" / "intake-grills" / core["project"]
     receipt_path = directory / f"{source_sha}.json"
     source_path = directory / f"{source_sha}.source.md"
     raw_out = Path(out_path) if out_path else None
@@ -521,8 +554,8 @@ def grill_intake(
         if raw_out and raw_out.is_absolute()
         else (workspace / raw_out if raw_out else directory / f"{source_sha}.md")
     )
-    if out_path:
-        _relative(workspace, markdown_path, "out", exists=False)
+    for target in (receipt_path, source_path, markdown_path):
+        _relative(workspace, target, "out", exists=False)
     result, reused = _sealed_receipt(
         receipt_path,
         INTAKE_GRILL_SCHEMA,
@@ -611,6 +644,7 @@ def confirm_intake(
     intake_file, intake_relative, intake = _load_receipt(
         workspace, intake_path, "intake", INTAKE_GRILL_SCHEMA
     )
+    _require_current_intent(workspace, intake)
     allowed = {
         item["id"]
         for item in intake.get("framework_shortlist", [])
@@ -743,6 +777,8 @@ def _confirmation_binding_errors(
         return [exc.code]
     if not verified["valid"]:
         return list(verified["errors"])
+    if intake_receipt.get("status") != "needs_confirmation":
+        return ["unresolved intent questions"]
     if intake_receipt.get("intake_sha256") != intake.get("intake_sha256"):
         return ["intake hash mismatch"]
     choices = {
@@ -780,23 +816,48 @@ def verify_intake_confirmation(root: Path, receipt_path: Path) -> dict[str, Any]
     }
 
 
-def intake_status(root: Path, prd_path: Path | None = None) -> dict[str, Any]:
-    """Read local intake and confirmation facts; never starts or approves work."""
-    workspace = Path(root).resolve()
-    source_sha: str | None = None
-    if prd_path is not None:
-        _, _, source = _read_prd(workspace, prd_path)
-        source_sha = _sha_bytes(source)
+def _planning_view(core, confirmed):
+    # Only fixed prompts and identifiers go to MCP. PRD text and answers stay local.
+    source = core["source"]
+    required = [q["gap_code"] for q in core["questions"] if q.get("gap_code")]
+    questions = [
+        {k: q[k] for k in ("id", "prompt", "choices", "status") if k in q}
+        for q in _question_tree(core["framework_shortlist"])
+    ]
+    return {
+        "schema": "factory.intake.plan.v1",
+        "source": {"path": source["path"], "sha256": source["sha256"]},
+        "status": "needs_input"
+        if core["status"] == "needs_input"
+        else "confirmed"
+        if confirmed
+        else "needs_decisions",
+        "source_gaps": required,
+        "questions": [] if confirmed and core["status"] != "needs_input" else questions,
+        "authority": _AUTHORITY,
+    }
+
+
+def _matches_prd(workspace, confirmation, source):
+    if (
+        not confirmation
+        or confirmation.get("source", {}).get("sha256") != source["sha256"]
+    ):
+        return False
+    _, _, worksheet = _load_receipt(
+        workspace, confirmation["intake"]["path"], "intake", INTAKE_GRILL_SCHEMA
+    )
+    return worksheet["source"]["path"] == source["path"]
+
+
+def _confirmation_rows(workspace, core):
     rows: list[dict[str, Any]] = []
     for path in sorted(
         (workspace / ".factory" / "intake-confirmations").glob("*/*.json")
     ):
         check = verify_intake_confirmation(workspace, path)
         confirmation = check.get("confirmation")
-        if source_sha is not None and (
-            not confirmation
-            or confirmation.get("source", {}).get("sha256") != source_sha
-        ):
+        if core and not _matches_prd(workspace, confirmation, core["source"]):
             continue
         rows.append(
             {
@@ -809,14 +870,27 @@ def intake_status(root: Path, prd_path: Path | None = None) -> dict[str, Any]:
                 else None,
             }
         )
+    return rows
+
+
+def intake_status(root: Path, prd_path: Path | None = None) -> dict[str, Any]:
+    """Read local intake and confirmation facts without authorizing work."""
+    workspace = Path(root).resolve()
+    core = (
+        _grill_core(*_read_prd(workspace, prd_path)) if prd_path is not None else None
+    )
+    rows = _confirmation_rows(workspace, core)
     latest = rows[-1] if rows else None
-    return {
+    result = {
         "schema": "factory.intake.status.v1",
         "found": bool(latest),
         "marker": latest["marker"] if latest else "INTAKE_CONFIRMATION_REQUIRED",
         "latest": latest,
         "confirmation_count": len(rows),
-        "source_sha256": source_sha,
+        "source_sha256": core["source"]["sha256"] if core else None,
         "authority": _AUTHORITY,
         "scope": "Read-only intake status; it never infers a decision, creates a mission, or authorizes implementation.",
     }
+    if core:
+        result["plan_mode"] = _planning_view(core, latest and latest["valid"])
+    return result

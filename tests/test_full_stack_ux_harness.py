@@ -638,7 +638,7 @@ class _VisualApp(BaseHTTPRequestHandler):
 
 def test_visual_route_does_not_follow_redirects(monkeypatch):
     from types import SimpleNamespace
-    from unittest.mock import Mock
+    from unittest.mock import Mock, call
     import factoryline.full_stack_ux_harness as harness
 
     pytest.importorskip("playwright.sync_api")
@@ -648,9 +648,9 @@ def test_visual_route_does_not_follow_redirects(monkeypatch):
     route.fetch.return_value.status = 302
     route.fetch.return_value.headers = {"location": "/fixture-next"}
     harness._visual_route(route, target, 2.0)
-    route.fetch.assert_called_once_with(max_redirects=0, timeout=1000)
-    route.abort.assert_called_once_with("blockedbyclient")
-    route.fulfill.assert_not_called()
+    assert route.fetch.call_args_list == [call(max_redirects=0, timeout=1000)]
+    assert route.abort.call_args_list == [call("blockedbyclient")]
+    assert route.fulfill.call_args_list == []
 
 
 def test_visual_replay_reports_unavailable_optional_dependencies(monkeypatch, tmp_path):
@@ -751,6 +751,44 @@ def test_prestige_pinned_prooflab_cohort_keeps_seven_protected_hits(
     assert not _prestige_browser_binding_matches(bindings, browser_bindings)
     with pytest.raises(StudioRequestError, match="same HTML and tokens"):
         verify_prestige_design(tmp_path, "prooflab", "browser.json")
+
+
+def test_visual_cold_page_setup_is_offline_and_navigation_spends_the_case_budget(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from factoryline import full_stack_ux_harness as harness
+
+    pytest.importorskip("playwright.sync_api")
+    clock = [1.0]
+    monkeypatch.setattr("time.monotonic", lambda: clock[0])
+    browser, page, route = Mock(), Mock(), Mock()
+    context = browser.new_context.return_value
+    contract = _visual_contract(tmp_path)
+    case = contract["cases"][0]
+    route.request.url = contract["target"]
+
+    def cold_start():
+        clock[0] += 8
+        context.route.call_args.args[1](route)
+        route.abort.assert_called_once_with("blockedbyclient")
+        route.fetch.assert_not_called()
+        return page
+
+    def overrun(url, *, wait_until, timeout):
+        assert url == contract["target"] and timeout == case["timeout_ms"]
+        clock[0] += 1
+
+    context.new_page.side_effect = cold_start
+    page.goto.side_effect = overrun
+    observed = harness._visual_capture(browser, tmp_path, tmp_path, contract, case, 0)
+    page.goto.assert_called_once()
+    assert observed["setup_ms"] == 8000
+    assert observed["duration_ms"] == 1000 and observed["timed_out"]
+    assert observed["capture_stage"] == "initial_semantics"
+    page.screenshot.assert_not_called()
+    context.close.assert_called_once_with()
 
 
 def test_visual_capture_preserves_first_failed_stage(tmp_path, monkeypatch):
@@ -891,6 +929,7 @@ def test_visual_real_browser_pixels_semantics_runtime_and_prestige(tmp_path, cap
                         "capture_stage",
                         "timed_out",
                         "duration_ms",
+                        "setup_ms",
                     )
                 }
                 for case in proposed["cases"]

@@ -36,7 +36,7 @@ are absent, verifies production behavior, or authorizes a deployment.
 
 See [contract format](DEEP_AUDIT_INGESTION.md), [decisions and commands](DEEP_AUDIT_DECISIONS.md),
 [engine considerations](DEEP_DEFECT_RESEARCH.md), and
-[graph/comparison verification](DEEP_AUDIT_LOOP_VERIFICATION.md).
+[graph/comparison verification](archive/DEEP_AUDIT_VERIFICATION.md#docs-deep-audit-loop-verification-md).
 
 
 ## Failure playback, pause and resume

@@ -35,6 +35,7 @@ from .pr_assurance import (
     verify_github_webhook,
     verify_oidc_token,
 )
+from .control_plane import authorize
 
 DECISION_BODY_MAX = 65_536
 
@@ -97,7 +98,11 @@ def _finish(start_response: Callable, status: str, value: Any) -> list[bytes]:
     body = _json_bytes(value)
     start_response(
         status,
-        [("Content-Type", "application/json"), ("Content-Length", str(len(body)))],
+        [
+            ("Content-Type", "application/json"),
+            ("Content-Length", str(len(body))),
+            ("Cache-Control", "no-store"),
+        ],
     )
     return [body]
 
@@ -640,7 +645,6 @@ class HostedPRAssuranceService:
                 "E_IDENTITY_REQUIRED",
                 "current repair requester identity is unavailable",
             )
-        from .control_plane import authorize
 
         authorize(current_requester, "repair.execute", tenant_id)
         binding = _repair_dispatch_binding_or_error(
@@ -724,8 +728,6 @@ class HostedPRAssuranceService:
         }
 
     def _registered_repair_inputs(self, current, tenant_id, repair_id):
-        from .control_plane import authorize
-
         authorize(current, "repair.execute", tenant_id)
         target = self.control.get_hosted_repair(tenant_id, repair_id)
         if target["requester"] != current.subject:
@@ -752,7 +754,6 @@ class HostedPRAssuranceService:
         _principal, current, resolver = self._repair_context(
             token, tenant_id, require_admin=True
         )
-        from .control_plane import authorize
 
         authorize(current, "repair.execute", tenant_id)
         control = self.control
@@ -841,7 +842,6 @@ class HostedPRAssuranceService:
             raise ControlPlaneError(
                 "E_IDENTITY_REQUIRED", "current repair requester identity differs"
             )
-        from .control_plane import authorize
 
         authorize(requester, "repair.execute", tenant_id)
         verifier = self.control.workflow_approval_verifier(
@@ -1072,6 +1072,15 @@ class HostedPRAssuranceService:
         return self.control.bind_installation(
             str(body.get("state", "")), installation_id
         )
+
+    def operations(self, token: str, tenant_id: str, update: dict | None) -> dict:
+        """Read operational evidence or replace the tenant's enforced approval policy."""
+        if self.control is None:
+            raise PRAssuranceError(
+                "E_CONTROL_UNAVAILABLE", "hosted control plane is unavailable"
+            )
+        principal, _, _ = self.authenticate(token)
+        return self.control.operations(principal, tenant_id, update=update)
 
     def overview(self, token: str, tenant_id: str) -> dict[str, Any]:
         """Return one redacted tenant overview through verified read authority."""
@@ -1310,6 +1319,7 @@ class HostedPRAssuranceAPI:
             return None
         tenant_id = path[3]
         for handler in (
+            self._tenant_operations_route,
             self._tenant_identity_route,
             self._tenant_roles_route,
             self._tenant_secret_route,
@@ -1320,6 +1330,18 @@ class HostedPRAssuranceAPI:
             if response is not None:
                 return response
         return None
+
+    def _tenant_operations_route(
+        self, method, path, environ, start_response, tenant_id
+    ):
+        if method not in {"GET", "PUT"} or path[4:] != ["operations"]:
+            return None
+        result = self.service.operations(
+            _bearer(environ),
+            tenant_id,
+            _json_body(environ) if method == "PUT" else None,
+        )
+        return _finish(start_response, "200 OK", result)
 
     def _tenant_identity_route(
         self,
@@ -1447,6 +1469,9 @@ def _status_for(code: str) -> str:
     if code in {"E_ACTION_DENIED", "E_TENANT_BOUNDARY", "E_SELF_APPROVAL"}:
         return "403 Forbidden"
     if code in {
+        "E_POLICY_CONFLICT",
+        "E_APPROVAL_EXPIRED",
+        "E_APPROVAL_PAUSED",
         "E_WEBHOOK_REPLAY",
         "E_ALREADY_DECIDED",
         "E_OIDC_REPLAY",

@@ -1,0 +1,85 @@
+name: Red team scoreboard
+
+run-name: "CF advisory PR #${{ github.event.pull_request.number }}"
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: factory-redteam-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  scoreboard:
+    # Read previous outcomes only. A default-branch workflow publishes the next report.
+    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: Install local FactoryLine source
+        run: python -m pip install . 'pytest>=8'
+      - name: Find where the PR branched off
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          echo "FORK_POINT=$(git merge-base "$BASE_SHA" "$HEAD_SHA")" >> "$GITHUB_ENV"
+      - name: Sabotage lane (First Proof breaks one changed line)
+        run: timeout 600 factory first-proof --root . --since "$FORK_POINT" --json > "$RUNNER_TEMP/first-proof.json" || true
+      - name: Scope lane (repository boundaries)
+        # Read the scope policy from the base revision, not the PR's own copy.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          policy_args=()
+          if git cat-file -e "$BASE_SHA:.factory/repository-scope.json" 2>/dev/null; then
+            policy_args+=(--policy-ref "$BASE_SHA")
+          fi
+          python -m factoryline.cli change scope-check --root . --base "$FORK_POINT" \
+            "${policy_args[@]}" --json > "$RUNNER_TEMP/scope.json" || true
+      - name: Score lanes and retain the previous comparison
+        env:
+          FACTORY_READ_SCOREBOARD: "1"
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BLOCKING: ${{ vars.FACTORY_REDTEAM_BLOCKING == 'true' && '--blocking' || '' }}
+          STRICT: ${{ vars.FACTORY_REDTEAM_STRICT == 'true' && '--strict' || '' }}
+        run: |
+          factory github redteam run --root . --base "$FORK_POINT" --head "$HEAD_SHA" \
+            --repo "$REPO" --pr "$PR" \
+            --first-proof "$RUNNER_TEMP/first-proof.json" --scope "$RUNNER_TEMP/scope.json" \
+            --out "$RUNNER_TEMP/redteam.md" --json $BLOCKING $STRICT > "$RUNNER_TEMP/advisory.json"
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: redteam-scoreboard
+          path: |
+            ${{ runner.temp }}/redteam.md
+            ${{ runner.temp }}/first-proof.json
+            ${{ runner.temp }}/scope.json
+          if-no-files-found: ignore
+      - name: Hand data to the default-branch advisory publisher
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cf-advisory-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/advisory.json
+          if-no-files-found: error
+          retention-days: 3

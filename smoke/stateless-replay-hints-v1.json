@@ -3,7 +3,7 @@
     {
       "name": "stateless_replay_hints",
       "kind": "python",
-      "run": "import pytest\nassert pytest.main(['-q', 'tests/test_mcp_replay.py', 'tests/test_mcp_stateless.py', '-k', 'replay or stateless']) == 0\nprint('STATELESS_REPLAY_HINTS_PASS')\n",
+      "run": "import pytest\nassert pytest.main(['-q', 'tests/test_mcp.py', 'tests/test_mcp.py', '-k', 'replay or stateless']) == 0\nprint('STATELESS_REPLAY_HINTS_PASS')\n",
       "expect_exit": 0,
       "expect_stdout": "STATELESS_REPLAY_HINTS_PASS",
       "timeout_s": 120,

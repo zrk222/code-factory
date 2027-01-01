@@ -1,0 +1,30 @@
+{
+  "schema": "factory.review-audit-policy.v1",
+  "pattern_groups": [
+    {
+      "id": "receipt-v2-validation",
+      "origin": "agent_proposed",
+      "members": [
+        {"path": "factoryline/enterprise_receipts.py", "symbol": "seal_receipt_v2"},
+        {"path": "factoryline/enterprise_receipts.py", "symbol": "verify_receipt_v2_envelope"}
+      ],
+      "required_calls": ["validate_receipt_v2"]
+    }
+  ],
+  "effect_rules": [
+    {
+      "id": "validate-before-signing",
+      "origin": "agent_proposed",
+      "target": {"path": "factoryline/enterprise_receipts.py", "symbol": "seal_receipt_v2"},
+      "guard_call": "validate_receipt_v2",
+      "effect_call": "sign_payload"
+    },
+    {
+      "id": "validate-before-writing",
+      "origin": "agent_proposed",
+      "target": {"path": "factoryline/enterprise_receipts.py", "symbol": "seal_receipt_v2"},
+      "guard_call": "validate_receipt_v2",
+      "effect_call": "_write_json"
+    }
+  ]
+}

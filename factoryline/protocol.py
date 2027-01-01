@@ -4,18 +4,28 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass
 from enum import Enum
-from importlib import metadata
 from pathlib import Path
 
-from . import CodedError, __version__
+from . import CodedError, __version__, is_sha256_hex
+from .worker_budget import (
+    _scan_auth_key as _scan_auth_key,
+    _which_candidates as _which_candidates,
+    _which_names as _which_names,
+    _which_signature,
+    _requires_native_lookup,
+    cli_command as cli_command,
+)
 from . import compat_sha as _identity_sha
 from ._build_provenance import SOURCE_COMMIT
+from urllib.parse import quote
 
 RECEIPT_SCHEMA = "factory.receipt.v2"
 CHALLENGE_SCHEMA = "factory.challenge.v1"
@@ -78,10 +88,10 @@ def normalize_agent_identity(value: object, field: str = "agent") -> dict[str, s
 
 
 MINIMUM_VERSIONS = {
-    "specline": "0.5.4",
-    "forgeline": "0.10.8",
-    "hsf": "0.5.5",
-    "prestige": "0.7.4",
+    "specline": "0.6.1",
+    "forgeline": "0.10.9",
+    "hsf": "0.6.1",
+    "prestige": "0.9.0",
 }
 
 ASSEMBLY_STAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -115,10 +125,8 @@ def receipt_stage(module: str, args: list[str] | tuple[str, ...]) -> str:
     as ``gate`` let a later plan gate replace the spec gate during rollup.
     """
     stage = args[0].replace("_", "-")
-    if module == "specline" and stage == "gate" and len(args) > 1:
-        return f"gate-{args[1].replace('_', '-')}"
-    if module == "hsf" and stage == "harness" and len(args) > 1:
-        return f"harness-{args[1].replace('_', '-')}"
+    if (module, stage) in {("specline", "gate"), ("hsf", "harness")} and len(args) > 1:
+        return f"{stage}-{args[1].replace('_', '-')}"
     return stage
 
 
@@ -150,18 +158,9 @@ REQUIRED_COMMANDS = {
     "specline": {"challenge"},
     "forgeline": {"gate", "fill", "challenge", "handoff"},
     "hsf": {"compile", "goldens", "challenge"},
-    "prestige": {
-        "audit",
-        "render-audit",
-        "challenge",
-        "tokens",
-        "verify-tokens",
-        "init",
-        "report",
-        "pr",
-        "ci",
-        "benchmark",
-    },
+    "prestige": set(
+        "audit render-audit challenge tokens verify-tokens init report pr ci benchmark".split()
+    ),
 }
 
 
@@ -191,19 +190,77 @@ class Compatibility:
     version_ok: bool
     commands_ok: bool | None = None
     missing_commands: tuple[str, ...] = ()
+    cli_reachable: bool = True
 
     @property
     def ok(self) -> bool:
         """Return whether the installed producer satisfies the required protocol range."""
-        return self.installed and self.version_ok and self.commands_ok is not False
+        return (
+            self.installed
+            and self.cli_reachable
+            and self.version_ok
+            and self.commands_ok is not False
+        )
 
 
 def package_version(package: str) -> str | None:
     """Return an installed package version, or None when the package is unavailable."""
+    # importlib.metadata costs ~0.15 s cold; most protocol users never need it.
+    from importlib import metadata
+
     try:
         return metadata.version(package)
     except metadata.PackageNotFoundError:
         return None
+
+
+_WHICH_CACHE: dict[tuple[object, ...], tuple[tuple, str]] = {}
+_WHICH_LOCK = threading.Lock()
+
+
+def _which_hit_current(name, path, previous, hit):
+    return (
+        previous == _which_signature(name, path, hit)
+        and os.path.isfile(hit)
+        and os.access(hit, os.X_OK)
+    )
+
+
+def cached_which(name: str) -> str | None:
+    """Reuse successful lookups until PATH contents or permissions change."""
+    if _requires_native_lookup(name):
+        return shutil.which(name)
+    path = os.environ.get("PATH", os.defpath)
+    key = (
+        shutil.which,
+        name,
+        path,
+        os.environ.get("PATHEXT"),
+        os.getcwd(),
+        "NoDefaultCurrentDirectoryInExePath" in os.environ,
+    )
+    with _WHICH_LOCK:
+        cached = _WHICH_CACHE.get(key)
+    if cached is not None:
+        previous, hit = cached
+        if _which_hit_current(name, path, previous, hit):
+            return hit
+        with _WHICH_LOCK:
+            _WHICH_CACHE.pop(key, None)
+    found = shutil.which(name)
+    if found:
+        sig = _which_signature(name, path, found)
+        with _WHICH_LOCK:
+            if len(_WHICH_CACHE) >= 128:
+                _WHICH_CACHE.clear()
+            _WHICH_CACHE[key] = (sig, found)
+    return found
+
+
+def companion_binary(name: str) -> str | None:
+    """Resolve the same companion entry point used by workflow dispatch."""
+    command = cli_command(name)
+    return command if command != name else cached_which(name)
 
 
 def compatibility(
@@ -214,8 +271,10 @@ def compatibility(
     reported_version: str | None = None,
 ) -> Compatibility:
     """Evaluate producer compatibility against explicit minimum and maximum versions."""
-    installed = shutil.which(meta["cli"]) is not None
-    version = package_version(meta["pip"]) or reported_version
+    metadata_version = package_version(meta["pip"])
+    cli_reachable = companion_binary(meta["cli"]) is not None
+    # The actual CLI report outranks this interpreter's package version.
+    version = reported_version or metadata_version
     minimum = MINIMUM_VERSIONS[module]
     required = REQUIRED_COMMANDS[module]
     advertised = set(re.findall(r"[\w-]+", help_text or ""))
@@ -230,13 +289,14 @@ def compatibility(
         module=module,
         cli=meta["cli"],
         package=meta["pip"],
-        installed=installed,
+        installed=metadata_version is not None,
         version=version,
         minimum=minimum,
         version_ok=version is not None
         and version_tuple(version) >= version_tuple(minimum),
         commands_ok=None if help_text is None else not missing,
         missing_commands=missing,
+        cli_reachable=cli_reachable,
     )
 
 
@@ -282,6 +342,8 @@ class AgentProvider(ProtocolEnum):
     GROK_BUILD = "grok_build"
     CODERABBIT = "coderabbit"
     DEVIN = "devin"
+    BLITZY = "blitzy"
+    MASTRA = "mastra"
     GENERIC = "generic"
 
 
@@ -439,6 +501,8 @@ def _build_hash(module_dir: Path) -> str:
 
 def provenance() -> dict:
     """Return package, source-commit, and build-hash provenance for this installation."""
+    from importlib import metadata
+
     module_dir = Path(__file__).resolve().parent
     direct_url = None
     origin = "unknown"
@@ -481,3 +545,456 @@ def _emit_version(as_json: bool) -> int:
         else f"factory {payload['version']}"
     )
     return 0
+
+
+# Shared command vocabulary and scan export format.
+_SCRIPT_LANGUAGE_SUFFIXES = {
+    "javascript": (".js", ".jsx", ".mjs", ".cjs"),
+    "typescript": (".ts", ".tsx", ".mts", ".cts"),
+}
+
+POLYGLOT_SUFFIXES = {
+    **_SCRIPT_LANGUAGE_SUFFIXES,
+    "go": (".go",),
+    "rust": (".rs",),
+    "java": (".java",),
+    "kotlin": (".kt", ".kts"),
+    "c_cpp": (".c", ".h", ".cpp", ".hpp", ".cc", ".cxx"),
+    "csharp": (".cs",),
+    "ruby": (".rb", ".erb", ".gemspec"),
+    "php": (".php", ".phtml"),
+    "swift": (".swift",),
+    "shell": (".sh", ".ps1", ".bash", ".zsh", ".psm1", ".psd1"),
+}
+
+
+_POLYGLOT_FILES = {
+    ext: name for name, exts in POLYGLOT_SUFFIXES.items() for ext in exts
+}
+
+
+def polyglot_language(path):
+    """Use the inventory's extension groups, including scripts and compound paths."""
+    _, dot, ext = path.rpartition(".")
+    return _POLYGLOT_FILES.get(dot + ext.lower())
+
+
+def _local_sources(inputs, launchers=()):
+    indexed = {}
+    for source in inputs:
+        path = source["path"]
+        lang = "shell" if path in launchers else polyglot_language(path)
+        if lang and not source.get("directory"):
+            indexed.setdefault(lang, []).append(source)
+    return indexed
+
+
+def bind_local_policy(rows, policy, inputs, *, static_only, indexes=None):
+    """Attach local evidence only for a one-to-one inventory. Never grant worker credit."""
+    if indexes is None:
+        indexes = _local_sources(inputs), _local_sources(policy["files"])
+    expected, checked = indexes
+    for row in rows:
+        entries = expected.get(row["language"], [])
+        items = checked.get(row["language"], [])
+        row.pop("local_checked", None)
+        row.pop("worker_reason", None)
+        if (sources := _same_inventory(entries, items, row["sources"])) is not None:
+            row["local_checked"] = sum(
+                item.get("handling") == "literal_policy"
+                and source_matches(item, sources[item["path"]])
+                for item in items
+            )
+        if static_only and row["state"] == "NOT_RUN":
+            row["worker_reason"] = "STATIC_ONLY"
+
+
+def _same_inventory(entries, items, count):
+    sources = {r["path"]: r for r in entries}
+    sizes = {r["path"]: r.get("bytes") for r in items}
+    if len(sources) == len(entries) == len(items) == len(sizes) == count and all(
+        p in sizes and r.get("bytes") == sizes[p] for p, r in sources.items()
+    ):
+        return sources
+    return None
+
+
+def source_matches(item, captured):
+    """Keep coverage only for the exact readable source and its optional input pin."""
+    size, digest = item.get("bytes"), item.get("sha256")
+    return (
+        type(size) is int
+        and size >= 0
+        and type(captured.get("bytes")) is int
+        and captured["bytes"] == size
+        and is_sha256_hex(digest)
+        and captured.get("sha256", digest) == digest
+        and all(
+            "reason_code" not in r and not r.get("truncated") for r in (item, captured)
+        )
+    )
+
+
+def _coverage_status(state, covered, total):
+    if not all(type(n) is int for n in (covered, total)) or not 0 <= covered <= total:
+        return False
+    if not 0 < total <= 100_000:
+        return False
+    if state == "REVIEW_REQUIRED":
+        return covered == total
+    return state == "INCOMPLETE" or (state in ("NOT_RUN", "BLOCKED") and not covered)
+
+
+def worker_coverage_rows(rows):
+    """Bound local display data to known languages, coverage counts and states."""
+    if not isinstance(rows, list) or len(rows) > len(POLYGLOT_SUFFIXES):
+        return []
+    result = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        lang, state = row.get("language"), row.get("state")
+        if not isinstance(lang, str) or lang not in POLYGLOT_SUFFIXES:
+            continue
+        if lang in result:
+            return []
+        total, covered = row.get("sources"), row.get("covered")
+        if _coverage_status(state, covered, total):
+            result[lang] = dict(
+                language=lang, state=state, covered=covered, sources=total
+            )
+            _project_policy_counts(result[lang], row)
+    return _bounded_language_rows(result, len(rows))
+
+
+def _project_policy_counts(target, row):
+    local = row.get("local_checked")
+    if type(local) is int and 0 <= local <= target["sources"]:
+        target["local_checked"] = local
+    if target["state"] == "NOT_RUN" and row.get("worker_reason") == "STATIC_ONLY":
+        target["worker_reason"] = "STATIC_ONLY"
+
+
+def _bounded_language_rows(result, expected):
+    """Keep valid partial evidence without certifying an incomplete panel."""
+    if len(result) != expected:
+        for row in result.values():
+            if row["state"] == "REVIEW_REQUIRED":
+                row["state"] = "INCOMPLETE"
+    return [result[name] for name in sorted(result)]
+
+
+# `factory appforge <short>` reuses the `factory revenue <long>` parser and handler.
+APPFORGE_SHORT_NAMES = {
+    "init": "appforge-init",
+    "build": "appforge-build",
+    "cloud": "appforge-cloud",
+    "design": "appforge-design",
+    "kit": "evidence-kit",
+    "status": "appforge-status",
+    "next": "appforge-next",
+    "advance": "appforge-advance",
+    "native-surface": "appforge-native-surface",
+    "surface-matrix": "appforge-surface-matrix",
+    "app-review": "app-review-gate",
+    "store-media": "store-media-gate",
+    "storefront-story": "appforge-storefront-story",
+    "fastlane-capture": "appforge-fastlane-capture",
+    "submission-integrity": "appforge-submission-integrity",
+    "quality-audit": "quality-audit",
+    "oracle": "appforge-oracle",
+    "device-reality-intent": "device-reality-intent",
+    "device-reality": "device-reality-gate",
+    "eas": "appforge-eas",
+    "submission-assurance": "submission-assurance",
+    "rehearse": "appforge-rehearse",
+    "mobile-evidence": "appforge-mobile-evidence",
+    "ci-export": "appforge-ci-export",
+    "dossier": "appforge-dossier",
+    "outcomes": "appforge-outcomes",
+    "device-first-proof": "appforge-device-first-proof",
+}
+
+
+def _sarif_rule(row: dict) -> str:
+    value = row.get("code") or row.get("rule_id") or "FINDING"
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value):
+        return value
+    return "FINDING"
+
+
+def _sarif_message(row: dict) -> str:
+    value = row.get("message") or row.get("summary") or row.get("remediation")
+    if not isinstance(value, str):
+        text = "Review finding evidence."
+    else:
+        # External diagnostic text is untrusted; do not export local absolute roots.
+        value = re.sub(r"(?:\\\\|[A-Za-z]:[\\/]|(?<!\w)/)[^\s]+", "[local path]", value)
+        text = (
+            "".join(c if c.isprintable() else " " for c in value)[:2048]
+            or "Review finding evidence."
+        )
+    if row.get("code") in {"QUALITY_HOLLOW_TEST", "QUALITY_UNKNOWN_TEST_ORACLE"}:
+        prefix = "This test would not notice a break: "
+        if not text.startswith(prefix):
+            text = (prefix + text)[:2048]
+    return text
+
+
+def _sarif_location(row: dict) -> list:
+    path, line = row.get("path"), row.get("line")
+    if not isinstance(path, str) or not path or type(line) is not int or line <= 0:
+        return []
+    if (
+        path.startswith("/")
+        or any(c in path for c in "\\:\0")
+        or any(part in {"", ".", ".."} for part in path.split("/"))
+        or any(not c.isprintable() for c in path)
+    ):
+        return []
+    return [
+        {
+            "physicalLocation": {
+                "artifactLocation": {"uri": quote(path, safe="/")},
+                "region": {"startLine": line},
+            }
+        }
+    ]
+
+
+def _sarif_result(row: dict) -> dict:
+    severity = row.get("severity", "INFO")
+    severity = severity if isinstance(severity, str) and len(severity) <= 32 else "INFO"
+    result = {
+        "ruleId": _sarif_rule(row),
+        "level": {"CRITICAL": "error", "HIGH": "error", "MEDIUM": "warning"}.get(
+            severity.upper(), "note"
+        ),
+        "message": {"text": _sarif_message(row)},
+        "properties": {"originalSeverity": severity},
+    }
+    location = _sarif_location(row)
+    if location:
+        result["locations"] = location
+    identity = [row.get("lane_id"), row.get("finding_id")]
+    if all(isinstance(v, str) and v for v in identity):
+        raw = json.dumps(identity, ensure_ascii=True, separators=(",", ":")).encode()
+        result["partialFingerprints"] = {
+            "factoryNativeIdentity/v1": hashlib.sha256(raw).hexdigest()
+        }
+    elif isinstance(row.get("finding_id"), str) and row["finding_id"]:
+        fingerprints = {"factoryFinding/v1": row["finding_id"]}
+        legacy = row.get("legacy_finding_id")
+        if isinstance(legacy, str) and legacy:
+            fingerprints["factoryFindingLegacy/v1"] = legacy
+        result["partialFingerprints"] = fingerprints
+    else:
+        raw = json.dumps(result, sort_keys=True, ensure_ascii=True).encode()
+        result["partialFingerprints"] = {
+            "factoryFinding/v1": hashlib.sha256(raw).hexdigest()
+        }
+    return result
+
+
+_RULE_FIXES = {
+    "SECURITY_HARDCODED_SECRET": "move the value to an environment variable or secret store, then rotate it",
+    "SECURITY_DYNAMIC_EXECUTION": "replace eval/exec with explicit parsing, such as ast.literal_eval or a lookup table",
+    "SECURITY_PATH_TRAVERSAL": "resolve the path and check it stays inside the allowed folder before using it",
+    "SECURITY_OS_COMMAND": "call subprocess with a list of arguments instead of os.system or os.popen",
+    "SECURITY_UNSAFE_DESERIALIZATION": "use json for untrusted data; never unpickle input you did not create",
+    "SECURITY_SHELL_COMMAND": "pass the command as a list of arguments and drop shell=True",
+    "SECURITY_LOG_INJECTION": "log user values as parameters (logger.info('%s', value)) and strip newlines",
+    "SECURITY_UNSAFE_YAML": "use yaml.safe_load instead of yaml.load",
+    "SECURITY_TLS_VERIFY_DISABLED": "remove verify=False; point verify at a CA bundle for private certificates",
+    "SECURITY_SQL_INJECTION": "pass values as query parameters (cursor.execute(sql, params)), not in the SQL string",
+    "SECURITY_SSRF": "allow-list the hosts this request may reach before sending it",
+    "SECURITY_LITERAL_HTTP_CREDENTIAL": "load the credential from the environment, not from the URL or source",
+    "SECURITY_XML_ENTITY_RESOLUTION": "parse untrusted XML with defusedxml or turn entity resolution off",
+    "SECURITY_WEAK_HASH": "use hashlib.sha256, or pass usedforsecurity=False when it is not for security",
+    "SECURITY_OPEN_REDIRECT": "redirect only to relative paths or an allow-listed host",
+    "SECURITY_JINJA_AUTOESCAPE_DISABLED": "turn autoescape on, for example autoescape=select_autoescape()",
+    "QUALITY_UNKNOWN_TEST_ORACLE": "assert on the result; factory first-proof --test <test> shows whether it can fail",
+    "QUALITY_HOLLOW_TEST": "assert on what the code returns or changes, not only that it runs",
+    "QUALITY_WEAK_TEST_ORACLE": "compare the actual value, not only its type or truthiness",
+    "QUALITY_BARE_EXCEPT": "catch the exception you expect and handle or re-raise it",
+    "QUALITY_UNAWAITED_COROUTINE": "await the call, or schedule it with asyncio.create_task",
+    "QUALITY_SYNTAX_ERROR": "fix the syntax error so the file can be parsed and checked",
+    "QUALITY_SHADOWED_TEST": "rename one test; the later definition hides the earlier one",
+    "QUALITY_EMPTY_PARAMETER_SET": "give the parametrize list at least one case, or remove it",
+}
+
+
+def _scan_findings(result: dict) -> list:
+    leads = (result.get("gate") or {}).get("advisory", [])
+    advisory = {r["finding_id"]: r for r in leads if r.get("finding_id")}
+    static = result.get("static_security", {}).get("findings", [])
+    findings = [advisory.get(row.get("finding_id"), row) for row in static]
+    findings.extend(result.get("text_integrity", {}).get("findings", []))
+    deep = result.get("deep_audit") or {}
+    findings.extend(deep.get("native_domains", {}).get("findings", []))
+    for lane in deep.get("lanes", []):
+        if lane.get("measurement_id") != "python_ast_security":
+            findings.extend((lane.get("result") or {}).get("findings", []))
+    # The scan and lane projections can contain the same native observation.
+    seen_native = set()
+    displayed = []
+    for row in findings:
+        identity = (row.get("lane_id"), row.get("finding_id"))
+        if all(identity):
+            if identity in seen_native:
+                continue
+            seen_native.add(identity)
+        displayed.append(row)
+    return displayed
+
+
+def scan_output_contract() -> dict:
+    """Discover the bundled additive output boundary without scanning a workspace."""
+    from importlib.resources import files
+
+    raw = files("factoryline").joinpath("data/repo_scan.schema.json").read_bytes()
+    schema = json.loads(raw)
+    if (
+        not isinstance(schema, dict)
+        or schema.get("$id") != "urn:code-factory:repo-scan:v1"
+        or "$schema" not in schema
+    ):
+        raise ValueError("Invalid bundled scan output contract")
+    return {
+        "schema": "factory.scan-interface-discovery.v1",
+        "contract_sha256": hashlib.sha256(raw).hexdigest(),
+        "output_schema": schema,
+    }
+
+
+def _sarif_scan_properties(result: dict, code: int, contract=None) -> dict:
+    coverage = result.get("static_security", {}).get("audit_coverage", {})
+    coverage = coverage.get("python_ast_security", coverage)
+    keys = tuple(
+        "complete measurement_state files_discovered files_attempted files_audited inventory_complete audit_rate".split()
+    )
+    properties = {
+        "state": result.get("state", "INVALID"),
+        "verdict": result.get("verdict", "INCOMPLETE"),
+        "exitCode": code,
+        "releaseApproval": False,
+        "claimBoundary": "Output adaptation does not independently validate evidence or grant release approval.",
+        "staticCoverage": {k: coverage[k] for k in keys if k in coverage},
+        "deepLanes": [
+            {"measurementId": row.get("measurement_id"), "state": row.get("state")}
+            for row in (result.get("deep_audit") or {}).get("lanes", [])
+        ],
+    }
+    scan_hash = result.get("scan_sha256")
+    if isinstance(scan_hash, str) and re.fullmatch("[0-9a-f]{64}", scan_hash):
+        properties["scanSha256"] = scan_hash
+    if partition := result.get("source_partition"):
+        properties["sourcePartition"] = partition
+    if integrity := result.get("text_integrity"):
+        fields = ("coverage", "omitted", "omitted_count", "unsupported_extensions")
+        properties["stagedTextIntegrity"] = {key: integrity[key] for key in fields}
+    if "file_policy" in result:
+        properties["filePolicy"] = result["file_policy"]
+    properties.update(_sarif_native_context(result))
+    properties["contractSha256"] = (contract or scan_output_contract())[
+        "contract_sha256"
+    ]
+    return properties
+
+
+def _sarif_native_context(result: dict) -> dict:
+    security = result.get("static_security") or {}
+    policy = security.get("policy_scopes", {}).get("native_static", {}).get("state")
+    properties = {"nativePolicyState": policy} if policy is not None else {}
+    native = (result.get("deep_audit") or {}).get("native_domains") or {}
+    properties["nativeDomains"] = [
+        {
+            "measurementId": row.get("measurement_id"),
+            "state": row.get("state"),
+            **(
+                {"sourceCurrent": row["result"]["source_current"]}
+                if isinstance(row.get("result"), dict)
+                and "source_current" in row["result"]
+                else {}
+            ),
+        }
+        for row in native.get("domains", [])
+    ]
+    return properties
+
+
+def _scan_execution_successful(result: dict) -> bool:
+    """Separate completed findings from an analyzer that could not execute."""
+    static = result.get("static_security", {})
+    layers = [
+        result,
+        static,
+        static.get("python_ast_security", {}),
+        result.get("deep_audit"),
+    ]
+    return all(
+        layer.get("state") not in {"INVALID", "ERROR"}
+        and not str(layer.get("schema", "")).endswith(".error.v1")
+        and layer.get("audit_coverage", {}).get("measurement_state")
+        not in {"invalid", "error", "failed"}
+        for layer in layers
+        if isinstance(layer, dict)
+    )
+
+
+def _waiver_justification(entry: dict) -> str:
+    labels = (("ticket", "ticket"), ("approver", "approved by"))
+    extra = [f"{label} {entry[key]}" for key, label in labels if entry.get(key)]
+    prefix = "false positive: " if entry.get("disposition") else ""
+    return prefix + "; ".join([entry["reason"], *extra])
+
+
+def _scan_sarif(result: dict, code: int, *, contract: dict) -> dict:
+    findings = _scan_findings(result)
+    rows = [_sarif_result(row) for row in findings]
+    accepted = {
+        entry["finding_id"]: entry
+        for entry in (result.get("gate") or {}).get("accepted_findings", [])
+    }
+    for row, finding in zip(rows, findings):
+        if entry := accepted.get(finding.get("finding_id")):
+            row["suppressions"] = [
+                {
+                    "kind": "external",
+                    "status": "accepted",
+                    "justification": _waiver_justification(entry),
+                }
+            ]
+    warnings = []
+    if result.get("state") != "PASS" or result.get("verdict") != "PASS":
+        warnings.append(
+            "Scan is not PASS; findings or evidence gaps remain. No release approval is granted."
+        )
+    if any("locations" not in row for row in rows):
+        warnings.append(
+            "Some findings lack a safe known source location; no location or column was inferred."
+        )
+    invocation = {"executionSuccessful": _scan_execution_successful(result)}
+    if warnings:
+        invocation["toolExecutionNotifications"] = [
+            {"level": "warning", "message": {"text": text}} for text in warnings
+        ]
+    return {
+        "version": "2.1.0",
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "Code Factory",
+                        "rules": [
+                            {"id": key} for key in sorted({r["ruleId"] for r in rows})
+                        ],
+                    }
+                },
+                "results": rows,
+                "invocations": [invocation],
+                "properties": _sarif_scan_properties(result, code, contract),
+            }
+        ],
+    }

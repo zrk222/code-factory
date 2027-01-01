@@ -105,50 +105,52 @@ def test_getter_wrapper_and_exact_sink_value_are_closed(tmp_path):
     )
 
 
-def test_auth_keyword_load_of_same_parameter_is_unknown(tmp_path):
-    source = _GOOD.replace(
-        'requests.request("GET", url)', 'requests.request("GET", url, auth=("u", url))'
-    )
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2"),
+    [
+        pytest.param(
+            'requests.request("GET", url)',
+            'requests.request("GET", url, auth=("u", url))',
+            "unrepresented_parameter_use",
+            id="test_auth_keyword_load_of_same_parameter_is_unknown",
+        ),
+        pytest.param(
+            "    def send(self):",
+            "    def unused(self):\n        return self.endpoint()\n    def send(self):",
+            "unwitnessed_sibling_getter_call",
+            id="test_unwitnessed_sibling_getter_call_is_unknown",
+        ),
+    ],
+)
+def test_auth_keyword_load_of_same_parameter_is_unknown_cases(
+    case_0, case_1, case_2, tmp_path
+):
+    source = _GOOD.replace(case_0, case_1)
     result, _, _ = _case(tmp_path, source)
     assert result["state"] == "INCOMPLETE"
-    assert any(
-        row["reason"] == "unrepresented_parameter_use" for row in result["unknown_uses"]
-    )
+    assert any(row["reason"] == case_2 for row in result["unknown_uses"])
 
 
-def test_unwitnessed_sibling_getter_call_is_unknown(tmp_path):
-    source = _GOOD.replace(
-        "    def send(self):",
-        "    def unused(self):\n        return self.endpoint()\n    def send(self):",
-    )
-    result, _, _ = _case(tmp_path, source)
-    assert result["state"] == "INCOMPLETE"
-    assert any(
-        row["reason"] == "unwitnessed_sibling_getter_call"
-        for row in result["unknown_uses"]
-    )
-
-
-def test_class_symbol_getter_alias_is_not_skipped(tmp_path):
-    source = _GOOD + "\ngetter = Client.endpoint\nopaque(getter(Client()))\n"
-    result, _, _ = _case(tmp_path, source)
-    assert result["state"] == "INCOMPLETE"
-    assert any(
-        row["reason"] == "getter_receiver_relation_unresolved"
-        for row in result["unknown_uses"]
-    )
-
-
-def test_staticmethod_first_argument_is_not_stable_self(tmp_path):
-    source = (
-        _GOOD
-        + """
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            "\ngetter = Client.endpoint\nopaque(getter(Client()))\n",
+            id="test_class_symbol_getter_alias_is_not_skipped",
+        ),
+        pytest.param(
+            """
 class Other:
     @staticmethod
     def leak(self):
         return opaque(self.endpoint())
-"""
-    )
+""",
+            id="test_staticmethod_first_argument_is_not_stable_self",
+        ),
+    ],
+)
+def test_class_symbol_getter_alias_is_not_skipped_cases(case_0, tmp_path):
+    source = _GOOD + case_0
     result, _, _ = _case(tmp_path, source)
     assert result["state"] == "INCOMPLETE"
     assert any(
@@ -291,38 +293,41 @@ def test_boolean_value_choice_can_carry_exact_source_member(tmp_path):
         assert "declared_member_read" in roles
 
 
-def test_boolean_other_credential_does_not_witness_unread_candidate(tmp_path):
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            '    ENDPOINT = "https://service.example/token"\n'
+            '    SECRET = "credential-literal"',
+            "self.SECRET or self.OTHER",
+            id="test_boolean_other_credential_does_not_witness_unread_candidate",
+        ),
+        pytest.param(
+            '    ENDPOINT = "https://service.example/token"\n'
+            '    OTHER = "https://other.example/token"',
+            "opaque(self.ENDPOINT) or self.OTHER",
+            id="test_opaque_argument_does_not_become_a_boolean_choice_witness",
+        ),
+        pytest.param(
+            '    ENDPOINT = "https://service.example/token"\n'
+            '    OTHER = "https://other.example/token"',
+            "self.ENDPOINT and self.OTHER",
+            id="test_and_never_claims_earlier_operand_as_the_result",
+        ),
+        pytest.param(
+            '    ENDPOINT = "https://service.example/token"\n'
+            '    OTHER = "https://other.example/token"',
+            "'fixed' or self.ENDPOINT",
+            id="test_statically_truthy_or_operand_blocks_later_value",
+        ),
+    ],
+)
+def test_boolean_other_credential_does_not_witness_unread_candidate_cases(
+    case_0, case_1, tmp_path
+):
     source = _source(
-        '    ENDPOINT = "https://service.example/token"\n'
-        '    SECRET = "credential-literal"',
-        "self.SECRET or self.OTHER",
-    )
-    assert _trace(tmp_path, source, "ENDPOINT") is None
-
-
-def test_opaque_argument_does_not_become_a_boolean_choice_witness(tmp_path):
-    source = _source(
-        '    ENDPOINT = "https://service.example/token"\n'
-        '    OTHER = "https://other.example/token"',
-        "opaque(self.ENDPOINT) or self.OTHER",
-    )
-    assert _trace(tmp_path, source, "ENDPOINT") is None
-
-
-def test_and_never_claims_earlier_operand_as_the_result(tmp_path):
-    source = _source(
-        '    ENDPOINT = "https://service.example/token"\n'
-        '    OTHER = "https://other.example/token"',
-        "self.ENDPOINT and self.OTHER",
-    )
-    assert _trace(tmp_path, source, "ENDPOINT") is None
-
-
-def test_statically_truthy_or_operand_blocks_later_value(tmp_path):
-    source = _source(
-        '    ENDPOINT = "https://service.example/token"\n'
-        '    OTHER = "https://other.example/token"',
-        "'fixed' or self.ENDPOINT",
+        case_0,
+        case_1,
     )
     assert _trace(tmp_path, source, "ENDPOINT") is None
 

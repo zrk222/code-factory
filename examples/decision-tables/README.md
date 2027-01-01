@@ -15,3 +15,11 @@ The proof records the compiler version and hashes the source, golden cases,
 Python artifact, and row challenge. Missing or drifting evidence is visible in
 Studio. Keep generated proofs out of Git so CI can reproduce them from the
 reviewed table and golden cases.
+
+The runner compiles up to two independent tables at once, subject to the local
+worker budget. Studio also compiles the exact Python artifact directly and
+through an optimized syntax tree. If the code objects differ (for example, a
+decision depends on `__debug__`), verification stops. Studio repeats that
+comparison on readback, including for older v2 proofs. Both paths use the same
+Python runtime. The comparison checks optimization sensitivity. The golden
+cases and row challenges still test the actual decisions.

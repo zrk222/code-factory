@@ -4,139 +4,452 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 
+from .cli_foundations import (
+    add_github_parser as add_parser,  # noqa: F401 - compatibility
+)
+from . import canonical_json_compat_bytes
+from .failure_guidance import _queue_batch, _queue_carry, _queue_signal, _queue_waits
+from collections import Counter
+import os
+import re
+import subprocess
 
-def add_parser(sub) -> None:
-    """Register GitHub context and advisory proof-review commands."""
-    github = sub.add_parser(
-        "github",
-        help="read connected GitHub context or prepare evidence-bound advisory reviews",
+
+_REPOSITORY = re.compile(
+    r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}"
+)
+_BABYSIT_QUERY = """
+query($owner: String!, $repository: String!, $number: Int!) {
+  repository(owner: $owner, name: $repository) {
+    pullRequest(number: $number) {
+      headRefOid baseRefName state mergeStateStatus isDraft
+      baseRef { target { oid } }
+      mergeCommit { oid }
+    }
+  }
+}
+"""
+_BABYSIT_ACTIONS = {
+    "INVALID_INPUT": "Use a positive PR number, owner/repository, exact SHA and valid timeout.",
+    "T3_HANDOFF": "Use watch_pull_request from the owning T3 thread.",
+    "WATCHER_MISSING": "Install babysit-pr so scripts/pr-wait is in your home skill directory.",
+    "GITHUB_UNAVAILABLE": "Check GitHub CLI installation and authentication, then retry.",
+    "STALE_HEAD": "Review the new PR head and restart with its exact SHA.",
+    "STALE_BASE": "Review the new base and restart against the current PR.",
+    "DRAFT": "Mark the PR ready for review before starting the watcher.",
+    "CLOSED": "Review the closed pull request.",
+    "MERGED": "Verify the reported merge commit on the target branch.",
+    "TIMEOUT": "Review the latest checks and resume the PR watch.",
+    "INTERRUPTED": "Resume the PR watch when needed.",
+    "WATCH_UNAVAILABLE": "Check watcher setup or use the existing watcher for this PR.",
+    "ACTION_REQUIRED": "Inspect the current checks and review threads on GitHub.",
+    "CHECKS_UNVERIFIED": "Review required checks, branch freshness, and merge policy on GitHub.",
+    "CHECKS_GREEN": "Check merge eligibility, base freshness, and review state before merging.",
+    "GITHUB_CLEAN": "Fetch the latest base and recheck merge eligibility immediately before merging.",
+}
+
+
+def _babysit_sha(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None
+
+
+def _babysit_gh(
+    command: list[str], env: dict[str, str], *, exit_codes: tuple[int, ...] = (0,)
+) -> tuple[int, object]:
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+        cwd=Path(command[0]).parent,
+        env=env,
     )
-    github_sub = github.add_subparsers(required=True, dest="github_cmd")
-    workflow_sync = github_sub.add_parser(
-        "workflow-sync",
-        help="read a connected GitHub issue/PR and persist its local workflow state; no dispatch",
+    if result.returncode not in exit_codes:
+        return result.returncode, None
+    return result.returncode, json.loads(result.stdout)
+
+
+def _babysit_merge(payload: dict, item: dict) -> str:
+    commit = item.get("mergeCommit")
+    sha = commit.get("oid") if isinstance(commit, dict) else None
+    if not _babysit_sha(sha):
+        return "GITHUB_UNAVAILABLE"
+    payload["merge_sha"] = sha
+    return "MERGED"
+
+
+def _babysit_base(item: dict) -> str | None:
+    ref = item.get("baseRef")
+    target = ref.get("target") if isinstance(ref, dict) else None
+    oid = target.get("oid") if isinstance(target, dict) else None
+    return oid if _babysit_sha(oid) else None
+
+
+def _babysit_snapshot(payload: dict, item: object) -> str | None:
+    """Record bounded provider fields and return terminal or stale states."""
+    if not isinstance(item, dict) or not _babysit_sha(item.get("headRefOid")):
+        return "GITHUB_UNAVAILABLE"
+    state = item.get("state")
+    merge_state = item.get("mergeStateStatus")
+    base = _babysit_base(item)
+    payload["github"] = {
+        "head_sha": item["headRefOid"],
+        "base_sha": base,
+        "state": state if state in ("OPEN", "MERGED", "CLOSED") else "UNKNOWN",
+        "merge_state": (
+            merge_state
+            if merge_state
+            in ("BEHIND", "BLOCKED", "CLEAN", "DIRTY", "DRAFT", "HAS_HOOKS", "UNSTABLE")
+            else "UNKNOWN"
+        ),
+    }
+    if item["headRefOid"] != payload["head_sha"]:
+        return "STALE_HEAD"
+    if state == "MERGED":
+        return _babysit_merge(payload, item)
+    if state == "CLOSED":
+        return "CLOSED"
+    if state != "OPEN" or base is None or not item.get("baseRefName"):
+        return "GITHUB_UNAVAILABLE"
+    if not isinstance(item.get("isDraft"), bool):
+        return "GITHUB_UNAVAILABLE"
+    return "DRAFT" if item["isDraft"] else None
+
+
+def _babysit_checks(
+    payload: dict, gh: str, target: list[str], env: dict[str, str]
+) -> bool:
+    command = [gh, "pr", "checks", *target, "--required", "--json", "name,bucket"]
+    try:
+        exit_code, rows = _babysit_gh(command, env, exit_codes=(0, 1, 8))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 100:
+        return False
+    counts = Counter()
+    blockers = []
+    for check in rows:
+        if not isinstance(check, dict):
+            return False
+        name, bucket = check.get("name"), check.get("bucket")
+        if not isinstance(name, str) or bucket not in (
+            "pass",
+            "skipping",
+            "pending",
+            "fail",
+            "cancel",
+        ):
+            return False
+        label = "".join(c for c in name[:160] if c.isprintable()).strip()
+        if not label:
+            return False
+        counts[bucket] += 1
+        if bucket in ("pending", "fail", "cancel"):
+            blockers.append({"name": label, "bucket": bucket})
+    payload["required_checks"] = {
+        "counts": dict(counts),
+        "blockers": blockers[:20],
+        "omitted_blockers": max(0, len(blockers) - 20),
+    }
+    return exit_code == 0 and not blockers
+
+
+def _babysit_wait(
+    a, payload: dict, watcher: Path, gh: str, env: dict[str, str]
+) -> str | None:
+    command = [
+        sys.executable,
+        "-I",
+        str(watcher),
+        str(a.number),
+        "--repo",
+        payload["repository"],
+        "--until",
+        a.until,
+    ]
+    output = subprocess.DEVNULL if a.json else None
+    try:
+        result = subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=output,
+            timeout=a.timeout,
+            cwd=Path(gh).parent,
+            env=env,
+        )
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+    except KeyboardInterrupt:
+        return "INTERRUPTED"
+    except OSError:
+        return "WATCH_UNAVAILABLE"
+    payload["watch_exit"] = result.returncode
+    return None
+
+
+def _github_query(gh, repository, query, number=None):
+    owner, repo = repository.split("/")
+    args = [str(gh), "api", "graphql", "--hostname", "github.com"]
+    args.extend(
+        ["-f", f"query={query}", "-f", f"owner={owner}", "-f", f"repository={repo}"]
     )
-    workflow_sync.add_argument("--root", default=".")
-    workflow_sync.add_argument(
-        "--account", required=True, help="allowed authenticated GitHub login"
+    if number is None:
+        return [*args, "--jq", ".data.repository"]
+    return [*args, "-F", f"number={number}", "--jq", ".data.repository.pullRequest"]
+
+
+def _babysit_readback(
+    a, payload: dict, watcher: Path, gh: str, env: dict[str, str]
+) -> str:
+    target = [str(a.number), "--repo", "github.com/" + payload["repository"]]
+    view = _github_query(gh, payload["repository"], _BABYSIT_QUERY, a.number)
+    _, before = _babysit_gh(view, env)
+    status = _babysit_snapshot(payload, before) or _babysit_wait(
+        a, payload, watcher, gh, env
     )
-    workflow_sync.add_argument(
-        "--repository", required=True, help="allowed owner/repository"
+    if status:
+        return status
+    watch_exit = payload["watch_exit"]
+    checks_green = watch_exit in (0, 1) and _babysit_checks(payload, gh, target, env)
+    _, after = _babysit_gh(view, env)
+    status = _babysit_snapshot(payload, after)
+    if not status and (_babysit_base(before), before["baseRefName"]) != (
+        _babysit_base(after),
+        after["baseRefName"],
+    ):
+        status = "STALE_BASE"
+    if status:
+        payload.pop("required_checks", None)
+        return status
+    if watch_exit != 0:
+        return "WATCH_UNAVAILABLE" if watch_exit == 2 else "ACTION_REQUIRED"
+    if not checks_green or after.get("mergeStateStatus") != "CLEAN":
+        return "CHECKS_UNVERIFIED"
+    return "CHECKS_GREEN" if a.until == "green" else "GITHUB_CLEAN"
+
+
+def _babysit_gh_path(workspace=None) -> Path | None:
+    """Resolve the authenticated CLI outside the current checkout."""
+
+    cwd = Path.cwd().resolve()
+    checkout = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), cwd)
+    filename = "gh.exe" if os.name == "nt" else "gh"
+    for entry in os.get_exec_path():
+        directory = Path(entry)
+        if not directory.is_absolute() or directory.is_relative_to(checkout):
+            continue
+        candidate = (directory / filename).resolve()
+        if (
+            candidate.is_file()
+            and os.access(candidate, os.X_OK)
+            and not candidate.is_relative_to(checkout)
+            and (not workspace or not candidate.is_relative_to(workspace.resolve()))
+        ):
+            return candidate
+    return None
+
+
+def _babysit_local(a, payload: dict) -> str:
+    watcher = next(
+        (
+            candidate
+            for root in (".codex", ".claude", ".agents")
+            if (
+                candidate := Path.home() / root / "skills/babysit-pr/scripts/pr-wait"
+            ).is_file()
+        ),
+        None,
     )
-    workflow_sync.add_argument("--number", type=int, required=True)
-    workflow_sync.add_argument(
-        "--kind", choices=["issue", "pull_request"], default="issue"
+    if watcher is None:
+        return "WATCHER_MISSING"
+    gh = _babysit_gh_path()
+    if gh is None:
+        return "GITHUB_UNAVAILABLE"
+    try:
+        return _babysit_readback(a, payload, watcher, str(gh), _github_env(gh))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return "GITHUB_UNAVAILABLE"
+
+
+def _github_env(gh):
+    return {
+        **os.environ,
+        "GH_HOST": "github.com",
+        "GH_PROMPT_DISABLED": "1",
+        "GH_DEBUG": "",
+        "PATH": os.pathsep.join((str(gh.parent), *os.get_exec_path())),
+    }
+
+
+def _run_babysit(a) -> int:
+    valid = (
+        1 <= a.number <= 2_147_483_647
+        and _REPOSITORY.fullmatch(a.repository)
+        and _babysit_sha(a.head_sha)
+        and 1 <= a.timeout <= 3600
     )
-    workflow_sync.add_argument("--json", action="store_true")
-    history = github_sub.add_parser(
-        "workflow-history",
-        help="inspect persisted local transitions; no network or replay",
+    payload = {
+        "schema": "factory.github.babysit.v1",
+        "repository": a.repository.lower() if valid else None,
+        "number": a.number if valid else None,
+        "head_sha": a.head_sha if valid else None,
+        "until": a.until,
+        "merge_authority": False,
+    }
+    if not valid:
+        status = "INVALID_INPUT"
+    else:
+        payload["url"] = f"https://github.com/{payload['repository']}/pull/{a.number}"
+        status = "T3_HANDOFF" if a.t3 else _babysit_local(a, payload)
+    payload["status"] = status
+    payload["next_action"] = _BABYSIT_ACTIONS[status]
+    payload["observed_at"] = datetime.now(timezone.utc).isoformat()
+    payload["payload_sha256"] = sha256(canonical_json_compat_bytes(payload)).hexdigest()
+    print(
+        json.dumps(payload, sort_keys=True)
+        if a.json
+        else f"{status}: {payload['next_action']}"
     )
-    history.add_argument("--root", default=".")
-    history.add_argument("--account", required=True)
-    history.add_argument("--repository", required=True)
-    history.add_argument("--source-key", required=True)
-    history.add_argument("--after", type=int, default=0)
-    history.add_argument("--limit", type=int, default=50)
-    history.add_argument("--json", action="store_true")
-    github_overview = github_sub.add_parser(
-        "overview",
-        help="read a bounded overview for this workspace's connected GitHub repository",
+    if status in {"GITHUB_CLEAN", "CHECKS_GREEN", "MERGED", "T3_HANDOFF"}:
+        return 0
+    if status == "INTERRUPTED":
+        return 130
+    return 2 if status == "INVALID_INPUT" else 3
+
+
+_QUEUE_QUERY = """
+query($owner: String!, $repository: String!) {
+  repository(owner: $owner, name: $repository) {
+    defaultBranchRef { name target { oid } }
+    pullRequests(first: 50, states: [OPEN], orderBy: {field: CREATED_AT, direction: ASC}) {
+      pageInfo { hasNextPage }
+      nodes {
+        number state isDraft isCrossRepository baseRefName headRefOid
+        baseRef { target { oid } } headRef { target { oid } }
+        reviewDecision mergeStateStatus autoMergeRequest { enabledAt mergeMethod }
+        contents: commits(last: 100) { nodes { commit { oid } } }
+        files(first: 100) { totalCount nodes { path changeType } }
+        commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
+      }
+    }
+  }
+}
+"""
+
+
+def _queue_action(pr, branch):
+    if pr["state"] != "OPEN" or not _babysit_sha(pr["headRefOid"]):
+        raise ValueError
+    if pr["baseRefName"] != branch["name"]:
+        return "STACK"
+    if _babysit_base(pr) != branch["target"]["oid"]:
+        raise ValueError
+    if type(pr["isDraft"]) is not bool or type(pr["isCrossRepository"]) is not bool:
+        return "UNVERIFIED"
+    if pr["isCrossRepository"]:
+        return "FORK"
+    if pr["isDraft"]:
+        return "DRAFT"
+    return _queue_signal(pr)
+
+
+def _queue_plan(data):
+    """Select at most one update after active automatic merges settle."""
+    branch, page = data["defaultBranchRef"], data["pullRequests"]
+    base = branch["target"]["oid"]
+    if not _babysit_sha(base) or page["pageInfo"]["hasNextPage"] is not False:
+        raise ValueError
+    items, prs = {}, {}
+    for pr in page["nodes"]:
+        n = pr["number"]
+        if type(n) is not int or n < 1 or n in items:
+            raise ValueError
+        auto = pr["autoMergeRequest"]
+        if auto is not None and not auto.get("enabledAt"):
+            raise ValueError
+        prs[n] = pr
+        items[n] = dict(
+            number=n,
+            head_sha=pr["headRefOid"],
+            action=_queue_action(pr, branch),
+            auto=auto is not None,
+        )
+    carries = _queue_carry(items, prs)
+    batch = _queue_batch(items, prs)
+    first = {}
+    for n in sorted(items, key=lambda n: (-carries[n], n)):
+        action = items[n]["action"]
+        if items[n]["auto"] and (action != "WAIT_BASE" or _queue_waits(items[n])):
+            first.setdefault(action, n)
+    selected = first.get("VERIFY") or first.get("WATCH")
+    # A batch already covers the waiting branches; updating one too wastes a run.
+    waiting = not batch and "UNVERIFIED" not in first and "WAIT_BASE" in first
+    if not selected and waiting:
+        selected = first["WAIT_BASE"]
+        items[selected]["action"] = "UPDATE_ONE"
+    plan = dict(base_sha=base, items=list(items.values()), next=selected)
+    return {**plan, "batch": batch} if batch else plan
+
+
+def github_queue_snapshot(repository, *, workspace=None):
+    """Read one bounded GitHub queue snapshot without watching or writing."""
+    payload = dict(
+        schema="factory.github.queue.v1",
+        merge_authority=False,
+        items=[],
+        next=None,
+        status="UNVERIFIED",
     )
-    github_overview.add_argument("--root", default=".")
-    github_overview.add_argument(
-        "--limit", type=int, default=30, help="maximum rows per section (1-100)"
-    )
-    github_overview.add_argument("--json", action="store_true")
-    github_proof_review = github_sub.add_parser(
-        "proof-review",
-        help="compile a Diff-to-Proof Review into an advisory Check/comment payload",
-    )
-    github_proof_review.add_argument("--root", default=".")
-    github_proof_review.add_argument("--base", default="main")
-    github_proof_review.add_argument(
-        "--changed",
-        action="append",
-        default=[],
-        help="workspace-relative changed path; repeat as needed",
-    )
-    github_proof_review.add_argument(
-        "--head-sha",
-        required=True,
-        help="exact 40-character lowercase pull-request head SHA",
-    )
-    github_proof_review.add_argument(
-        "--out-dir",
-        help="explicit local directory for JSON and Markdown payload artifacts",
-    )
-    github_proof_review.add_argument("--json", action="store_true")
-    github_plan_proof = github_sub.add_parser(
-        "plan-proof-review",
-        help="compile Plan-to-Proof facts into one advisory Check/comment payload",
-    )
-    github_plan_proof.add_argument(
-        "--plan", required=True, help="factory.agent_plan.v1 JSON path"
-    )
-    github_plan_proof.add_argument("--root", default=".")
-    github_plan_proof.add_argument("--base", default="main")
-    github_plan_proof.add_argument(
-        "--changed",
-        action="append",
-        default=[],
-        help="workspace-relative changed path; repeat as needed",
-    )
-    github_plan_proof.add_argument(
-        "--head-sha",
-        required=True,
-        help="exact 40-character lowercase pull-request head SHA",
-    )
-    github_plan_proof.add_argument(
-        "--out-dir",
-        help="explicit local directory for JSON and Markdown payload artifacts",
-    )
-    github_plan_proof.add_argument("--json", action="store_true")
-    github_policy_snapshot = github_sub.add_parser(
-        "policy-snapshot",
-        help="validate a supplied local GitHub policy snapshot without a network call",
-    )
-    github_policy_snapshot.add_argument(
-        "snapshot", help="factory.github_policy_snapshot.v1 JSON path"
-    )
-    github_policy_snapshot.add_argument("--json", action="store_true")
-    github_assurance = github_sub.add_parser(
-        "assurance-dossier",
-        help="join local proof review and supplied policy snapshots into merge evidence",
-    )
-    github_assurance.add_argument(
-        "--proof-review", required=True, help="factory.github_proof_review.v1 JSON path"
-    )
-    github_assurance.add_argument(
-        "--policy-snapshot",
-        required=True,
-        help="current factory.github_policy_snapshot.v1 JSON path",
-    )
-    github_assurance.add_argument(
-        "--baseline-policy-snapshot",
-        help="previous comparable policy snapshot JSON path",
-    )
-    github_assurance.add_argument(
-        "--exception",
-        action="append",
-        default=[],
-        help="named expiring exception JSON path; repeat as needed",
-    )
-    github_assurance.add_argument(
-        "--out-dir",
-        help="explicit local directory for dossier JSON, Markdown, and Mermaid artifacts",
-    )
-    github_assurance.add_argument(
-        "--require-aligned",
-        action="store_true",
-        help="exit non-zero after writing when baseline or high drift needs human action",
-    )
-    github_assurance.add_argument("--json", action="store_true")
+    if not _REPOSITORY.fullmatch(repository):
+        payload["status"] = "INVALID_INPUT"
+    elif gh := _babysit_gh_path(workspace):
+        payload["repository"] = repository.lower()
+        command = _github_query(gh, payload["repository"], _QUEUE_QUERY)
+        try:
+            code, data = _babysit_gh(command, _github_env(gh))
+            if code == 0:
+                payload.update(_queue_plan(data), status="OBSERVED")
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            subprocess.TimeoutExpired,
+        ):
+            pass
+    payload["observed_at"] = datetime.now(timezone.utc).isoformat()
+    payload["payload_sha256"] = sha256(canonical_json_compat_bytes(payload)).hexdigest()
+    return payload
+
+
+def _run_queue(a):
+    payload = github_queue_snapshot(a.repository)
+    if a.json:
+        print(json.dumps(payload, sort_keys=True))
+    else:
+        print(
+            payload["status"],
+            "· read only · verify current head, base and required checks",
+        )
+        for item in payload["items"]:
+            holder = f" by #{item['carried_by']}" if "carried_by" in item else ""
+            note = f" · {item['warning']}" if "warning" in item else ""
+            note += "".join(f" #{n}" for n in item.get("requested_changes", ()))
+            print(
+                f"#{item['number']} {item['head_sha'][:12]} {item['action']}{holder}{note}"
+            )
+        if payload["next"]:
+            print(f"next: #{payload['next']}")
+        if payload.get("batch"):
+            print("one CI run can cover:", *(f"#{n}" for n in payload["batch"]))
+    return {"OBSERVED": 0, "INVALID_INPUT": 2}.get(payload["status"], 3)
 
 
 def _compile_policy_snapshot(a) -> dict:
@@ -353,6 +666,12 @@ def _success_exit_code(a, payload: dict) -> int:
 
 def run(a) -> int:
     """Run bounded GitHub reads/local intake or compile advisory proof."""
+    if a.github_cmd in {"redteam", "report-card"}:
+        return run_redteam_or_card(a)
+    if a.github_cmd == "babysit":
+        return _run_babysit(a)
+    if a.github_cmd == "queue":
+        return _run_queue(a)
     if a.github_cmd in {"workflow-sync", "workflow-history"}:
         return _run_workflow_sync(a)
     from .github_assurance_dossier import GitHubAssuranceDossierError
@@ -360,11 +679,13 @@ def run(a) -> int:
     from .github_proof_review import GitHubProofReviewError
     from .github_account_overview import GitHubOverviewError
     from .plan_proof_review import PlanProofReviewError
+    from .change_review import ChangeReviewError
 
     try:
         payload = _compile_payload(a)
         payload = _write_payload_artifacts(a, payload)
     except (
+        ChangeReviewError,
         PlanProofReviewError,
         GitHubProofReviewError,
         GitHubPlanProofReviewError,
@@ -426,3 +747,243 @@ def _run_workflow_sync(a) -> int:
         print("next action: " + "; ".join(payload["next_actions"]))
         print("GitHub read; local workflow state persisted; no agent dispatch or merge")
     return 0
+
+
+# --- factory github redteam / report-card ----------------------------------
+
+
+def run_redteam_or_card(a) -> int:
+    """Dispatch the new ``factory github`` subcommands."""
+    from .redteam_bridge import GitHubCommandError
+
+    try:
+        if a.github_cmd == "report-card":
+            return _report_card(a)
+        if a.redteam_cmd == "today":
+            from .redteam_bridge import run_command
+            from .redteam_bridge import load_today
+
+            _emit(load_today(run_command))
+            return 0
+        return _redteam_run(a)
+    except GitHubCommandError as exc:
+        print(f"GitHub CLI failed: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"Could not read or write a file: {exc}", file=sys.stderr)
+        return 2
+
+
+def _load(path: Path | None):
+    if not path:
+        return None
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _commit_sha(root: Path, ref: str) -> str:
+    """Resolve ``HEAD``, a branch or a short SHA: the Checks API needs a full SHA."""
+    from .redteam_bridge import GitHubCommandError, run_command
+
+    code, out, err = run_command(
+        ["git", "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
+        cwd=str(root),
+    )
+    if code != 0:
+        raise GitHubCommandError(err.strip() or f"unknown git ref: {ref}")
+    return out.strip()
+
+
+def _github_step(a, action):
+    """Run one GitHub call; in advisory mode a failure warns instead of failing."""
+    from .redteam_bridge import GitHubCommandError
+
+    try:
+        return action()
+    except GitHubCommandError as exc:
+        if a.blocking:
+            raise
+        print(f"GitHub CLI failed (advisory, job not failed): {exc}", file=sys.stderr)
+        return None
+
+
+def _changed_files(root: Path, base: str, head: str) -> list[str]:
+    from .redteam_bridge import GitHubCommandError, run_command
+
+    code, out, err = run_command(
+        # Three dots: only what the PR changed since it branched, not later base-branch commits.
+        ["git", "diff", "--name-only", "--diff-filter=ACMR", f"{base}...{head}"],
+        cwd=str(root),
+    )
+    if code != 0:
+        raise GitHubCommandError(err.strip() or "git diff failed")
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def _mcp_jobs(root: Path, target: str, tools: list[str], wait_s: float) -> dict:
+    """Run each tool as a RED-TEAM MCP worker job (job_submit, then job_report)."""
+    from . import redteam_bridge as bridge
+
+    findings: list = []
+    for tool in tools:
+        submitted = bridge.submit_job(root, tool, {"target": target})
+        if submitted.get("state") != "OK":
+            return {**submitted, "target": target}
+        result = (
+            submitted.get("result") if isinstance(submitted.get("result"), dict) else {}
+        )
+        job_id = result.get("job_id") or result.get("id")
+        if not job_id:
+            return {
+                "state": "TOOL_ERROR",
+                "detail": f"{tool}: job_submit returned no job id",
+                "target": target,
+            }
+        report = bridge.fetch_report(root, str(job_id), wait=True, max_wait=wait_s)
+        brief = report.get("result") if isinstance(report.get("result"), dict) else {}
+        status = str(brief.get("status") or "DONE").upper()
+        if (
+            report.get("state") != "OK"
+            or status != "DONE"
+            or not isinstance(brief.get("findings"), list)
+        ):
+            return {**report, "target": target}
+        findings.extend(brief["findings"])
+    return {
+        "state": "OK",
+        "tool": "job_report",
+        "target": target,
+        "result": {
+            "status": "DONE",
+            "target": target,
+            "tools": tools,
+            "findings": findings,
+        },
+    }
+
+
+def _mcp_report(a, root: Path):
+    """Load a saved RED-TEAM MCP report, or call the MCP now when a target is given."""
+    if a.mcp_report:
+        return _load(a.mcp_report)
+    if not a.mcp_target:
+        return None
+    report = _mcp_jobs(
+        root, a.mcp_target, a.mcp_tool or ["header_strike"], a.mcp_wait_s
+    )
+    if a.mcp_save:
+        Path(a.mcp_save).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return report
+
+
+def _redteam_run(a) -> int:
+    from .redteam_bridge import (
+        append_step_summary,
+        list_comments,
+        run_command,
+        SENSOR_EXTENSIONS,
+        build_scoreboard,
+        exit_code,
+        lane_sabotage,
+        lane_mcp,
+        lane_scope,
+        lane_sensors,
+        previous_state,
+        publish,
+        render_scoreboard,
+    )
+    from .security_sensors.core import scan_tree, shell_launcher
+
+    root = Path(a.root).resolve()
+    head = _commit_sha(root, a.head)
+    changed = _changed_files(root, _commit_sha(root, a.base), head)
+    targets = [
+        root / p
+        for p in changed
+        if (root / p).is_file()
+        and (
+            Path(p).suffix.lower() in SENSOR_EXTENSIONS
+            or shell_launcher(root, root / p)
+        )
+    ]
+    sensor_lane, findings = lane_sensors(scan_tree(root, files=targets), changed)
+    mcp_lane, mcp_findings = lane_mcp(
+        _mcp_report(a, root), configured=bool(a.mcp_report or a.mcp_target)
+    )
+    lanes = [
+        lane_sabotage(_load(a.first_proof)),
+        sensor_lane,
+        lane_scope(_load(a.scope)),
+        mcp_lane,
+    ]
+    findings = findings + mcp_findings
+    comments = (
+        _github_step(a, lambda: list_comments(run_command, a.repo, a.pr))
+        if a.publish or os.environ.get("FACTORY_READ_SCOREBOARD") == "1"
+        else None
+    )
+    previous = (
+        previous_state(a.repo, a.pr, run_command, comments=comments)
+        if comments is not None
+        else None
+    )
+    state = build_scoreboard(
+        lanes,
+        findings,
+        repo=a.repo,
+        head_sha=head,
+        pr=a.pr,
+        previous=previous,
+        blocking=a.blocking,
+        strict=a.strict,
+    )
+    body = render_scoreboard(state)
+    if a.out:
+        Path(a.out).write_text(body, encoding="utf-8")
+    append_step_summary(body)
+    if a.publish:
+        _github_step(a, lambda: publish(state, run_command, comments=comments))
+    _show(state, a.json, body)
+    return exit_code(state)
+
+
+def _report_card(a) -> int:
+    from .app_builder import (
+        collect_report_facts,
+        publish_report_card,
+        render_report_card,
+    )
+    from .redteam_bridge import append_step_summary, run_command
+
+    facts = collect_report_facts(
+        Path(a.root),
+        junit=a.junit,
+        first_proof=a.first_proof,
+        duration_s=a.duration_s,
+        run_url=a.run_url,
+    )
+    body = render_report_card(facts)
+    if a.out:
+        Path(a.out).write_text(body, encoding="utf-8")
+    append_step_summary(body)
+    if a.publish:
+        if not (a.repo and a.pr):
+            print("--publish needs --repo and --pr", file=sys.stderr)
+            return 2
+        publish_report_card(body, run_command, repo=a.repo, pr=a.pr)
+    _emit(body)
+    return 0
+
+
+def _emit(text: str) -> None:
+    from .cli_app import _emit as emit
+
+    emit(text)
+
+
+def _show(payload, as_json: bool, text: str) -> None:
+    from .cli_app import _show as show
+
+    show(payload, as_json, text)

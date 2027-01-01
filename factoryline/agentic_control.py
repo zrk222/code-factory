@@ -18,13 +18,45 @@ from pathlib import Path
 import re
 import subprocess
 import threading
-from typing import Any, Iterable, Protocol
+from typing import Any, Iterable
 from urllib.parse import urlsplit
 from . import canonical_or_bytes_sha as _sha
-from . import CodedMessageError
+from .enterprise_ops import (
+    _GIT_SHA,
+    _bounded_text,
+    _id,
+    _runtime_source,
+    _runtime_source_key as _runtime_source_key,
+    _runtime_path as _runtime_path,
+    _runtime_phase as _runtime_phase,
+    _runtime_result as _runtime_result,
+    _validate_local_mission_source as _validate_local_mission_source,
+    _incident_driver_binding as _incident_driver_binding,
+    _incident_drivers as _incident_drivers,
+    _workflow_verifiers as _workflow_verifiers,
+    _workflow_phase_evidence as _workflow_phase_evidence,
+    INCIDENT_PHASES as INCIDENT_PHASES,
+    WORKFLOW_RUNTIME_SCHEMA as WORKFLOW_RUNTIME_SCHEMA,
+    WorkflowEventStore as WorkflowEventStore,
+    DurableIncidentDriver as DurableIncidentDriver,
+    RegisteredIncidentDriver as RegisteredIncidentDriver,
+)
+from .assurance import (
+    AGENTIC_SCHEMA as SCHEMA,
+    DRIFT_SCHEMA as DRIFT_SCHEMA,
+    AgenticControlError as AgenticControlError,
+    _AGENTIC_AUTHORITY as _AUTHORITY,
+    _agentic_digest as _digest,
+    _semantic_lane,
+    _supply_chain_lane,
+    compare_agentic_control_drift as compare_agentic_control_drift,
+    verify_agentic_control_drift as verify_agentic_control_drift,
+)
+from contextlib import contextmanager
+import math
+import stat
 
 
-SCHEMA = "factory.agentic-control.v1"
 HANDOFF_SCHEMA = "factory.agent-handoff.v1"
 SWIMLANE_SCHEMA = "factory.swimlane-event.v1"
 WORKFLOW_SCHEMA = "factory.reusable-workflow.v1"
@@ -32,7 +64,6 @@ SANDBOX_SCHEMA = "factory.sandbox-boundary.v1"
 ROUTE_TRACE_SCHEMA = "factory.route-trace.v1"
 EXTENDED_RECEIPT_SCHEMA = "factory.receipt.v2"
 EXTENDED_ASSURANCE_SCHEMA = "factory.extended-assurance.v1"
-DRIFT_SCHEMA = "factory.agentic-control-drift.v1"
 CAPABILITY_SCHEMA = "factory.capability-registry.v1"
 TASK_CARD_SCHEMA = "factory.task-card.v1"
 ORCHESTRATOR_PLAN_SCHEMA = "factory.orchestrator-plan.v1"
@@ -52,9 +83,7 @@ SENIOR_CONTROL_SLICES = (
     "evidence_retention_export",
     "policy_simulation",
 )
-_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,95}$")
-_SHA = re.compile(r"^[0-9a-f]{64}$")
-_GIT_SHA = re.compile(r"^[0-9a-f]{40,64}$")
+
 _PHASES = ("scout", "plan", "build", "verify", "handoff", "review")
 _TASK_STATES = (
     "queued",
@@ -81,22 +110,6 @@ EXTENDED_LANES = (
     "supply_chain_provenance",
     "semantic_robustness",
 )
-_AUTHORITY = {
-    "execution": False,
-    "approval": False,
-    "repair": False,
-    "merge": False,
-    "publication": False,
-    "deployment": False,
-    "signing": False,
-    "credential": False,
-    "connector": False,
-    "model_call": False,
-}
-
-
-class AgenticControlError(CodedMessageError):
-    """Fail-closed validation error for the agent-access boundary."""
 
 
 def _a2a_required_text(card, reject):
@@ -407,33 +420,6 @@ def audit_a2a_agent_card(card: object) -> dict[str, Any]:
         "authority": {key: False for key in _AUTHORITY},
         "claim_boundary": "Validates imported Agent Card structure and internal transport/security references only; it does not fetch, authenticate, trust, authorize, or invoke the declared agent.",
     }
-
-
-def _id(value: object, label: str) -> str:
-    if not isinstance(value, str) or not _ID.fullmatch(value):
-        raise AgenticControlError("E_AGENTIC_ID", f"{label} must be a safe identifier")
-    return value
-
-
-def _digest(value: object, label: str) -> str:
-    if not isinstance(value, str) or not _SHA.fullmatch(value):
-        raise AgenticControlError(
-            "E_AGENTIC_DIGEST", f"{label} must be a SHA-256 digest"
-        )
-    return value
-
-
-def _bounded_text(value: object, label: str, maximum: int = 512) -> str:
-    if (
-        not isinstance(value, str)
-        or not value.strip()
-        or len(value.strip()) > maximum
-        or any(ord(char) < 32 for char in value)
-    ):
-        raise AgenticControlError(
-            "E_AGENTIC_SCHEMA", f"{label} must be a bounded printable string"
-        )
-    return value.strip()
 
 
 def _relative_paths(values: Iterable[str], label: str = "allowed_paths") -> list[str]:
@@ -2699,348 +2685,6 @@ def agentic_control_projection(root: Path) -> dict[str, Any]:
     }
 
 
-def _projection_core(projection: dict[str, Any]) -> dict[str, Any]:
-    """Return the stable projection fields used for reproducible drift hashes."""
-    core = dict(projection)
-    core.pop("marker", None)
-    return core
-
-
-def _validate_projection(projection: object, label: str) -> dict[str, Any]:
-    """Validate a control projection before comparing its nested policy state."""
-    if not isinstance(projection, dict) or projection.get("schema") != SCHEMA:
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_SCHEMA", f"{label} must use {SCHEMA}"
-        )
-    features = projection.get("features")
-    extended = projection.get("extended_assurance")
-    authority = projection.get("authority")
-    if not isinstance(features, dict) or not features:
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_SCHEMA", f"{label}.features must be a non-empty object"
-        )
-    if not isinstance(extended, dict) or not isinstance(authority, dict):
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_SCHEMA",
-            f"{label} must include extended assurance and authority",
-        )
-    if any(value is not False for value in authority.values()):
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_AUTHORITY", f"{label} contains an authority escalation"
-        )
-    if projection.get("root_bound") is not True:
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_SCHEMA", f"{label}.root_bound must remain true"
-        )
-    return projection
-
-
-def _deep_diffs(before: object, after: object, path: str = "") -> list[dict[str, Any]]:
-    """Produce bounded, deterministic leaf diffs for nested JSON-compatible values."""
-    if isinstance(before, dict) and isinstance(after, dict):
-        diffs: list[dict[str, Any]] = []
-        for key in sorted(set(before) | set(after)):
-            child = f"{path}.{key}" if path else str(key)
-            if key not in before:
-                diffs.append(
-                    {
-                        "path": child,
-                        "kind": "added",
-                        "before": None,
-                        "after": after[key],
-                    }
-                )
-            elif key not in after:
-                diffs.append(
-                    {
-                        "path": child,
-                        "kind": "removed",
-                        "before": before[key],
-                        "after": None,
-                    }
-                )
-            else:
-                diffs.extend(_deep_diffs(before[key], after[key], child))
-        return diffs
-    if before != after:
-        return [
-            {"path": path or "$", "kind": "changed", "before": before, "after": after}
-        ]
-    return []
-
-
-def _assurance_lane_drift(diff: dict[str, Any]) -> tuple[str, str]:
-    """Classify added or removed extended assurance lanes."""
-    before = set(diff["before"] or []) if isinstance(diff["before"], list) else set()
-    after = set(diff["after"] or []) if isinstance(diff["after"], list) else set()
-    if before - after:
-        return "AGENTIC_ASSURANCE_LANE_REMOVED", "BLOCKED"
-    return "AGENTIC_ASSURANCE_LANES_CHANGED", "REVIEW_REQUIRED"
-
-
-def _extended_assurance_drift(
-    path: str, kind: str, diff: dict[str, Any]
-) -> tuple[str, str]:
-    """Classify drift in optional assurance policy and lane coverage."""
-    if path == "extended_assurance.blocking_policy" and diff["after"] != (
-        "only explicitly required lanes can block release"
-    ):
-        return "AGENTIC_BLOCKING_POLICY_WEAKENED", "BLOCKED"
-    if path == "extended_assurance.status" and diff["after"] == "disabled":
-        return "AGENTIC_ASSURANCE_DISABLED", "BLOCKED"
-    if path == "extended_assurance.lanes" and kind == "changed":
-        return _assurance_lane_drift(diff)
-    return "AGENTIC_CONTROL_DRIFT", "REVIEW_REQUIRED"
-
-
-def _drift_classification(diff: dict[str, Any]) -> tuple[str, str]:
-    """Apply release-sensitive rules to one changed control-plane path."""
-    path = str(diff["path"])
-    kind = str(diff["kind"])
-    if path.startswith("authority."):
-        return "AGENTIC_AUTHORITY_ESCALATION", "BLOCKED"
-    if path == "schema" or path.endswith(".schema"):
-        return "AGENTIC_SCHEMA_CHANGED", "BLOCKED"
-    if path.startswith("features.") and kind == "removed":
-        return "AGENTIC_FEATURE_REMOVED", "BLOCKED"
-    return _extended_assurance_drift(path, kind, diff)
-
-
-def _drift_finding(diff: dict[str, Any]) -> dict[str, Any]:
-    """Classify one projection diff using release-sensitive control-plane rules."""
-    code, severity = _drift_classification(diff)
-    return {**diff, "code": code, "severity": severity}
-
-
-def compare_agentic_control_drift(
-    baseline: dict[str, Any], current: dict[str, Any]
-) -> dict[str, Any]:
-    """Compare two control projections and emit a tamper-evident drift receipt."""
-    baseline = _validate_projection(baseline, "baseline")
-    current = _validate_projection(current, "current")
-    baseline_core = _projection_core(baseline)
-    current_core = _projection_core(current)
-    diffs = _deep_diffs(baseline_core, current_core)
-    findings = [_drift_finding(item) for item in diffs[:128]]
-    blocked = [item for item in findings if item["severity"] == "BLOCKED"]
-    verdict = "BLOCKED" if blocked else ("REVIEW_REQUIRED" if findings else "CLEAR")
-    core = {
-        "schema": DRIFT_SCHEMA,
-        "baseline_sha256": _sha(baseline_core),
-        "current_sha256": _sha(current_core),
-        "findings": findings,
-        "verdict": verdict,
-        "authority": dict(_AUTHORITY),
-    }
-    return {
-        **core,
-        "drift_sha256": _sha(core),
-        "marker": f"AGENTIC_CONTROL_DRIFT_{verdict}",
-        "summary": {
-            "changed": len(findings),
-            "blocked": len(blocked),
-            "review_required": sum(
-                item["severity"] == "REVIEW_REQUIRED" for item in findings
-            ),
-        },
-        "claim_boundary": "Deterministic comparison of supplied control-plane projections only; it does not prove runtime behavior, identity, deployment, publication, or release approval.",
-    }
-
-
-def _expected_drift_verdict(findings: list[dict[str, Any]]) -> str:
-    """Derive the strongest reported drift verdict from finding severities."""
-    if any(item.get("severity") == "BLOCKED" for item in findings):
-        return "BLOCKED"
-    return "REVIEW_REQUIRED" if findings else "CLEAR"
-
-
-def _verify_drift_authority(authority: Any) -> None:
-    """Reject a drift receipt that grants any downstream authority."""
-    if not isinstance(authority, dict) or any(
-        value is not False for value in authority.values()
-    ):
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_AUTHORITY", "drift receipt cannot grant authority"
-        )
-
-
-def verify_agentic_control_drift(receipt: dict[str, Any]) -> dict[str, Any]:
-    """Verify a control-plane drift receipt hash, verdict, and authority boundary."""
-    if not isinstance(receipt, dict) or receipt.get("schema") != DRIFT_SCHEMA:
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_SCHEMA", f"receipt must use {DRIFT_SCHEMA}"
-        )
-    core_keys = (
-        "schema",
-        "baseline_sha256",
-        "current_sha256",
-        "findings",
-        "verdict",
-        "authority",
-    )
-    core = {key: receipt.get(key) for key in core_keys}
-    for key in ("baseline_sha256", "current_sha256"):
-        _digest(core[key], key)
-    if not isinstance(core["findings"], list) or core["verdict"] not in {
-        "CLEAR",
-        "REVIEW_REQUIRED",
-        "BLOCKED",
-    }:
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_SCHEMA", "receipt findings or verdict are invalid"
-        )
-    _verify_drift_authority(core["authority"])
-    if receipt.get("drift_sha256") != _sha(core):
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_TAMPERED", "drift receipt digest does not match contents"
-        )
-    expected = _expected_drift_verdict(core["findings"])
-    if (
-        core["verdict"] != expected
-        or receipt.get("marker") != f"AGENTIC_CONTROL_DRIFT_{expected}"
-    ):
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_TAMPERED", "drift verdict does not match findings"
-        )
-    return {
-        "schema": DRIFT_SCHEMA,
-        "verdict": expected,
-        "drift_sha256": receipt["drift_sha256"],
-        "marker": "AGENTIC_CONTROL_DRIFT_VERIFIED",
-        "claim_boundary": receipt.get("claim_boundary"),
-    }
-
-
-def _required_digest(value: object, label: str) -> str:
-    """Accept a plain SHA-256 value or a sha256:<value> notation."""
-    if isinstance(value, str) and value.startswith("sha256:"):
-        value = value[7:]
-    return _digest(value, label)
-
-
-def _supply_chain_lane(evidence: object) -> dict[str, Any]:
-    if not isinstance(evidence, dict):
-        return {"status": "BLOCKED", "reason": "provenance evidence is required"}
-    required = ("source_sha256", "builder_id", "artifact_sha256", "dependencies_sha256")
-    if any(key not in evidence for key in required):
-        return {
-            "status": "BLOCKED",
-            "reason": "source, builder, artifact, and dependency bindings are required",
-        }
-    try:
-        source = _required_digest(evidence["source_sha256"], "source_sha256")
-        artifact = _required_digest(evidence["artifact_sha256"], "artifact_sha256")
-        dependencies = _required_digest(
-            evidence["dependencies_sha256"], "dependencies_sha256"
-        )
-    except AgenticControlError as exc:
-        return {"status": "BLOCKED", "reason": exc.message}
-    builder = evidence["builder_id"]
-    if not isinstance(builder, str) or not builder.strip() or len(builder) > 256:
-        return {
-            "status": "BLOCKED",
-            "reason": "builder_id must be a bounded non-empty identifier",
-        }
-    challenge = evidence.get("challenge")
-    if (
-        not isinstance(challenge, dict)
-        or challenge.get("provenance_mutation_rejected") is not True
-    ):
-        return {
-            "status": "BLOCKED",
-            "reason": "provenance mutation challenge must be rejected",
-        }
-    return {
-        "status": "PASSED",
-        "bindings": {
-            "source_sha256": source,
-            "artifact_sha256": artifact,
-            "dependencies_sha256": dependencies,
-            "builder_id": builder.strip(),
-        },
-        "challenge": {"provenance_mutation_rejected": True},
-    }
-
-
-def _semantic_case(case: Any, index: int) -> tuple[dict[str, Any] | None, str | None]:
-    """Normalize one differential case or return its specific refusal reason."""
-    if not isinstance(case, dict) or set(case) != {
-        "case_id",
-        "expected",
-        "observed",
-        "matched",
-    }:
-        return (
-            None,
-            f"case {index} must contain case_id, expected, observed, and matched",
-        )
-    if (
-        not isinstance(case["case_id"], str)
-        or not case["case_id"].strip()
-        or not isinstance(case["matched"], bool)
-    ):
-        return None, f"case {index} has invalid identity or match flag"
-    return {
-        "case_id": case["case_id"].strip(),
-        "expected": str(case["expected"]),
-        "observed": str(case["observed"]),
-        "matched": case["matched"],
-    }, None
-
-
-def _semantic_challenge(challenge: Any) -> tuple[tuple[int, int] | None, str | None]:
-    """Require an equal number of attempted and caught semantic mutations."""
-    if not isinstance(challenge, dict):
-        return None, "semantic mutation challenge is required"
-    attempted, caught = (
-        challenge.get("mutations_attempted"),
-        challenge.get("mutations_caught"),
-    )
-    if (
-        any(
-            isinstance(value, bool) or not isinstance(value, int) or value < 1
-            for value in (attempted, caught)
-        )
-        or caught != attempted
-    ):
-        return None, "every semantic mutation must be caught"
-    return (attempted, caught), None
-
-
-def _semantic_lane(evidence: object) -> dict[str, Any]:
-    if not isinstance(evidence, dict):
-        return {
-            "status": "BLOCKED",
-            "reason": "semantic robustness evidence is required",
-        }
-    cases = evidence.get("cases")
-    if not isinstance(cases, list) or not cases:
-        return {
-            "status": "BLOCKED",
-            "reason": "at least one differential/property case is required",
-        }
-    normalized = []
-    for index, case in enumerate(cases):
-        normalized_case, reason = _semantic_case(case, index)
-        if reason is not None:
-            return {"status": "BLOCKED", "reason": reason}
-        normalized.append(normalized_case)
-    counts, reason = _semantic_challenge(evidence.get("challenge"))
-    if reason is not None:
-        return {"status": "BLOCKED", "reason": reason}
-    attempted, caught = counts
-    if not all(case["matched"] for case in normalized):
-        return {
-            "status": "BLOCKED",
-            "reason": "differential/property observations diverge from their declared expectations",
-        }
-    return {
-        "status": "PASSED",
-        "cases": normalized,
-        "challenge": {"mutations_attempted": attempted, "mutations_caught": caught},
-    }
-
-
 def _extended_lane_results(
     extended_assurance: bool,
     evidence: dict[str, Any] | None,
@@ -3203,22 +2847,6 @@ def verify_extended_assurance_receipt(receipt: dict[str, Any]) -> dict[str, Any]
     }
 
 
-# This durable runtime stores normalized observations from authenticated host
-# adapters. It does not authenticate providers or launch models by itself.
-WORKFLOW_RUNTIME_SCHEMA = "factory.workflow-runtime.v1"
-_WORKFLOW_SOURCE_FIELDS = {
-    "provider",
-    "account",
-    "repository",
-    "kind",
-    "external_id",
-    "revision",
-    "head_sha",
-    "state",
-    "title",
-}
-
-
 def _github_runtime_read(endpoint):
     try:
         result = subprocess.run(
@@ -3326,139 +2954,6 @@ def sync_github_workflow_source(store, repository, number, *, kind="issue"):
     return store.intake("github-" + _sha(source), source)
 
 
-def _runtime_source(value, allowed):
-    if not isinstance(value, dict) or set(value) != _WORKFLOW_SOURCE_FIELDS:
-        raise AgenticControlError(
-            "E_WORKFLOW_SOURCE", "exact normalized source required"
-        )
-    source = dict(value)
-    for key in (
-        "provider",
-        "account",
-        "repository",
-        "kind",
-        "external_id",
-        "state",
-        "title",
-    ):
-        source[key] = _bounded_text(source[key], key, 512)
-    if (source["provider"], source["account"], source["repository"]) not in allowed:
-        raise AgenticControlError(
-            "E_WORKFLOW_SOURCE", "source is outside connected scope"
-        )
-    if type(source["revision"]) is not int or not 0 <= source["revision"] < 2**63:
-        raise AgenticControlError(
-            "E_WORKFLOW_SOURCE", "monotonic source revision required"
-        )
-    if source["provider"] == "factoryline":
-        if source != value:
-            raise AgenticControlError(
-                "E_WORKFLOW_SOURCE", "local mission source must already be normalized"
-            )
-        _validate_local_mission_source(source)
-        return source
-    if source["kind"] not in {"issue", "pull_request"} or source["state"] not in {
-        "open",
-        "closed",
-        "merged",
-        "missing",
-    }:
-        raise AgenticControlError(
-            "E_WORKFLOW_SOURCE", "unsupported source state or kind"
-        )
-    if source["head_sha"] is not None and not _GIT_SHA.fullmatch(
-        str(source["head_sha"])
-    ):
-        raise AgenticControlError("E_WORKFLOW_SOURCE", "source head is invalid")
-    if source["state"] == "merged" and (
-        source["kind"] != "pull_request" or source["head_sha"] is None
-    ):
-        raise AgenticControlError(
-            "E_WORKFLOW_SOURCE", "merged observation requires PR head"
-        )
-    return source
-
-
-def _validate_local_mission_source(source):
-    """Accept a local job identity without inheriting any provider authority."""
-    if (
-        source["account"] != "local"
-        or source["kind"] != "mission"
-        or not _SHA.fullmatch(source["external_id"])
-        or source["state"] not in {"open", "missing"}
-    ):
-        raise AgenticControlError(
-            "E_WORKFLOW_SOURCE", "local mission identity is invalid"
-        )
-    head = source["head_sha"]
-    if source["state"] == "missing":
-        valid_head = head is None
-    else:
-        valid_head = (
-            isinstance(head, str)
-            and len(head) in {40, 64}
-            and _GIT_SHA.fullmatch(head) is not None
-        )
-    if not valid_head:
-        raise AgenticControlError("E_WORKFLOW_SOURCE", "local mission head is invalid")
-
-
-def _runtime_source_key(source):
-    return _sha(
-        {
-            key: source[key]
-            for key in ("provider", "account", "repository", "kind", "external_id")
-        }
-    )
-
-
-def _runtime_path(root):
-    import stat
-
-    base = Path(root).resolve(strict=True)
-    directory = base / ".factory" / "workflow-runtime"
-    for path in (
-        base / ".factory",
-        directory,
-        directory / "runtime.sqlite3",
-        directory / "runtime.sqlite3-wal",
-        directory / "runtime.sqlite3-shm",
-    ):
-        if path.exists() or path.is_symlink():
-            info = path.lstat()
-            if path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
-                raise AgenticControlError(
-                    "E_WORKFLOW_PATH", "linked runtime storage forbidden"
-                )
-            if stat.S_ISDIR(info.st_mode) != (path in (base / ".factory", directory)):
-                raise AgenticControlError(
-                    "E_WORKFLOW_PATH", "runtime storage type differs"
-                )
-    directory.mkdir(parents=True, exist_ok=True)
-    return directory / "runtime.sqlite3"
-
-
-def _runtime_phase(source):
-    return {
-        "open": "intake",
-        "closed": "closed_external",
-        "merged": "merged_external",
-        "missing": "source_missing",
-    }[source["state"]]
-
-
-def _runtime_result(item, status, action):
-    return {
-        "schema": WORKFLOW_RUNTIME_SCHEMA,
-        "status": status,
-        "summary": action,
-        "item": item,
-        "next_actions": [action],
-        "artifacts": [],
-        "authority": dict(_AUTHORITY),
-    }
-
-
 class CoordinatorRequestStore:
     """Hash-checked metadata in the existing reserved deep-run control ledger.
 
@@ -3508,8 +3003,6 @@ class CoordinatorRequestStore:
 
     @staticmethod
     def _regular(path, *, directory):
-        import stat
-
         info = path.lstat()
         linked = path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400
         expected = (
@@ -3521,7 +3014,6 @@ class CoordinatorRequestStore:
             )
 
     def _connect(self):
-        from contextlib import contextmanager
         from .graph_authorization import _authorization_lock, GraphAuthorizationError
         from .deep_audit_io import read_run_json, write_run_json, LIMIT
 
@@ -3565,13 +3057,13 @@ class CoordinatorRequestStore:
         return transaction()
 
     def _raw(self):
-        from .deep_audit_io import LIMIT, local_file
+        from .deep_audit_io import LIMIT, local_file, read_bounded
 
         if not self.path.exists() and not self.path.is_symlink():
             return None
         self._regular(self.path, directory=False)
         with local_file(self.path.parent, self.path.name).open("rb") as stream:
-            raw = stream.read(LIMIT + 1)
+            raw = read_bounded(stream, LIMIT)
         if len(raw) > LIMIT:
             raise AgenticControlError("E_COORDINATOR_INTEGRITY", "metadata too large")
         return raw
@@ -3910,8 +3402,6 @@ class CoordinatorRequestStore:
 
     @staticmethod
     def _clock(value):
-        import math
-
         try:
             valid = type(value) in (int, float) and math.isfinite(value) and value >= 0
         except OverflowError:
@@ -4089,1099 +3579,323 @@ class CoordinatorRequestStore:
             del db["lease"]
 
 
-class WorkflowEventStore:
-    """Transactional source events and fenced run ownership, without dispatch authority.
-
-    Provider authentication and live-handle observation belong to registered host
-    adapters. Local database hashes detect drift, not a hostile writer who reseals
-    the database. External merged/closed states do not certify CF audit completion.
-    """
-
-    def __init__(
-        self,
-        root,
-        allowed_sources,
-        *,
-        clock=None,
-        phase_verifiers=None,
-        source_observer=None,
-    ):
-        import time
-
-        self.path = _runtime_path(root)
-        self.clock = clock or time.time
-        self.allowed = self._scope(allowed_sources)
-        self.phase_verifiers = _workflow_verifiers(phase_verifiers)
-        self.source_observer = source_observer
-        with self._connect() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS items (key TEXT PRIMARY KEY, payload TEXT NOT NULL, sha TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS ingress (id TEXT PRIMARY KEY, sha TEXT NOT NULL, source_key TEXT NOT NULL, outcome TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, source_key TEXT NOT NULL, action TEXT NOT NULL, payload TEXT NOT NULL, sha TEXT NOT NULL);
-                CREATE INDEX IF NOT EXISTS journal_source_sequence ON journal(source_key,seq);
-            """)
-            scope = _sha(sorted(self.allowed))
-            db.execute("INSERT OR IGNORE INTO settings VALUES ('scope', ?)", (scope,))
-            if (
-                db.execute("SELECT value FROM settings WHERE key='scope'").fetchone()[0]
-                != scope
-            ):
-                raise AgenticControlError(
-                    "E_WORKFLOW_SCOPE",
-                    "stored account scope differs; explicit migration required",
-                )
-
-    @staticmethod
-    def _scope(values):
-        if not isinstance(values, (list, tuple)) or not 1 <= len(values) <= 100:
-            raise AgenticControlError(
-                "E_WORKFLOW_SCOPE", "bounded connected source scope required"
-            )
-        scope = set()
-        for entry in values:
-            if not isinstance(entry, (tuple, list)) or len(entry) != 3:
-                raise AgenticControlError(
-                    "E_WORKFLOW_SCOPE", "provider/account/repository tuple required"
-                )
-            normalized = tuple(
-                _bounded_text(value, "source scope", 512) for value in entry
-            )
-            if normalized[0] == "factoryline":
-                if normalized[1] != "local" or tuple(entry) != normalized:
-                    raise AgenticControlError(
-                        "E_WORKFLOW_SCOPE", "exact local mission scope required"
-                    )
-            elif normalized[0] not in {
-                "github",
-                "gitlab",
-                "linear",
-                "jira",
-                "incidentio",
-            }:
-                raise AgenticControlError(
-                    "E_WORKFLOW_SCOPE", "unsupported source provider"
-                )
-            scope.add(normalized)
-        return scope
-
-    def _connect(self):
-        import sqlite3
-        from contextlib import contextmanager
-
-        @contextmanager
-        def transaction():
-            _runtime_path(self.path.parents[2])
-            db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
-            try:
-                db.execute("PRAGMA trusted_schema=OFF")
-                db.execute("BEGIN IMMEDIATE")
-                yield db
-                db.commit()
-            except BaseException:
-                db.rollback()
-                raise
-            finally:
-                db.close()
-
-        return transaction()
-
-    @staticmethod
-    def _read(db, key):
-        _digest(key, "source key")
-        row = db.execute("SELECT payload,sha FROM items WHERE key=?", (key,)).fetchone()
-        if row is None:
-            raise AgenticControlError("E_WORKFLOW_ITEM", "source item not found")
-        try:
-            item = json.loads(row[0])
-        except (ValueError, TypeError) as error:
-            raise AgenticControlError(
-                "E_WORKFLOW_INTEGRITY", "stored item is not valid JSON"
-            ) from error
-        if (
-            not isinstance(item, dict)
-            or _sha(item) != row[1]
-            or item.get("source_key") != key
-        ):
-            raise AgenticControlError(
-                "E_WORKFLOW_INTEGRITY", "stored item hash differs"
-            )
-        return item
-
-    @staticmethod
-    def _write(db, item, action):
-        raw, seal = _canonical(item).decode(), _sha(item)
-        db.execute(
-            "INSERT INTO items VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,sha=excluded.sha",
-            (item["source_key"], raw, seal),
-        )
-        db.execute(
-            "INSERT INTO journal(source_key,action,payload,sha) VALUES (?,?,?,?)",
-            (item["source_key"], action, raw, seal),
-        )
-
-    def get(self, key):
-        """Read the current hash-checked source item across process restarts."""
-        with self._connect() as db:
-            return self._read(db, key)
-
-    def history(self, key, *, after=0, limit=50):
-        """Page recorded transitions without replaying their side effects."""
-        if type(after) is not int or not 0 <= after < 2**63:
-            raise AgenticControlError("E_WORKFLOW_CURSOR", "invalid event cursor")
-        if type(limit) is not int or not 1 <= limit <= 100:
-            raise AgenticControlError("E_WORKFLOW_CURSOR", "event limit must be 1-100")
-        with self._connect() as db:
-            current = self._read(db, key)
-            _runtime_source(current["source"], self.allowed)
-            rows = db.execute(
-                "SELECT seq,action,payload,sha FROM journal WHERE source_key=? AND seq>? ORDER BY seq LIMIT ?",
-                (key, after, limit + 1),
-            ).fetchall()
-            events = [self._history_event(key, row) for row in rows[:limit]]
-        return dict(
-            schema="factory.workflow-history.v1",
-            source_key=key,
-            events=events,
-            next_cursor=events[-1]["sequence"] if events else after,
-            has_more=len(rows) > limit,
-            integrity_scope="Snapshot hashes and source binding; not signed chronology or protection against a hostile database writer",
-            authority=dict(_AUTHORITY),
-            next_actions=[
-                "Inspect recorded transitions; live recovery requires a registered observer"
-            ],
-        )
-
-    def _history_event(self, key, row):
-        try:
-            item = json.loads(row[2])
-            source = _runtime_source(item["source"], self.allowed)
-            valid = (
-                _sha(item) == row[3]
-                and item["source_key"] == key
-                and _runtime_source_key(source) == key
-            )
-        except (ValueError, KeyError, TypeError) as error:
-            raise AgenticControlError(
-                "E_WORKFLOW_INTEGRITY", "invalid recorded event"
-            ) from error
-        if not valid:
-            raise AgenticControlError(
-                "E_WORKFLOW_INTEGRITY", "recorded event hash differs"
-            )
-        return dict(sequence=row[0], action=row[1], item=item)
-
-    def intake(self, event_id, source):
-        """Atomically deduplicate a scoped adapter event without launching an agent."""
-        event_id = _id(event_id, "event id")
-        source = _runtime_source(source, self.allowed)
-        key, seal = _runtime_source_key(source), _sha(source)
-        with self._connect() as db:
-            prior = db.execute(
-                "SELECT sha,source_key,outcome FROM ingress WHERE id=?", (event_id,)
-            ).fetchone()
-            if prior is not None:
-                if prior[:2] != (seal, key):
-                    raise AgenticControlError(
-                        "E_WORKFLOW_EVENT_REUSE",
-                        "event identity reused with different bytes",
-                    )
-                return _runtime_result(
-                    self._read(db, key),
-                    "duplicate",
-                    "No duplicate task or agent launch",
-                )
-            item, outcome = self._apply_source(db, key, source)
-            db.execute(
-                "INSERT INTO ingress VALUES (?,?,?,?)", (event_id, seal, key, outcome)
-            )
-            return _runtime_result(
-                item,
-                outcome,
-                "Reconcile source before selecting the next guarded phase",
-            )
-
-    def _apply_source(self, db, key, source):
-        exists = db.execute("SELECT 1 FROM items WHERE key=?", (key,)).fetchone()
-        item = self._read(db, key) if exists else None
-        if item is not None and source["revision"] < item["source"]["revision"]:
-            return item, "stale"
-        if item is not None and source["revision"] == item["source"]["revision"]:
-            if source != item["source"]:
-                raise AgenticControlError(
-                    "E_WORKFLOW_REVISION",
-                    "one revision cannot have different source bytes",
-                )
-            return item, "unchanged"
-        epoch = item["epoch"] + 1 if item is not None else 1
-        run = item["run"] if item is not None else None
-        if run is not None:
-            run["invalidated"] = True
-        item = {
-            "source_key": key,
-            "source": source,
-            "epoch": epoch,
-            "phase": "retirement_required"
-            if run is not None
-            else _runtime_phase(source),
-            "run": run,
-            "attempts": 0,
-        }
-        self._write(db, item, "source_observed")
-        return item, "updated" if exists else "created"
-
-    @staticmethod
-    def _ttl(value):
-        if type(value) is not int or not 1 <= value <= 3600:
-            raise AgenticControlError(
-                "E_WORKFLOW_LEASE", "lease duration must be 1-3600 seconds"
-            )
-        return value
-
-    @staticmethod
-    def _validate_claim_item(item, expected_epoch, expected_source_sha256):
-        if expected_epoch is not None and item["epoch"] != expected_epoch:
-            raise AgenticControlError(
-                "E_WORKFLOW_FENCED", "source owner epoch changed before claim"
-            )
-        if expected_source_sha256 is not None and _sha(item["source"]) != (
-            expected_source_sha256
-        ):
-            raise AgenticControlError(
-                "E_WORKFLOW_FENCED", "source changed before claim"
-            )
-        if item["run"] is not None:
-            raise AgenticControlError(
-                "E_WORKFLOW_RECOVERY_REQUIRED",
-                "observe the existing live handle before retiring ownership",
-            )
-        if item["phase"] not in {
-            "intake",
-            "triage",
-            "planning",
-            "building",
-            "auditing",
-            "reviewing",
-        }:
-            raise AgenticControlError(
-                "E_WORKFLOW_PHASE", "phase does not admit agent work"
-            )
-        if item["attempts"] >= 3:
-            raise AgenticControlError(
-                "E_WORKFLOW_RETRY",
-                "retry budget exhausted; explicit remediation required",
-            )
-
-    def _prepare_claim_item(self, item, key, owner, ttl, driver_binding):
-        if driver_binding is not None:
-            driver_binding = _incident_driver_binding(
-                driver_binding, key, _sha(item["source"])
-            )
-        item["epoch"] += 1
-        item["attempts"] += 1
-        item["run"] = {
-            "id": _sha([key, item["epoch"]]),
-            "source_sha256": _sha(item["source"]),
-            "owner": owner,
-            "epoch": item["epoch"],
-            "expires_at": self.clock() + ttl,
-            "handle": None,
-            "invalidated": False,
-        }
-        if driver_binding is not None:
-            item["run"]["driver_binding"] = driver_binding
-        item["phase"] = "triage" if item["phase"] == "intake" else item["phase"]
-        return item
-
-    def claim(
-        self,
-        key,
-        owner,
-        *,
-        ttl=30,
-        driver_binding=None,
-        expected_epoch=None,
-        expected_source_sha256=None,
-    ):
-        """Fence one owner; expired or unknown existing runs require observation."""
-        owner, ttl = _id(owner, "owner"), self._ttl(ttl)
-        with self._connect() as db:
-            item = self._read(db, key)
-            self._validate_claim_item(item, expected_epoch, expected_source_sha256)
-            item = self._prepare_claim_item(item, key, owner, ttl, driver_binding)
-            self._write(db, item, "run_claimed")
-            return _runtime_result(
-                item,
-                "claimed",
-                "Launch only through the registered isolated agent driver using run.id as idempotency key",
-            )
-
-    @staticmethod
-    def _owned(item, owner, epoch):
-        run = item["run"]
-        if (
-            run is None
-            or run["owner"] != owner
-            or run["epoch"] != epoch
-            or item["epoch"] != epoch
-            or run["invalidated"]
-        ):
-            raise AgenticControlError(
-                "E_WORKFLOW_FENCED", "stale owner cannot change this run"
-            )
-        return run
-
-    def reserve_factory_proof_dispatch(self, key, owner, run_id, action_intent_sha256):
-        """Let the trusted host reserve one verify dispatch for this local mission."""
-        return self.reserve_factory_dispatch(
-            key, owner, run_id, action_intent_sha256, "verify"
-        )
-
-    def reserve_factory_dispatch(self, key, owner, run_id, action_intent_sha256, phase):
-        """Persist one native repair or proof dispatch before the host runs it."""
-        marker = {
-            "repair": "forge_dispatch_reserved",
-            "verify": "proof_dispatch_reserved",
-        }.get(phase)
-        if marker is None:
-            raise AgenticControlError(
-                "E_WORKFLOW_PROOF_DISPATCH", "invalid native phase"
-            )
-        owner = _id(owner, "owner")
-        _digest(run_id, "run id")
-        _digest(action_intent_sha256, "action intent")
-        with self._connect() as db:
-            item = self._read(db, key)
-            run = self._owned(item, owner, item["epoch"])
-            if run["expires_at"] <= self.clock():
-                raise AgenticControlError(
-                    "E_WORKFLOW_RECOVERY_REQUIRED", "expired lease requires observation"
-                )
-            source = _runtime_source(item["source"], self.allowed)
-            binding = run.get("driver_binding", {})
-            if (
-                (source["provider"], source["state"]) != ("factoryline", "open")
-                or run["id"] != run_id
-                or (binding.get("phase"), binding.get("action_intent_sha256"))
-                != (phase, action_intent_sha256)
-                or binding.get("source_sha256") != _sha(source)
-            ):
-                raise AgenticControlError(
-                    "E_WORKFLOW_PROOF_DISPATCH",
-                    "current local native phase binding required",
-                )
-            prior = db.execute(
-                "SELECT 1 FROM journal WHERE source_key=? AND action=? LIMIT 1",
-                (key, marker),
-            ).fetchone()
-            if run.get(marker) or prior is not None:
-                raise AgenticControlError(
-                    "E_WORKFLOW_PROOF_DISPATCH_RESERVED",
-                    "phase dispatch was already reserved; reconcile retained evidence",
-                )
-            run[marker] = True
-            self._write(db, item, marker)
-            return _runtime_result(item, "reserved", "Dispatch this bound phase once")
-
-    def heartbeat(self, key, owner, epoch, *, ttl=30, handle=None):
-        """Renew the current live owner and bind its immutable driver handle."""
-        ttl = self._ttl(ttl)
-        with self._connect() as db:
-            item = self._read(db, key)
-            run = self._owned(item, owner, epoch)
-            if run["expires_at"] <= self.clock():
-                raise AgenticControlError(
-                    "E_WORKFLOW_RECOVERY_REQUIRED",
-                    "expired lease requires live-handle observation",
-                )
-            if handle is not None:
-                handle = _bounded_text(handle, "live handle", 512)
-                if run["handle"] is not None and run["handle"] != handle:
-                    raise AgenticControlError(
-                        "E_WORKFLOW_HANDLE", "run cannot change its live handle"
-                    )
-                run["handle"] = handle
-            run["expires_at"] = self.clock() + ttl
-            self._write(db, item, "run_heartbeat")
-            return _runtime_result(item, "live", "Observe the same registered handle")
-
-    def reconcile_run(self, key, observer):
-        """Retire ownership only after a trusted driver observes termination or absence."""
-        snapshot = self.get(key)
-        run = snapshot["run"]
-        if run is None:
-            return _runtime_result(snapshot, "idle", "No owned run to reconcile")
-        # Probe outside the DB lock; atomic epoch comparison fences source changes
-        # that occur while the trusted driver is checking its authoritative handle.
-        observation = observer(dict(run))
-        if not isinstance(observation, dict) or set(observation) != {
-            "run_id",
-            "handle",
-            "state",
-        }:
-            raise AgenticControlError(
-                "E_WORKFLOW_OBSERVATION",
-                "exact authoritative handle observation required",
-            )
-        if (
-            observation["run_id"] != run["id"]
-            or (
-                observation["handle"] != run["handle"]
-                and not (
-                    run["handle"] is None
-                    and observation["state"] in {"live", "terminal"}
-                    and isinstance(observation["handle"], str)
-                )
-            )
-            or observation["state"] not in {"live", "terminal", "missing", "unknown"}
-        ):
-            raise AgenticControlError(
-                "E_WORKFLOW_OBSERVATION", "observation identity or state differs"
-            )
-        return self._reconcile_observation(key, snapshot, observation)
-
-    def _reconcile_observation(self, key, snapshot, observation):
-        with self._connect() as db:
-            item = self._read(db, key)
-            if item != snapshot:
-                raise AgenticControlError(
-                    "E_WORKFLOW_FENCED",
-                    "source or ownership changed during observation",
-                )
-            run = item["run"]
-            if run["handle"] is None and observation["handle"] is not None:
-                run["handle"] = _bounded_text(
-                    observation["handle"], "observed live handle", 512
-                )
-            state = observation["state"]
-            if state in {"live", "unknown"}:
-                if run["handle"] != snapshot["run"]["handle"]:
-                    self._write(db, item, "run_handle_reconciled")
-                return _runtime_result(
-                    item,
-                    state,
-                    "Keep the same run; observation timeout is not termination",
-                )
-            item["last_run"] = {**item["run"], "terminal_state": state}
-            item["run"] = None
-            item["epoch"] += 1
-            if item["phase"] == "retirement_required":
-                item["phase"] = _runtime_phase(item["source"])
-            self._write(db, item, "run_retired_" + state)
-            return _runtime_result(
-                item,
-                "retired",
-                "Verify retained result evidence before phase advancement or bounded retry",
-            )
-
-    def advance(self, key, target, evidence):
-        """Advance only with current-source evidence verified by a trusted host adapter.
-
-        Host-registered verifiers must authenticate approvals and inspect retained
-        artifacts. A dictionary supplied by a model is not a trusted verifier.
-        This gate does not dispatch work, publish, merge or certify remote results.
-        """
-        snapshot = self.get(key)
-        expected = _workflow_phase_evidence(snapshot, target, evidence)
-        verifier = self.phase_verifiers.get(expected["verifier_id"])
-        if verifier is None or not callable(self.source_observer):
-            raise AgenticControlError(
-                "E_WORKFLOW_TRUST",
-                "registered verifier and fresh source observer required",
-            )
-        current_source = _runtime_source(
-            self.source_observer(dict(snapshot["source"])), self.allowed
-        )
-        if current_source != snapshot["source"]:
-            self.intake("observed-" + _sha(current_source), current_source)
-            raise AgenticControlError(
-                "E_WORKFLOW_FENCED",
-                "provider source changed; reconcile before advancement",
-            )
-        verified = verifier(dict(expected))
-        if not isinstance(verified, dict) or verified != expected:
-            raise AgenticControlError(
-                "E_WORKFLOW_EVIDENCE", "host did not verify exact phase evidence"
-            )
-        with self._connect() as db:
-            item = self._read(db, key)
-            if item != snapshot:
-                raise AgenticControlError(
-                    "E_WORKFLOW_FENCED", "source or run changed during verification"
-                )
-            item["phase"] = target
-            item["phase_evidence"] = expected
-            item["last_run"] = None
-            item["attempts"] = 0
-            self._write(db, item, "phase_advanced_" + target)
-            return _runtime_result(
-                item,
-                "advanced",
-                "Run the next registered phase; merge remains external",
-            )
-
-
-def _workflow_verifiers(values):
-    if values is None:
-        return {}
-    if not isinstance(values, dict) or not 1 <= len(values) <= 32:
-        raise AgenticControlError(
-            "E_WORKFLOW_TRUST", "bounded host verifier registry required"
-        )
-    for name, callback in values.items():
-        _id(name, "verifier_id")
-        if not callable(callback):
-            raise AgenticControlError(
-                "E_WORKFLOW_TRUST", "host verifier must be callable"
-            )
-    return dict(values)
-
-
-def _workflow_phase_evidence(item, target, evidence):
-    transitions = {
-        "triage": ("planning", "triage"),
-        "planning": ("building", "approved_plan"),
-        "building": ("auditing", "isolated_build"),
-        "auditing": ("reviewing", "six_lane_audit"),
-        "reviewing": ("ready_for_merge", "independent_review"),
-    }
-    if item["phase"] not in transitions or transitions[item["phase"]][0] != target:
-        raise AgenticControlError("E_WORKFLOW_PHASE", "phase transition is not allowed")
-    run = item.get("last_run")
-    if (
-        item["run"] is not None
-        or not run
-        or run.get("terminal_state") != "terminal"
-        or run.get("handle") is None
-    ):
-        raise AgenticControlError(
-            "E_WORKFLOW_EVIDENCE",
-            "observed terminal run required; absence is insufficient",
-        )
-    required = {
-        "source_sha256",
-        "run_id",
-        "phase",
-        "kind",
-        "artifact_sha256",
-        "verifier_id",
-    }
-    if not isinstance(evidence, dict) or set(evidence) != required:
-        raise AgenticControlError(
-            "E_WORKFLOW_EVIDENCE", "exact phase evidence required"
-        )
-    expected = dict(evidence)
-    for name in ("source_sha256", "artifact_sha256"):
-        _digest(expected[name], name)
-    _id(expected["verifier_id"], "verifier_id")
-    if (
-        expected["source_sha256"] != _sha(item["source"])
-        or expected["run_id"] != run["id"]
-        or expected["phase"] != item["phase"]
-        or expected["kind"] != transitions[item["phase"]][1]
-        or run.get("source_sha256") != expected["source_sha256"]
-        or run["invalidated"]
-    ):
-        raise AgenticControlError(
-            "E_WORKFLOW_EVIDENCE", "phase evidence is stale or mismatched"
-        )
-    return expected
-
-
-INCIDENT_PHASES = ("detect", "investigate", "reproduce", "repair", "verify", "review")
-
-
-class RegisteredIncidentDriver(Protocol):
-    """Host-registered idempotent launch and authoritative action lookup port."""
-
-    def lookup(self, action_intent_id: str, intent: dict[str, Any]) -> dict[str, Any]:
-        """Return an authoritative observation for this exact action intent."""
-        ...
-
-    def launch(self, run_id: str, action_intent_id: str, intent: dict[str, Any]) -> str:
-        """Start an action only when its intent and caller scope are authorized."""
-        ...
-
-    # The registered implementation must enforce caller scope at the external
-    # effect boundary; the orchestration checks are admission and race guards.
-
-
-def _incident_driver_binding(value, source_key, source_sha256):
-    if not isinstance(value, dict) or set(value) != {
-        "driver_id",
-        "phase",
-        "source_sha256",
-        "policy_sha256",
-        "action_sha256",
-        "action_intent_sha256",
-    }:
-        raise AgenticControlError(
-            "E_INCIDENT_INTENT", "exact driver action intent required"
-        )
-    binding = dict(value)
-    _id(binding["driver_id"], "driver_id")
-    if binding["phase"] not in INCIDENT_PHASES:
-        raise AgenticControlError("E_INCIDENT_PHASE", "unsupported incident phase")
-    if binding["source_sha256"] != source_sha256:
-        raise AgenticControlError("E_INCIDENT_SOURCE", "driver source binding differs")
-    _digest(binding["policy_sha256"], "policy_sha256")
-    _digest(binding["action_sha256"], "action_sha256")
-    expected = _sha(
-        {
-            "schema": "factory.incident-action-intent.v1",
-            "source_key": source_key,
-            "source_sha256": source_sha256,
-            "phase": binding["phase"],
-            "driver_id": binding["driver_id"],
-            "policy_sha256": binding["policy_sha256"],
-            "action_sha256": binding["action_sha256"],
-        }
+def tool_failed(response: dict) -> bool:
+    """Honor an explicit failure even if the process printed an earlier PASS."""
+    return any(
+        response.get(k) for k in ("interrupted", "is_error", "isError", "error")
+    ) or any(
+        str(response.get(k, 0)) != "0" for k in ("exit_code", "exitCode", "returncode")
     )
-    if binding["action_intent_sha256"] != expected:
-        raise AgenticControlError("E_INCIDENT_INTENT", "action intent binding differs")
-    return binding
 
 
-def _incident_drivers(values):
-    if not isinstance(values, dict) or not 1 <= len(values) <= 32:
-        raise AgenticControlError(
-            "E_INCIDENT_DRIVER", "bounded registered driver map required"
+_AUDIT_RESULTS = {
+    "patterns": ("factory.code-review-audits.v1", "no_structural_findings"),
+    "guard-paths": ("factory.code-review-audits.v1", "no_structural_findings"),
+    "all": ("factory.code-review-audits.v1", "no_structural_findings"),
+    "fingerprint": ("factory.code-review-fingerprint.v1", "CURRENT"),
+    "security": ("factory.security-audit.v1", "CLEAN"),
+    "governance": ("factory.review-regression-audit.v1", "CLEAN"),
+    "evals": ("factory.security-evals.v1", "PASS"),
+    "workflows": ("factory.workflow-audit.receipt.v1", "PASS"),
+    "data": ("factory.file-policy.v1", "OBSERVED"),
+}
+
+
+def _audit_complete(tool, report):
+    if report.get("complete", True) is not True or any(
+        report.get(key)
+        for key in (
+            "errors",
+            "gaps",
+            "analysis_gaps",
+            "leads",
+            "findings",
+            "unconfigured_tools",
+            "incomplete",
+            "stale",
         )
-    result = {}
-    for key, driver in values.items():
-        _id(key, "driver_id")
-        if not callable(getattr(driver, "lookup", None)) or not callable(
-            getattr(driver, "launch", None)
-        ):
-            raise AgenticControlError(
-                "E_INCIDENT_DRIVER", "driver lookup and launch required"
+    ):
+        return False
+    if tool != "security":
+        return True
+    coverage = report.get("audit_coverage")
+    if not isinstance(coverage, dict) or coverage.get("complete") is not True:
+        return False
+    count = coverage.get("files_discovered")
+    return type(count) is int and count > 0 and count == coverage.get("files_audited")
+
+
+def _audit_passed(name, report):
+    tool = name.removeprefix("factory audit ")
+    expected = _AUDIT_RESULTS.get(tool)
+    return (
+        expected is not None
+        and (report.get("schema"), report.get("state")) == expected
+        and report.get("tool", tool) == tool
+        and _audit_complete(tool, report)
+        and report.get("verdict", "PASS") == "PASS"
+        and report.get("status", "PASS") == "PASS"
+    )
+
+
+def _javascript_input(name, digest, suffixes):
+    return (
+        isinstance(name, str)
+        and not re.search(r"[\\:\x00-\x1f]", name)
+        and all(part not in ("", ".", "..") for part in name.split("/"))
+        and Path(name).suffix.lower() in suffixes
+        and isinstance(digest, str)
+        and re.fullmatch(r"[a-f0-9]{64}", digest) is not None
+    )
+
+
+def _javascript_lane_passed(lane, key, suffixes):
+    if not isinstance(lane, dict):
+        return False
+    if key not in lane:
+        return True
+    js = lane[key]
+    if lane.get("lane") != "scan" or lane.get("state") != "PASS":
+        return False
+    if not isinstance(js, dict) or js.get("state") != "PASS":
+        return False
+    inputs = js.get("inputs")
+    if not isinstance(inputs, dict) or not inputs:
+        return False
+    if type(js.get("checked")) is not int or js["checked"] != len(inputs):
+        return False
+    return all(
+        _javascript_input(name, digest, suffixes) for name, digest in inputs.items()
+    )
+
+
+def _javascript_evidence_passed(lanes):
+    """Each isolated language check has its own coverage, separate from Python."""
+    return (
+        isinstance(lanes, list)
+        and bool(lanes)
+        and all(
+            _javascript_lane_passed(lane, "javascript", (".js", ".mjs", ".cjs"))
+            and _javascript_lane_passed(lane, "typescript", (".ts",))
+            for lane in lanes
+        )
+    )
+
+
+def _passed_result(name, report):
+    if not isinstance(report, dict) or tool_failed(report):
+        return False
+    gate = report.get("gate", {})
+    if not isinstance(gate, dict) or gate.get("decision", "PASS") != "PASS":
+        return False
+    if report.get("passed", True) is not True or report.get("ok", True) is not True:
+        return False
+    if name.startswith("factory audit "):
+        return _audit_passed(name, report)
+    if any(report.get(k, "PASS") != "PASS" for k in ("state", "verdict", "status")):
+        return False
+    if name == "forge qa":
+        return report.get("passed") is True
+    if (
+        name == "factory check"
+        and "lanes" in report
+        and not _javascript_evidence_passed(report["lanes"])
+    ):
+        return False
+    return report.get("verdict") == "PASS"
+
+
+def _audit_text_passed(name: str, text: str) -> bool:
+    tool = name.removeprefix("factory audit ")
+    if tool in {"patterns", "guard-paths", "all"}:
+        return text == (
+            "Code audit: no_structural_findings (0 findings)\n"
+            "Analysis only; declared policy is not authenticated approval."
+        )
+    patterns = {
+        "governance": r"Review governance: CLEAN \(0 findings\)",
+        "evals": (
+            r"Security evals: PASS \(([1-9]\d*)/\1 adversarial rules caught\)\n"
+            r"All adversarial fixtures were caught and safe controls remained clean\."
+        ),
+        "fingerprint": (
+            r"Audit fingerprint: CURRENT \([a-f0-9]{64}\)\n"
+            r"(?:Created a fresh content-addressed audit fingerprint; no baseline comparison was requested"
+            r"|Baseline and current audit are byte-identical; reuse is content-addressed and still non-authorizing)\."
+        ),
+        "security": (
+            r"Security audit: CLEAN \(0 findings\)\n"
+            r"Coverage: 100\.0% \(([1-9]\d*)/\1 Python sources; complete\)\n"
+            r"No high-risk static security or quality patterns found\.\n"
+            r"Finding tiers: supported=0, needs_context=0, proven_primitive=0\.\n"
+            r"Tier abstention: 0/0 \(N/A\); this-run diagnostics only\.\n"
+            r"Finding tier defect gate: NO_SUPPORTED_DEFECTS_OBSERVED "
+            r"\(no_supported_defect_observed\); no clean result is established\."
+        ),
+    }
+    return tool in patterns and bool(re.fullmatch(patterns[tool], text))
+
+
+def cf_verification_passed(name: str, output: str) -> bool:
+    """Recognize a final CF result, never a progress message or nested lane PASS."""
+    from .factory_core.contracts import hook_object as _hook_object
+
+    text = re.sub(r"\x1b\[[\d;]*m", "", output).strip()
+    text = re.sub(r"^http://127\.0\.0\.1:\d+/activity\r?\n", "", text).strip()
+    name = " ".join(name.split())
+    try:
+        return _passed_result(name, _hook_object(text))
+    except (ValueError, RecursionError):
+        if name.startswith("factory audit "):
+            return _audit_text_passed(name, text.replace("\r\n", "\n"))
+        if name == "factory check":
+            return bool(
+                re.fullmatch(
+                    r"PASS · [\w-]+ check · \d+ ms · (?:local scope|changed files only)",
+                    text,
+                )
             )
-        result[key] = driver
+        return name == "factory scan" and bool(
+            re.fullmatch(
+                r"Clean · [1-9]\d* Python files? audited · --explain for scope", text
+            )
+        )
+
+
+# --- `factory agent` control-plane commands ------------------------------
+def _write_json_result(result: dict[str, Any], output: str | Path) -> None:
+    destination = Path(output)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(
+        json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
+def _read_agentic_json(
+    path: str | Path,
+    *,
+    encoding: str,
+    error_type: type[Exception],
+    error_code: str,
+    error_message: str,
+) -> Any:
+    try:
+        return json.loads(Path(path).read_text(encoding=encoding))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise error_type(error_code, error_message) from exc
+
+
+def _run_plan_command(args: Any, create_orchestrator_plan: Any) -> dict[str, Any]:
+    request = json.loads(Path(args.request).read_text(encoding="utf-8"))
+    result = create_orchestrator_plan(request)
+    if args.out:
+        _write_json_result(result, args.out)
     return result
 
 
-class DurableIncidentDriver:
-    """Explicit incident steps over the existing fenced workflow event store.
+def _run_route_audit(
+    args: Any, error_type: type[Exception], audit_model_route_policy: Any
+) -> dict[str, Any]:
+    route_receipt = _read_agentic_json(
+        args.receipt,
+        encoding="utf-8",
+        error_type=error_type,
+        error_code="E_MODEL_ROUTE_INPUT",
+        error_message="route receipt could not be read as JSON",
+    )
+    if not isinstance(route_receipt, dict):
+        raise error_type("E_MODEL_ROUTE_INPUT", "route receipt must be a JSON object")
+    return audit_model_route_policy(route_receipt)
 
-    This is an opt-in adapter contract, not a watcher, scheduler, sandbox, or
-    source of production telemetry. Unknown driver outcomes never authorize retry.
-    """
 
-    def __init__(self, store, drivers, *, authorizer, phase_verifiers, source_observer):
-        if not isinstance(store, WorkflowEventStore):
-            raise AgenticControlError("E_INCIDENT_STORE", "WorkflowEventStore required")
-        self.store = store
-        self.drivers = _incident_drivers(drivers)
-        if not callable(authorizer) or not callable(source_observer):
-            raise AgenticControlError(
-                "E_INCIDENT_TRUST", "caller authorizer and source observer required"
-            )
-        self.authorizer = authorizer
-        self.source_observer = source_observer
-        if (
-            not isinstance(phase_verifiers, dict)
-            or set(phase_verifiers) != set(INCIDENT_PHASES)
-            or any(
-                not isinstance(registry, dict)
-                or not registry
-                or any(not callable(verifier) for verifier in registry.values())
-                for registry in phase_verifiers.values()
-            )
-        ):
-            raise AgenticControlError(
-                "E_INCIDENT_TRUST",
-                "registered verifier map required for every incident phase",
-            )
-        self.phase_verifiers = {
-            phase: dict(registry) for phase, registry in phase_verifiers.items()
-        }
+def _run_card_audit(
+    args: Any, error_type: type[Exception], audit_a2a_agent_card: Any
+) -> dict[str, Any]:
+    card = _read_agentic_json(
+        args.card,
+        encoding="utf-8-sig",
+        error_type=error_type,
+        error_code="E_A2A_CARD_INPUT",
+        error_message="Agent Card file could not be read as UTF-8 JSON",
+    )
+    return audit_a2a_agent_card(card)
 
-    def _authorized(self, owner, intent):
-        try:
-            permitted = self.authorizer(owner, dict(intent))
-        except Exception as error:
-            raise AgenticControlError(
-                "E_INCIDENT_AUTHORITY", "caller authorization could not be verified"
-            ) from error
-        if permitted is not True:
-            raise AgenticControlError(
-                "E_INCIDENT_AUTHORITY", "caller lacks current driver permission"
-            )
 
-    @staticmethod
-    def _observation(driver, binding, intent):
-        try:
-            value = driver.lookup(binding["action_intent_sha256"], dict(intent))
-        except Exception:
-            return {"state": "unknown", "handle": None, "authoritative": False}
-        if (
-            not isinstance(value, dict)
-            or set(value)
-            != {"action_intent_sha256", "state", "handle", "authoritative"}
-            or value["action_intent_sha256"] != binding["action_intent_sha256"]
-            or value["state"] not in {"live", "terminal", "missing", "unknown"}
-            or type(value["authoritative"]) is not bool
-            or (value["state"] == "missing" and value["handle"] is not None)
-            or (
-                value["state"] in {"live", "terminal"}
-                and not isinstance(value["handle"], str)
-            )
-        ):
-            return {"state": "unknown", "handle": None, "authoritative": False}
-        if value["state"] == "missing" and value["authoritative"] is not True:
-            return {"state": "unknown", "handle": None, "authoritative": False}
-        if value["state"] in {"live", "terminal"} and not value["authoritative"]:
-            return {"state": "unknown", "handle": None, "authoritative": False}
-        return value
-
-    @staticmethod
-    def _intent(item, phase, policy_sha256, action_sha256, driver_id):
-        source_sha256 = _sha(item["source"])
-        registered_driver_id = _id(driver_id, "driver_id")
-        payload = {
-            "schema": "factory.incident-action-intent.v1",
-            "source_key": item["source_key"],
-            "source_sha256": source_sha256,
-            "phase": phase,
-            "driver_id": registered_driver_id,
-            "policy_sha256": _digest(policy_sha256, "policy_sha256"),
-            "action_sha256": _digest(action_sha256, "action_sha256"),
-        }
-        binding = {
-            "driver_id": registered_driver_id,
-            "phase": phase,
-            "source_sha256": source_sha256,
-            "policy_sha256": payload["policy_sha256"],
-            "action_sha256": payload["action_sha256"],
-            "action_intent_sha256": _sha(payload),
-        }
-        return payload, binding
-
-    @staticmethod
-    def _phase_allowed(item, phase):
-        checkpoints = item.get("incident", {}).get("checkpoints", [])
-        if not isinstance(checkpoints, list) or len(checkpoints) >= len(
-            INCIDENT_PHASES
-        ):
-            raise AgenticControlError(
-                "E_INCIDENT_PHASE", "incident has no pending phase"
-            )
-        expected = INCIDENT_PHASES[len(checkpoints)]
-        if phase != expected:
-            raise AgenticControlError(
-                "E_INCIDENT_PHASE", "incident phase order differs"
-            )
-        if checkpoints and checkpoints[-1]["source_sha256"] != _sha(item["source"]):
-            raise AgenticControlError(
-                "E_INCIDENT_SOURCE", "source changed after checkpoint"
-            )
-
-    @staticmethod
-    def _result(item, status, summary):
-        run = item.get("run") or item.get("last_run") or {}
-        return {
-            "schema": "factory.durable-incident.v1",
-            "status": status,
-            "phase": run.get("driver_binding", {}).get("phase"),
-            "item": item,
-            "summary": summary,
-            "next_actions": [summary],
-            "authority": dict(_AUTHORITY),
-        }
-
-    def _prepare_launch_phase(
-        self, key, owner, phase, driver_id, policy_sha256, action_sha256
-    ):
-        item = self.store.get(key)
-        self._phase_allowed(item, phase)
-        payload, binding = self._intent(
-            item, phase, policy_sha256, action_sha256, driver_id
+def _run_drift_command(
+    args: Any,
+    error_type: type[Exception],
+    agentic_control_projection: Any,
+    compare_agentic_control_drift: Any,
+    verify_agentic_control_drift: Any,
+) -> dict[str, Any]:
+    if args.verify:
+        receipt = json.loads(Path(args.verify).read_text(encoding="utf-8"))
+        return verify_agentic_control_drift(receipt)
+    if not args.baseline:
+        raise error_type(
+            "E_AGENTIC_DRIFT_INPUT",
+            "baseline projection is required unless --verify is used",
         )
-        driver = self.drivers.get(driver_id)
-        if driver is None:
-            raise AgenticControlError("E_INCIDENT_DRIVER", "driver is not registered")
-        self._authorized(owner, payload)
-        return item, payload, binding, driver, item.get("run")
+    baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+    current = (
+        json.loads(Path(args.current).read_text(encoding="utf-8"))
+        if args.current
+        else agentic_control_projection(Path(args.root))
+    )
+    result = compare_agentic_control_drift(baseline, current)
+    if args.out:
+        _write_json_result(result, args.out)
+    return result
 
-    @staticmethod
-    def _validate_active_launch_run(run, owner, binding):
-        if run.get("driver_binding") != binding:
-            raise AgenticControlError("E_INCIDENT_INTENT", "active run intent differs")
-        if run.get("owner") != owner:
-            raise AgenticControlError(
-                "E_WORKFLOW_FENCED", "active run belongs to another owner"
-            )
 
-    @staticmethod
-    def _validate_previous_launch(item, phase, binding, previous):
-        previous_binding = previous.get("driver_binding")
-        if previous_binding and previous_binding.get("phase") == phase:
-            if previous.get("terminal_state") != "missing":
-                return True
-            if previous_binding != binding:
-                raise AgenticControlError(
-                    "E_INCIDENT_INTENT", "retry intent differs from retired run"
-                )
-        elif previous_binding is None and not item.get("incident"):
-            raise AgenticControlError(
-                "E_INCIDENT_INTENT", "prior non-incident run must be resolved"
-            )
-        return False
+def _run_extended_command(
+    args: Any, build_receipt: Any, verify_receipt: Any
+) -> dict[str, Any]:
+    root = Path(args.root)  # relative inputs belong to --root, not the CWD
+    if args.verify:
+        receipt = json.loads((root / args.verify).read_text(encoding="utf-8"))
+        return verify_receipt(receipt)
+    evidence = (
+        json.loads((root / args.evidence).read_text(encoding="utf-8"))
+        if args.evidence
+        else {}
+    )
+    return build_receipt(
+        args.feature,
+        extended_assurance=args.extended_assurance,
+        evidence=evidence,
+        required_lanes=args.required_lane,
+        tenant_id=args.tenant_id,
+        run_id=args.run_id,
+        timestamp=args.timestamp,
+    )
 
-    def _validate_launch_run(self, item, owner, phase, binding, run):
-        if run is not None:
-            self._validate_active_launch_run(run, owner, binding)
-            return False
-        previous = item.get("last_run")
-        if previous is None:
-            return False
-        return self._validate_previous_launch(item, phase, binding, previous)
 
-    def _observe_launch_phase(self, key, owner, item, payload, binding, driver, run):
-        observation = self._observation(driver, binding, payload)
-        if self.store.get(key) != item:
-            raise AgenticControlError(
-                "E_WORKFLOW_FENCED",
-                "source or owner epoch changed during driver lookup",
-            )
-        self._authorized(owner, payload)
-        if observation["state"] == "unknown":
-            return self._result(
-                item, "unknown", "Resolve driver lookup uncertainty before retry"
-            )
-        if run is not None:
-            event = {
-                "run_id": run["id"],
-                "handle": observation["handle"]
-                if observation["handle"] is not None
-                else run["handle"],
-                "state": observation["state"],
-            }
-            reconciled = self.store.reconcile_run(key, lambda _run: event)
-            return self._result(
-                reconciled["item"],
-                reconciled["status"],
-                "Checkpoint terminal evidence or retain the same live run",
-            )
-        if observation["state"] != "missing":
-            return self._result(
-                item, observation["state"], "Observe the existing action; do not launch"
-            )
-        return None
-
-    def _launch_claimed_phase(self, key, owner, item, payload, binding, driver, ttl):
-        claimed = self.store.claim(
-            key,
-            owner,
-            ttl=ttl,
-            driver_binding=binding,
-            expected_epoch=item["epoch"],
-            expected_source_sha256=payload["source_sha256"],
-        )["item"]
-        try:
-            self._authorized(owner, payload)
-            if self.store.get(key) != claimed:
-                raise AgenticControlError(
-                    "E_WORKFLOW_FENCED",
-                    "source or owner epoch changed before driver launch",
-                )
-            if claimed["run"]["expires_at"] <= self.store.clock():
-                raise AgenticControlError(
-                    "E_WORKFLOW_RECOVERY_REQUIRED", "claim expired before driver launch"
-                )
-            handle = _bounded_text(
-                driver.launch(
-                    claimed["run"]["id"],
-                    binding["action_intent_sha256"],
-                    dict(payload),
-                ),
-                "driver handle",
-                512,
-            )
-            live = self.store.heartbeat(
-                key, owner, claimed["run"]["epoch"], ttl=ttl, handle=handle
-            )
-        except Exception:
-            return self._result(
-                self.store.get(key),
-                "unknown",
-                "Reconcile the persisted action intent before retry",
-            )
-        return self._result(
-            live["item"],
-            "launched",
-            "Observe the registered handle before checkpointing",
+def run_agentic_control_command(args: Any) -> dict[str, Any]:
+    """Dispatch one `factory agent` control-plane command to this module."""
+    if args.agent_cmd == "control":
+        return agentic_control_projection(Path(args.root))
+    if args.agent_cmd == "plan":
+        return _run_plan_command(args, create_orchestrator_plan)
+    if args.agent_cmd == "route":
+        return route_model(
+            args.task_class,
+            risk=args.risk,
+            latency_budget_ms=args.latency_budget_ms,
+            token_budget=args.token_budget,
         )
-
-    def launch_phase(
-        self, key, owner, phase, *, driver_id, policy_sha256, action_sha256, ttl=30
-    ):
-        """Launch one explicitly requested phase after an action-intent lookup."""
-        item, payload, binding, driver, run = self._prepare_launch_phase(
-            key, owner, phase, driver_id, policy_sha256, action_sha256
+    if args.agent_cmd == "route-audit":
+        return _run_route_audit(args, AgenticControlError, audit_model_route_policy)
+    if args.agent_cmd == "card-audit":
+        return _run_card_audit(args, AgenticControlError, audit_a2a_agent_card)
+    if args.agent_cmd == "drift":
+        return _run_drift_command(
+            args,
+            AgenticControlError,
+            agentic_control_projection,
+            compare_agentic_control_drift,
+            verify_agentic_control_drift,
         )
-        if self._validate_launch_run(item, owner, phase, binding, run):
-            return self._result(
-                item,
-                "checkpoint_required",
-                "Record evidence for the terminal phase",
-            )
-        observed = self._observe_launch_phase(
-            key, owner, item, payload, binding, driver, run
-        )
-        if observed is not None:
-            return observed
-        return self._launch_claimed_phase(
-            key, owner, item, payload, binding, driver, ttl
-        )
-
-    def _checkpoint_run_context(self, snapshot, owner, phase):
-        self._phase_allowed(snapshot, phase)
-        run = snapshot.get("last_run")
-        binding = run.get("driver_binding") if run else None
-        if (
-            snapshot["run"] is not None
-            or not run
-            or run.get("terminal_state") != "terminal"
-            or run.get("owner") != owner
-            or not binding
-            or binding.get("phase") != phase
-            or run.get("source_sha256") != _sha(snapshot["source"])
-        ):
-            raise AgenticControlError(
-                "E_INCIDENT_EVIDENCE", "matching terminal run required"
-            )
-        return run, binding
-
-    @staticmethod
-    def _checkpoint_expected(snapshot, run, binding, evidence):
-        required = {
-            "run_id",
-            "action_intent_sha256",
-            "source_sha256",
-            "policy_sha256",
-            "outcome",
-            "result_sha256",
-            "verifier_id",
-        }
-        if not isinstance(evidence, dict) or set(evidence) != required:
-            raise AgenticControlError(
-                "E_INCIDENT_EVIDENCE", "exact verified phase outcome required"
-            )
-        for field in (
-            "action_intent_sha256",
-            "source_sha256",
-            "policy_sha256",
-            "result_sha256",
-        ):
-            _digest(evidence[field], field)
-        verifier_id = _id(evidence["verifier_id"], "verifier_id")
-        expected = {
-            "run_id": run["id"],
-            "action_intent_sha256": binding["action_intent_sha256"],
-            "source_sha256": _sha(snapshot["source"]),
-            "policy_sha256": binding["policy_sha256"],
-            "outcome": "succeeded",
-            "result_sha256": evidence["result_sha256"],
-            "verifier_id": verifier_id,
-        }
-        if evidence != expected:
-            raise AgenticControlError(
-                "E_INCIDENT_EVIDENCE", "phase outcome binding differs"
-            )
-        return expected, verifier_id
-
-    @staticmethod
-    def _checkpoint_authorization(expected, binding, owner, run):
-        return {
-            "schema": "factory.incident-checkpoint-authorization.v1",
-            **expected,
-            "driver_id": binding["driver_id"],
-            "owner": owner,
-            "owner_epoch": run["epoch"],
-        }
-
-    def _verify_checkpoint_source_and_result(
-        self, snapshot, phase, expected, verifier_id, owner, authorization
-    ):
-        self._authorized(owner, authorization)
-        current_source = _runtime_source(
-            self.source_observer(dict(snapshot["source"])), self.store.allowed
-        )
-        if current_source != snapshot["source"]:
-            raise AgenticControlError(
-                "E_INCIDENT_SOURCE", "fresh source differs from checkpoint source"
-            )
-        verifier = self.phase_verifiers.get(phase, {}).get(verifier_id)
-        if verifier is None:
-            raise AgenticControlError(
-                "E_INCIDENT_TRUST", "phase verifier is not registered"
-            )
-        try:
-            verified = verifier(dict(expected))
-        except Exception as error:
-            raise AgenticControlError(
-                "E_INCIDENT_EVIDENCE", "registered phase verifier failed"
-            ) from error
-        if not isinstance(verified, dict) or verified != expected:
-            raise AgenticControlError(
-                "E_INCIDENT_EVIDENCE", "registered verifier did not confirm success"
-            )
-
-    @staticmethod
-    def _checkpoint_record(phase, run, binding, expected, verifier_id):
-        checkpoint = {
-            "phase": phase,
-            "source_sha256": run["source_sha256"],
-            "policy_sha256": binding["policy_sha256"],
-            "action_sha256": binding["action_sha256"],
-            "action_intent_sha256": binding["action_intent_sha256"],
-            "result_sha256": expected["result_sha256"],
-            "verifier_id": verifier_id,
-            "driver_id": binding["driver_id"],
-            "run_id": run["id"],
-            "owner_epoch": run["epoch"],
-        }
-        checkpoint["checkpoint_sha256"] = _sha(checkpoint)
-        return checkpoint
-
-    def _persist_checkpoint(
-        self, key, owner, snapshot, authorization, checkpoint, phase
-    ):
-        with self.store._connect() as db:
-            item = self.store._read(db, key)
-            if item != snapshot:
-                raise AgenticControlError(
-                    "E_WORKFLOW_FENCED", "incident changed before checkpoint"
-                )
-            self._authorized(owner, authorization)
-            item.setdefault("incident", {"checkpoints": []})["checkpoints"].append(
-                checkpoint
-            )
-            item["attempts"] = 0
-            self.store._write(db, item, "incident_checkpoint_" + phase)
-        return item
-
-    def checkpoint(self, key, owner, phase, evidence):
-        """Persist evidence only after a registered host verifier confirms success."""
-        snapshot = self.store.get(key)
-        run, binding = self._checkpoint_run_context(snapshot, owner, phase)
-        expected, verifier_id = self._checkpoint_expected(
-            snapshot, run, binding, evidence
-        )
-        authorization = self._checkpoint_authorization(expected, binding, owner, run)
-        self._verify_checkpoint_source_and_result(
-            snapshot, phase, expected, verifier_id, owner, authorization
-        )
-        checkpoint = self._checkpoint_record(phase, run, binding, expected, verifier_id)
-        item = self._persist_checkpoint(
-            key, owner, snapshot, authorization, checkpoint, phase
-        )
-        status = "pending_review" if phase == "review" else "checkpointed"
-        return self._result(
-            item,
-            status,
-            "Human review is required"
-            if phase == "review"
-            else "Explicitly request the next phase",
-        )
+    return _run_extended_command(
+        args, build_extended_assurance_receipt, verify_extended_assurance_receipt
+    )

@@ -2,6 +2,7 @@
 
 import pytest
 from factoryline import import_context as capture
+from factoryline import type_intent_provider_provenance as provider
 from factoryline.proof_reuse import evaluate_proofs, record_proof
 from factoryline.incremental_scheduler import (
     SchedulerError,
@@ -17,6 +18,68 @@ from test_runtime_audit_integrity import _JSON_TEST, _json_enum_graph
 from pathlib import Path
 from factoryline import intent_quality
 from factoryline import review_audits as audit
+from factoryline import atomic_review_audit as atomic
+
+
+@pytest.mark.parametrize("change", ["appeared", "removed", "directory_removed"])
+def test_batch_probe_rechecks_live_directory(tmp_path, change):
+    from types import SimpleNamespace
+
+    def probe(path, root):
+        calls.append(path)
+        return path if path.is_file() else None
+
+    root = tmp_path.resolve()
+    parent = root / "pkg"
+    parent.mkdir()
+    path = parent / "unit.py"
+    calls = []
+    batch = SimpleNamespace(
+        helper=probe, resolved=root, probes={}, _stable=lambda: True
+    )
+    if change == "removed":
+        path.touch()
+    expected = path if path.exists() else None
+    for _ in range(2):
+        assert (
+            atomic.batch_probe_import_path(batch, path, root, probe.__code__)
+            == expected
+        )
+    assert calls == ([path] if expected else [])
+    assert atomic.batch_probes_current(batch, probe.__code__)
+    if change == "appeared":
+        path.touch()
+    elif change == "removed":
+        path.unlink()
+    else:
+        parent.rmdir()
+    assert not atomic.batch_probes_current(batch, probe.__code__)
+
+
+@pytest.mark.parametrize("store", [None, {}])
+def test_encoding_cache_checks_bytes_and_rejects_invalid_cookie(store):
+    from io import BytesIO
+    from tokenize import detect_encoding
+    from types import SimpleNamespace
+
+    epoch = SimpleNamespace(active=True)
+    calls = []
+
+    def detect(readline):
+        calls.append(1)
+        return detect_encoding(readline)
+
+    def flags(data):
+        return atomic.cached_utf8_ascii_flags(
+            data, "same", store, epoch, detect, BytesIO
+        )
+
+    assert flags(b"ab") == flags(b"ab") == (True, True)
+    assert len(calls) == 1
+    assert flags("é".encode()) == (True, False)
+    assert flags(b"# coding: invalid-encoding") is None
+    assert len(calls) == 3
+    assert hasattr(epoch, "encoding_cache") == (store is None)
 
 
 def test_captured_inventory_deepcopy_preserves_immutable_paths_and_copies_containers(
@@ -308,13 +371,46 @@ def test_initializer_lookup_rejects_changed_helper(tmp_path, monkeypatch, mutati
         return []
 
     if mutation == "binding":
-        monkeypatch.setattr(context, "_provider_package_initializers", replacement)
+        monkeypatch.setattr(provider, "_provider_package_initializers", replacement)
     else:
         monkeypatch.setattr(
             context._provider_package_initializers, "__code__", replacement.__code__
         )
     with pytest.raises(ValueError, match="Initializer helper changed"):
         initializers([])
+
+
+def test_initializer_groups_share_probes_but_recheck_all_paths(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    root = tmp_path.resolve()
+    package = root / "pkg"
+    package.mkdir()
+    a, b, init = (package / n for n in ("a.py", "b.py", "__init__.py"))
+    for path in (a, b, init):
+        path.touch()
+    paths = {p: p for p in (a, b, init)}
+    calls = []
+    original = Path.resolve
+
+    def counted(path):
+        calls.append(path)
+        return original(path)
+
+    lookup, validate = provider.captured_initializer_lookup(
+        root, paths, paths, lambda *_: None
+    )
+    monkeypatch.setattr(Path, "resolve", counted)
+    for group in ([a], [b, a], [a, b, a]):
+        assert lookup(group) == [init]
+    probes = {a, b, root, init, root / "__init__.py"}
+    assert set(calls) == probes and len(calls) == len(probes)
+    calls.clear()
+    validate()
+    assert set(calls) == probes and len(calls) == len(probes)
+    monkeypatch.setattr(Path, "resolve", lambda p: b if p == init else original(p))
+    with pytest.raises(ValueError, match="Initializer paths changed"):
+        validate()
 
 
 def test_initializer_lookup_memoizes_exact_groups_and_returns_copies(
@@ -330,7 +426,7 @@ def test_initializer_lookup_memoizes_exact_groups_and_returns_copies(
         calls.append(tuple(sources))
         return [root / f"arity_{len(sources)}.py"]
 
-    monkeypatch.setattr(context, "_provider_package_initializers", arbitrary_helper)
+    monkeypatch.setattr(provider, "_provider_package_initializers", arbitrary_helper)
     _, lookup, validate = context.captured_import_resolver(
         tmp_path,
         {first: object(), second: object()},
@@ -415,7 +511,7 @@ def test_initializer_lookup_uses_fresh_results_outside_canonical_inventory(
         seen.append(tuple(sources))
         return []
 
-    monkeypatch.setattr(context, "_provider_package_initializers", counted)
+    monkeypatch.setattr(provider, "_provider_package_initializers", counted)
     eligible = {source: source}
     query = [source]
     if foreign == "inventory":
@@ -511,6 +607,17 @@ def test_initializer_factory_implementation_participates_in_cache_epoch(
     monkeypatch.setattr(context, "captured_initializer_lookup", replacement)
     after = audit._oracle_context_cache_key(tmp_path, [], {})
     assert before != after
+
+
+def test_initializer_probe_replacement_invalidates_captured_context(
+    tmp_path, monkeypatch
+):
+    from factoryline import review_audits as audit
+
+    previous = provider._initializer_probes
+    before = audit._oracle_context_cache_key(tmp_path, [], {})
+    monkeypatch.setattr(provider, "_initializer_probes", lambda *args: previous(*args))
+    assert audit._oracle_context_cache_key(tmp_path, [], {}) != before
 
 
 def _manifest(**overrides):
@@ -761,7 +868,6 @@ def test_shadow_comparison_exposes_differences_without_authority():
 def test_incremental_plan_batches_duplicate_proof_names_without_persistence(
     tmp_path, monkeypatch
 ):
-    import factoryline.incremental_scheduler as scheduler
     import factoryline.proof_reuse as proof_reuse
 
     source = tmp_path / "src" / "app.py"
@@ -801,7 +907,7 @@ def test_incremental_plan_batches_duplicate_proof_names_without_persistence(
         ],
         dependency_closure={f"gate-{index}": ["src/app.py"] for index in range(2)},
     )
-    original_evaluate = scheduler.evaluate_proofs
+    original_evaluate = proof_reuse.evaluate_proofs
     calls = []
 
     def count_batch(*args, **kwargs):
@@ -816,7 +922,7 @@ def test_incremental_plan_batches_duplicate_proof_names_without_persistence(
         writes += 1
         return original_atomic(*args, **kwargs)
 
-    monkeypatch.setattr(scheduler, "evaluate_proofs", count_batch)
+    monkeypatch.setattr(proof_reuse, "evaluate_proofs", count_batch)
     monkeypatch.setattr(proof_reuse, "_atomic_json", count_atomic)
     monkeypatch.setattr(
         "tempfile.TemporaryDirectory",
@@ -1964,6 +2070,158 @@ def test_validated_import_lookup_tracks_source_replacement(tmp_path):
     assert capture.captured_import_module(source, caller, "different") == (True, None)
 
 
+@pytest.mark.parametrize("drift", [False, True])
+def test_contract_fallback_rechecks_shared_hits_and_misses(
+    tmp_path, monkeypatch, drift
+):
+    from factoryline import intent_quality, review_audits
+
+    helper, missing = tmp_path / "helper.py", tmp_path / "missing.py"
+    helper.write_text("value = 1")
+    trees = {helper: ast.parse("value = 1")}
+    trees.update(
+        {
+            tmp_path / f"caller_{index}.py": ast.parse("import helper, missing")
+            for index in range(8)
+        }
+    )
+    original, probes = capture.live_import_path, []
+
+    def probe(choice, root):
+        probes.append(choice)
+        selected = original(choice, root)
+        if drift and choice == missing and selected is None:
+            missing.write_text("value = 2")
+        return selected
+
+    monkeypatch.setattr(capture, "live_import_path", probe)
+    contexts = {path: {} for path in trees}
+    if drift:
+        with pytest.raises(
+            review_audits.ReviewAuditError, match="Import paths changed"
+        ):
+            intent_quality.bind_project_contracts(tmp_path, trees, contexts, [], None)
+    else:
+        intent_quality.bind_project_contracts(tmp_path, trees, contexts, [], None)
+        assert probes.count(helper) == probes.count(missing) == 2
+
+
+def test_import_probes_are_shared_only_inside_one_generation(tmp_path, monkeypatch):
+    from factoryline import context_efficiency as context, review_audits as audit
+
+    target = tmp_path / "helper.py"
+    target.write_text("value = 1")
+    trees = {
+        tmp_path / f"item_{i}.py": ast.parse("import helper, absent") for i in range(8)
+    }
+    eligible = {p: p for p in (*trees, target)}
+    original, probes = capture.live_import_path, []
+
+    def counted(choice, root):
+        probes.append(choice)
+        return original(choice, root)
+
+    monkeypatch.setattr(capture, "live_import_path", counted)
+    for name in ("helper", "absent"):
+        probes.clear()
+        resolve, _, validate = context.captured_import_resolver(
+            tmp_path, trees, eligible, audit._oracle_imports, with_initializers=True
+        )
+        for path, tree in trees.items():
+            assert resolve(tmp_path, path, tree, eligible) == {name: (target, None)}
+        validate()
+        for candidate in ("helper.py", "absent.py"):
+            assert probes.count(tmp_path / candidate) == 2  # Capture and revalidate.
+        if name == "helper":
+            target = target.rename(tmp_path / "absent.py")
+            eligible[target] = target
+
+
+@pytest.mark.parametrize("existed", [False, True])
+def test_import_capture_rejects_changed_probe(tmp_path, monkeypatch, existed):
+    from factoryline import context_efficiency as context, review_audits as audit
+
+    source, target = tmp_path / "app.py", tmp_path / "helper.py"
+    if existed:
+        target.write_text("value = 1")
+    tree = ast.parse("import helper\nimport helper as alias")
+    original = capture.live_import_path
+
+    def change_after_first_read(choice, root):
+        selected = original(choice, root)
+        if choice == target and (selected is not None) == existed:
+            if existed:
+                target.unlink()
+            else:
+                target.write_text("value = 1")
+        return selected
+
+    monkeypatch.setattr(capture, "live_import_path", change_after_first_read)
+    with pytest.raises(ValueError, match="Import paths changed"):
+        _, _, validate = context.captured_import_resolver(
+            tmp_path,
+            {source: tree},
+            {target: target, source: source},
+            audit._oracle_imports,
+            with_initializers=True,
+        )
+        validate()
+
+
+def test_import_capture_rejects_drift_after_resolution(tmp_path):
+    from factoryline import context_efficiency as context, review_audits as audit
+
+    source, target = tmp_path / "app.py", tmp_path / "helper.py"
+    target.write_text("value = 1")
+    tree = ast.parse("import helper\nimport helper as alias")
+    eligible = {target: target, source: source}
+    resolve, _, validate = context.captured_import_resolver(
+        tmp_path,
+        {source: tree},
+        eligible,
+        audit._oracle_imports,
+        with_initializers=True,
+    )
+    assert resolve(tmp_path, source, tree, eligible)["alias"] == (target, None)
+    target.unlink()
+    with pytest.raises(audit.ReviewAuditError, match="Import paths changed"):
+        validate()
+
+
+@pytest.mark.parametrize("drift", ["inventory", "helper", "code"])
+def test_import_capture_rechecks_generation_after_replay(tmp_path, monkeypatch, drift):
+    from factoryline import context_efficiency as context, review_audits as audit
+
+    source, target = tmp_path / "app.py", tmp_path / "helper.py"
+    target.write_text("value = 1")
+    tree = ast.parse("import helper")
+    eligible = {target: target, source: source}
+    original = capture.live_import_path
+    replay = False
+
+    def probe(path, root):
+        if replay:
+            if drift == "inventory":
+                eligible.clear()
+            elif drift == "helper":
+                monkeypatch.setattr(capture, "live_import_path", original)
+            else:
+                probe.__code__ = probe.__code__.replace()
+        return original(path, root)
+
+    monkeypatch.setattr(capture, "live_import_path", probe)
+    _, _, validate = context.captured_import_resolver(
+        tmp_path,
+        {source: tree},
+        eligible,
+        audit._oracle_imports,
+        with_initializers=True,
+    )
+    replay = True
+    with pytest.raises(ValueError, match="captured generation"):
+        validate()
+
+
 def test_live_import_path_requires_real_contained_file(tmp_path):
     source = tmp_path / "owned.py"
     source.write_text("value = 1\n", encoding="utf-8")
@@ -2647,3 +2905,359 @@ def test_installer_prerequisite_requires_provider_import_before_its_use(tmp_path
         "system(install_command)", imported + "system(install_command)"
     )
     assert _installer_prerequisite_result(tmp_path, source, b"[project]\n") is None
+
+
+def test_indexed_schedule_matches_segment_comparison_and_refuses_partial_batches(
+    tmp_path, monkeypatch
+):
+    from factoryline import proof_reuse as reuse
+
+    paths = ["Src", "src/a", "SRC/a/b", "src-alt", "other/b", "ß/c", "SS/c/d"]
+    for change in paths:
+        index = reuse._changed_path_index([change])
+        for dep in paths:
+            assert reuse._overlaps_change(index, dep) == paths_intersect(change, dep)
+
+    manifest = _manifest(changed_paths=["docs/note"])
+    for gate in manifest["gates"]:
+        gate["proof"] = {"name": "missing-inputs"}
+    blocked, dependent = plan_incremental(tmp_path, manifest)["items"]
+    assert blocked["disposition"] == dependent["disposition"] == "BLOCK"
+    assert blocked["reason"] == "gate is not explicitly read-only"
+    assert dependent["reason"] == "SCHEDULER_DEPENDENCY_BLOCKED"
+    monkeypatch.setattr(reuse, "evaluate_proofs", lambda *a, **kw: {"items": []})
+    with pytest.raises(ValueError):
+        plan_incremental(tmp_path, manifest)
+
+
+def test_import_context_prep_cold_repeat_one_edit_parity(tmp_path):
+    """Verify cold, repeat-cached, and one-edit oracle prep parity on a bounded fixture."""
+    pkg = tmp_path / "pkg"
+    sub = pkg / "sub"
+    tests_dir = tmp_path / "tests"
+    sub.mkdir(parents=True)
+    tests_dir.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (sub / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "base.py").write_text(
+        "class BaseContract:\n    def check(self, x):\n        return x > 0\n",
+        encoding="utf-8",
+    )
+    (pkg / "helpers.py").write_text(
+        "def assert_positive(val):\n    assert val > 0\n",
+        encoding="utf-8",
+    )
+    service = sub / "service.py"
+    service.write_text(
+        "import os\nimport json\nimport sqlite3\n"
+        "from pkg.base import BaseContract\n\n"
+        "class Service(BaseContract):\n"
+        "    def run(self, x):\n"
+        "        return self.check(x)\n",
+        encoding="utf-8",
+    )
+    (tests_dir / "conftest.py").write_text(
+        "import pytest\n\n@pytest.fixture\ndef sample_val():\n    return 5\n",
+        encoding="utf-8",
+    )
+    (tests_dir / "test_service.py").write_text(
+        "from pkg.helpers import assert_positive\n"
+        "from pkg.sub.service import Service\n\n"
+        "def test_run(sample_val):\n"
+        "    assert_positive(Service().run(sample_val))\n",
+        encoding="utf-8",
+    )
+    files = sorted(tmp_path.rglob("*.py"))
+
+    audit._ORACLE_CONTEXT_CACHE.clear()
+    cold_ctx, _, cold_edges, _ = audit._project_oracle_context(
+        tmp_path, files, cache_enabled=True
+    )
+    rep_ctx, _, rep_edges, _ = audit._project_oracle_context(
+        tmp_path, files, cache_enabled=True
+    )
+    assert rep_edges == cold_edges
+    assert rep_ctx.keys() == cold_ctx.keys()
+    for p in cold_ctx:
+        assert rep_ctx[p]["helpers"] == cold_ctx[p]["helpers"]
+
+    # One-line edit must invalidate cache and match uncached recomputation exactly.
+    service.write_text(
+        service.read_text(encoding="utf-8") + "\n# one-line edit\n",
+        encoding="utf-8",
+    )
+    edit_ctx, _, edit_edges, _ = audit._project_oracle_context(
+        tmp_path, files, cache_enabled=True
+    )
+    fresh_ctx, _, fresh_edges, _ = audit._project_oracle_context(
+        tmp_path, files, cache_enabled=False
+    )
+    assert edit_edges == fresh_edges
+    assert edit_ctx.keys() == fresh_ctx.keys()
+    for p in fresh_ctx:
+        assert edit_ctx[p]["helpers"] == fresh_ctx[p]["helpers"]
+
+
+def test_import_probe_batch_ancestor_miss_detects_new_dir_and_mutation(
+    tmp_path, monkeypatch
+):
+    """Ancestor-miss fast path must invalidate on newly created dirs, mutations, or patches."""
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    mod = pkg / "mod.py"
+    mod.write_text("VALUE = 1\n", encoding="utf-8")
+    eligible = {mod.resolve(): mod}
+    batch = capture._ImportProbeBatch(tmp_path, eligible)
+
+    # Probe path under absent top-level 'src' directory (ancestor miss).
+    absent = tmp_path / "src" / "pkg" / "mod.py"
+    assert batch.probe(absent, batch.resolved) is None
+    assert str(absent) in batch._fast_misses
+    assert batch.current() is True
+
+    # Creating the missing ancestor directory invalidates current() immediately.
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    assert batch.current() is False
+    src_dir.rmdir()
+    assert batch.current() is True
+
+    # Resolve cache hits cleanly and clears on ALL dict mutations (including setdefault/popitem/|=).
+    node = ast.parse("from pkg import mod\n").body[0]
+    first = capture.resolve_import_source(
+        tmp_path, pkg / "caller.py", node, "pkg", batch, "mod", captured=False
+    )
+    assert first == mod
+    assert batch._resolve_cache
+    batch[mod.resolve()] = mod
+    assert not batch._resolve_cache
+    capture.resolve_import_source(
+        tmp_path, pkg / "caller.py", node, "pkg", batch, "mod", captured=False
+    )
+    batch.setdefault(mod.resolve(), mod)
+    assert not batch._resolve_cache
+    capture.resolve_import_source(
+        tmp_path, pkg / "caller.py", node, "pkg", batch, "mod", captured=False
+    )
+    batch |= {mod.resolve(): mod}
+    assert not batch._resolve_cache
+    capture.resolve_import_source(
+        tmp_path, pkg / "caller.py", node, "pkg", batch, "mod", captured=False
+    )
+    k_pop, v_pop = batch.popitem()
+    assert not batch._resolve_cache
+    batch[k_pop] = v_pop
+
+    # Monkeypatching _select_resolved_import or captured_import_path bypasses _resolve_cache.
+    capture.resolve_import_source(
+        tmp_path, pkg / "caller.py", node, "pkg", batch, "mod", captured=False
+    )
+    assert batch._resolve_cache
+    with monkeypatch.context() as patch:
+        patch.setattr(capture, "_select_resolved_import", lambda *a, **kw: None)
+        assert (
+            capture.resolve_import_source(
+                tmp_path, pkg / "caller.py", node, "pkg", batch, "mod", captured=False
+            )
+            is None
+        )
+    with monkeypatch.context() as patch:
+        patch.setattr(capture, "captured_import_path", lambda *a, **kw: False)
+        assert (
+            capture.resolve_import_source(
+                tmp_path, pkg / "caller.py", node, "pkg", batch, "mod", captured=False
+            )
+            is None
+        )
+
+    # Case-mismatched existing ancestor (e.g. Src/ vs src/) must NOT false-miss via _fast_misses.
+    alt = tmp_path / "AltCase"
+    alt.mkdir()
+    alt_mod = alt / "m.py"
+    alt_mod.write_text("Z = 1\n", encoding="utf-8")
+    cb = capture._ImportProbeBatch(tmp_path, {alt_mod.resolve(): alt_mod})
+    assert not capture._batch_ancestor_miss(
+        cb, tmp_path / "altcase" / "m.py", cb.resolved
+    )
+
+    # Swapping helper after fast misses invalidates current() and fresh batches use patched helper.
+    calls = []
+
+    def fake_live(choice, root):
+        calls.append(choice)
+        return None
+
+    batch.helper = fake_live
+    assert batch.current() is False
+    monkeypatch.setattr(capture, "live_import_path", fake_live)
+    fresh_batch = capture._ImportProbeBatch(tmp_path, eligible)
+    assert (
+        capture.resolve_import_source(
+            tmp_path,
+            pkg / "caller.py",
+            node,
+            "pkg",
+            fresh_batch,
+            "mod",
+            captured=False,
+        )
+        is None
+    )
+    assert calls
+
+
+def test_bound_names_and_ast_parent_map_parity_with_subclasses_and_walrus():
+    """Fast _bound_names and _ast_parent_map must match stock AST semantics exactly."""
+    src = (
+        "import os, sys as s\n"
+        "from pkg.mod import a as b\n"
+        "from pkg.mod2 import *\n"
+        "x = [i for i in items if (y := i)]\n"
+        "try:\n"
+        "    pass\n"
+        "except ValueError as err:\n"
+        "    pass\n"
+        "def fn(p):\n"
+        "    inner = 1\n"
+        "match val:\n"
+        "    case [head, *tail]:\n"
+        "        pass\n"
+        "    case {'k': v, **rest}:\n"
+        "        pass\n"
+    )
+    tree = ast.parse(src)
+    assert capture._bound_names(tree.body[0]) == {"os", "s"}
+    assert capture._bound_names(tree.body[1]) == {"b"}
+    assert capture._bound_names(tree.body[2]) == {"*"}
+    assert capture._bound_names(tree.body[3]) == {"x", "y"}
+    assert capture._bound_names(tree.body[4]) == {"err"}
+    assert capture._bound_names(tree.body[5]) == {"fn"}
+    assert capture._bound_names(tree.body[6]) == {"head", "tail", "v", "rest"}
+
+    class SubName(ast.Name):
+        pass
+
+    class SubStore(ast.Store):
+        pass
+
+    custom = ast.Assign(
+        targets=[SubName(id="custom_var", ctx=SubStore())], value=ast.Constant(1)
+    )
+    assert capture._bound_names(custom) == {"custom_var"}
+    # Falsy Name.id must NOT be added, and Constant with AST value must still be walked.
+    empty_assign = ast.Assign(
+        targets=[ast.Name(id="", ctx=ast.Store())],
+        value=ast.Constant(value=ast.Name(id="hidden_var", ctx=ast.Store())),
+    )
+    assert capture._bound_names(empty_assign) == {"hidden_var"}
+
+    nodes = (
+        tuple(ast.walk(tree))
+        + (custom, custom.targets[0], custom.value)
+        + (
+            empty_assign,
+            empty_assign.targets[0],
+            empty_assign.value,
+            empty_assign.value.value,
+        )
+    )
+    expected_by_id = {
+        id(child): parent for parent in nodes for child in ast.iter_child_nodes(parent)
+    }
+    expected_by_obj = {
+        child: parent for parent in nodes for child in ast.iter_child_nodes(parent)
+    }
+    assert capture._ast_parent_map(nodes, by_id=True) == expected_by_id
+    assert capture._ast_parent_map(nodes, by_id=False) == expected_by_obj
+
+
+def test_db_python_fast_paths_preserve_sqlite_safety_and_context_exports():
+    """Optimized DB symbol, safety, and activity checks must preserve exact outcomes."""
+    from types import SimpleNamespace
+
+    plain = ast.parse("def f(x):\n    return x + 1\n")
+    safe_sql = ast.parse(
+        "import sqlite3\ndef run(conn):\n    return conn.execute('SELECT 1')\n"
+    )
+    mut_sql = ast.parse("import sqlite3\nsetattr(sqlite3, 'connect', fake)\n")
+    star_sql = ast.parse("import sqlite3\nfrom other import *\n")
+    super_sql = ast.parse("import sqlite3\nsuper = 1\n")
+
+    scope = SimpleNamespace(nodes={}, symbols={}, meta={}, cm_cache={}, remaining=50000)
+    token = capture._DB_PROJECTION.set(scope)
+    try:
+        assert capture._db_python_symbols(plain) == ({}, set())
+        assert plain in scope.symbols
+        assert capture._db_python_sqlite_module_safety(plain) == (True, True, True)
+        assert capture._db_python_sqlite_module_safety(safe_sql) == (
+            False,
+            False,
+            False,
+        )
+        assert capture._db_python_sqlite_module_safety(mut_sql) == (True, False, False)
+        assert capture._db_python_sqlite_module_safety(star_sql) == (True, True, True)
+        assert capture._db_python_sqlite_module_safety(super_sql) == (
+            False,
+            False,
+            True,
+        )
+        assert capture._db_node_has_db_activity(plain.body[0], {}) is False
+        assert (
+            capture._db_node_has_db_activity(safe_sql.body[1], {"sqlite3": "sqlite3"})
+            is True
+        )
+        # Exhausted remaining budget must not cache empty symbols unconditionally.
+        scope.remaining = 0
+        plain2 = ast.parse("x = 1\n")
+        assert capture._db_python_symbols(plain2) == ({}, set())
+        assert plain2 not in scope.symbols
+    finally:
+        capture._DB_PROJECTION.reset(token)
+
+
+def test_new_import_context_helpers_bound_in_cache_epochs(tmp_path, monkeypatch):
+    """Every new optimization helper must participate in cache epoch invalidation."""
+    from factoryline import context_protocol_audit as cpa
+
+    res_helpers = capture.import_resolution_helpers()
+    fp_helpers = capture._fingerprint_epoch_helpers()
+    db_helpers = capture._db_context_traversal_refactor_helpers()
+    for fn in (
+        capture._batch_ancestor_miss,
+        capture._batch_dir_cf,
+        capture._batch_resolve_stock,
+        capture._clear_resolve_op,
+        capture._probe_name,
+        capture._scan_dir_names,
+        capture.batch_probe_import_path,
+        capture.batch_probes_current,
+    ):
+        assert fn in res_helpers
+    for fn in (
+        capture._ast_parent_map,
+        capture._walk_bound_names,
+        capture._is_plain_const,
+        capture._push_ast_children,
+        capture._stock_ast_fields,
+        capture._fp_loc_tail,
+        capture._fp_ctx_str,
+    ):
+        assert fn in fp_helpers
+    for fn in (
+        capture._ast_parent_map,
+        capture._is_plain_const,
+        capture._push_ast_children,
+        capture._stock_ast_fields,
+        capture._attrs,
+    ):
+        assert fn in db_helpers
+    assert not [
+        h
+        for h in res_helpers
+        if callable(h) and "<locals>" in getattr(h, "__qualname__", "")
+    ]
+
+    before = audit._oracle_context_cache_key(tmp_path, [], {})
+    assert cpa._persistent_key(before)
+    monkeypatch.setattr(capture, "_batch_ancestor_miss", lambda *a, **kw: False)
+    assert audit._oracle_context_cache_key(tmp_path, [], {}) != before

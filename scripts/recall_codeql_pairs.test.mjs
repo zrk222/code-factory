@@ -1353,6 +1353,9 @@ test('registered CodeQL plans reconcile the exact query set and keep absent case
     }),
   });
   const routed = run({ ...cohort, schema: 'factory.recall-codeql-cohort.v2' }, { ...pattern, path: join(root, pattern.path) });
+  const observation = investigateRecall(routed, sha256(JSON.stringify(routed)));
+  assert.equal(observation.strict_hits, 2);
+  assert.equal(observation.distinct_strict_evidence_hits, 1);
   assert.equal(routed.pattern_join.combined_hunk_hits, 2);
   assert.equal(routed.pattern_join.distinct_strict_evidence_hits, 1);
   assert.deepEqual(routed.pattern_join.shared_strict_evidence[0].advisories.map(entry => entry.advisory), [row.ghsa, alias.ghsa]);

@@ -1,15 +1,16 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.zrk222/code-factory",
-  "description": "Read-only audit evidence for security, tests, native coverage, runtime failures and repair status.",
+  "description": "Read-only evidence for daily code audits and builds. Review tests, security gaps and repairs.",
   "repository": {
     "url": "https://github.com/zrk222/code-factory",
     "source": "github",
     "id": "1293217553"
   },
-  "version": "0.52.6",
+  "version": "0.56.8",
   "_meta": {
     "io.modelcontextprotocol.registry/publisher-provided": {
+      "reviewContextSample": "https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session",
       "discoveryTools": [
         "factory.deep_audit_status",
         "factory.runtime_audit_status",
@@ -25,13 +26,13 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "factoryline-code-factory",
-      "version": "0.52.6",
+      "version": "0.56.8",
       "runtimeHint": "uvx",
       "runtimeArguments": [
         {
           "type": "named",
           "name": "--from",
-          "value": "factoryline-code-factory==0.52.6"
+          "value": "factoryline-code-factory==0.56.8"
         }
       ],
       "transport": {

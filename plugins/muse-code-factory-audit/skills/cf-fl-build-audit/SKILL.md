@@ -1,9 +1,16 @@
 ---
 name: cf-fl-build-audit
-description: Interpret the automatic Code Factory and ForgeLine build checks and state exact outcomes.
+description: Review a change in Muse, identify missing evidence and give the next verification step with a receipt.
 ---
 
 # Code Factory and ForgeLine build audit
+
+For a review, check readiness and open `cf_pr_review_brief` first. A current
+receipt can still have failed or incomplete lanes. Summarize the decision,
+one specific risk and one next check. Quote its digest and expiration.
+Only request another page when the summary leaves a question open. Keep
+results from different receipts separate. Never approve a change or send
+project data to a hosted connector as part of a local review.
 
 Before choosing audit lanes, read `factory.audit_taxonomy` from the local
 Code Factory MCP server, or use `factory audit taxonomy --json` when MCP is
@@ -30,6 +37,10 @@ ForgeLine `qa --repo-wide` is an inventory check. It is not feature-scoped SSAT 
 For changed Markdown, reStructuredText, AsciiDoc, text, YAML, or JSON PRD/spec documents, the hook routes matching native/mobile/App Store scope to the existing read-only AppForge status projection. SaaS, identity, subscription, or entitlement scope routes to Code Factory's provider-neutral `saas_proof` status projection. Unsupported spec-like formats or incomplete discovery conservatively route both. This project does not ship a separate SaaSForge engine; the hook reports that mapping explicitly.
 
 The automatic status calls never generate a design, execute tests, contact a provider, write source, approve, publish, deploy, merge, sign, or release. Their local receipts are evidence for review, not approval. These hooks are bounded triage: they do not claim full-code-depth penetration coverage. Use the deep-audit scope and coverage contract for complete multi-language, interprocedural, runtime, dependency, and adversarial testing; unsupported or unaccounted code must remain `INCOMPLETE`. For the actionable coverage queue and candidate-bound evaluation command, see `docs/DEEP_AUDIT_DECISIONS.md`.
+
+Use `cf_readiness` before a requested audit. Pass the absolute workspace path.
+Surface local proof counts and worker gaps. An INCOMPLETE response requires a
+compatible local CLI. Preserve separate signed review and release decisions.
 
 ## Unified native audit operation
 

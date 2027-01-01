@@ -19,7 +19,7 @@ import time
 from typing import Any
 
 from .change_review import ChangeReviewError, review_change
-from .intent_quality import IntentQualityError, require_clear
+from .prd_grill import IntentQualityError, require_clear
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _sha
 from . import CodedError

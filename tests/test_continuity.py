@@ -23,6 +23,7 @@ from factoryline.continuous_controls import (
     continuous_controls_projection,
     create_exception,
     evaluate_controls,
+    fleet_check,
     fleet_coverage,
     load_policy_pack,
     render_controls_review,
@@ -301,9 +302,10 @@ def test_continuity_promotion_rejects_tenant_purpose_expiry_and_repeat_attempts(
     assert expired.value.code == "E_RECORD_EXPIRED"
 
     with sqlite3.connect(db_path) as db:
+        expiry_values = (_record()["expires_at"], "promotion-record")
         db.execute(
             "UPDATE continuity_records SET expires_at = ? WHERE record_id = ?",
-            (_record()["expires_at"], "promotion-record"),
+            expiry_values,
         )
         db.commit()
     store.promote(
@@ -352,9 +354,10 @@ def test_continuity_withholds_expired_records_and_detects_audit_tampering(
     assert recalled["withheld_expired_record_ids"] == ["expiring"]
 
     with sqlite3.connect(db_path) as db:
+        payload_values = (json.dumps({"tampered": True}),)
         db.execute(
             "UPDATE continuity_audit_events SET payload_json = ?",
-            (json.dumps({"tampered": True}),),
+            payload_values,
         )
         db.commit()
     proof = store.prove(_principal("reader", ("reader",)), "tenant-a", "expiring")
@@ -773,24 +776,314 @@ def test_graph_dossier_and_projection(tmp_path: Path) -> None:
 
 
 def test_fleet_coverage(tmp_path: Path) -> None:
-    for name in ("one", "two"):
-        repo = tmp_path / "repos" / name
-        _write(
-            repo / "controls" / "policy.json",
-            _pack(controls=[_control("CTRL-001" if name == "one" else "CTRL-002")]),
-        )
+    for name, pack in (
+        ("one", _pack(controls=[_control("CTRL-001")])),
+        ("two", _pack(controls=[_control("CTRL-002", provenance="agent_proposed")])),
+        ("three", _pack(kind="agent_proposed")),
+    ):
+        _write(tmp_path / "repos" / name / "controls" / "policy.json", pack)
     fleet = {
         "schema": "factory.control-fleet.v1",
         "baseline_controls": ["CTRL-001", "CTRL-002"],
         "repositories": [
             {"id": "one", "path": "repos/one", "policy": "controls/policy.json"},
             {"id": "two", "path": "repos/two", "policy": "controls/policy.json"},
+            {"id": "three", "path": "repos/three", "policy": "controls/policy.json"},
         ],
     }
     _write(tmp_path / "controls" / "fleet.json", fleet)
-    result = fleet_coverage(tmp_path)
-    assert result["repositories"][0]["missing_baseline"]
-    assert result["repositories"][1]["missing_baseline"]
+    rows = fleet_coverage(tmp_path)["repositories"]
+    assert {
+        row["id"]: (row["status"], row["enforced_count"], row["missing_baseline"])
+        for row in rows
+    } == {
+        "one": ("ENFORCED", 1, ["CTRL-002"]),
+        "two": ("ENFORCED", 0, ["CTRL-001"]),
+        "three": ("ADVISORY", 0, ["CTRL-002"]),
+    }
+
+
+def test_fleet_check_schedules_risk_and_rejects_unbound_receipts(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import compat_sha
+    from factoryline import assembly_process, repo_coordination
+
+    projects = [
+        {"id": name, "path": name, "policy": "policy.json", "risk": risk}
+        for name, risk in (("low", "LOW"), ("high", "HIGH"), ("critical", "CRITICAL"))
+    ]
+    _write(
+        tmp_path / "controls/fleet.json",
+        {
+            "schema": "factory.control-fleet.v1",
+            "repositories": projects,
+        },
+    )
+    snapshot = {
+        "paths": ["local.py"],
+        "head": "a" * 40,
+        "base": "a" * 40,
+        "change_sha256": "b" * 64,
+    }
+    monkeypatch.setattr(repo_coordination, "_check_snapshot", lambda *_: snapshot)
+    # At this clock tick adding 30 then subtracting the same tick rounds up.
+    # A coarse system clock can give both reads the identical value.
+    import time
+
+    monkeypatch.setattr(time, "monotonic", lambda: 239.08)
+    scheduled = []
+
+    def check_child(exe, argv, cwd, *, timeout, max_stream_bytes):
+        assert argv[0:2] == ["-I", "-c"]
+        assert argv[4:6] == ["check", "--root"]
+        assert argv[7:] == ["--staged", "--json"]
+        assert cwd != tmp_path and 0 < timeout <= 30 and max_stream_bytes > 0
+        name = Path(argv[6]).name
+        scheduled.append(name)
+        observed = dict(snapshot, head="c" * 40) if name == "high" else snapshot
+        receipt = {
+            "schema": "factory.check.v1",
+            "scope": "staged",
+            "snapshot": observed,
+            "release_approval": False,
+            "verdict": "PASS",
+        }
+        receipt["receipt_sha256"] = compat_sha(receipt) if name != "low" else "f" * 64
+        return {
+            "reason": None,
+            "cleanup_confirmed": True,
+            "exit_code": 0,
+            "stdout": json.dumps(receipt),
+        }
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", check_child)
+    args = ["controls", "fleet", "--root", str(tmp_path), "--check", "--workers", "1"]
+    assert main([*args, "--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert scheduled == ["critical", "high", "low"]
+    good, stale, tampered = result["repositories"]
+    assert good["verdict"] == "PASS" and len(good["receipt_sha256"]) == 64
+    assert stale["verdict"] == tampered["verdict"] == "INCOMPLETE"
+    assert stale["error_code"] == "E_FLEET_SNAPSHOT_MISMATCH"
+    assert "receipt_sha256" not in stale and "receipt_sha256" not in tampered
+    assert result.pop("report_sha256") == compat_sha(result)
+    assert main(args) == 1
+    terminal = capsys.readouterr().out
+    assert "Fleet staged checks (3 repositories, 1 workers)" in terminal
+    assert terminal.index("critical") < terminal.index("high") < terminal.index("low")
+
+
+@pytest.mark.parametrize("duplicate", ["id", "path", "risk"])
+def test_fleet_check_rejects_invalid_projects_before_scheduling(tmp_path, duplicate):
+    first = {"id": "one", "path": "one", "policy": "policy.json"}
+    second = {"id": "two", "path": "two", "policy": "policy.json"}
+    second[duplicate] = {"id": "ONE", "path": "two/../one", "risk": []}[duplicate]
+    _write(
+        tmp_path / "controls/fleet.json",
+        {
+            "schema": "factory.control-fleet.v1",
+            "repositories": [first, second],
+        },
+    )
+    with pytest.raises(ControlsError) as error:
+        fleet_check(tmp_path)
+    assert error.value.code == "E_INVALID_FLEET"
+    with pytest.raises(ControlsError) as error:
+        fleet_check(tmp_path, budget=0)
+    assert error.value.code == "E_FLEET_BUDGET"
+
+
+def test_fleet_checkpoint_resume_history_and_authentication(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import continuous_controls as api
+    from factoryline import repo_coordination
+
+    root = tmp_path / "workspace"
+    key = tmp_path / "key"
+    key.write_bytes(bytes(range(32)))
+    _write(
+        root / "controls/fleet.json",
+        {
+            "schema": api.FLEET_SCHEMA,
+            "repositories": [{"id": "app", "path": ".", "policy": "policy.json"}],
+        },
+    )
+    current = {"runtime": "a", "source": "one", "exists": True}
+    monkeypatch.setattr(api, "_fleet_queue_runtime", lambda *_: current["runtime"])
+    monkeypatch.setattr(api, "_fleet_input_digest", lambda *_: current["source"])
+    snapshots = []
+
+    def snapshot(*_):
+        snapshots.append(1)
+        if not current["exists"]:
+            raise ValueError("temporarily unavailable")
+        return {"paths": [], "head": "c" * 40, "change_sha256": "d" * 64}
+
+    monkeypatch.setattr(repo_coordination, "_check_snapshot", snapshot)
+    args = ["controls", "fleet", "--root", str(root), "--state-key", str(key)]
+
+    def invoke(*modes, status=0):
+        assert main([*args, *modes, "--json"]) == status
+        return json.loads(capsys.readouterr().out)
+
+    assert invoke("--check", "--resume")["queue"]["fresh"] == 1
+    assert invoke("--check", "--resume")["queue"]["reused"] == 1
+    assert len(snapshots) == 2
+    current["source"] = "two"
+    assert invoke("--check", "--resume")["queue"]["fresh"] == 1
+    current["runtime"] = "b"
+    current["exists"] = False
+    assert invoke("--check", "--resume", status=1)["queue"]["failed"] == 1
+    current["exists"] = True
+    assert invoke("--check", "--resume")["queue"]["fresh"] == 1
+    history = invoke("--history")["history"]
+    assert len(history) == 5 and history[-2]["failed"] == 1
+
+    path, _, _ = api._fleet_queue_paths(root, "controls/fleet.json", key)
+    with api._fleet_queue_lock(path.with_suffix(".lock")):
+        assert (
+            invoke("--check", "--resume", status=1)["error"]["code"] == "E_FLEET_BUSY"
+        )
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["body"]["rows"]["app"]["verdict"] = "PASS"
+    _write(path, raw)
+    assert invoke("--history", status=1)["error"]["code"] == "E_FLEET_STATE_AUTH"
+
+
+def test_fleet_checkpoint_survives_interrupted_run(tmp_path, monkeypatch):
+    import time
+
+    from factoryline import continuous_controls as api
+    from factoryline import repo_coordination
+
+    root = tmp_path / "fleet"
+    key = tmp_path / "key"
+    key.write_bytes(bytes(range(32)))
+    _write(
+        root / "controls/fleet.json",
+        {
+            "schema": api.FLEET_SCHEMA,
+            "repositories": [
+                {"id": name, "path": name, "policy": "p.json"} for name in ("a", "b")
+            ],
+        },
+    )
+    monkeypatch.setattr(api, "_fleet_queue_runtime", lambda *_: "runtime")
+    monkeypatch.setattr(
+        api, "_fleet_input_digest", lambda _, project, *_rest: project["id"]
+    )
+    monkeypatch.setattr(
+        repo_coordination,
+        "_check_snapshot",
+        lambda *_: {"paths": [], "head": "", "change_sha256": "a" * 64},
+    )
+    save = api._fleet_queue_save
+
+    def interrupt_after_first(*args):
+        save(*args)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(api, "_fleet_queue_save", interrupt_after_first)
+    with pytest.raises(KeyboardInterrupt):
+        api.fleet_check(root, workers=1, state_key=str(key))
+    monkeypatch.setattr(api, "_fleet_queue_save", save)
+    assert api.fleet_history(root, "controls/fleet.json", key)["checkpointed"] == 1
+    path, secret, queue_id = api._fleet_queue_paths(root, "controls/fleet.json", key)
+    old = api._fleet_queue_load(path, secret, queue_id)
+    project = {"id": "a", "path": "a", "policy": "p.json", "risk": "MEDIUM"}
+    (expired,) = api._fleet_queue_rows(
+        root, time.monotonic() - 1, [project], 1, old, path, secret
+    )
+    assert (
+        expired["verdict"] == "INCOMPLETE"
+        and expired["error_code"] == "E_FLEET_DEADLINE"
+    )
+    assert (
+        api._fleet_queue_load(path, secret, queue_id)["rows"]["a"]["verdict"]
+        == "NO_CHANGES"
+    )
+    resumed = api.fleet_check(root, workers=1, state_key=str(key))
+    assert [
+        (row["id"], bool(row.get("reused"))) for row in resumed["repositories"]
+    ] == [("a", True), ("b", False)]
+
+
+def test_fleet_requires_nonzero_incomplete_status(tmp_path, monkeypatch):
+    import time
+    from factoryline import continuous_controls as api
+
+    receipt = dict(
+        schema="factory.check.v1",
+        scope="staged",
+        release_approval=False,
+        verdict="INCOMPLETE",
+    )
+    child = dict(
+        reason=None, cleanup_confirmed=True, stdout=json.dumps(receipt), exit_code=2
+    )
+    monkeypatch.setattr(api, "_fleet_isolated_child", lambda *a, **kw: child)
+    assert api._fleet_check_receipt(tmp_path, time.monotonic() + 1) == receipt
+    child["exit_code"] = 0
+    with pytest.raises(api.ControlsError, match="unexpected staged check"):
+        api._fleet_check_receipt(tmp_path, time.monotonic() + 1)
+
+
+def test_fleet_runtime_uses_remaining_budget_in_isolated_child(tmp_path, monkeypatch):
+    import math
+    import time
+    from factoryline import assembly_process, continuous_controls as api
+
+    _write(tmp_path / "manifest.json", {"schema": api.FLEET_SCHEMA})
+    calls = []
+
+    def timeout(exe, argv, cwd, *, timeout, max_stream_bytes):
+        assert argv[:2] == ["-I", "-c"]
+        assert "_full_repository_scanner_identity" in argv[2]
+        assert argv[3:] == [str(cwd)] and cwd != tmp_path
+        assert 0 < timeout <= 2 + math.ulp(deadline) and max_stream_bytes == 4096
+        calls.append(1)
+        return {
+            "reason": "stage timed out",
+            "stdout": b"",
+            "cleanup_confirmed": True,
+            "exit_code": 1,
+        }
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", timeout)
+    deadline = time.monotonic() + 2
+    with pytest.raises(ControlsError) as err:
+        api._fleet_queue_runtime(tmp_path, "manifest.json", deadline)
+    assert err.value.code == "E_FLEET_RUNTIME_IDENTITY"
+    with pytest.raises(ValueError, match="Time budget exhausted"):
+        api._fleet_queue_runtime(tmp_path, "manifest.json", time.monotonic() - 1)
+    assert calls == [1]
+
+
+def test_fleet_input_follows_staged_capture_factory_exclusions(tmp_path, monkeypatch):
+    from factoryline import repo_coordination, continuous_controls as api
+
+    oid = "a" * 40
+    raw = f":000000 100644 {'0' * 40} {oid} A\0.factory/state.json\0:000000 100644 {'0' * 40} {oid} A\0sample.py\0".encode()
+    snapshot = {
+        "paths": [".factory/state.json", "sample.py"],
+        "head": "",
+        "change_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    monkeypatch.setattr(
+        repo_coordination,
+        "_check_git",
+        lambda _, __, *args: raw if args[0] == "diff" else b"config",
+    )
+    monkeypatch.setattr(repo_coordination, "_check_snapshot", lambda *_: snapshot)
+
+    def capture(directory, rows, deadline):
+        assert rows == [("sample.py", oid)]
+        return [("sample.py", "b" * 64)]
+
+    monkeypatch.setattr(api, "_fleet_blob_hashes", capture)
+    assert api._fleet_input_digest(tmp_path, {"policy": "missing.json"}, snapshot, 5)
 
 
 def _operator(tenant: str = "tenant-a", subject: str = "operator") -> Principal:
@@ -921,9 +1214,10 @@ def test_audit_tampering_is_detected_without_cross_tenant_leak(tmp_path):
     store.put(_operator(), _evidence(), evidence_id="e-1")
     store.put(_operator("tenant-b", "other"), _evidence("tenant-b"), evidence_id="e-2")
     with sqlite3.connect(db_path) as db:
+        payload_values = (json.dumps({"changed": True}), "tenant-a")
         db.execute(
             "UPDATE audit_events SET payload_json = ? WHERE tenant_id = ?",
-            (json.dumps({"changed": True}), "tenant-a"),
+            payload_values,
         )
         db.commit()
     result = store.verify_audit(_operator(), "tenant-a")
@@ -1643,9 +1937,13 @@ def test_completion_gate_accepts_upstream_verified_complete_receipt(
         "verify_mission_completion",
         lambda _path: {"valid": True, "complete": True, "errors": []},
     )
-    mission_graph._completion_receipt(
-        tmp_path / "completion.json", receipt, mission, "reviewer", "builder"
+    path = tmp_path / "completion.json"
+    accepted = mission_graph._completion_receipt(
+        path, receipt, mission, "reviewer", "builder"
     )
+    assert accepted is None
+    with pytest.raises(mission_graph.MissionGraphError, match="identities"):
+        mission_graph._completion_receipt(path, receipt, mission, "other", "builder")
 
 
 def test_native_graph_rejects_replay_role_confusion_and_receipt_drift(tmp_path: Path):
@@ -1822,6 +2120,73 @@ def test_native_owner_can_pause_bind_a_plan_and_resume_fresh(tmp_path: Path):
     exported = export_mission_graph(Path(mission["path"]), tmp_path)
     assert exported["marker"] == "MISSION_GRAPH_MERMAID_EXPORTED"
     assert Path(exported["path"]).is_file()
+
+
+def test_langgraph_adapter_owns_only_its_default_saver(tmp_path, monkeypatch):
+    import gc
+    import sys
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from factoryline import mission_graph as graph
+
+    events = []
+
+    class Saver:
+        @classmethod
+        @contextmanager
+        def from_conn_string(cls, path):
+            assert Path(path).name == "langgraph-checkpoints.sqlite3"
+            events.append("open")
+            try:
+                yield cls()
+            finally:
+                events.append("close")
+
+    class Builder:
+        fail = False
+
+        def add_node(self, *args):
+            pass
+
+        def add_edge(self, *args):
+            pass
+
+        def compile(self, *, checkpointer):
+            if self.fail:
+                raise RuntimeError("compile failed")
+            return SimpleNamespace(checkpointer=checkpointer)
+
+    doctor = dict(available=True, sqlite_checkpointer_available=True)
+    monkeypatch.setattr(graph, "langgraph_doctor", lambda: doctor)
+    monkeypatch.setattr(graph, "init_mission_graph", lambda *_: None)
+    monkeypatch.setattr(graph, "_db_path", lambda *_: tmp_path / "native.db")
+    builder = Builder()
+    monkeypatch.setitem(
+        sys.modules,
+        "langgraph.graph",
+        SimpleNamespace(END="end", START="start", StateGraph=lambda _: builder),
+    )
+    monkeypatch.setitem(
+        sys.modules, "langgraph.checkpoint.sqlite", SimpleNamespace(SqliteSaver=Saver)
+    )
+    args = tmp_path / "mission.json", tmp_path
+    injected = Saver()
+    assert (
+        build_langgraph_adapter(*args, checkpointer=injected).checkpointer is injected
+    )
+    assert not events
+    compiled = build_langgraph_adapter(*args)
+    shared = compiled.checkpointer
+    del compiled
+    gc.collect()
+    assert events == ["open"]
+    del shared
+    gc.collect()
+    assert events == ["open", "close"]
+    builder.fail = True
+    with pytest.raises(RuntimeError, match="compile failed"):
+        build_langgraph_adapter(*args)
+    assert events == ["open", "close", "open", "close"]
 
 
 def test_langgraph_adapter_checkpoints_native_transition(tmp_path: Path):
@@ -2460,3 +2825,81 @@ def test_rollout_evidence_randomization_requires_sticky_unique_assignments():
     rows[0]["arm"] = "control" if rows[0]["arm"] == "treatment" else "treatment"
     with pytest.raises(OperationsError):
         _rollout_assignment(body)
+
+
+def test_fleet_empty_index_must_still_be_empty(tmp_path, monkeypatch):
+    import time
+
+    from factoryline import continuous_controls as api, repo_coordination
+
+    empty = {"head": "a" * 40, "paths": [], "change_sha256": "b" * 64}
+    snapshots = iter([empty, dict(empty, paths=["late.py"], change_sha256="c" * 64)])
+    monkeypatch.setattr(
+        repo_coordination, "_check_snapshot", lambda *_: next(snapshots)
+    )
+    row = api._fleet_check_project(tmp_path, time.monotonic() + 30, {"path": "."})
+    assert row["verdict"] == "INCOMPLETE"
+    assert row["error_code"] == "E_FLEET_INPUT_DRIFT"
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_fleet_finalization_cannot_outlive_budget(tmp_path, monkeypatch, resume):
+    from types import SimpleNamespace
+
+    from factoryline import continuous_controls as api
+
+    root = tmp_path / "project"
+    key = tmp_path / "state.key"
+    key.write_bytes(bytes(range(32)))
+    _write(
+        root / "controls/fleet.json",
+        {
+            "schema": api.FLEET_SCHEMA,
+            "repositories": [{"id": "app", "path": ".", "policy": "policy.json"}],
+        },
+    )
+    clock = [0]
+    monkeypatch.setattr(api, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(api, "_fleet_queue_runtime", lambda *_: "a" * 64)
+    monkeypatch.setattr(
+        api, "_fleet_check_project", lambda *_: {"id": "app", "verdict": "NO_CHANGES"}
+    )
+    action = "_fleet_queue_save" if resume else "_check_fleet_manifest"
+    original = getattr(api, action)
+
+    def expire(*args):
+        original(*args)
+        if not resume or args[-1]["history"]:
+            clock[0] = 30
+
+    monkeypatch.setattr(api, action, expire)
+    with pytest.raises(ControlsError) as err:
+        api.fleet_check(root, budget=30, state_key=str(key) if resume else None)
+    assert err.value.code == "E_FLEET_DEADLINE"
+    if resume:
+        assert api.fleet_history(root, "controls/fleet.json", key)["checkpointed"] == 1
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_fleet_manifest_drift_blocks_results(tmp_path, monkeypatch, resume):
+    from factoryline import continuous_controls as api
+
+    root = tmp_path / "project"
+    path = root / "controls/fleet.json"
+    key = tmp_path / "state.key"
+    key.write_bytes(bytes(range(32)))
+    doc = {
+        "schema": api.FLEET_SCHEMA,
+        "repositories": [{"id": "app", "path": ".", "policy": "policy.json"}],
+    }
+    _write(path, doc)
+    monkeypatch.setattr(api, "_fleet_queue_runtime", lambda *_: "a" * 64)
+
+    def changed(_, deadline, project, checkpoint=None):
+        _write(path, {**doc, "baseline_controls": ["new"]})
+        return dict(project, verdict="INCOMPLETE")
+
+    monkeypatch.setattr(api, "_fleet_check_project", changed)
+    with pytest.raises(ControlsError) as err:
+        api.fleet_check(root, state_key=str(key) if resume else None)
+    assert err.value.code == "E_FLEET_INPUT_DRIFT"

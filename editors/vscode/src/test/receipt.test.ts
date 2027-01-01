@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import { escapeHtml, receiptHtml, summarizeReceipt } from "../receipt";
-import { factoryExecutable, factoryStudioUrl, isFeatureName } from "../runner";
+import { factoryExecutable, factoryStudioUrl, isFeatureName, persistedIntentStatus, validIntentPath } from "../runner";
 import { meterHtml, savingsHtml } from "../meter";
 import { createUnapprovedRequirementProofDraft, findRequirementEvidence, isRequirementId, MAX_TEST_DECLARATIONS_PER_DOCUMENT, MAX_TEST_PROOF_MANIFEST_BYTES, readTestProofManifest, requirementIds, requirementProofManifestPath, testDeclarations, testProofId } from "../requirement";
 import { scanCompleted, scanDiagnosticSpecs, singleFileScanArgs } from "../scan";
@@ -39,6 +39,20 @@ assert.equal(isFeatureName("editor-layer_1"), true);
 assert.equal(isFeatureName("editor layer; rm"), false);
 assert.equal(factoryStudioUrl("marker: STUDIO_STARTED\nFactory Studio: http://127.0.0.1:43117/\n"), "http://127.0.0.1:43117/");
 assert.equal(factoryStudioUrl("Factory Studio: http://0.0.0.0:43117/"), undefined);
+test("persisted intent status binds the requested feature and fails closed on stale or invalid readback", () => {
+  const result = { schema: "factory.continuation-package-result.v1", feature: "editor-layer",
+    status: "LOCAL_PACKAGE_READY", state_sha256: "a".repeat(64), intent_sha256: "b".repeat(64) };
+  assert.equal(persistedIntentStatus(JSON.stringify(result), "editor-layer").label, "Local package ready");
+  assert.equal(persistedIntentStatus(JSON.stringify(result), "elsewhere").label, "Status unavailable");
+  assert.equal(persistedIntentStatus('{"state":"stale"}', "editor-layer").label, "Stale");
+  assert.equal(persistedIntentStatus('{"state":"not_started"}', "editor-layer").label, "Not started");
+  const waiting = { ...result, status: "WAITING_FOR_HUMAN", checkpoint: "architecture_approval" };
+  assert.match(persistedIntentStatus(JSON.stringify(waiting), "editor-layer").detail ?? "", /architecture approval/);
+  assert.equal(validIntentPath("contracts/local release.json"), true);
+  for (const invalid of ["", "C:\\release.json", "../manifest.json", "out/../package.zip", "/tmp/package", "out:file"]) {
+    assert.equal(validIntentPath(invalid), false);
+  }
+});
 assert.deepEqual(requirementIds("FR-101 maps to NFR-A11Y and FR-101."), ["FR-101", "NFR-A11Y"]);
 assert.deepEqual(testDeclarations("def test_one():\nasync def test_two():\n", "python"), [
   { line: 0, name: "test_one" }, { line: 1, name: "test_two" },
@@ -98,6 +112,41 @@ try {
     [path.join("tests", "case.md"), 1],
   ]);
   assert.match(matches[1].preview, /is asserted here/);
+  // A file that is swapped or grows after the size check must not add unchecked text.
+  const raceApi = require("node:fs/promises") as { open: typeof fs.open; stat: typeof fs.stat };
+  const plain = { open: raceApi.open, stat: raceApi.stat };
+  const target = path.join(requirementRoot, "tests", "case.md");
+  const checkedText = "first line\nREQ-TRACE-7 is asserted here\n";
+  const changes = {
+    swap: async () => { await fs.rename(target, `${target}.old`); await fs.writeFile(target, `REQ-TRACE-7 ${"x".repeat(2_000_001)}`); },
+    grow: async () => { await fs.appendFile(target, "REQ-TRACE-7 late\n"); },
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    let changed = 0;
+    const once = async () => { if (!changed++) await change(); };
+    raceApi.stat = (async (file: string) => {
+      const info = await plain.stat(file);
+      if (file === target) await once();
+      return info;
+    }) as typeof fs.stat;
+    raceApi.open = (async (file: string, ...rest: []) => {
+      const handle = await plain.open(file, ...rest);
+      if (file !== target) return handle;
+      const stat = handle.stat.bind(handle);
+      handle.stat = (async () => { const info = await stat(); await once(); return info; }) as typeof handle.stat;
+      return handle;
+    }) as typeof fs.open;
+    try {
+      const held = await findRequirementEvidence(requirementRoot, "REQ-TRACE-7");
+      assert.equal(changed, 1, name);
+      const previews = held.filter(({ file }) => file === target).map(({ preview }) => preview);
+      assert.deepEqual(previews, name === "swap" ? [matches[1].preview] : [], name);
+    } finally {
+      Object.assign(raceApi, plain);
+      await fs.rm(`${target}.old`, { force: true });
+      await fs.writeFile(target, checkedText);
+    }
+  }
   const draftId = testProofId("tests/case.md", "test sensitive behavior");
   const draftPath = await createUnapprovedRequirementProofDraft(requirementRoot, draftId, "tests/case.md");
   assert.equal((await readTestProofManifest(requirementRoot, draftId)).id, draftId);
@@ -180,8 +229,24 @@ let workspaceRoot = path.resolve(os.tmpdir(), "cf-evidence");
 let acceptDraft = false;
 let openedDocuments = 0;
 let disposedResources = 0;
+let intentFixture = false;
+let intentChoice = "status";
+let intentConfirm = false;
+let remoteIntentHost: string | undefined;
+let intentConfigReads = 0;
+let verifyFixture = false;
+const notifications: string[][] = [];
+const openedLinks: string[] = [];
+let acceptBoard = false;
+const intentAnswers: string[] = [];
 const disposable = { dispose() { disposedResources += 1; } };
-const outputChannel = { dispose() { disposedResources += 1; } };
+async function waitForDiagnostics(uri: string): Promise<void> {
+  const deadline = Date.now() + 2000;
+  while (!diagnosticEntries.has(uri) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+const outputChannel = { clear() {}, append() {}, appendLine() {}, show() {}, dispose() { disposedResources += 1; } };
 class FakeEventEmitter {
   event = () => disposable;
   fire() {}
@@ -194,7 +259,10 @@ const fakeWatcher = {
 };
 const fakeVscode = {
   EventEmitter: FakeEventEmitter,
+  env: { get remoteName() { return remoteIntentHost; }, openExternal: async (url: string) => openedLinks.push(url) },
   ViewColumn: { Beside: -2 },
+  StatusBarAlignment: { Left: 1 },
+  ProgressLocation: { Notification: 15 },
   workspace: {
     createFileSystemWatcher: () => fakeWatcher,
     onDidChangeTextDocument: (handler: (event: any) => void) => { workspaceEvents.set("change", handler); return disposable; },
@@ -202,7 +270,16 @@ const fakeVscode = {
     onDidOpenTextDocument: (handler: (document: any) => void) => { workspaceEvents.set("open", handler); return disposable; },
     onDidCloseTextDocument: (handler: (document: any) => void) => { workspaceEvents.set("close", handler); return disposable; },
     onDidSaveTextDocument: (handler: (document: any) => void) => { workspaceEvents.set("save", handler); return disposable; },
-    getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }),
+    getConfiguration: () => ({
+      get: (key: string, fallback: unknown) => {
+        if (verifyFixture && key === "command") return process.execPath;
+        return intentFixture && key === "command" ? "untrusted-project-command.exe" : fallback;
+      },
+      inspect: () => {
+        intentConfigReads += 1;
+        return { globalValue: process.execPath, workspaceValue: "untrusted-project-command.exe" };
+      },
+    }),
     onDidGrantWorkspaceTrust: (handler: () => void) => { workspaceEvents.set("trust", handler); return disposable; },
     textDocuments: [],
     openTextDocument: async (uri: unknown) => uri === activeDocument?.uri ? activeDocument : { uri },
@@ -212,8 +289,17 @@ const fakeVscode = {
   window: {
     createOutputChannel: () => outputChannel,
     registerTreeDataProvider: (id: string) => { registeredProviders.push(id); return disposable; },
-    showWarningMessage: async (message: string) => { warningMessages.push(message); return acceptDraft ? "Open proof draft" : undefined; },
-    showQuickPick: async (items: unknown[]) => items[0],
+    showWarningMessage: async (message: string) => {
+      warningMessages.push(message);
+      return intentFixture ? (intentConfirm ? "Continue locally" : undefined) : acceptDraft ? "Open proof draft" : undefined;
+    },
+    showQuickPick: async (items: { value?: string }[]) => intentFixture ? items.find(item => item.value === intentChoice) : items[0],
+    showInputBox: async () => intentAnswers.shift(),
+    createWebviewPanel: () => ({ webview: { html: "" } }),
+    showInformationMessage: async (...args: string[]) => { notifications.push(args); },
+    showErrorMessage: async (...args: string[]) => { notifications.push(args); return acceptBoard ? "Open SUDHI" : undefined; },
+    withProgress: async (_options: unknown, task: (...args: unknown[]) => unknown) =>
+      task(undefined, { onCancellationRequested: () => disposable }),
     showTextDocument: async () => { openedDocuments += 1; },
     get activeTextEditor() { return activeDocument ? { document: activeDocument } : undefined; },
   },
@@ -233,7 +319,7 @@ const fakeVscode = {
   },
   Diagnostic: class { constructor(..._args: unknown[]) {} },
   DiagnosticSeverity: { Warning: 2, Information: 3 },
-  Uri: { file: (fsPath: string) => ({ scheme: "file", fsPath, toString: () => `file://${fsPath}` }) },
+  Uri: { parse: (value: string) => value, file: (fsPath: string) => ({ scheme: "file", fsPath, toString: () => `file://${fsPath}` }) },
   CodeLens: class { constructor(..._args: unknown[]) {} },
   Range: class { constructor(..._args: unknown[]) {} },
 };
@@ -284,10 +370,16 @@ void (async () => {
     const doc = { uri: docUri, languageId: "python", version: 1, getText: () => "def test_lifecycle():\n    pass\n", lineAt: () => ({ text: "def test_lifecycle():" }) };
     (fakeVscode.workspace.textDocuments as unknown[]).push(doc);
     activeDocument = doc;
-    const context = { subscriptions: [] as unknown[] };
+    const workspaceState = new Map();
+    const prompts = new Map<string, string>();
+    const context = {
+      subscriptions: [] as unknown[], workspaceState, extension: { packageJSON: { version: "2.1.7" } },
+      globalState: { get: (key: string) => prompts.get(key), update: async (key: string, version: string) => prompts.set(key, version) },
+    };
     activate(context);
     assert.ok(registeredProviders.includes("factorylineEvidence"));
     assert.ok(registeredCommands.has("factoryline.assemble"));
+    assert.ok(registeredCommands.has("factoryline.continuePersisted"));
     assert.ok(registeredCommands.has("factoryline.openRequirementEvidence"));
     assert.ok(registeredCommands.has("factoryline.draftTestProof"));
     assert.ok(registeredCommands.has("factoryline.scanCurrentFile"));
@@ -299,11 +391,10 @@ void (async () => {
     const closeEvent = workspaceEvents.get("close");
     assert.ok(openEvent && changeEvent && trustEvent && closeEvent);
     openEvent(doc);
-    await new Promise(resolve => setTimeout(resolve, 180));
+    await waitForDiagnostics(docUri.toString());
     assert.equal(diagnosticEntries.get(docUri.toString())?.length, 1, "opening a test document should produce its missing-draft diagnostic");
     workspaceTrusted = false;
     changeEvent({ document: doc });
-    await new Promise(resolve => setTimeout(resolve, 180));
     assert.equal(diagnosticEntries.has(docUri.toString()), false, "untrusted workspaces must clear test-proof diagnostics");
     const draftCommand = registeredCommands.get("factoryline.draftTestProof");
     assert.ok(draftCommand);
@@ -314,7 +405,7 @@ void (async () => {
     assert.match(warningMessages.at(-1) || "", /test_lifecycle.*line 1/);
     assert.equal(openedDocuments, 0, "the unconfirmed editor action must stay read-only");
     trustEvent();
-    await new Promise(resolve => setTimeout(resolve, 180));
+    await waitForDiagnostics(docUri.toString());
     assert.equal(diagnosticEntries.get(docUri.toString())?.length, 1, "trust grant should refresh open-document diagnostics");
     closeEvent(doc);
     assert.equal(diagnosticEntries.has(docUri.toString()), false, "closing a document should remove its diagnostics");
@@ -332,7 +423,97 @@ void (async () => {
       await draftCommand(activeDocument.uri, 0, "test_lifecycle");
       assert.equal(await fs.readFile(manifest, "utf8"), original);
       assert.equal(openedDocuments, 2, "each click opens the same local proof beside the test");
+      const verify = registeredCommands.get("factoryline.verify");
+      assert.ok(verify);
+      verifyFixture = true;
+      await fs.mkdir(path.join(proofRoot, "receipts"), { recursive: true });
+      await fs.writeFile(path.join(proofRoot, "receipts", "stale.json"), '{"blocking_findings":99}');
+      await fs.writeFile(path.join(proofRoot, "verify"), [
+        'if (!process.argv.includes("--json")) process.exit(2);',
+        'const feature = process.argv[2], shippable = feature === "clean";',
+        'console.log(JSON.stringify({schema:"factory.verify.v2", feature, shippable, blockers: shippable ? [] : [{code:"STOP"}]}));',
+        'process.exitCode = shippable ? 0 : 1;',
+      ].join("\n"));
+      notifications.length = 0;
+      intentAnswers.push("clean", "blocked", "blocked", "blocked");
+      await verify();
+      assert.ok(notifications.some(row => row.includes("Star Code Factory")));
+      assert.ok(!notifications.some(row => row.includes("Open SUDHI")));
+      notifications.length = 0;
+      await verify();
+      await verify();
+      assert.equal(notifications.length, 2);
+      assert.match(notifications[0][0], /1 blocker\./);
+      assert.deepEqual(notifications[0].slice(1), ["Open SUDHI", "Not now"]);
+      assert.match(notifications[1][0], /blocked this run/);
+      assert.deepEqual(openedLinks, []);
+      context.extension.packageJSON.version = "2.1.8";
+      acceptBoard = true;
+      await verify();
+      assert.deepEqual(openedLinks, ["https://sudhi.app/?ref=cf-vscode"]);
+      acceptBoard = verifyFixture = false;
+      const manageIntent = registeredCommands.get("factoryline.continuePersisted");
+      assert.ok(manageIntent);
+      const transcript = path.join(proofRoot, "intent-calls.jsonl");
+      await fs.writeFile(path.join(proofRoot, "continue"), [
+        'const fs = require("node:fs");',
+        'const args = process.argv.slice(2);',
+        'fs.appendFileSync("intent-calls.jsonl", JSON.stringify(args) + "\\n");',
+        'process.stdout.write(JSON.stringify({state: "not_started"}));',
+      ].join("\n"));
+      Object.assign(workspaceState, { update: async (key: string, value: unknown) => workspaceState.set(key, value) });
+      intentFixture = true;
+      intentChoice = "setup";
+      intentAnswers.push("editor-layer", "contract.json", "dist/local.zip");
+      await manageIntent();
+      const calls = async () => (await fs.readFile(transcript, "utf8")).trim().split("\n").map(line => JSON.parse(line) as string[]);
+      assert.equal((await calls()).some(args => args.includes("--persist-intent")), false);
+      assert.deepEqual(workspaceState.get(`factoryline.continuation:${proofRoot}`), {
+        feature: "editor-layer", snapshot: { label: "Not started" },
+      });
+      intentConfirm = true;
+      intentAnswers.push("editor-layer", "contract.json", "dist/local.zip");
+      await manageIntent();
+      assert.ok((await calls()).some(args => args.includes("--release-contract=contract.json") && args.includes("--package=dist/local.zip")));
+      intentChoice = "resume";
+      intentAnswers.push("editor-layer");
+      await manageIntent();
+      assert.ok((await calls()).some(args => args.includes("--persist-intent") && !args.some(arg => arg.startsWith("--package"))));
+      const loader = 'fs.appendFileSync("intent-calls.jsonl", JSON.stringify(process.argv.slice(2)) + "\\n");';
+      const waiting = { schema: "factory.continuation-package-result.v1", feature: "editor-layer", status: "WAITING_FOR_HUMAN",
+        state_sha256: "a".repeat(64), intent_sha256: "b".repeat(64), checkpoint: "architecture_approval" };
+      await fs.writeFile(path.join(proofRoot, "continue"),
+        `const fs = require("node:fs"); ${loader} process.stdout.write(${JSON.stringify(JSON.stringify(waiting))});`);
+      intentChoice = "status";
+      intentAnswers.push("editor-layer");
+      await manageIntent();
+      const beforeReload = (await calls()).length;
+      const configBeforeReload = intentConfigReads;
+      const intentStatus = { text: "", tooltip: "", visible: false,
+        show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} };
+      Object.assign(fakeVscode.window, { createStatusBarItem: (_alignment: unknown, priority: number) =>
+        priority === 24 ? intentStatus : undefined });
+      activate({ ...context, subscriptions: [] });
+      assert.match(intentStatus.text, /editor-layer.*Last checked: Review required/);
+      assert.match(intentStatus.tooltip, /architecture approval/);
+      assert.equal(intentConfigReads, configBeforeReload);
+      assert.equal((await calls()).length, beforeReload);
+      await fs.writeFile(path.join(proofRoot, "continue"),
+        `const fs = require("node:fs"); ${loader} process.stdout.write('{"state":"stale"}');`);
+      intentAnswers.push("editor-layer");
+      await registeredCommands.get("factoryline.continuePersisted")!();
+      assert.match(intentStatus.text, /Last checked: Stale$/);
+      assert.doesNotMatch(intentStatus.text, /ready/i);
+      remoteIntentHost = "ssh-remote";
+      activate({ ...context, subscriptions: [] });
+      assert.equal(intentStatus.visible, false);
+      const beforeRemote = (await calls()).length;
+      await registeredCommands.get("factoryline.continuePersisted")!();
+      assert.equal((await calls()).length, beforeRemote);
+      assert.match(warningMessages.at(-1) ?? "", /local editor window/);
     } finally {
+      intentFixture = false;
+      remoteIntentHost = undefined;
       await fs.rm(proofRoot, { recursive: true, force: true });
     }
     const beforeDeactivate = disposedResources;
@@ -361,6 +542,9 @@ test("single-file scan findings map to editor ranges as the scanner reports them
   assert.equal(scanDiagnosticSpecs("{\"partial\": true}", "loader.py"), null);
   assert.deepEqual(scanDiagnosticSpecs(JSON.stringify({ static_security: { findings: [] } }), "loader.py"), []);
   assert.deepEqual(singleFileScanArgs("/tmp/x"), ["scan", "--root", "/tmp/x", "--static-only", "--json"]);
+  assert.deepEqual(singleFileScanArgs("/tmp/x", { root: "/workspace", host: "vscode" }), [
+    "live", "--root", "/workspace", "--host", "vscode", "--", "factory", "scan", "--root", "/tmp/x", "--static-only", "--json",
+  ]);
   assert.equal(scanCompleted(null), true);
   assert.equal(scanCompleted({ code: 2 }), true);
   assert.equal(scanCompleted({ code: 2, killed: true, signal: "SIGTERM" }), false);

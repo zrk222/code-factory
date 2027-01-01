@@ -29,13 +29,14 @@ from .release_contract import verify_release_contract
 from .intake_parameters import verify_intake_binding
 from .architecture_health import (
     ArchitectureHealthError,
+    core_tag_version,
     evaluate_architecture_health,
     release_cadence_status,
 )
 
 
 SCHEMA = "factory.release-candidate-preflight.v1"
-SEMVER_RE = re.compile(r"(?<!\d)(\d+\.\d+\.\d+)(?!\d)")
+SEMVER_RE = re.compile(r"(?<!\d)(\d+\.\d+\.\d+(?:rc[1-9]\d*)?)(?!\d)")
 COMMIT_RE = re.compile(r"[0-9a-f]{40,64}")
 ARTIFACT_SUFFIXES = (".whl", ".tar.gz", ".vsix", ".zip", ".tgz")
 DEFAULT_ARTIFACT_DIRS = (Path(".factory/package-check"), Path("dist"))
@@ -460,6 +461,76 @@ def _manifest_core_tuples(root) -> set:
     }
 
 
+# Pin complete publisher identities. Older channel-only approvals stay separate.
+_CORE_CADENCE_TARGETS = frozenset(
+    {
+        ("core", "0.52.0", "v0.52.0", "pypi"),
+        ("core", "0.52.1", "v0.52.1", "pypi"),
+        ("core", "0.52.2", "v0.52.2", "pypi"),
+        ("core", "0.52.3", "v0.52.3", "pypi"),
+        ("core", "0.52.4", "v0.52.4", "pypi"),
+        ("core", "0.52.5", "v0.52.5", "pypi"),
+        ("core", "0.52.6", "v0.52.6", "pypi"),
+        ("core", "0.52.7", "v0.52.7", "pypi"),
+        ("core", "0.52.8", "v0.52.8", "pypi"),
+        ("core", "0.52.9", "v0.52.9", "pypi"),
+        ("core", "0.52.10", "v0.52.10", "pypi"),
+        ("core", "0.52.11", "v0.52.11", "pypi"),
+        ("core", "0.52.12", "v0.52.12", "pypi"),
+        ("core", "0.53.0", "v0.53.0", "pypi"),
+        ("core", "0.53.1", "v0.53.1", "pypi"),
+        ("core", "0.54.0", "v0.54.0", "pypi"),
+        ("core", "0.54.1", "v0.54.1", "pypi"),
+        ("core", "0.54.2", "v0.54.2", "pypi"),
+        ("core", "0.55.0", "v0.55.0", "pypi"),
+        ("core", "0.56.0", "v0.56.0", "pypi"),
+        ("core", "0.56.1", "v0.56.1", "pypi"),
+        ("core", "0.56.2", "v0.56.2", "pypi"),
+        ("core", "0.56.3", "v0.56.3", "pypi"),
+        ("core", "0.56.4", "v0.56.4", "pypi"),
+        ("core", "0.56.5", "v0.56.5", "pypi"),
+        ("core", "0.56.6", "v0.56.6", "pypi"),
+        ("core", "0.56.7", "v0.56.7", "pypi"),
+        ("core", "0.56.8", "v0.56.8", "pypi"),
+        ("core", "0.51.0", "v0.51.0", "pypi"),
+        ("core", "0.50.1", "v0.50.1", "pypi"),
+        ("core", "0.50.0", "v0.50.0", "pypi"),
+        ("core", "0.48.2", "v0.48.2", "pypi"),
+        ("core", "0.49.5", "v0.49.5", "pypi"),
+        ("core", "0.49.6", "v0.49.6", "pypi"),
+    }
+)
+_OPT_IN_TARGETS = _CORE_CADENCE_TARGETS | frozenset(
+    {
+        ("vscode", "1.3.6", "vscode-v1.3.6", "openvsx"),
+        ("vscode", "2.1.1", "vscode-v2.1.1", "openvsx"),
+        ("vscode", "2.1.5", "vscode-v2.1.5", "openvsx"),
+        ("vscode", "2.1.6", "vscode-v2.1.6+build.1", "openvsx"),
+        ("vscode", "1.3.6", "vscode-v1.3.6", "vscode-marketplace"),
+        ("vscode", "2.1.1", "vscode-v2.1.1", "vscode-marketplace"),
+        ("vscode", "2.1.5", "vscode-v2.1.5", "vscode-marketplace"),
+        ("vscode", "2.1.6", "vscode-v2.1.6+build.1", "vscode-marketplace"),
+        ("jetbrains", "1.3.6", "jetbrains-v1.3.6", "jetbrains-marketplace"),
+        ("jetbrains", "2.1.1", "jetbrains-v2.1.1", "jetbrains-marketplace"),
+        ("jetbrains", "2.1.5", "jetbrains-v2.1.5", "jetbrains-marketplace"),
+        ("jetbrains", "2.1.6", "jetbrains-v2.1.6", "jetbrains-marketplace"),
+        ("jetbrains", "2.1.2", "jetbrains-v2.1.2", "jetbrains-marketplace"),
+        ("vscode", "1.3.3", "vscode-v1.3.3", "openvsx"),
+        ("vscode", "1.3.3", "vscode-v1.3.3", "vscode-marketplace"),
+        ("jetbrains", "1.3.4", "jetbrains-v1.3.4", "jetbrains-marketplace"),
+        ("vscode", "1.3.2", "vscode-v1.3.2", "openvsx"),
+        ("vscode", "1.3.2", "vscode-v1.3.2", "vscode-marketplace"),
+        ("jetbrains", "1.3.2", "jetbrains-v1.3.2", "jetbrains-marketplace"),
+        ("vscode", "1.2.0", "vscode-v1.2.0", "openvsx"),
+        ("vscode", "1.2.0", "vscode-v1.2.0", "vscode-marketplace"),
+        ("vscode", "1.2.1", "vscode-v1.2.1", "openvsx"),
+        ("vscode", "1.2.1", "vscode-v1.2.1", "vscode-marketplace"),
+        ("jetbrains", "1.2.0", "jetbrains-v1.2.0", "jetbrains-marketplace"),
+    }
+)
+_MONTHLY_CAP_TAGS = frozenset(target[:3] for target in _OPT_IN_TARGETS)
+
+
 def _require_cadence_exceptions_enabled(
     root: Path, value: dict[str, Any], identity: dict[str, Any]
 ) -> str | None:
@@ -479,6 +550,12 @@ def _require_cadence_exceptions_enabled(
         )
     version = identity["version"]
     owner_scopes = {
+        "1.5.1": ["VS Code/Open VSX 1.5.1", "JetBrains 1.5.1"],
+        "2.0.0": ["VS Code/Open VSX 2.0.0", "JetBrains 2.0.0"],
+        "2.1.1": ["VS Code/Open VSX 2.1.1", "JetBrains 2.1.1"],
+        "2.1.5": ["VS Code/Open VSX 2.1.5", "JetBrains 2.1.5"],
+        "2.1.6": ["VS Code/Open VSX 2.1.6", "JetBrains 2.1.6"],
+        "2.1.2": ["JetBrains 2.1.2"],
         **dict.fromkeys(
             ("0.49.6", "1.3.3", "1.3.4"),
             ["core 0.49.6", "VS Code/Open VSX 1.3.3", "JetBrains 1.3.4"],
@@ -496,11 +573,38 @@ def _require_cadence_exceptions_enabled(
         "0.52.4": ["core 0.52.4"],
         "0.52.5": ["core 0.52.5"],
         "0.52.6": ["core 0.52.6"],
+        "0.52.7": ["core 0.52.7"],
+        "0.52.8": ["core 0.52.8"],
+        "0.52.9": ["core 0.52.9"],
+        "0.52.10": ["core 0.52.10"],
+        "0.52.11": ["core 0.52.11"],
+        "0.52.12": ["core 0.52.12"],
+        "0.53.0": ["core 0.53.0"],
+        "0.53.1": ["core 0.53.1"],
+        "0.54.0": ["core 0.54.0"],
+        "0.54.1": ["core 0.54.1"],
+        "0.54.2": ["core 0.54.2"],
+        "0.55.0": ["core 0.55.0"],
+        "0.56.0": ["core 0.56.0"],
+        "0.56.1": ["core 0.56.1"],
+        "0.56.2": ["core 0.56.2"],
+        "0.56.3": ["core 0.56.3"],
+        "0.56.4": ["core 0.56.4"],
+        "0.56.5": ["core 0.56.5"],
+        "0.56.6": ["core 0.56.6"],
+        "0.56.7": ["core 0.56.7"],
+        "0.56.8": ["core 0.56.8"],
     }
     if version in owner_scopes:
         request = value.get("owner_request_record")
         expected_scope = owner_scopes[version]
         expected_request = {
+            "1.5.1": "Publish 1.5.1 now with a one-time editor cadence exception",
+            "2.0.0": "Publish 2.0.0 now with a one-time editor cadence exception",
+            "2.1.1": "Approve v0.56.3 core and 2.1.1 editor cadence exceptions as zrk222",
+            "2.1.5": "Approve the 2.1.5 editor cadence exceptions as zrk222",
+            "2.1.6": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
+            "2.1.2": "Approve JetBrains-only 2.1.2 and its one-time cadence exception as zrk222",
             "0.50.1": "apply to this one",
             "0.51.0": "bypass cadence and publish",
             "0.52.0": "package and release for GH and pypi now",
@@ -510,6 +614,27 @@ def _require_cadence_exceptions_enabled(
             "0.52.4": "APPROVED",
             "0.52.5": "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES",
             "0.52.6": "publish the new release 0.52.6 with all upgrades and polish included with optimized held-out recall/precision",
+            "0.52.7": "Cut 0.52.7 to ship the merged wave",
+            "0.52.8": "expedite 0.52.8 to get the fixed constraint published",
+            "0.52.9": "Publish Code Factory 0.52.9 with a one-time cadence exception",
+            "0.52.10": "Publish 0.52.10 with the integrated fixes and a one-time cadence exception",
+            "0.52.11": "Approve the v0.52.11 core-only exception",
+            "0.52.12": "Publish 0.52.12 with a one-time core-only cadence exception, keeping all tests and signing",
+            "0.53.0": "Approve the v0.53.0 core-only cadence exception for GitHub and PyPI",
+            "0.53.1": "Approve the v0.53.1 core-only exception",
+            "0.54.0": "Approve the v0.54.0 core-only exception",
+            "0.54.1": "Approve the v0.54.1 core-only exception",
+            "0.54.2": "Publish 0.54.2 with a one-time core-only exception after all checks and signing pass",
+            "0.55.0": "WHEN DONE ALL REMAINING TASKS, MERGE ALL AND PUBLISH 0.55.0 RELEASE WITH MY EXCEPTION APPROAL FOR GH/PYPI/META MUSE/HF AND REST ON FRIDAY TO ALL OTHER PLATFORMS",
+            "0.56.0": "EXCEPTION IS APPROVED FOR 0.56.0 WHEN ALL PRS ARE MERGED",
+            "0.56.1": "these speed up fixes and all claude unpublished work, needs to be all included in 0.56.1 and approved exception for this",
+            "0.56.2": "Approve v0.56.2 core cadence exception as zrk222",
+            "0.56.3": "Approve v0.56.3 core and 2.1.1 editor cadence exceptions as zrk222",
+            "0.56.4": "approed",
+            "0.56.5": "Approve these exact cadence exceptions as zrk222",
+            "0.56.6": "Approve v0.56.6 and 2.1.6 for VS Code, Open VSX and JetBrains, including one-time cadence exceptions as zrk222",
+            "0.56.7": "Keep the original tag and approve a one-time v0.56.7 core cadence exception for the corrected release",
+            "0.56.8": "Approve the one-time core v0.56.8 cadence exception as zrk222",
         }.get(version, "published now")
         try:
             recorded_at = datetime.fromisoformat(
@@ -531,49 +656,84 @@ def _require_cadence_exceptions_enabled(
                 "one-time cadence exception owner request is missing or not "
                 "candidate-bound"
             )
-    if enabled:
-        return None
     opted_in = value.get("one_time_version_opt_in")
-    approved = {
-        ("core", "0.52.0", "v0.52.0", "pypi"),
-        ("core", "0.52.1", "v0.52.1", "pypi"),
-        ("core", "0.52.2", "v0.52.2", "pypi"),
-        ("core", "0.52.3", "v0.52.3", "pypi"),
-        ("core", "0.52.4", "v0.52.4", "pypi"),
-        ("core", "0.52.5", "v0.52.5", "pypi"),
-        ("core", "0.52.6", "v0.52.6", "pypi"),
-        ("core", "0.51.0", "v0.51.0", "pypi"),
-        ("core", "0.50.1", "v0.50.1", "pypi"),
-        ("core", "0.50.0", "v0.50.0", "pypi"),
-        ("vscode", "1.3.6", "vscode-v1.3.6", "openvsx"),
-        ("vscode", "1.3.6", "vscode-v1.3.6", "vscode-marketplace"),
-        ("jetbrains", "1.3.6", "jetbrains-v1.3.6", "jetbrains-marketplace"),
-        ("core", "0.48.2", "v0.48.2", "pypi"),
-        ("core", "0.49.5", "v0.49.5", "pypi"),
-        ("core", "0.49.6", "v0.49.6", "pypi"),
-        ("vscode", "1.3.3", "vscode-v1.3.3", "openvsx"),
-        ("vscode", "1.3.3", "vscode-v1.3.3", "vscode-marketplace"),
-        ("jetbrains", "1.3.4", "jetbrains-v1.3.4", "jetbrains-marketplace"),
-        ("vscode", "1.3.2", "vscode-v1.3.2", "openvsx"),
-        ("vscode", "1.3.2", "vscode-v1.3.2", "vscode-marketplace"),
-        ("jetbrains", "1.3.2", "jetbrains-v1.3.2", "jetbrains-marketplace"),
-        ("vscode", "1.2.0", "vscode-v1.2.0", "openvsx"),
-        ("vscode", "1.2.0", "vscode-v1.2.0", "vscode-marketplace"),
-        ("vscode", "1.2.1", "vscode-v1.2.1", "openvsx"),
-        ("vscode", "1.2.1", "vscode-v1.2.1", "vscode-marketplace"),
-        ("jetbrains", "1.2.0", "jetbrains-v1.2.0", "jetbrains-marketplace"),
-    }
+    if enabled:
+        return (
+            opted_in
+            if version in {"1.5.1", "2.0.0", "2.1.1", "2.1.2", "2.1.5", "2.1.6"}
+            else None
+        )
     expected = (
         identity["channel"],
         version,
         identity["candidate_tag"],
         value.get("environment"),
     )
-    if expected not in approved or opted_in != version:
+    if expected not in _OPT_IN_TARGETS or opted_in != version:
         raise ValueError("new release cadence exceptions are disabled by policy")
     if os.environ.get("GITHUB_ACTOR") != "zrk222":
         raise ValueError("one-time version opt-in requires owner dispatch")
     return opted_in
+
+
+def _exception_environments(root: Path, identity: dict, value: dict) -> set[str]:
+    """Restrict each signed-off editor exception to its publisher and immutable tag."""
+    channel, candidate_tag = identity["channel"], identity["candidate_tag"]
+    version = identity["version"]
+    if version in {"1.5.1", "2.0.0", "2.1.1", "2.1.2", "2.1.5", "2.1.6"}:
+        expected = (channel, version, candidate_tag, value.get("environment"))
+        vsix_tag = {"2.1.6": "vscode-v2.1.6+build.1"}.get(version, f"vscode-v{version}")
+        allowed = _manifest_allowed(root) & {
+            ("vscode", version, vsix_tag, "openvsx"),
+            ("vscode", version, vsix_tag, "vscode-marketplace"),
+            ("jetbrains", version, f"jetbrains-v{version}", "jetbrains-marketplace"),
+        }
+        if (
+            expected not in allowed
+            or value.get("one_time_version_opt_in") != version
+            or identity["requesting_actor"] != "zrk222"
+            or os.environ.get("GITHUB_ACTOR") != "zrk222"
+        ):
+            raise ValueError(
+                f"editor {version} requires the registered environment and owner dispatch"
+            )
+        return {expected[-1]}
+    allowed = _CORE_CADENCE_TARGETS | {
+        ("vscode", "1.3.6", "vscode-v1.3.6", "openvsx"),
+        ("vscode", "1.3.6", "vscode-v1.3.6", "vscode-marketplace"),
+        ("jetbrains", "1.3.6", "jetbrains-v1.3.6", "jetbrains-marketplace"),
+        ("core", "0.48.1", "v0.48.1", "pypi"),
+        ("vscode", "1.3.3", "vscode-v1.3.3", "openvsx"),
+        ("vscode", "1.3.3", "vscode-v1.3.3", "vscode-marketplace"),
+        ("jetbrains", "1.3.4", "jetbrains-v1.3.4", "jetbrains-marketplace"),
+        ("vscode", "1.3.2", "vscode-v1.3.2", "openvsx"),
+        ("vscode", "1.3.2", "vscode-v1.3.2", "vscode-marketplace"),
+        ("jetbrains", "1.3.2", "jetbrains-v1.3.2", "jetbrains-marketplace"),
+        ("vscode", "1.1.4", "vscode-v1.1.4", "openvsx"),
+        ("vscode", "1.1.4", "vscode-v1.1.4", "vscode-marketplace"),
+        ("vscode", "1.1.4", "vscode-v1.1.4+build.1", "openvsx"),
+        ("vscode", "1.1.4", "vscode-v1.1.4+build.1", "vscode-marketplace"),
+        ("vscode", "1.2.0", "vscode-v1.2.0", "openvsx"),
+        ("vscode", "1.2.0", "vscode-v1.2.0", "vscode-marketplace"),
+        ("vscode", "1.2.1", "vscode-v1.2.1", "openvsx"),
+        ("vscode", "1.2.1", "vscode-v1.2.1", "vscode-marketplace"),
+        ("jetbrains", "1.1.4", "jetbrains-v1.1.4", "jetbrains-marketplace"),
+        ("jetbrains", "1.2.0", "jetbrains-v1.2.0", "jetbrains-marketplace"),
+    }
+    approved = next(
+        (
+            environment
+            for approved_channel, version, tag, environment in allowed
+            if (channel, identity["version"], candidate_tag)
+            == (approved_channel, version, tag)
+        ),
+        None,
+    )
+    if approved is None:
+        raise ValueError(
+            "this one-time cadence exception is restricted to the exact approved release candidates"
+        )
+    return {"openvsx", "vscode-marketplace"} if channel == "vscode" else {approved}
 
 
 def _cadence_exception_payload(
@@ -610,57 +770,7 @@ def _cadence_exception_payload(
         "source_commit": source.get("commit"),
         "requesting_actor": (contract or {}).get("approved_by"),
     }
-    allowed = {
-        ("core", "0.52.0", "v0.52.0", "pypi"),
-        ("core", "0.52.1", "v0.52.1", "pypi"),
-        ("core", "0.52.2", "v0.52.2", "pypi"),
-        ("core", "0.52.3", "v0.52.3", "pypi"),
-        ("core", "0.52.4", "v0.52.4", "pypi"),
-        ("core", "0.52.5", "v0.52.5", "pypi"),
-        ("core", "0.52.6", "v0.52.6", "pypi"),
-        ("core", "0.51.0", "v0.51.0", "pypi"),
-        ("core", "0.50.1", "v0.50.1", "pypi"),
-        ("core", "0.50.0", "v0.50.0", "pypi"),
-        ("vscode", "1.3.6", "vscode-v1.3.6", "openvsx"),
-        ("vscode", "1.3.6", "vscode-v1.3.6", "vscode-marketplace"),
-        ("jetbrains", "1.3.6", "jetbrains-v1.3.6", "jetbrains-marketplace"),
-        ("core", "0.48.1", "v0.48.1", "pypi"),
-        ("core", "0.48.2", "v0.48.2", "pypi"),
-        ("core", "0.49.5", "v0.49.5", "pypi"),
-        ("core", "0.49.6", "v0.49.6", "pypi"),
-        ("vscode", "1.3.3", "vscode-v1.3.3", "openvsx"),
-        ("vscode", "1.3.3", "vscode-v1.3.3", "vscode-marketplace"),
-        ("jetbrains", "1.3.4", "jetbrains-v1.3.4", "jetbrains-marketplace"),
-        ("vscode", "1.3.2", "vscode-v1.3.2", "openvsx"),
-        ("vscode", "1.3.2", "vscode-v1.3.2", "vscode-marketplace"),
-        ("jetbrains", "1.3.2", "jetbrains-v1.3.2", "jetbrains-marketplace"),
-        ("vscode", "1.1.4", "vscode-v1.1.4", "openvsx"),
-        ("vscode", "1.1.4", "vscode-v1.1.4", "vscode-marketplace"),
-        ("vscode", "1.1.4", "vscode-v1.1.4+build.1", "openvsx"),
-        ("vscode", "1.1.4", "vscode-v1.1.4+build.1", "vscode-marketplace"),
-        ("vscode", "1.2.0", "vscode-v1.2.0", "openvsx"),
-        ("vscode", "1.2.0", "vscode-v1.2.0", "vscode-marketplace"),
-        ("vscode", "1.2.1", "vscode-v1.2.1", "openvsx"),
-        ("vscode", "1.2.1", "vscode-v1.2.1", "vscode-marketplace"),
-        ("jetbrains", "1.1.4", "jetbrains-v1.1.4", "jetbrains-marketplace"),
-        ("jetbrains", "1.2.0", "jetbrains-v1.2.0", "jetbrains-marketplace"),
-    }
-    approved = next(
-        (
-            environment
-            for approved_channel, version, tag, environment in allowed
-            if (channel, identity["version"], candidate_tag)
-            == (approved_channel, version, tag)
-        ),
-        None,
-    )
-    if approved is None:
-        raise ValueError(
-            "this one-time cadence exception is restricted to the exact approved release candidates"
-        )
-    expected_environments = (
-        {"openvsx", "vscode-marketplace"} if channel == "vscode" else {approved}
-    )
+    expected_environments = _exception_environments(root, identity, value)
     if any(value.get(key) != expected for key, expected in identity.items()):
         raise ValueError("cadence exception does not match the candidate identity")
     version_opt_in = _require_cadence_exceptions_enabled(root, value, identity)
@@ -668,35 +778,12 @@ def _cadence_exception_payload(
         channel == "vscode"
         and identity["version"] == "1.1.4"
         and candidate_tag == "vscode-v1.1.4+build.1"
-    ) or (channel, identity["version"], candidate_tag, value.get("environment")) in {
-        ("core", "0.52.0", "v0.52.0", "pypi"),
-        ("core", "0.52.1", "v0.52.1", "pypi"),
-        ("core", "0.52.2", "v0.52.2", "pypi"),
-        ("core", "0.52.3", "v0.52.3", "pypi"),
-        ("core", "0.52.4", "v0.52.4", "pypi"),
-        ("core", "0.52.5", "v0.52.5", "pypi"),
-        ("core", "0.52.6", "v0.52.6", "pypi"),
-        ("core", "0.51.0", "v0.51.0", "pypi"),
-        ("core", "0.50.1", "v0.50.1", "pypi"),
-        ("core", "0.50.0", "v0.50.0", "pypi"),
-        ("vscode", "1.3.6", "vscode-v1.3.6", "openvsx"),
-        ("vscode", "1.3.6", "vscode-v1.3.6", "vscode-marketplace"),
-        ("jetbrains", "1.3.6", "jetbrains-v1.3.6", "jetbrains-marketplace"),
-        ("core", "0.48.2", "v0.48.2", "pypi"),
-        ("core", "0.49.5", "v0.49.5", "pypi"),
-        ("core", "0.49.6", "v0.49.6", "pypi"),
-        ("vscode", "1.3.3", "vscode-v1.3.3", "openvsx"),
-        ("vscode", "1.3.3", "vscode-v1.3.3", "vscode-marketplace"),
-        ("jetbrains", "1.3.4", "jetbrains-v1.3.4", "jetbrains-marketplace"),
-        ("vscode", "1.3.2", "vscode-v1.3.2", "openvsx"),
-        ("vscode", "1.3.2", "vscode-v1.3.2", "vscode-marketplace"),
-        ("jetbrains", "1.3.2", "jetbrains-v1.3.2", "jetbrains-marketplace"),
-        ("vscode", "1.2.0", "vscode-v1.2.0", "openvsx"),
-        ("vscode", "1.2.0", "vscode-v1.2.0", "vscode-marketplace"),
-        ("vscode", "1.2.1", "vscode-v1.2.1", "openvsx"),
-        ("vscode", "1.2.1", "vscode-v1.2.1", "vscode-marketplace"),
-        ("jetbrains", "1.2.0", "jetbrains-v1.2.0", "jetbrains-marketplace"),
-    }
+    ) or (
+        channel,
+        identity["version"],
+        candidate_tag,
+        value.get("environment"),
+    ) in _OPT_IN_TARGETS
     monthly_cap_exception = value.get("monthly_cap_exception", False)
     if not isinstance(monthly_cap_exception, bool) or (
         monthly_cap_exception and not monthly_cap_candidate
@@ -809,31 +896,7 @@ def _cadence_admission(
                 exception.get("version"),
                 exception.get("candidate_tag"),
             )
-            in {
-                ("core", "0.52.0", "v0.52.0"),
-                ("core", "0.52.1", "v0.52.1"),
-                ("core", "0.52.2", "v0.52.2"),
-                ("core", "0.52.3", "v0.52.3"),
-                ("core", "0.52.4", "v0.52.4"),
-                ("core", "0.52.5", "v0.52.5"),
-                ("core", "0.52.6", "v0.52.6"),
-                ("core", "0.51.0", "v0.51.0"),
-                ("core", "0.50.1", "v0.50.1"),
-                ("core", "0.50.0", "v0.50.0"),
-                ("vscode", "1.3.6", "vscode-v1.3.6"),
-                ("jetbrains", "1.3.6", "jetbrains-v1.3.6"),
-                ("core", "0.48.2", "v0.48.2"),
-                ("core", "0.49.5", "v0.49.5"),
-                ("core", "0.49.6", "v0.49.6"),
-                ("vscode", "1.3.3", "vscode-v1.3.3"),
-                ("jetbrains", "1.3.4", "jetbrains-v1.3.4"),
-                ("vscode", "1.3.2", "vscode-v1.3.2"),
-                ("jetbrains", "1.3.2", "jetbrains-v1.3.2"),
-                ("vscode", "1.2.0", "vscode-v1.2.0"),
-                ("vscode", "1.2.1", "vscode-v1.2.1"),
-                ("jetbrains", "1.2.0", "jetbrains-v1.2.0"),
-            }
-            | _manifest_core_tuples(Path(root or "."))
+            in _MONTHLY_CAP_TAGS | _manifest_core_tuples(Path(root or "."))
         )
     )
     if not cooldown_only and not monthly_cap_override:
@@ -1389,10 +1452,17 @@ def _validate_channel_tag(
     if channel not in prefixes:
         raise ValueError("release channel must be core, vscode, or jetbrains")
     expected = f"{prefixes[channel]}{versions[channel]}"
-    revision = r"(?:\+build\.[1-9][0-9]*)?" if channel != "core" else ""
-    if candidate_tag is not None and not re.fullmatch(
-        re.escape(expected) + revision, candidate_tag
-    ):
+    revision = r"(?:\+build\.[1-9][0-9]*)?"
+    if channel == "core":
+        matches = (
+            candidate_tag is None
+            or core_tag_version(candidate_tag) == versions[channel]
+        )
+    else:
+        matches = candidate_tag is None or bool(
+            re.fullmatch(re.escape(expected) + revision, candidate_tag)
+        )
+    if not matches:
         raise ValueError(
             "candidate tag must match the source package version"
             if channel == "core"
@@ -1592,9 +1662,53 @@ def write_release_candidate_preflight(
     return payload
 
 
+def _release_notes(changelog: str, version: str) -> str:
+    sections = re.split(r"^##[ \t]+", changelog, flags=re.M)[1:]
+    entries = [s for s in sections if s.split(maxsplit=1)[:1] == [version]]
+    if len(entries) != 1:
+        raise ValueError(f"expected exactly one CHANGELOG section for {version}")
+    heading, _, notes = entries[0].partition("\n")
+    match = re.fullmatch(
+        re.escape(version) + r" \((\d{4}-\d{2}-\d{2})\)", heading.strip()
+    )
+    if not match or not re.search(r"^- \S", notes, re.M):
+        raise ValueError(f"missing dated heading or changes for {version}")
+    datetime.fromisoformat(match[1])
+    return notes.strip()
+
+
+def verify_changelog_prs_in_commit(
+    root: Path, version: str, commit: str = "HEAD"
+) -> dict[str, Any]:
+    """Read the candidate's own notes and match whole PR numbers in its ancestry."""
+    result = {"ok": False, "version": version, "referenced_prs": [], "missing_prs": []}
+    if commit != "HEAD" and not COMMIT_RE.fullmatch(commit):
+        return {**result, "error": "expected HEAD or full commit id"}
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-C", str(root), *args], encoding="utf-8", timeout=30
+        )
+
+    try:
+        sha = git("rev-parse", "--verify", commit + "^{commit}").strip()
+        notes = _release_notes(git("show", sha + ":CHANGELOG.md"), version)
+        refs = list(dict.fromkeys(re.findall(r"(?<!\w)#[1-9]\d*\b", notes)))
+        subjects = git("log", "--format=%s", sha, "--") if refs else ""
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return {**result, "error": str(exc)}
+    merged = set(
+        re.findall(r"^(?:Merge pull request|Integrate) (#[1-9]\d*)\b", subjects, re.M)
+    )
+    merged.update(re.findall(r"\((#[1-9]\d*)\)$", subjects, re.M))
+    missing = [ref for ref in refs if ref not in merged]
+    return {**result, "ok": not missing, "referenced_prs": refs, "missing_prs": missing}
+
+
 __all__ = [
     "SCHEMA",
     "source_snapshot",
     "release_candidate_preflight",
     "write_release_candidate_preflight",
+    "verify_changelog_prs_in_commit",
 ]

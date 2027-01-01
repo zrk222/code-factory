@@ -78,7 +78,17 @@ The generic OIDC profile keeps its existing 15-minute JWT ceiling.
 
 ## Routes
 
-`GET /health`, `GET /openapi.json`, and `GET /v1/capabilities` are public.
+`GET /health`, `GET /openapi.json`, `GET /openapi/muse.json` and `GET /v1/capabilities` are public.
+Use `/openapi/muse.json` for the Muse submission. It lists only the seven
+approved-for-submission GET routes in the onboarding mapping. The full
+`/openapi.json` also describes private operator actions. Never grant Muse a
+write or relink scope. A separate operator uploads bounded audit summaries.
+
+Hosted reads and uploads are free through December 31, 2026. Starting
+January 1, 2027 at 00:00 UTC, accounts need provisioned access to read or
+upload audits. A missing entitlement returns HTTP 402. Account deletion is
+still available through the operator. There is no checkout or automatic
+enrollment through Muse. Local Code Factory auditing remains free.
 `GET /v1/account`, `GET /v1/audits`, `GET /v1/audits/{id}`,
 `GET /v1/audits/{id}/findings`, `GET /v1/audits/{id}/coverage`, and
 `GET /v1/audits/{id}/repair-plan` require `cf.audit.read`.
@@ -216,6 +226,101 @@ public address is `https://cf.wizeme.app/api`. The `/api` path is a Vercel
 function mount, not a security boundary. Bearer OAuth authorization protects
 all account data.
 
+## Adoption reporting
+
+Set `FACTORY_META_MUSE_ADOPTION=1` on the dedicated connector deployment to
+record one `factory.meta.audit_read.v1` event per successful authenticated
+REST audit read. Filter for that event in the project's runtime logs and count
+rows by day and operation. Each event carries a fixed operation name. Audit
+IDs, account identifiers, tokens, request content, and audit contents stay
+out of these events. Health checks, denied calls, writes, and MCP calls are
+excluded. An empty audit list counts as a successful read.
+
+The report measures connector reads, including retries and test calls. Muse
+directory impressions, installs, unique accounts, and retention require
+separate measurements.
+
+## Signed read coverage
+
+An operator can enable proofs on the Code Factory connector by provisioning a
+dedicated Ed25519 signing key at `FACTORY_META_MUSE_RECEIPT_KEY_FILE` or the
+host's private `FACTORY_META_MUSE_RECEIPT_KEY_PEM` environment secret, and setting
+`FACTORY_META_MUSE_POLICY_SHA256` to the approved policy digest. Use the
+`muse-connector` key ID, `code-factory-muse-connector` signer identity and
+`code-factory` issuer. Pin the public trust root with the `muse-read` role.
+Keep the key file in the host's private secret store.
+
+Set `X-Factory-Muse-Scope` to the approved scope file's lowercase SHA-256
+hex digest on a GET of an audit list,
+item, findings, coverage, or repair plan. A successful authorized response
+includes a JSON DSSE envelope in `X-Factory-Muse-Receipt`. The signed
+`factory.muse.read.v1` payload binds the exact scope, policy, operation,
+object digest, account digest, canonical JSON response digest, OAuth read
+scope, observation time, seven-day validation window and privacy notice
+version. It contains no raw audit content or tokens. Denied and excluded
+requests return an HTTP error without coverage evidence. If a client opts in
+and signing is unavailable, that request fails closed. Ordinary reads continue.
+
+In the shell examples, set `APPROVED_SCOPE_SHA256` to the independently approved
+scope digest and `READS_SHA256` to the SHA-256 of the saved receipt bundle.
+
+A `factory.muse.scope.v1` manifest names `account_sha256`, `policy_sha256`,
+the mission `feature`, its `source_commit`, the exact `trust_root` reference,
+and a nonempty `required` list. Each read names `operation`, `object_sha256`
+and `page_sha256`. The page digest hashes the canonical JSON pair
+`[offset, limit]` for a paged read and JSON `null` for other reads.
+To require a specific response, also
+pin its `payload_sha256`. Use account and object digests from a trusted
+exploratory read to prepare the manifest, then request fresh proofs against
+the final manifest digest. Write the response envelopes to a JSON array.
+
+```text
+factory muse status --scope scope.json --scope-sha256 "$APPROVED_SCOPE_SHA256" --receipts reads.json --receipts-sha256 "$READS_SHA256" --json
+```
+
+Use `factory muse prove` when the expected output must come from an
+independent fixture or reviewed evaluator. Create the expected-output manifest
+before collecting signed reads. Its schema is `factory.muse.expected-output.v1`
+and its `required` array has one row per scope read with `operation`,
+`object_sha256`, `page_sha256`, and the canonical JSON `payload_sha256`
+calculated from the independent output. Keep response bodies out of both
+manifests. Use the `factory.muse.proof-scope.v1` schema with the same scope
+fields, omit inline payload digests from its `required` rows, and add an
+`expected` reference containing the expected manifest's workspace-relative
+`path` and exact file `sha256`. Request fresh receipts using the final scope
+digest. The signed receipts bind that digest, which also pins the expectations
+and trust root.
+
+```text
+factory muse prove --scope proof-scope.json --scope-sha256 "$APPROVED_SCOPE_SHA256" --receipts reads.json --receipts-sha256 "$READS_SHA256" --json
+```
+
+The proof is incomplete for missing, invalid, unexpected, or differing reads.
+Repeated receipts for the same output are accepted. Divergent signed outputs
+for the same target fail even when one matches the expectation. The JSON
+report binds the scope, expected manifest, receipt bundle and trust root
+digests and reports coverage counts without exposing response bodies or
+credentials. The caller owns the provenance of the expected digest.
+
+Assembly verifies coverage when the release contract declares `muse:scope`
+and supplies `evidence["muse:scope"]` with `scope` and `receipts` references.
+With a proof scope, Assembly also requires expected-output verification.
+A reference contains the workspace-relative `path` and exact `sha256`.
+The release operator supplies the approved scope hash separately in
+`FACTORY_MUSE_RELEASE_SCOPE_SHA256`. This pins the trust root, account,
+policy, mission, commit and required operations before Assembly consumes
+them. Withdraw the pin to stop accepting that scope. Rotate keys by approving
+a new scope with the new trust root and collecting fresh reads.
+| Release blocker | Operator action |
+| --- | --- |
+| `RELEASE_CONTRACT_EVIDENCE_REQUIRED` | Supply the scope and bundle references for the declared stage. |
+| `MUSE_SCOPE_INVALID` | Supply valid workspace files that match the supplied hashes. |
+| `MUSE_SCOPE_UNTRUSTED` | Load the independently approved scope pin. |
+| `MUSE_SCOPE_CANDIDATE_MISMATCH` | Use the scope approved for this mission and source commit. |
+| `MUSE_SCOPE_INCOMPLETE` | Read the coverage report and collect missing reads or replace rejected receipts. |
+This lane covers the Code Factory audit API. Ads, Pages, and other Meta assets
+would require a separate authenticated provider data source.
+
 ## Deployment inputs
 
 Create a dedicated Vercel project from the Code Factory repository root. The
@@ -277,3 +382,81 @@ subscription does not make extra provider usage free.
    Meta's Technical specs and Review steps. Submit the directory listing only
    after the authenticated Meta end-to-end flow passes and any binding terms
    have been confirmed at action time.
+
+## Separate commerce sandbox
+
+This optional deployment exercises purchases without enabling them on the
+directory connector. The public audit API, MCP tool list and read scopes stay
+unchanged. Local audits stay free. The current connector still enforces its
+existing hosted entitlement policy independently of this sandbox.
+
+### Setup
+
+Use an isolated test deployment of `api/index.py`, a disposable database,
+a dedicated test OAuth client and the sandbox variables in
+`deploy/meta-connector/env.example`. Install `stripe==17.2.0` alongside
+the hosted requirements in that deployment. Only `CF_MUSE_COMMERCE=sandbox`
+enables routes. The adapter rejects live keys and live events. Use a separate
+restricted sandbox key for session creation and retrieval, subscription
+retrieval and cancellation, PaymentIntent reads and refunds. Use a distinct
+webhook secret for this endpoint. Do not reuse the seat webhook or deploy the
+sandbox on the read-only production domain.
+
+The site hosting the private buyer surface loads Stripe.js directly from Stripe,
+then imports `mountCommerce` from `deploy/meta-connector/checkout.mjs`.
+Serve it over HTTPS from the same origin as the API. Pass a fresh OAuth
+access token through a callback, never a URL, agent response or web storage.
+The sandbox host supplies the authenticated session and selected audit ID.
+
+```js
+const dispose = mountCommerce(main, {
+  getToken: () => auth.getAccessToken(),
+  stripe: Stripe(sandboxPublishableKey),
+  auditId: selectedAudit.id
+});
+// Call dispose() on logout or account switch.
+```
+
+### Transaction contract
+
+All paths below start with `/api/commerce/v1/`. Status and order history
+require `cf.commerce.read`. Buyer POSTs require `cf.commerce.write`.
+Reports additionally require `cf.audit.read`. Billing can never issue an
+agent key, start a security test, change a finding, approve a release or
+activate a Solo or Full Suite seat.
+
+| Operation | What happens |
+|---|---|
+| POST `quote` | Supply exactly `sku` and `audit_id`. Use `report` with an owned audit or `month` / `year` with an empty ID. Reserve one order per audit or one subscription per buyer. No charge. |
+| POST `{order}/checkout` | Confirm the quoted terms by setting the `approve` field to the returned `quote_sha256`. Return an embedded Stripe session secret only to the trusted payment component. Never expose this operation to a model. |
+| GET `orders` | Recover up to 50 recent order references and last observed states. These do not grant access. |
+| GET `{order}` | Reconcile with Stripe. Only a matching paid charge can return the report or the current paid-through subscription state. Download the report before the audit expires. A report uses submitted evidence only. |
+| POST `{order}/cancel` | Confirm the latest receipt digest in `approve` to stop renewal at the end of the paid period. |
+| POST `{order}/refund` | Confirm the latest receipt digest in `approve` to request a full report refund. Access stops while a refund is pending. Support handles subscription refunds and uncertain settlements. |
+| POST `webhook` | Verify the original body and Stripe signature. Re-fetch current provider state for session, invoice, subscription and charge events. |
+| GET `metrics` | Separate operator bearer key. Returns aggregate sandbox orders, checkout starts, deliveries, cancellations and last observed states. No personal data or revenue estimate. |
+
+Test totals are US$29 once for one launch report and US$12.95/month or
+US$139.95/year for RED-TEAM Pro. No actual charges or tax collection occur.
+A receipt digest identifies the terms and provider outcome. A separate digest
+identifies the report. Neither is an independent signature. The sandbox
+stores order state, hashed ownership, evidence references and provider IDs.
+Do not put real customer data in this test database. Destroy it after testing.
+
+### Recovery and release checklist
+
+- Subscribe the dedicated endpoint to Checkout completion, asynchronous
+  success and failure, expiration, invoice payment and failure, subscription
+  updates and deletion, charge refunds and disputes. Test repeat delivery,
+  expired approval, account revocation and simulated delayed settlement.
+- On a timeout, retrieve the existing order first. Retry the same approval
+  during its validity window. Never create another order to fix an uncertain
+  payment. Escalate unresolved processing or refunds to rick@sudhi.app.
+- Before any live rollout, validate authenticated checkout, actual Link availability,
+  webhook forwarding, report retrieval, actual Pro provisioning and revocation
+  at the separate service, tax handling and cancellation. Obtain approval for
+  terms, retention and any new tools. Confirm the current Meta payment interface
+  with Meta. A web component alone does not enable native Muse purchases.
+- Keep the directory listing read-only until Meta approves a separate payment
+  flow with explicit permission on every sensitive action. Never send payment
+  credentials through the model or grant an entitlement from a browser callback.

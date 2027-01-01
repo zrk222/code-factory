@@ -1,4 +1,4 @@
-# TASK PACKET T3 — runtime-coverage-panel
+# TASK PACKET T3 â€” runtime-coverage-panel
 <!-- One session. Finish, verify, stop. Context resets after this. -->
 
 ## Your single task
@@ -7,7 +7,7 @@ add runtime coverage summary to the read-only graph payload without file details
 ## Slice (you may only create/modify files here + tests)
 factoryline
 
-## Files in scope (R_f — read nothing else except context/PROGRESS.md)
+## Files in scope (R_f â€” read nothing else except context/PROGRESS.md)
 - factoryline/graph_ops.py
 
 ## Governing spec excerpt
@@ -28,4 +28,4 @@ factoryline
 ## CONSTITUTION DIGEST: one task only; read ONLY listed files; tests ship with code; never touch skeleton/; never add deps without ADR; never leave stubs; decision logic goes to the factory, not inline; stop and ask on ambiguity.
 
 ## Definition of done
-Run: `rtk proxy python -m py_compile factoryline/graph_ops.py` — must pass. Then STOP and report the diff summary.
+Run: `rtk proxy python -m py_compile factoryline/graph_ops.py` â€” must pass. Then STOP and report the diff summary.

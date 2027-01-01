@@ -99,7 +99,6 @@ def test_deep_scan_aggregates_lanes_and_projects_sarif(tmp_path):
 
 def test_deep_scan_unavailable_when_preflight_fails(tmp_path):
     def rpc(req, auth):
-        name = (req.get("params") or {}).get("name")
         return (200, json.dumps({
             "jsonrpc": "2.0", "id": 1,
             "result": {"content": [{"type": "text", "text": json.dumps(

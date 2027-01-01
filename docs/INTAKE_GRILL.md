@@ -13,6 +13,53 @@ It is a native Code Factory intake stage. It creates a source-bound decision
 worksheet and then a separate named-human confirmation. It is not an agent,
 does not call a model, and does not generate code.
 
+## Codex Plan Mode
+
+Run `factory agent host-hook --host codex --install` in a project to install
+the hooks and the bundled planning skill. Add `--user` to make them available
+across your projects. After upgrading CF, rerun the installer at the same scope.
+The skill goes in `.agents/skills/cf-plan-intake` under the project or home
+directory. A customized copy is preserved. Codex may ask you to trust the hooks.
+
+Open a new Codex thread in Plan Mode and ask
+`$cf-plan-intake Plan this feature from PRD.md and hand it to Code Factory`.
+Codex can also pick the skill from its description. Bring an existing plan or
+start with the desired outcome. Codex uses the same Intake Grill questions and
+reuses decisions already given. If the project lacks a requirements file, Codex
+can draft one in conversation and save the agreed version after planning.
+
+**What you review.** Check the intended outcome, affected files, tests,
+forbidden behavior, failure case and external actions. Codex prepares the
+[packet](../factoryline/data/cf-plan-intake/SKILL.md) for you. Confirm the
+specific preview with a name to record it. Leaving Plan Mode alone grants
+no approval. A changed packet needs a new review.
+
+**How CF connects the steps.** For a local requirements file, the read-only
+MCP call `factory.intake_status` with `prd_path` returns `status.plan_mode`.
+It includes question prompts, choices, gap codes and a source fingerprint.
+The command line supports the same preview and an explicit local handoff.
+
+```sh
+factory intake plan PRD.md --root . --json
+factory intake plan PRD.md --packet draft.json --root . --json
+# Use the exact packet_sha256 from the preview after the named reviewer agrees.
+factory intake plan PRD.md --packet draft.json --root . --approved-by "$OWNER" --approve-sha256 "$DIGEST" --json
+```
+
+Use `--packet -` for standard input. Keep drafts private and within 64 KiB
+of UTF-8 text. CF returns the paths to the confirmation, the plan and their local
+handoff record. Use the returned paths with the following commands when ready.
+
+```sh
+factory product compile PRD.md --root . --intake "$CONFIRMATION" --json
+factory plan verify --root . --plan "$PLAN" --base main --json
+```
+
+Review uses the exported plan in its original handoff directory to detect
+changes to the PRD, approval evidence or scope. Check the reported gaps against
+the actual diff. A local name and hash record the decision without authenticating
+the person. The handoff starts no mission, test run, deployment or paid call.
+
 ## Recommended sequence
 
 ```powershell

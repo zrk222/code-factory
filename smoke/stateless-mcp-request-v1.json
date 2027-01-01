@@ -3,7 +3,7 @@
     {
       "name": "stateless_mcp_request",
       "kind": "python",
-      "run": "import pytest\nassert pytest.main(['-q', 'tests/test_mcp_stateless.py']) == 0\nprint('STATELESS_MCP_REQUEST_PASS')\n",
+      "run": "import pytest\nassert pytest.main(['-q', 'tests/test_mcp.py']) == 0\nprint('STATELESS_MCP_REQUEST_PASS')\n",
       "expect_exit": 0,
       "expect_stdout": "STATELESS_MCP_REQUEST_PASS",
       "timeout_s": 120,

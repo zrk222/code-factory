@@ -1,11 +1,31 @@
 # FactoryLine for JetBrains IDEs
 
+New to the project? Follow a finding from the active file to its next check. Reviewing a busy branch? Scope Junie to a Change List and compare results in Live. The companion CLI runs Assembly.
+
+**Lower API costs with shorter reports.** On one Codex installation, 1,590 briefs
+contained **59,939,119 fewer tokens** than full reports. At $2 per million
+input tokens, that could save **$119.88** if every brief replaced a full report.
+[See the 30-day projection and pricing assumptions](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#api-cost-estimates).
+Subscription quotas vary and fixed fees may stay the same.
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+
+Share the verdict with Junie and open the full report for details. In a three-report CLI sample, CF briefs used [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (36,124 to 871) and kept every verdict.
+
 Your change is ready for a closer look. Open the current diff or active file,
 follow the local findings and evidence, and choose your next repair. Keep an
 agent handoff inside one selected Change List, then bring it back for review
 before deciding what to apply. FactoryLine keeps that decision with you.
 
 Catch AI-generated tests that could never fail — before review. FactoryLine keeps local review evidence beside your code: see what changed, which evidence is available, what remains unproven, and the next review step.
+
+**[Explore the Code Factory preview](https://github.com/zrk222/code-factory/blob/main/docs/PREVIEW.md)** ·
+[Read the Prestige design review (3-page PDF)](https://github.com/zrk222/code-factory/blob/main/docs/assets/prestige-design-review.pdf)
+
+Use the tool window to follow a change from its diff to a local receipt.
+The preview shows what the companion tools add, from acceptance checks
+and compiled rules to mobile build evidence. The PDF pairs a strict
+critique with phone captures of the same page.
 
 ## Review the change in front of you
 
@@ -14,6 +34,24 @@ Catch AI-generated tests that could never fail — before review. FactoryLine ke
 3. In **Proof Review**, choose **Review Current Diff** or **Review This File**. Inspect structured findings, changed paths, unproven claims, and the suggested next action. Open a changed file, copy a handoff brief, or save a local JSON, Markdown, and Mermaid review packet.
 
 A readable receipt is not automatically trusted: it remains unassessed until a verification path checks it. Missing, stale, unavailable, or unbound evidence stays incomplete. Proof Review analyzes local evidence; it does not run tests or decide whether a release is ready.
+
+## Keep the editor responsive
+
+New CLI checks reserve one logical CPU where possible. Indexing halves
+the remaining budget. Power Save Mode limits a new check to one worker.
+Overlapping checks receive a smaller share when they start. The core can
+lower this again for available memory, CPU load or configured worker limits.
+These are cooperative CF worker limits, not OS reservations. They never change
+IDE indexing settings, the JVM or an existing process.
+
+## Review one item at a time
+
+In **Proof Review → Focus**, use Previous and Next to move through the
+highest-priority findings, then unproven claims. The bar shows your reading
+position. Only the matching verified retry in Live earns repair credit.
+**Copy for Junie** copies one bounded item and its review digest. Inspect
+it before sharing. Junie does not receive the full report, run tests or make
+edits through this button. **Details** loads the original JSON on demand.
 
 ## Keep an AI repair inside scope
 
@@ -27,6 +65,12 @@ Use FactoryLine when you want to turn an outcome into a buildable starting point
 
 The adapter invokes the configured local `factory` executable after workspace confirmation. It does not upload project source or receipts, sign artifacts, or approve, publish, or deploy a release. Use your coding agent and analyzer as usual; FactoryLine displays the local evidence returned by its supported review commands.
 
+### RED-TEAM · 25-tool MCP security suite
+
+Use the optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) in the separate CLI to retrieve a brief and compare redacted reports in Graph Ops. Keep the service key out of prompts.
+
+**Free basic audit and two free deep reports per agent key.** This powerful suite stays private to limit misuse. Authorized reviews only. [See access options](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge).
+
 ## Saved workspace contents
 
 Local commands and Studio read files from disk. Before starting them, FactoryLine
@@ -39,9 +83,9 @@ workspace against subsequent edits. See the [JetBrains VFS persistence guidance]
 
 ## Install
 
-FactoryLine 1.4.0 pairs with Code Factory CLI 0.51.0. The CLI is installed
-separately and supports broader TypeScript, Ruby, Go and PHP analysis when the
-corresponding workers are configured.
+Install the local CLI from PyPI or the
+[Code Factory 0.56.8 release](https://github.com/zrk222/code-factory/releases/tag/v0.56.8),
+then configure the workers your project needs.
 
 In the Junie panel, preview the updated project manifest before installing it.
 The opt-in pack provides project guidance, local MCP registration and a read-only

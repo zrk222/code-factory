@@ -1,0 +1,17 @@
+name: launch-report
+modules:
+  - name: entitlement_http_server
+    path: factoryline/entitlement_http_server.py
+    imports: [factoryline.enterprise_receipts]
+    functions:
+      - name: _billing_transaction
+        args: [db, path, config, data]
+        doc: "Route paid reports separately from licence activation and seat claims."
+dependencies: []
+invariants:
+  - name: no_execution_or_seat_credentials
+    forbid_pattern: "subprocess|license_key|os.system|redteam_bridge"
+    scopes:
+      - module: entitlement_http_server
+        symbol: _billing_transaction
+        max_lines: 42

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -784,30 +785,41 @@ def test_runtime_admission_replay_never_reauthorizes_settled_or_blocked_work(tmp
     assert "action" not in blocked_replay
 
 
-def test_runtime_ledger_migrates_older_action_table(tmp_path):
-    import sqlite3
+def _action_columns(db: sqlite3.Connection) -> set[str]:
+    return {row[1] for row in db.execute("PRAGMA table_info(action)")}
 
+
+@pytest.mark.parametrize("has_admission", [False, True])
+def test_runtime_ledger_migrates_older_action_table(tmp_path, has_admission):
     from factoryline.loop_passport import _runtime_connection
 
     database = tmp_path / "legacy.sqlite"
     connection = sqlite3.connect(database)
-    connection.execute(
-        "CREATE TABLE action (action_digest TEXT PRIMARY KEY, request_sha256 TEXT NOT NULL, "
-        "estimate_json TEXT NOT NULL, actual_json TEXT, settlement_sha256 TEXT, "
-        "settlement_json TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL, settled_at TEXT)"
-    )
+    if has_admission:
+        connection.execute(
+            "CREATE TABLE action (action_digest TEXT PRIMARY KEY, request_sha256 TEXT NOT NULL, "
+            "estimate_json TEXT NOT NULL, admission_json TEXT, actual_json TEXT, settlement_sha256 TEXT, "
+            "settlement_json TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL, settled_at TEXT)"
+        )
+    else:
+        connection.execute(
+            "CREATE TABLE action (action_digest TEXT PRIMARY KEY, request_sha256 TEXT NOT NULL, "
+            "estimate_json TEXT NOT NULL, actual_json TEXT, settlement_sha256 TEXT, "
+            "settlement_json TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL, settled_at TEXT)"
+        )
+    before = {row[1] for row in connection.execute("PRAGMA table_info(action)")}
     connection.close()
+    assert ("admission_json" in before) is has_admission
+    assert "accounting_version" not in before
 
     migrated = _runtime_connection(database)
-    columns = {row[1] for row in migrated.execute("PRAGMA table_info(action)")}
+    columns = _action_columns(migrated)
     migrated.close()
-    assert "admission_json" in columns
-    assert "accounting_version" in columns
+    assert columns == before | {"admission_json", "accounting_version"}
 
 
 def _seed_admitted_runtime_action(tmp_path):
     import secrets
-    import sqlite3
 
     from factoryline.loop_passport import admit_budget_action, start_budget_session
 
@@ -820,15 +832,13 @@ def _seed_admitted_runtime_action(tmp_path):
         tmp_path, passport_path, run_id, action_id, estimate
     )
     assert admission["status"] == "ADMITTED"
-    return sqlite3, passport_path, run_id, action_id, Path(session["path"])
+    return passport_path, run_id, action_id, Path(session["path"])
 
 
 def test_runtime_corrupt_usage_row_returns_incomplete(tmp_path):
     from factoryline.loop_passport import budget_session_status
 
-    sqlite3, passport_path, run_id, _, database = _seed_admitted_runtime_action(
-        tmp_path
-    )
+    passport_path, run_id, _, database = _seed_admitted_runtime_action(tmp_path)
     with sqlite3.connect(database) as connection:
         connection.execute("UPDATE action SET estimate_json = '{}' ")
 
@@ -837,35 +847,35 @@ def test_runtime_corrupt_usage_row_returns_incomplete(tmp_path):
     assert "RUNTIME_SESSION_INCOMPLETE" in result["markers"]
 
 
-def test_runtime_malformed_legacy_session_limits_return_incomplete(tmp_path):
+@pytest.mark.parametrize(
+    ("target", "value"),
+    [
+        pytest.param(
+            "session",
+            '{"iterations": 10}',
+            id="test_runtime_malformed_legacy_session_limits_return_incomplete",
+        ),
+        pytest.param(
+            "action",
+            "{}",
+            id="test_runtime_malformed_legacy_action_values_return_incomplete",
+        ),
+    ],
+)
+def test_runtime_malformed_legacy(target, value, tmp_path):
     from factoryline.loop_passport import budget_session_status
 
-    sqlite3, passport_path, run_id, _, database = _seed_admitted_runtime_action(
-        tmp_path
-    )
+    passport_path, run_id, _, database = _seed_admitted_runtime_action(tmp_path)
     with sqlite3.connect(database) as connection:
-        connection.execute(
-            "UPDATE session SET limits_json = ?, accounting_version = 1",
-            ('{"iterations": 10}',),
-        )
-
-    result = budget_session_status(tmp_path, passport_path, run_id)
-    assert result["status"] == "INCOMPLETE"
-    assert "RUNTIME_SESSION_INCOMPLETE" in result["markers"]
-    assert result["error"] == "runtime ledger unavailable: ValueError"
-
-
-def test_runtime_malformed_legacy_action_values_return_incomplete(tmp_path):
-    from factoryline.loop_passport import budget_session_status
-
-    sqlite3, passport_path, run_id, _, database = _seed_admitted_runtime_action(
-        tmp_path
-    )
-    with sqlite3.connect(database) as connection:
-        connection.execute(
-            "UPDATE action SET estimate_json = ?, accounting_version = 1",
-            ("{}",),
-        )
+        if target == "session":
+            connection.execute(
+                "UPDATE session SET limits_json = ?, accounting_version = 1", (value,)
+            )
+        else:
+            assert target == "action"
+            connection.execute(
+                "UPDATE action SET estimate_json = ?, accounting_version = 1", (value,)
+            )
 
     result = budget_session_status(tmp_path, passport_path, run_id)
     assert result["status"] == "INCOMPLETE"
@@ -879,9 +889,7 @@ def test_runtime_malformed_legacy_receipt_returns_incomplete(tmp_path, field):
 
     from factoryline.loop_passport import budget_session_status
 
-    sqlite3, passport_path, run_id, _, database = _seed_admitted_runtime_action(
-        tmp_path
-    )
+    passport_path, run_id, _, database = _seed_admitted_runtime_action(tmp_path)
     with sqlite3.connect(database) as connection:
         row = connection.execute("SELECT admission_json FROM action").fetchone()
         receipt = json.loads(row[0])
@@ -889,9 +897,10 @@ def test_runtime_malformed_legacy_receipt_returns_incomplete(tmp_path, field):
             receipt["action"].pop("usage")
         else:
             receipt.pop(field)
+        receipt_values = (json.dumps(receipt),)
         connection.execute(
             "UPDATE action SET admission_json = ?, accounting_version = 1",
-            (json.dumps(receipt),),
+            receipt_values,
         )
 
     result = budget_session_status(tmp_path, passport_path, run_id)
@@ -905,9 +914,7 @@ def test_runtime_settled_replay_rejects_tampered_aggregate_receipt(tmp_path, fie
 
     from factoryline.loop_passport import admit_budget_action, settle_budget_action
 
-    sqlite3, passport_path, run_id, action_id, database = _seed_admitted_runtime_action(
-        tmp_path
-    )
+    passport_path, run_id, action_id, database = _seed_admitted_runtime_action(tmp_path)
     actual = {"iterations": 1, "wall_seconds": 2, "tokens": 3, "cost_usd": 0.2}
     assert (
         settle_budget_action(tmp_path, passport_path, run_id, action_id, actual)[
@@ -919,9 +926,8 @@ def test_runtime_settled_replay_rejects_tampered_aggregate_receipt(tmp_path, fie
         row = connection.execute("SELECT settlement_json FROM action").fetchone()
         receipt = json.loads(row[0])
         receipt[field]["tokens"] = 999
-        connection.execute(
-            "UPDATE action SET settlement_json = ?", (json.dumps(receipt),)
-        )
+        receipt_values = (json.dumps(receipt),)
+        connection.execute("UPDATE action SET settlement_json = ?", receipt_values)
 
     replay = admit_budget_action(
         tmp_path,
@@ -937,9 +943,7 @@ def test_runtime_settled_replay_rejects_tampered_aggregate_receipt(tmp_path, fie
 def test_runtime_missing_replay_receipt_returns_incomplete(tmp_path):
     from factoryline.loop_passport import admit_budget_action
 
-    sqlite3, passport_path, run_id, action_id, database = _seed_admitted_runtime_action(
-        tmp_path
-    )
+    passport_path, run_id, action_id, database = _seed_admitted_runtime_action(tmp_path)
     with sqlite3.connect(database) as connection:
         connection.execute("UPDATE action SET admission_json = NULL")
 
@@ -959,9 +963,7 @@ def test_runtime_settled_replay_rejects_receipt_that_claims_admitted(tmp_path):
 
     from factoryline.loop_passport import admit_budget_action, settle_budget_action
 
-    sqlite3, passport_path, run_id, action_id, database = _seed_admitted_runtime_action(
-        tmp_path
-    )
+    passport_path, run_id, action_id, database = _seed_admitted_runtime_action(tmp_path)
     estimate = {"iterations": 1, "wall_seconds": 1, "tokens": 1, "cost_usd": 0.1}
     settled = settle_budget_action(tmp_path, passport_path, run_id, action_id, estimate)
     assert settled["status"] == "SETTLED"
@@ -970,9 +972,10 @@ def test_runtime_settled_replay_rejects_receipt_that_claims_admitted(tmp_path):
         receipt = json.loads(row[0])
         receipt["status"] = "ADMITTED"
         receipt["action"]["status"] = "ADMITTED"
+        receipt_values = (json.dumps(receipt),)
         connection.execute(
             "UPDATE action SET settlement_json = ?",
-            (json.dumps(receipt),),
+            receipt_values,
         )
 
     result = admit_budget_action(tmp_path, passport_path, run_id, action_id, estimate)
@@ -984,9 +987,7 @@ def test_runtime_settled_replay_rejects_receipt_that_claims_admitted(tmp_path):
 def test_runtime_admission_replay_rejects_corrupt_request_digest(tmp_path):
     from factoryline.loop_passport import admit_budget_action
 
-    sqlite3, passport_path, run_id, action_id, database = _seed_admitted_runtime_action(
-        tmp_path
-    )
+    passport_path, run_id, action_id, database = _seed_admitted_runtime_action(tmp_path)
     with sqlite3.connect(database) as connection:
         connection.execute("UPDATE action SET request_sha256 = ?", ("0" * 64,))
 
@@ -1004,9 +1005,7 @@ def test_runtime_admission_replay_rejects_corrupt_request_digest(tmp_path):
 def test_runtime_settlement_replay_rejects_corrupt_measurement_digest(tmp_path):
     from factoryline.loop_passport import settle_budget_action
 
-    sqlite3, passport_path, run_id, action_id, database = _seed_admitted_runtime_action(
-        tmp_path
-    )
+    passport_path, run_id, action_id, database = _seed_admitted_runtime_action(tmp_path)
     actual = {"iterations": 1, "wall_seconds": 1, "tokens": 1, "cost_usd": 0.1}
     assert (
         settle_budget_action(tmp_path, passport_path, run_id, action_id, actual)[
@@ -1029,18 +1028,15 @@ def test_runtime_settlement_replay_requires_overrun_marker_for_overrun_status(
 
     from factoryline.loop_passport import admit_budget_action, settle_budget_action
 
-    sqlite3, passport_path, run_id, action_id, database = _seed_admitted_runtime_action(
-        tmp_path
-    )
+    passport_path, run_id, action_id, database = _seed_admitted_runtime_action(tmp_path)
     estimate = {"iterations": 1, "wall_seconds": 1, "tokens": 1, "cost_usd": 0.1}
     settle_budget_action(tmp_path, passport_path, run_id, action_id, estimate)
     with sqlite3.connect(database) as connection:
         row = connection.execute("SELECT settlement_json FROM action").fetchone()
         receipt = json.loads(row[0])
         receipt["status"] = "BUDGET_EXCEEDED"
-        connection.execute(
-            "UPDATE action SET settlement_json = ?", (json.dumps(receipt),)
-        )
+        receipt_values = (json.dumps(receipt),)
+        connection.execute("UPDATE action SET settlement_json = ?", receipt_values)
 
     result = admit_budget_action(tmp_path, passport_path, run_id, action_id, estimate)
     assert result["status"] == "INCOMPLETE"
@@ -1052,18 +1048,15 @@ def test_runtime_settlement_replay_rejects_spurious_overrun_marker(tmp_path):
 
     from factoryline.loop_passport import admit_budget_action, settle_budget_action
 
-    sqlite3, passport_path, run_id, action_id, database = _seed_admitted_runtime_action(
-        tmp_path
-    )
+    passport_path, run_id, action_id, database = _seed_admitted_runtime_action(tmp_path)
     estimate = {"iterations": 1, "wall_seconds": 1, "tokens": 1, "cost_usd": 0.1}
     settle_budget_action(tmp_path, passport_path, run_id, action_id, estimate)
     with sqlite3.connect(database) as connection:
         row = connection.execute("SELECT settlement_json FROM action").fetchone()
         receipt = json.loads(row[0])
         receipt["markers"].append("RUNTIME_OVERRUN_RECORDED")
-        connection.execute(
-            "UPDATE action SET settlement_json = ?", (json.dumps(receipt),)
-        )
+        receipt_values = (json.dumps(receipt),)
+        connection.execute("UPDATE action SET settlement_json = ?", receipt_values)
 
     result = admit_budget_action(tmp_path, passport_path, run_id, action_id, estimate)
     assert result["status"] == "INCOMPLETE"
@@ -1075,9 +1068,7 @@ def test_runtime_settlement_replay_rejects_forged_overrun_status_and_marker(tmp_
 
     from factoryline.loop_passport import admit_budget_action, settle_budget_action
 
-    sqlite3, passport_path, run_id, action_id, database = _seed_admitted_runtime_action(
-        tmp_path
-    )
+    passport_path, run_id, action_id, database = _seed_admitted_runtime_action(tmp_path)
     within_budget = {"iterations": 1, "wall_seconds": 1, "tokens": 1, "cost_usd": 0.1}
     settle_budget_action(tmp_path, passport_path, run_id, action_id, within_budget)
     with sqlite3.connect(database) as connection:
@@ -1085,9 +1076,8 @@ def test_runtime_settlement_replay_rejects_forged_overrun_status_and_marker(tmp_
         receipt = json.loads(row[0])
         receipt["status"] = "BUDGET_EXCEEDED"
         receipt["markers"].append("RUNTIME_OVERRUN_RECORDED")
-        connection.execute(
-            "UPDATE action SET settlement_json = ?", (json.dumps(receipt),)
-        )
+        receipt_values = (json.dumps(receipt),)
+        connection.execute("UPDATE action SET settlement_json = ?", receipt_values)
 
     result = admit_budget_action(
         tmp_path, passport_path, run_id, action_id, within_budget
@@ -1239,3 +1229,94 @@ def test_loop_runtime_cli_session_admit_settle_and_status(tmp_path, capsys):
         "tokens": 11,
         "cost_usd": "0.02",
     }
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "owner",
+        "autonomy",
+        "capabilities",
+        "approvals",
+        "validators",
+        "workspace",
+        "states",
+        "trigger",
+        "validation",
+        "scope_limits",
+    ],
+)
+def test_loop_passport_replays_every_manifest_claim(tmp_path, key):
+    import hashlib
+    from factoryline.loop_passport import _canonical
+
+    _, path = _runtime_passport(tmp_path)
+    document = json.loads(path.read_bytes())
+    document.pop("passport_sha256")
+    document[key] = "different"
+    document["passport_sha256"] = hashlib.sha256(_canonical(document)).hexdigest()
+    path.write_text(json.dumps(document), encoding="utf8")
+    result = verify_loop_passport(path)
+    assert not result["valid"]
+    assert any(key in item for item in result["errors"])
+
+
+def test_passport_swap_before_runtime_is_refused(tmp_path, monkeypatch):
+    from factoryline import loop_passport as loop
+
+    _, path = _runtime_passport(tmp_path)
+
+    def replace(target):
+        result = verify_loop_passport(target)
+        target.write_bytes(target.read_bytes() + b" ")
+        return result
+
+    monkeypatch.setattr(loop, "verify_loop_passport", replace)
+    with pytest.raises(ValueError, match="changed after verification"):
+        loop._runtime_payload(path)
+
+
+def test_loop_contract_rejects_ambiguous_or_excessive_bytes(tmp_path):
+    manifest, path = _runtime_passport(tmp_path)
+    raw = path.read_bytes()
+    path.write_bytes(b'{"verdict":"BLOCKED",' + raw.lstrip()[1:])
+    assert not verify_loop_passport(path)["valid"]
+    path.write_bytes(raw + b" " * 1_048_577)
+    assert not verify_loop_passport(path)["valid"]
+    path.write_bytes(raw)
+    manifest.write_bytes(b'{"owner":"unverified",' + manifest.read_bytes().lstrip()[1:])
+    with pytest.raises(ValueError, match="duplicate field"):
+        load_manifest(manifest)
+    assert not verify_loop_passport(path)["valid"]
+
+
+@pytest.mark.parametrize("raw", ["NaN", "Infinity", "-Infinity"])
+def test_runtime_decimal_units_rejects_non_finite_values(raw):
+    from decimal import Decimal
+    from factoryline.loop_passport import _runtime_decimal_units
+
+    with pytest.raises(ValueError, match="must be finite"):
+        _runtime_decimal_units(Decimal(raw), "cost_usd", 6)
+
+
+@pytest.mark.parametrize("status_only", [False, True])
+def test_runtime_rejects_missing_ledger_schema_before_read_or_write(
+    tmp_path, monkeypatch, status_only
+):
+    import secrets
+    from factoryline import loop_passport as ledger
+
+    _, passport = _runtime_passport(tmp_path)
+    run_id = secrets.token_hex(16)
+    assert ledger.start_budget_session(tmp_path, passport, run_id)["status"] == "ACTIVE"
+
+    def empty_connection(path, *, root):
+        return sqlite3.connect(tmp_path / "empty.sqlite")
+
+    monkeypatch.setattr(ledger, "_runtime_connection", empty_connection)
+    operation = (
+        ledger.budget_session_status if status_only else ledger.start_budget_session
+    )
+    failure = operation(tmp_path, passport, run_id)
+    assert failure["status"] == "INCOMPLETE"
+    assert failure["error"] == "runtime ledger unavailable: ValueError"

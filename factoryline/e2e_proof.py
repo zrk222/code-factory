@@ -11,51 +11,56 @@ artifacts supplied for that run.
 from __future__ import annotations
 
 from . import canonical_json_compat_bytes as _canonical
+from .prd_grill import ProductMissionError
 
-from base64 import b64decode, b64encode
+import ast
+import copy
+import io
+import tokenize
+import concurrent.futures
+from base64 import b64decode
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
-from time import perf_counter_ns
 from typing import Any
 from . import sha256_hex as _sha_bytes
-from . import CodedError
+from .assembly_process import proof_child_environment as proof_child_environment
+from .assembly_process import run_captured_command as _run_command
+from .assembly_process import run_supervised_command as run_supervised_command
+from .journey_proof import (
+    E2E_PROOF_AUTHORITY as AUTHORITY,
+    E2E_PROOF_RECEIPT_SCHEMA as E2E_PROOF_RECEIPT_SCHEMA,
+    E2EProofError as E2EProofError,
+    _e2e_markdown as _markdown,
+    _e2e_mermaid as _mermaid,
+    _reject_e2e_proof as _reject,
+    validate_e2e_proof_receipt as validate_e2e_proof_receipt,
+)
+from .repo_coordination import (
+    git_environment_without_overrides,
+    run_workspace_git,
+    workspace_path_without_links,
+)
+from .run_metrics import AdoptionError, record_adoption_event
+from . import compat_sha
+from .contract import write_atomic_json
+from .runtime_audit_common import validate_production_mutation_trial
+import shutil
+import stat
+import time
 
 
 E2E_PROOF_MANIFEST_SCHEMA = "factory.e2e_proof_manifest.v1"
-E2E_PROOF_RECEIPT_SCHEMA = "factory.e2e_proof_receipt.v1"
 MAX_TIMEOUT_SECONDS = 900
 MAX_ARGV_ITEMS = 64
 MAX_ARGV_ITEM_CHARS = 4096
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
-_SHA256 = re.compile(r"^[a-f0-9]{64}$")
-
-AUTHORITY = {
-    "execution": True,
-    "test_execution": True,
-    "approval": False,
-    "publication": False,
-    "deployment": False,
-    "signing": False,
-    "messaging": False,
-    "credential": False,
-    "connector": False,
-    "source_write": False,
-    "repair": False,
-}
-
-
-class E2EProofError(CodedError):
-    """A malformed manifest or tampered E2E Proof receipt."""
 
 
 def _sha(value: object) -> str:
     return _sha_bytes(_canonical(value))
-
-
-def _reject(code: str, message: str) -> None:
-    raise E2EProofError(code, message)
 
 
 def _workspace_path(
@@ -248,66 +253,6 @@ def validate_e2e_proof_manifest(root: Path, manifest_path: Path) -> dict[str, An
     }
 
 
-def _capture(value: bytes | str | None) -> bytes:
-    if value is None:
-        return b""
-    return value.encode("utf-8", errors="replace") if isinstance(value, str) else value
-
-
-def _run_command(
-    argv: list[str], *, cwd: Path, timeout_seconds: int
-) -> tuple[dict[str, Any], dict[str, str]]:
-    started = perf_counter_ns()
-    try:
-        completed = subprocess.run(
-            argv,
-            cwd=str(cwd),
-            shell=False,
-            capture_output=True,
-            timeout=timeout_seconds,
-            check=False,
-        )
-        stdout, stderr = _capture(completed.stdout), _capture(completed.stderr)
-        status = "completed"
-        exit_code: int | None = completed.returncode
-    except subprocess.TimeoutExpired as exc:
-        stdout, stderr = _capture(exc.stdout), _capture(exc.stderr)
-        status, exit_code = "timed_out", None
-    except OSError as exc:
-        stdout, stderr = (
-            b"",
-            f"E2E_COMMAND_ERROR: {exc}".encode("utf-8", errors="replace"),
-        )
-        status, exit_code = "spawn_error", None
-    duration_ms = (perf_counter_ns() - started) // 1_000_000
-    captures = {
-        "stdout": b64encode(stdout).decode("ascii"),
-        "stderr": b64encode(stderr).decode("ascii"),
-    }
-    return {
-        "argv": list(argv),
-        "status": status,
-        "exit_code": exit_code,
-        "duration_ms": duration_ms,
-        "stdout_sha256": _sha_bytes(stdout),
-        "stderr_sha256": _sha_bytes(stderr),
-    }, captures
-
-
-def run_supervised_command(
-    argv: list[str], *, cwd: Path, timeout_seconds: int
-) -> dict[str, Any]:
-    """Run one caller-approved no-shell argv and return bounded, log-free facts."""
-    result, _captures = _run_command(argv, cwd=cwd, timeout_seconds=timeout_seconds)
-    return {
-        "exit_code": result["exit_code"],
-        "timed_out": result["status"] == "timed_out",
-        "launch_error": result["status"] == "spawn_error",
-        "stdout_sha256": result["stdout_sha256"],
-        "stderr_sha256": result["stderr_sha256"],
-    }
-
-
 def _artifact_hashes(
     root: Path, artifact_paths: list[str]
 ) -> tuple[list[dict[str, str]], list[str]]:
@@ -338,46 +283,6 @@ def _terminal(
     return "proof_pass", "E2E_PROOF_PASS", True
 
 
-def _mermaid(receipt: dict[str, Any]) -> str:
-    marker = receipt["marker"]
-    return "\n".join(
-        [
-            "flowchart LR",
-            '  P["Approved positive command"] --> POS["Positive result"]',
-            '  N["Declared negative mutation"] --> NEG["Negative result"]',
-            '  POS --> G["Native E2E Proof Gate"]',
-            "  NEG --> G",
-            f'  G --> R["{marker}"]',
-            '  R --> H["Human release decision remains external"]',
-            "",
-        ]
-    )
-
-
-def _markdown(receipt: dict[str, Any]) -> str:
-    manifest = receipt["manifest"]
-    return "\n".join(
-        [
-            "# E2E Proof Gate",
-            "",
-            f"- Proof ID: `{manifest['id']}`",
-            f"- Approver: `{manifest['approval']['approved_by']}`",
-            f"- Result: `{receipt['marker']}` ({'passing' if receipt['ok'] else 'non-passing'})",
-            f"- Receipt SHA-256: `{receipt['receipt_sha256']}`",
-            "",
-            "## Command evidence",
-            "",
-            f"- Positive: `{receipt['commands']['positive']['status']}`, exit `{receipt['commands']['positive']['exit_code']}`",
-            f"- Negative: `{receipt['commands']['negative']['status']}`, exit `{receipt['commands']['negative']['exit_code']}`",
-            "",
-            "## Scope limit",
-            "",
-            "This receipt proves only the declared local command pair and captured output digests. It does not enforce egress, isolate a browser or host, approve a merge, or establish production readiness.",
-            "",
-        ]
-    )
-
-
 def _public(receipt: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in receipt.items() if key != "_captures"}
 
@@ -386,7 +291,6 @@ def verify_e2e_proof(
     root: Path, manifest_path: Path, *, parallel: bool = False
 ) -> dict[str, Any]:
     """Run the exact approved E2E command pair and return a bounded receipt."""
-    from concurrent.futures import ThreadPoolExecutor
 
     workspace = Path(root).resolve()
     manifest = validate_e2e_proof_manifest(workspace, manifest_path)
@@ -394,7 +298,7 @@ def verify_e2e_proof(
         workspace, manifest["working_directory"], "working_directory", directory=True
     )
     if parallel and not manifest["artifact_paths"]:
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             pos_future = pool.submit(
                 _run_command,
                 manifest["positive"]["argv"],
@@ -448,126 +352,6 @@ def verify_e2e_proof(
         "positive": positive_captures,
         "negative": negative_captures,
     }
-    return receipt
-
-
-def _validate_receipt_shape(value: object) -> dict[str, Any]:
-    if not isinstance(value, dict) or value.get("schema") != E2E_PROOF_RECEIPT_SCHEMA:
-        _reject(
-            "E2E_PROOF_RECEIPT_INVALID",
-            f"a {E2E_PROOF_RECEIPT_SCHEMA} payload is required",
-        )
-    required = {
-        "schema",
-        "marker",
-        "ok",
-        "run_state",
-        "manifest",
-        "commands",
-        "artifacts",
-        "missing_artifacts",
-        "authority",
-        "scope_limits",
-        "receipt_sha256",
-        "mermaid",
-        "receipt_markdown",
-    }
-    allowed = required | {"_captures"}
-    if not required.issubset(value) or set(value) - allowed:
-        _reject(
-            "E2E_PROOF_RECEIPT_INVALID", "receipt has unsupported or missing fields"
-        )
-    if value["authority"] != AUTHORITY:
-        _reject("E2E_PROOF_RECEIPT_INVALID", "E2E Proof authority boundary changed")
-    return value
-
-
-def _validate_receipt_hash(value: dict[str, Any]) -> None:
-    required = set(value) - {"_captures"}
-    core = {
-        key: value[key]
-        for key in required - {"receipt_sha256", "mermaid", "receipt_markdown"}
-    }
-    if not isinstance(value["receipt_sha256"], str) or not _SHA256.fullmatch(
-        value["receipt_sha256"]
-    ):
-        _reject(
-            "E2E_PROOF_RECEIPT_INVALID",
-            "receipt_sha256 must be a lowercase SHA-256 digest",
-        )
-    if value["receipt_sha256"] != _sha(core):
-        _reject("E2E_PROOF_RECEIPT_INVALID", "receipt SHA-256 does not match")
-
-
-def _validate_receipt_result(value: dict[str, Any]) -> None:
-    expected = {
-        "positive_timeout": ("E2E_POSITIVE_TIMEOUT", False),
-        "positive_nonzero": ("E2E_POSITIVE_FAILED", False),
-        "negative_timeout": ("E2E_NEGATIVE_TIMEOUT", False),
-        "negative_zero": ("HOLLOW_E2E_TEST", False),
-        "artifact_missing": ("E2E_ARTIFACT_MISSING", False),
-        "proof_pass": ("E2E_PROOF_PASS", True),
-    }
-    state = value["run_state"]
-    if (
-        not isinstance(value["ok"], bool)
-        or state not in expected
-        or (value["marker"], value["ok"]) != expected[state]
-    ):
-        _reject(
-            "E2E_PROOF_RECEIPT_INVALID", "marker, ok, and run_state are inconsistent"
-        )
-
-
-def _validate_receipt_views(value: dict[str, Any]) -> None:
-    if not isinstance(value["mermaid"], str) or not isinstance(
-        value["receipt_markdown"], str
-    ):
-        _reject("E2E_PROOF_RECEIPT_INVALID", "receipt views must be strings")
-    if value["mermaid"] != _mermaid(value) or value["receipt_markdown"] != _markdown(
-        value
-    ):
-        _reject(
-            "E2E_PROOF_RECEIPT_INVALID",
-            "receipt Markdown or Mermaid does not match the receipt facts",
-        )
-
-
-def _validate_captures(value: dict[str, Any]) -> None:
-    captures = value.get("_captures")
-    if captures is None:
-        return
-    if not isinstance(captures, dict) or set(captures) != {"positive", "negative"}:
-        _reject(
-            "E2E_PROOF_RECEIPT_INVALID",
-            "private captures must contain positive and negative command output",
-        )
-    for name in ("positive", "negative"):
-        capture = captures[name]
-        if not isinstance(capture, dict) or set(capture) != {"stdout", "stderr"}:
-            _reject("E2E_PROOF_RECEIPT_INVALID", f"private {name} capture is invalid")
-        for stream in ("stdout", "stderr"):
-            try:
-                raw = b64decode(capture[stream].encode("ascii"), validate=True)
-            except (AttributeError, ValueError) as exc:
-                raise E2EProofError(
-                    "E2E_PROOF_RECEIPT_INVALID",
-                    f"private {name} {stream} capture is invalid base64",
-                ) from exc
-            if _sha_bytes(raw) != value["commands"][name][f"{stream}_sha256"]:
-                _reject(
-                    "E2E_PROOF_RECEIPT_INVALID",
-                    f"private {name} {stream} capture hash does not match",
-                )
-
-
-def validate_e2e_proof_receipt(value: object) -> dict[str, Any]:
-    """Verify the canonical public receipt and any optional private captures."""
-    receipt = _validate_receipt_shape(value)
-    _validate_receipt_hash(receipt)
-    _validate_receipt_result(receipt)
-    _validate_receipt_views(receipt)
-    _validate_captures(receipt)
     return receipt
 
 
@@ -633,9 +417,14 @@ _NATIVE_SUFFIX = {
     "go": ".go",
     "php": ".php",
     "java": ".java",
+    "kotlin": ".kt",
     "rust": ".rs",
     "swift": ".swift",
+    "c": ".c",
+    "cpp": ".cpp",
 }
+_C_FAMILY_COMPILERS = {"c": ("clang", "c17"), "cpp": ("clang++", "c++17")}
+_MAVEN_PROOF_LANGUAGES = {"java", "kotlin"}
 _NATIVE_FLIPS = {
     "===": "!==",
     "!==": "===",
@@ -655,10 +444,9 @@ _NATIVE_FLIP_RE = re.compile(r"===|!==|<=|>=|!=|==|&&|\|\||<|>|\btrue\b|\bfalse\
 
 def read_native_manifest(root: Path, manifest_path: Path) -> tuple[bytes, dict]:
     """Validate a reviewed production mutation and a single named test."""
-    from .cli_ops import _janitor_inside
     from .runtime_audit_process import bounded_file_sha256
 
-    path = _janitor_inside(root, manifest_path)
+    path = workspace_path_without_links(root, manifest_path)
     if not path.is_file():
         raise ValueError("manifest must be a regular file")
     _, raw = bounded_file_sha256(path, 64_000, include_bytes=True)
@@ -699,8 +487,6 @@ def _validate_native_tool(manifest):
 
 
 def _validate_native_paths(root, manifest):
-    from .cli_ops import _janitor_inside
-
     language = manifest["language"]
     for key in ("test_path", "source_path"):
         relative = manifest[key]
@@ -708,10 +494,15 @@ def _validate_native_paths(root, manifest):
             not isinstance(relative, str)
             or not re.fullmatch(r"[\w./-]+", relative)
             or any(part in {"", ".", "..", ".git"} for part in relative.split("/"))
-            or Path(relative).suffix != _NATIVE_SUFFIX[language]
+            or Path(relative).suffix
+            not in (
+                {".cpp", ".cc", ".cxx"}
+                if language == "cpp"
+                else {_NATIVE_SUFFIX[language]}
+            )
         ):
             raise ValueError("invalid relative native source or test path")
-        if not _janitor_inside(root, Path(relative)).is_file():
+        if not workspace_path_without_links(root, Path(relative)).is_file():
             raise ValueError("selected test and source must be regular files")
 
 
@@ -741,15 +532,12 @@ def _validate_native_flip(manifest):
 
 
 def _native_snapshot_paths(root, paths):
-    from .adoption import _t3_git_environment
-    from .cli_ops import _janitor_git
-
     if paths is None:
-        env = _t3_git_environment()
-        if _janitor_git(root, "rev-parse", "--show-prefix", env=env).strip():
+        env = git_environment_without_overrides()
+        if run_workspace_git(root, "rev-parse", "--show-prefix", env=env).strip():
             raise ValueError("run native first-proof from the Git project root")
         paths = (
-            _janitor_git(root, "ls-files", "--cached", "-z", env=env)
+            run_workspace_git(root, "ls-files", "--cached", "-z", env=env)
             .decode()
             .split("\0")[:-1]
         )
@@ -759,8 +547,6 @@ def _native_snapshot_paths(root, paths):
 
 
 def _native_entry_path(root, name):
-    from .cli_ops import _janitor_inside
-
     relative = Path(name)
     if (
         relative.is_absolute()
@@ -769,7 +555,7 @@ def _native_entry_path(root, name):
         or ".git" in relative.parts
     ):
         raise ValueError("invalid native snapshot path")
-    path = _janitor_inside(root, relative)
+    path = workspace_path_without_links(root, relative)
     if not path.is_file():
         raise ValueError("snapshot entry must be a regular file")
     return path
@@ -791,8 +577,6 @@ def _native_files(root, paths):
 
 
 def _native_inputs_digest(files):
-    from . import compat_sha
-
     return compat_sha(
         [
             {"path": name, "sha256": _sha_bytes(data)}
@@ -803,7 +587,6 @@ def _native_inputs_digest(files):
 
 def native_snapshot_sha256(root: Path, snapshot_paths=None) -> str:
     """Recompute the reviewed project input binding without executing its code."""
-    from . import compat_sha
     from .runtime_audit_process import bounded_file_sha256
 
     resolved = root.resolve(strict=True)
@@ -826,8 +609,6 @@ MAX_MAVEN_COPY_QUEUE = 64
 
 
 def _maven_reap(futures, *, block=False):
-    import concurrent.futures
-
     if not futures:
         return
     if block:
@@ -854,8 +635,6 @@ def _maven_entry_identity(info):
 
 
 def _maven_posix_copy_stream(original, copied_file, expected):
-    import os
-
     copied = 0
     while chunk := original.read(min(1024 * 1024, expected[3] - copied + 1)):
         copied += len(chunk)
@@ -869,8 +648,6 @@ def _maven_posix_copy_stream(original, copied_file, expected):
 
 
 def _maven_posix_copy_file(descriptor, target, expected):
-    import os
-
     output, original, created = None, None, False
     try:
         if _maven_entry_identity(os.fstat(descriptor)) != expected:
@@ -895,8 +672,6 @@ def _maven_posix_copy_file(descriptor, target, expected):
 
 
 def _maven_posix_open_directory(root, relative, identities):
-    import os
-
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     descriptor, current = os.dup(root), Path()
     try:
@@ -1296,8 +1071,6 @@ def _maven_windows_scan_directory(api, handle, relative, expected, volume, state
 
 
 def _maven_windows_repository(source, destination):
-    import concurrent.futures
-
     api = _maven_windows_api()
     try:
         root_handle, root_info = _maven_windows_open_root(api, source)
@@ -1338,8 +1111,6 @@ def _maven_windows_repository(source, destination):
 
 
 def _maven_posix_open_root(source, directory_flags):
-    import os
-
     parent = os.open("/", directory_flags)
     try:
         for name in source.parts[1:-1]:
@@ -1355,8 +1126,6 @@ def _maven_posix_open_root(source, directory_flags):
 def _maven_posix_open_entry(
     current, name, info, is_directory, directory_flags, file_flags
 ):
-    import os
-
     try:
         descriptor = os.open(
             name, directory_flags if is_directory else file_flags, dir_fd=current
@@ -1371,9 +1140,6 @@ def _maven_posix_open_entry(
 
 
 def _maven_posix_copy_entry(current, name, relative, state, pool):
-    import os
-    import stat
-
     try:
         info = os.stat(name, dir_fd=current, follow_symlinks=False)
     except OSError as exc:
@@ -1413,8 +1179,6 @@ def _maven_posix_copy_entry(current, name, relative, state, pool):
 
 
 def _maven_posix_scan_directory(current, relative, expected, state, pool):
-    import os
-
     with os.scandir(current) as children:
         for child in children:
             state["entries"] += 1
@@ -1426,8 +1190,6 @@ def _maven_posix_scan_directory(current, relative, expected, state, pool):
 
 
 def _maven_posix_verify_directories(root, state):
-    import os
-
     for relative, expected in state["identities"].items():
         current = _maven_posix_open_directory(root, relative, state["identities"])
         try:
@@ -1438,9 +1200,6 @@ def _maven_posix_verify_directories(root, state):
 
 
 def _maven_posix_repository(source, destination):
-    import concurrent.futures
-    import os
-
     if not all(hasattr(os, name) for name in ("O_NOFOLLOW", "O_DIRECTORY")):
         raise ValueError("safe Maven-cache isolation is unavailable on this platform")
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -1480,7 +1239,6 @@ def _maven_posix_repository(source, destination):
 
 def _private_maven_repository(parent, phase):
     """Copy the bounded offline cache to isolated, identity-checked files."""
-    import os
 
     source = Path.home() / ".m2" / "repository"
     destination = parent / (phase + "-maven-repository")
@@ -1496,8 +1254,6 @@ def _private_maven_repository(parent, phase):
 
 
 def _cargo_proof_tool(tool):
-    import shutil
-
     # A rustup shim cannot find the user's installation under the trial home.
     rustup = Path(tool).with_name("rustup" + Path(tool).suffix)
     if not rustup.is_file():
@@ -1545,8 +1301,6 @@ def _cargo_proof_command(tool, test, name, reports):
 
 
 def _swift_proof_command(tool, test, name, reports):
-    import os
-
     if not test.parts or test.parts[0] != "Tests" or not test.stem.isidentifier():
         raise ValueError("select an XCTest class file under Tests/")
 
@@ -1571,8 +1325,6 @@ def _swift_proof_command(tool, test, name, reports):
 
 
 def _native_command(manifest, reports, maven_repository=None):
-    import shutil
-
     language = manifest["language"]
     test = Path(manifest["test_path"])
     name = manifest["test_name"]
@@ -1581,6 +1333,7 @@ def _native_command(manifest, reports, maven_repository=None):
         "go": "go",
         "php": "phpunit",
         "java": "mvn",
+        "kotlin": "mvn",
         "rust": "cargo",
         "swift": "swift",
     }[language]
@@ -1629,6 +1382,7 @@ def _native_command(manifest, reports, maven_repository=None):
             "--offline",
             "--batch-mode",
             "-Dmaven.repo.local=" + str(maven_repository),
+            *(["-Dkotlin.compiler.daemon=false"] if language == "kotlin" else []),
             f"-Dtest={test.stem}#{name}",
             "test",
         ]
@@ -1667,7 +1421,7 @@ def _native_xml_result(language, reports, trial, test, name, *, stdout=""):
     )
     if len(files) != 1:
         return "incomplete"
-    base = trial if language == "java" else reports
+    base = trial if language in _MAVEN_PROOF_LANGUAGES else reports
     if not regular_target_within(base, files[0]):
         return "incomplete"
     _, raw = bounded_file_sha256(files[0], 2_000_000, include_bytes=True)
@@ -1768,7 +1522,7 @@ def _cargo_assertion(stdout, trial, test, name):
 def _native_observation(manifest, stdout, reports, trial):
     language, name = manifest["language"], manifest["test_name"]
     test = Path(manifest["test_path"])
-    if language in {"php", "java", "swift"}:
+    if language in _MAVEN_PROOF_LANGUAGES or language in {"php", "swift"}:
         return _native_xml_result(language, reports, trial, test, name, stdout=stdout)
     if language == "rust":
         return _cargo_observation(stdout, trial, test, name)
@@ -1834,12 +1588,106 @@ def _write_trial_tree(trial: Path, files: dict[str, bytes]) -> None:
 
 def _windows_swift_sdk() -> Path | None:
     """Locate the installed SDK for SwiftPM's native XCTest discovery."""
-    import os
 
     # SwiftPM discovers the Windows XCTest overlay from SDKROOT. The --sdk
     # option selects a custom toolchain and disables that discovery.
     sdk = os.environ.get("SDKROOT") if os.name == "nt" else None
     return Path(sdk).resolve(strict=True) if sdk else None
+
+
+def _windows_c_sdk_args() -> list[str]:
+    # The bounded runner strips inherited compiler environment variables.
+    # Forward the configured SDK search paths as explicit tool arguments.
+    return [
+        arg
+        for variable, flag in (("INCLUDE", "-isystem"), ("LIB", "-L"))
+        for directory in dict.fromkeys(
+            map(Path, os.environ.get(variable, "").split(os.pathsep))
+        )
+        if directory.is_absolute() and directory.is_dir()
+        for arg in (flag, str(directory))
+    ]
+
+
+def _c_family_trial(trial, reports, phase, manifest):
+    """Build and execute just the two reviewed translation units and a named harness."""
+
+    from .runtime_audit_process import (
+        bounded_file_sha256,
+        run_bounded_command,
+        validate_production_mutation_process,
+    )
+
+    compiler, standard = _C_FAMILY_COMPILERS[manifest["language"]]
+    tool = shutil.which(compiler)
+    if not tool:
+        raise ValueError(f"{compiler} unavailable")
+    name = manifest["test_name"]
+    wrapper = reports / (".factory-driver" + _NATIVE_SUFFIX[manifest["language"]])
+    wrapper.write_text(
+        "#include <stdio.h>\n"
+        f"int {name}(void);\n"
+        f"int main(void) {{ int status = {name}(); "
+        f'printf("FACTORY_NATIVE_TEST {name} %d\\n", status); return status; }}\n',
+        encoding="utf-8",
+    )
+    binary = reports / ("native-test.exe" if os.name == "nt" else "native-test")
+    timeout = manifest.get("timeout_s", 60)
+    deadline = time.monotonic() + timeout
+    build = run_bounded_command(
+        [
+            tool,
+            f"-std={standard}",
+            "-I.",
+            f"-I{Path(manifest['source_path']).parent}",
+            *(_windows_c_sdk_args() if os.name == "nt" else ()),
+            "./" + manifest["source_path"],
+            "./" + manifest["test_path"],
+            str(wrapper),
+            "-o",
+            str(binary),
+        ],
+        trial,
+        timeout,
+        reports / "build-runtime",
+        windows_compiler_discovery=os.name == "nt",
+    )
+    result = {
+        "phase": phase,
+        "observation": "incomplete",
+        "process": build,
+        "build": build,
+    }
+    remaining = int(deadline - time.monotonic())
+    if not (
+        validate_production_mutation_process(build)
+        and build["exit_code"] == 0
+        and binary.is_file()
+        and remaining > 0
+    ):
+        return {
+            **result,
+            "reason": "compiler failed, produced no executable, or exhausted the trial budget",
+        }
+    result["binary_sha256"] = bounded_file_sha256(binary, 64 * 1024 * 1024)
+    stdout = reports / "stdout"
+    process = run_bounded_command(
+        [str(binary)], trial, remaining, reports / "test-runtime", stdout_path=stdout
+    )
+    result["process"] = process
+    if validate_production_mutation_process(process):
+        code = process["exit_code"]
+        lines = stdout.read_text(encoding="utf-8", errors="replace").splitlines()
+        observations = [
+            line for line in lines if line.startswith("FACTORY_NATIVE_TEST ")
+        ]
+        if observations == [f"FACTORY_NATIVE_TEST {name} {code}"]:
+            result["observation"] = "passed" if code == 0 else "assertion"
+            return result
+    result["reason"] = (
+        "selected native test did not report a matching assertion outcome"
+    )
+    return result
 
 
 def _native_trial(parent, phase, files, manifest):
@@ -1852,13 +1700,14 @@ def _native_trial(parent, phase, files, manifest):
     reports.mkdir()
     trial.mkdir()
     _write_trial_tree(trial, files)
-    if (trial / "target/surefire-reports").exists() and manifest["language"] == "java":
+    if manifest["language"] in _C_FAMILY_COMPILERS:
+        return _c_family_trial(trial, reports, phase, manifest)
+    uses_maven = manifest["language"] in _MAVEN_PROOF_LANGUAGES
+    if uses_maven and (trial / "target/surefire-reports").exists():
         raise ValueError("pre-existing Surefire reports in native snapshot")
     try:
         maven_repository = (
-            _private_maven_repository(parent, phase)
-            if manifest["language"] == "java"
-            else None
+            _private_maven_repository(parent, phase) if uses_maven else None
         )
     except (OSError, ValueError) as exc:
         return {
@@ -1902,13 +1751,21 @@ def _reviewed_native_change(files, manifest, hashes):
         name not in files or hashes[name] != _sha_bytes(files[name]) for name in hashes
     ):
         raise ValueError("source and test must be present in the captured snapshot")
+    if manifest["language"] == "rust" and "Cargo.lock" not in files:
+        raise ValueError(
+            "Rust First Proof requires a root Cargo.lock in the Git snapshot. "
+            "Generate it with cargo generate-lockfile if needed, then stage it."
+        )
     test_pattern = {
         "go": r"(?m)^\s*func\s+%s\s*\(",
         "java": r"\bvoid\s+%s\s*\(",
+        "kotlin": r"\bfun\s+%s\s*\(",
         "php": r"\bfunction\s+%s\s*\(",
         "ruby": r"(?m)^\s*def\s+%s\b",
         "rust": r"(?m)^\s*fn\s+%s\s*\(",
         "swift": r"\bfunc\s+%s\s*\(",
+        "c": r"\bint\s+%s\s*\(\s*(?:void\s*)?\)\s*\{",
+        "cpp": r"\bint\s+%s\s*\(\s*(?:void\s*)?\)\s*\{",
     }[manifest["language"]]
     if not re.search(test_pattern % manifest["test_name"], files[test].decode("utf-8")):
         raise ValueError("selected test declaration missing from reviewed test file")
@@ -1919,7 +1776,6 @@ def _reviewed_native_change(files, manifest, hashes):
 
 
 def _run_reviewed_trials(files, manifest, mutant, phases):
-    from concurrent.futures import ThreadPoolExecutor
     from tempfile import TemporaryDirectory
 
     source = manifest["source_path"]
@@ -1934,7 +1790,7 @@ def _run_reviewed_trials(files, manifest, mutant, phases):
         ):
             mutant_inputs = {**files, source: mutant}
             if _native_trial is _DEFAULT_NATIVE_TRIAL:
-                with ThreadPoolExecutor(max_workers=2) as pool:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                     mut_fut = pool.submit(
                         _native_trial, base_dir, "mutant", mutant_inputs, manifest
                     )
@@ -1960,10 +1816,6 @@ def run_native_first_proof(
     root: Path, manifest_path: Path, *, out_dir: Path | None = None, snapshot_paths=None
 ) -> dict:
     """Execute baseline, reviewed mutant and clean recheck in separate disposable trees."""
-    from . import compat_sha
-    from .adoption import record_adoption_event
-    from .cli_ops import _janitor_inside
-    from .contract import write_atomic_json
     from .runtime_audit_process import bounded_file_sha256
 
     root = root.resolve(strict=True)
@@ -1972,8 +1824,8 @@ def run_native_first_proof(
     hashes = {
         name: bounded_file_sha256(root / name, 4_000_000) for name in (source, test)
     }
-    manifest_file = _janitor_inside(root, manifest_path)
-    destination = _janitor_inside(
+    manifest_file = workspace_path_without_links(root, manifest_path)
+    destination = workspace_path_without_links(
         root, out_dir or Path(".factory/first-proof"), missing=True
     )
     snapshot_sha256 = None
@@ -1983,10 +1835,15 @@ def run_native_first_proof(
         snapshot_sha256 = _native_inputs_digest(files)
         mutant = _reviewed_native_change(files, manifest, hashes)
         status = _run_reviewed_trials(files, manifest, mutant, phases)
+        if status == "INCOMPLETE":
+            reason = next((row["reason"] for row in phases if "reason" in row), "")
         if snapshot_sha256 != native_snapshot_sha256(root, snapshot_paths):
             raise ValueError("captured project inputs changed during proof")
         if bounded_file_sha256(manifest_file, 64_000) != _sha_bytes(raw) or any(
-            bounded_file_sha256(_janitor_inside(root, Path(name)), 4_000_000) != digest
+            bounded_file_sha256(
+                workspace_path_without_links(root, Path(name)), 4_000_000
+            )
+            != digest
             for name, digest in hashes.items()
         ):
             raise ValueError("manifest, source or test changed during proof")
@@ -2015,3 +1872,1886 @@ def run_native_first_proof(
             root, "first_proof_completed", evidence_sha256=receipt["receipt_sha256"]
         )
     return {**receipt, "receipt_path": str(path)}
+
+
+# Shared First Proof mutation and sandbox primitives for capture and repair replay.
+FIRST_PROOF_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".venv",
+        "venv",
+        "env",
+        ".env",
+        "node_modules",
+        ".factory",
+        "__pycache__",
+        ".tox",
+        ".nox",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        "build",
+        "dist",
+        "site-packages",
+        ".eggs",
+    }
+)
+FIRST_PROOF_MAX_SITES = 24
+FIRST_PROOF_MAX_COPY_BYTES = 300 * 1024 * 1024
+FIRST_PROOF_MAX_FUNCTION_LINES = 120
+
+
+def _first_proof_flip_ops() -> dict[type, type]:
+    pairs = [
+        (ast.Gt, ast.LtE),
+        (ast.Lt, ast.GtE),
+        (ast.Eq, ast.NotEq),
+        (ast.In, ast.NotIn),
+        (ast.Is, ast.IsNot),
+    ]
+    flips: dict[type, type] = {}
+    for left, right in pairs:
+        flips[left], flips[right] = right, left
+    return flips
+
+
+def _first_proof_site_kind(node: Any, flips: dict[type, type]) -> int | None:
+    """0 = comparison, 1 = and/or, 2 = non-None return; None when not mutable."""
+    if isinstance(node, ast.Compare) and type(node.ops[0]) in flips:
+        return 0
+    if isinstance(node, ast.BoolOp):
+        return 1
+    if isinstance(node, ast.Return) and node.value is not None:
+        if not (isinstance(node.value, ast.Constant) and node.value.value is None):
+            return 2
+    return None
+
+
+def _ignored_mutant_lines(source):
+    marker = "# factory: ignore-mutant"
+    if marker not in source:
+        return set()
+    return {
+        token.start[0]
+        for token in tokenize.generate_tokens(io.StringIO(source).readline)
+        if token.type == tokenize.COMMENT and token.string.rstrip() == marker
+    }
+
+
+def _proof_noise(node):
+    """Only discard the non-runtime branch, never its runtime sibling."""
+    match node:
+        case ast.If(
+            test=ast.Name(id="TYPE_CHECKING")
+            | ast.Attribute(value=ast.Name(id="typing"), attr="TYPE_CHECKING")
+        ):
+            return node.body
+        case ast.Expr(value=ast.Call(func=ast.Attribute(value=receiver, attr=method))):
+            if method in {
+                "debug",
+                "info",
+                "warning",
+                "warn",
+                "error",
+                "exception",
+                "critical",
+                "log",
+            } and ast.unparse(receiver) in {
+                "logging",
+                "logger",
+                "log",
+                "LOGGER",
+                "LOG",
+                "self.logger",
+                "self.log",
+            }:
+                return [node]
+        case ast.JoinedStr():
+            return [node]
+        case ast.Call(
+            func=ast.Attribute(value=ast.Constant(value=str()), attr="format")
+        ):
+            return [node]
+        case ast.BinOp(left=ast.Constant(value=str()), op=ast.Mod()):
+            return [node]
+    return []
+
+
+def _semantic_return(value):
+    """Change a scalar or drop a term without skipping calls or attribute reads."""
+    match value:
+        case ast.Constant(value=number) if type(number) in (int, float, bool):
+            return ast.Constant(value=type(number)(not number))
+        case ast.BinOp(left=ast.Name() as left, op=ast.Add() | ast.Sub(), right=term):
+            if isinstance(term, ast.Name) or (
+                isinstance(term, ast.Constant)
+                and type(term.value) in (int, float)
+                and term.value != 0
+            ):
+                return left
+    return None
+
+
+def first_proof_mutation_sites(func: Any, source: str = "") -> list[dict[str, Any]]:
+    """Mutable sites in one function: walk index, kind and absolute line number."""
+    flips = _first_proof_flip_ops()
+    ignored = _ignored_mutant_lines(source)
+    excluded = set()
+    sites = []
+    for index, node in enumerate(ast.walk(func)):
+        if node in excluded:
+            continue
+        for subtree in _proof_noise(node):
+            excluded.update(ast.walk(subtree))
+        kind = _first_proof_site_kind(node, flips)
+        if kind is not None and node.lineno not in ignored:
+            if kind == 2 and _semantic_return(node.value) is not None:
+                sites.append({"index": index, "kind": 3, "line": node.lineno})
+            sites.append({"index": index, "kind": kind, "line": node.lineno})
+    # Preserve legacy site IDs for replay, but spend the cap on real mutations first.
+    sites.sort(
+        key=lambda site: (site["kind"] == 2, site["kind"], site["line"], site["index"])
+    )
+    return sites[:FIRST_PROOF_MAX_SITES]
+
+
+def first_proof_apply_site(
+    source: str, func: Any, site: dict[str, Any]
+) -> tuple[str, str, str]:
+    """Return (original, broken, new module source) for one mutation site."""
+    clone = copy.deepcopy(func)
+    node = list(ast.walk(clone))[site["index"]]
+    before = ast.unparse(node)
+    if site["kind"] == 0:
+        flips = _first_proof_flip_ops()
+        node.ops = [flips[type(node.ops[0])]()] + node.ops[1:]
+    elif site["kind"] == 1:
+        node.op = ast.Or() if isinstance(node.op, ast.And) else ast.And()
+    elif site["kind"] == 3:
+        node.value = _semantic_return(node.value)
+    else:
+        node.value = ast.Constant(value=None)
+    after = ast.unparse(node)
+    lines = source.splitlines(keepends=True)
+    start = min([func.lineno] + [d.lineno for d in func.decorator_list]) - 1
+    end = func.end_lineno or func.lineno
+    indent = " " * func.col_offset
+    body = "".join(
+        indent + line + "\n" if line else "\n"
+        for line in ast.unparse(clone).splitlines()
+    )
+    return before, after, "".join(lines[:start]) + body + "".join(lines[end:])
+
+
+def _first_proof_parse(path: Path, cache: dict[Path, Any]) -> Any:
+    if path not in cache:
+        try:
+            if path.is_symlink():
+                cache[path] = None
+                return None
+            text = path.read_text(encoding="utf-8")
+            cache[path] = (text, ast.parse(text))
+        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+            cache[path] = None
+    return cache[path]
+
+
+def _first_proof_function(
+    module: Path, func_name: str, cache: dict[Path, Any]
+) -> tuple[ast.FunctionDef, list[dict[str, Any]]] | None:
+    """Find a small top-level function and enumerate its mutation sites."""
+    parsed = _first_proof_parse(module, cache)
+    tree = parsed[1] if parsed else None
+    func = next(
+        (
+            n
+            for n in (tree.body if tree else [])
+            if isinstance(n, ast.FunctionDef) and n.name == func_name
+        ),
+        None,
+    )
+    if func is None:
+        return None
+    span = (func.end_lineno or func.lineno) - func.lineno
+    if span > FIRST_PROOF_MAX_FUNCTION_LINES:
+        return None
+    sites = first_proof_mutation_sites(func, parsed[0])
+    return (func, sites) if sites else None
+
+
+def _first_proof_copy_one(
+    src_file: Path, dst_file: Path, total: int, *, hardlink: bool, max_bytes: int
+) -> int:
+    if src_file.is_symlink():
+        if dst_file.exists() or dst_file.is_symlink():
+            dst_file.unlink()
+        os.symlink(os.readlink(src_file), dst_file)
+        return total
+    st = src_file.stat()
+    total += st.st_size
+    if total > max_bytes:
+        raise AdoptionError(
+            "E_FIRST_PROOF_REPO_TOO_LARGE",
+            "repository is too large to copy for a first proof",
+        )
+    if hardlink:
+        try:
+            dst_file.unlink(missing_ok=True)
+            os.link(src_file, dst_file)
+            return total
+        except OSError:
+            pass
+    shutil.copy2(src_file, dst_file)
+    return total
+
+
+def _first_proof_copy(
+    root: Path,
+    dest: Path,
+    *,
+    hardlink: bool = False,
+    exclude: Path | None = None,
+    max_bytes: int = FIRST_PROOF_MAX_COPY_BYTES,
+) -> None:
+    """Copy ``root`` to ``dest``, never descending into ``exclude`` (the run's
+    out dir, which may sit inside the repository) or ``dest`` itself."""
+
+    total = 0
+    pending = []
+    dest.mkdir(parents=True, exist_ok=True)
+    root = root.resolve()
+    skip = {
+        os.path.normcase(str(p.resolve())) for p in (dest, exclude) if p is not None
+    }
+
+    def flush():
+        if len(pending) < 16:
+            for src, dst, size in pending:
+                _first_proof_copy_one(src, dst, 0, hardlink=hardlink, max_bytes=size)
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                futures = [
+                    pool.submit(
+                        _first_proof_copy_one,
+                        src,
+                        dst,
+                        0,
+                        hardlink=hardlink,
+                        max_bytes=size,
+                    )
+                    for src, dst, size in pending
+                ]
+                for future in futures:
+                    future.result()
+        pending.clear()
+
+    for current, dirs, files in os.walk(root, topdown=True):
+        dirs[:] = [
+            d
+            for d in dirs
+            if d not in FIRST_PROOF_SKIP_DIRS
+            and os.path.normcase(os.path.join(current, d)) not in skip
+        ]
+        rel = os.path.relpath(current, root)
+        target_dir = dest if rel == "." else dest / rel
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            if name.endswith(".pyc"):
+                continue
+            src = Path(current) / name
+            size = 0 if src.is_symlink() else src.stat().st_size
+            total += size
+            if total > max_bytes:
+                raise AdoptionError(
+                    "E_FIRST_PROOF_REPO_TOO_LARGE",
+                    "repository is too large to copy for a first proof",
+                )
+            pending.append((src, target_dir / name, size))
+            if len(pending) == 128:
+                flush()
+    flush()
+
+
+# Daily verification binds the E2E pair to the exact mission sources and criteria.
+DAILY_VERIFICATION_SCHEMA = "factory.mission.daily-verification.v1"
+MAX_COMPLETION_EVIDENCE = 100
+MAX_DAILY_SOURCE_BYTES = 1_000_000
+MAX_DAILY_TOTAL_SOURCE_BYTES = 16_000_000
+MAX_DAILY_RECEIPT_BYTES = 1_000_000
+
+
+def _sha_path(path: Path) -> str:
+    return _sha_bytes(Path(path).read_bytes())
+
+
+def _load_json(path: Path, schema: str | None = None) -> dict[str, Any]:
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ProductMissionError(
+            "ARTIFACT_INVALID", f"cannot read JSON artifact {path}: {exc}"
+        ) from exc
+    if not isinstance(value, dict):
+        raise ProductMissionError(
+            "ARTIFACT_INVALID", f"artifact must be a JSON object: {path}"
+        )
+    if schema and value.get("schema") != schema:
+        raise ProductMissionError("SCHEMA_UNSUPPORTED", f"expected {schema}: {path}")
+    return value
+
+
+def _daily_source_manifest(
+    value: Any, root: Path, gaps: list[str]
+) -> tuple[list[dict[str, str]], str | None, list[Path]]:
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_COMPLETION_EVIDENCE:
+        gaps.append("candidate_source_manifest_missing_or_unbounded")
+        return [], None, []
+    rows, paths = [], []
+    total_bytes = 0
+    seen = set()
+    for item in value:
+        identity = _daily_source_identity(item, gaps)
+        if identity is None:
+            continue
+        path_text, digest = identity
+        resolved = _daily_source_path(path_text, root, seen, gaps)
+        if resolved is None:
+            continue
+        normalized, path = resolved
+        row = {"path": normalized, "sha256": digest}
+        rows.append(row)
+        seen.add(normalized)
+        total_bytes = _check_daily_source_file(
+            path, normalized, digest, total_bytes, paths, gaps
+        )
+    rows.sort(key=lambda row: row["path"])
+    if len(rows) != len(value):
+        return rows, None, paths
+    return rows, _sha_bytes(_canonical(rows)), paths
+
+
+def _local_capture_contract(
+    contract: dict[str, Any], mission: dict[str, Any], root: Path
+) -> tuple[dict[str, Any], dict[str, str], str]:
+    if (
+        set(contract)
+        != {
+            "schema",
+            "candidate_sha256",
+            "source_manifest",
+            "scope_closure",
+            "criteria",
+        }
+        or contract.get("schema") != DAILY_VERIFICATION_SCHEMA
+    ):
+        raise ProductMissionError(
+            "DAILY_VERIFICATION_DRIFT", "daily contract schema is invalid"
+        )
+    gaps: list[str] = []
+    rows, candidate_sha, _ = _daily_source_manifest(
+        contract.get("source_manifest"), root, gaps
+    )
+    source_map = {item["path"]: item["sha256"] for item in rows}
+    expected = {item["id"] for item in mission["completion_contract"]["criteria"]}
+    criteria = contract.get("criteria")
+    actual = _local_capture_criterion_ids(criteria)
+    case_ids = _local_capture_case_ids(criteria, source_map)
+    if (
+        contract.get("candidate_sha256") != candidate_sha
+        or contract.get("scope_closure") != "declared_only"
+        or actual != expected
+        or len(case_ids) != len(set(case_ids))
+        or gaps
+    ):
+        raise ProductMissionError(
+            "DAILY_VERIFICATION_DRIFT", "daily contract is not current and complete"
+        )
+    return contract, {item["path"]: item["sha256"] for item in rows}, candidate_sha
+
+
+def _local_capture_criterion_ids(criteria):
+    if not isinstance(criteria, list):
+        return set()
+    if any(
+        not isinstance(item, dict) or set(item) != {"criterion_id", "cases"}
+        for item in criteria
+    ):
+        return set()
+    return {item["criterion_id"] for item in criteria}
+
+
+def _local_capture_case_ids(criteria, source_map):
+    if not isinstance(criteria, list):
+        return []
+    identities = []
+    for item in criteria:
+        cases = item.get("cases") if isinstance(item, dict) else None
+        if not isinstance(cases, list) or not 2 <= len(cases) <= 8:
+            return []
+        polarities = set()
+        for case in cases:
+            if not _local_capture_case_well_formed(case, source_map):
+                return []
+            polarities.add(case["polarity"])
+            identities.append(case["case_id"])
+        if polarities != {"positive", "negative"}:
+            return []
+    return identities
+
+
+def _local_capture_case_well_formed(case, source_map):
+    fields = {
+        "case_id",
+        "polarity",
+        "input_paths",
+        "input_sha256",
+        "expected_outcome",
+        "observed_outcome",
+        "evidence",
+    }
+    if not isinstance(case, dict) or set(case) != fields:
+        return False
+    paths = case.get("input_paths")
+    if not isinstance(case.get("case_id"), str) or not case["case_id"].strip():
+        return False
+    if case.get("polarity") not in {"positive", "negative"}:
+        return False
+    if (
+        not isinstance(paths, list)
+        or not paths
+        or any(path not in source_map for path in paths)
+    ):
+        return False
+    if len(paths) != len(set(paths)):
+        return False
+    rows = [{"path": path, "sha256": source_map[path]} for path in paths]
+    if case.get("input_sha256") != _sha_bytes(_canonical(rows)):
+        return False
+    evidence = case.get("evidence")
+    return evidence in ({}, None) or (
+        isinstance(evidence, dict)
+        and set(evidence) == {"kind", "path", "sha256", "role"}
+        and evidence.get("kind") == "local_production_mutation"
+        and evidence.get("role") in {"target", "control"}
+    )
+
+
+def _mission_capture_case_binding(case, polarity, path, digest):
+    return {
+        "case_id": case["case_id"],
+        "polarity": polarity,
+        "input_paths": list(case["input_paths"]),
+        "input_sha256": case["input_sha256"],
+        "expected_outcome": "baseline_assertion_pass_mutant_assertion_fail"
+        if polarity == "positive"
+        else "baseline_assertion_pass_mutant_assertion_pass",
+        "evidence_path": path.name,
+        "evidence_sha256": digest,
+    }
+
+
+def _read_local_capture(path):
+    try:
+        from .runtime_audit_process import bounded_file_sha256
+
+        _, data = bounded_file_sha256(path, MAX_DAILY_RECEIPT_BYTES, include_bytes=True)
+        value = json.loads(data.decode("utf-8"))
+        if not isinstance(value, dict):
+            raise ValueError("capture must be an object")
+        return value
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ProductMissionError(
+            "LOCAL_CAPTURE_INCOMPLETE", "local capture is unreadable or oversized"
+        ) from exc
+
+
+def _capture_pair_same_inputs(target, control):
+    return (
+        all(
+            target.get(key) == control.get(key)
+            for key in (
+                "source_manifest",
+                "source_manifest_sha256",
+                "production_mutation",
+                "configuration_context_sha256",
+            )
+        )
+        and target.get("status") == "OBSERVED"
+        and control.get("status") == "INCOMPLETE"
+    )
+
+
+def _validate_unaffected_control_capture(control, target, root):
+    from .runtime_audit_process import validate_production_mutation_process
+    from .runtime_audit_runner import _candidate_manifest
+
+    try:
+        manifest = _candidate_manifest(control)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+    selection, mutation = (
+        control.get("selection", {}),
+        control.get("production_mutation", {}),
+    )
+    selector, line = selection.get("nodeid_selector"), selection.get("assertion_line")
+    if not _capture_pair_same_inputs(target, control) or not control.get(
+        "source_unchanged"
+    ):
+        return False
+    if (
+        not isinstance(control.get("cleanup"), dict)
+        or control["cleanup"].get("removed") is not True
+    ):
+        return False
+    if not all(
+        validate_production_mutation_process(control.get(name, {}).get("process", {}))
+        and control[name]["process"].get("exit_code") == 0
+        for name in ("baseline", "mutant")
+    ):
+        return False
+    observations = [
+        control.get("baseline_observation"),
+        control.get("mutant_observation"),
+    ]
+    return (
+        all(
+            isinstance(item, dict)
+            and validate_production_mutation_trial(
+                item, selector, line, "passed", False
+            )
+            and _local_capture_observation_manifest(item, manifest, mutation, name)
+            for item, name in zip(observations, ("baseline", "mutant"), strict=True)
+        )
+        and observations[0].get("collected") == observations[1].get("collected")
+        and _local_capture_current_source(control, root, manifest)
+        and _local_capture_current_source(target, root, manifest)
+    )
+
+
+def _validate_target_local_capture(target, root):
+    from .runtime_audit_process import validate_production_mutation_process
+    from .runtime_audit_runner import _candidate_manifest
+
+    try:
+        manifest = _candidate_manifest(target)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+    selection = target.get("selection", {})
+    selector, line = selection.get("nodeid_selector"), selection.get("assertion_line")
+    baseline, mutant = target.get("baseline", {}), target.get("mutant", {})
+    observations = [
+        target.get("baseline_observation"),
+        target.get("mutant_observation"),
+    ]
+    if not all(
+        (
+            target.get("status") == "OBSERVED",
+            target.get("source_unchanged") is True,
+            isinstance(target.get("cleanup"), dict),
+            target["cleanup"].get("removed") is True,
+            validate_production_mutation_process(baseline.get("process", {})),
+            baseline["process"].get("exit_code") == 0,
+            validate_production_mutation_process(mutant.get("process", {})),
+            # The observer worker exits zero after recording a natural assertion
+            # failure; the pytest outcome is carried in the bound trial record.
+            mutant["process"].get("exit_code") == 0,
+        )
+    ):
+        return False
+    return (
+        all(
+            isinstance(item, dict)
+            and validate_production_mutation_trial(
+                item, selector, line, outcome, visible
+            )
+            and _local_capture_observation_manifest(
+                item, manifest, target["production_mutation"], name
+            )
+            for item, name, outcome, visible in zip(
+                observations,
+                ("baseline", "mutant"),
+                ("passed", "failed"),
+                (False, True),
+                strict=True,
+            )
+        )
+        and observations[0].get("collected") == observations[1].get("collected")
+        and _local_capture_current_source(target, root, manifest)
+    )
+
+
+def _local_capture_observation_manifest(observation, manifest, mutation, name):
+    run_manifest = dict(manifest)
+    if name == "mutant":
+        run_manifest[mutation["path"]] = mutation["mutant_sha256"]
+    digest = _sha_bytes(
+        json.dumps(run_manifest, sort_keys=True, separators=(",", ":")).encode()
+    )
+    if observation.get("executed_source_manifest_sha256") != digest:
+        return False
+    cases = set(observation.get("collected", []))
+    required_paths = {mutation.get("path"), *(case.split("::", 1)[0] for case in cases)}
+    required = {(path, case) for path in required_paths for case in cases}
+    rows = observation.get("executed_modules")
+    found = set()
+    if (
+        not isinstance(rows, list)
+        or observation.get("origin_status") != "BOUND"
+        or observation.get("origin_limit_exceeded") is not False
+    ):
+        return False
+    for row in rows:
+        if not isinstance(row, dict) or row.get("phase") != "call":
+            continue
+        path, case = row.get("path"), row.get("nodeid")
+        if not all(
+            (
+                case in cases,
+                path in manifest,
+                row.get("origin") == path,
+                row.get("status") == "BOUND",
+                row.get("observation_kind") == "executed_frame",
+                row.get("source_sha256") == run_manifest.get(path),
+            )
+        ):
+            return False
+        found.add((path, case))
+    return required <= found
+
+
+def _local_capture_current_source(capture, root, manifest):
+    from .runtime_audit_contract import (
+        _challenge_runtime_context,
+        _challenge_source_binding,
+        _challenge_source_inventory,
+    )
+
+    try:
+        return (
+            _challenge_source_inventory(root) == manifest
+            and capture.get("source_manifest_sha256") == _challenge_source_binding(root)
+            and capture.get("configuration_context_sha256")
+            == _challenge_runtime_context(root)
+        )
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _mission_capture_contract_evidence(
+    contract, target_id, control_id, record_path, root
+):
+    updated = json.loads(json.dumps(contract))
+    for criterion in updated["criteria"]:
+        for case in criterion["cases"]:
+            if case["case_id"] in {target_id, control_id}:
+                role = "target" if case["case_id"] == target_id else "control"
+                outcome = (
+                    "baseline_assertion_pass_mutant_assertion_fail"
+                    if role == "target"
+                    else "baseline_assertion_pass_mutant_assertion_pass"
+                )
+                case["observed_outcome"] = outcome
+                case["evidence"] = {
+                    "kind": "local_production_mutation",
+                    "path": record_path.relative_to(root).as_posix(),
+                    "sha256": _sha_path(record_path),
+                    "role": role,
+                }
+    return updated
+
+
+def _check_daily_source_file(
+    path: Path,
+    normalized: str,
+    digest: str,
+    total_bytes: int,
+    paths: list[Path],
+    gaps: list[str],
+) -> int:
+    try:
+        if not path.is_file():
+            gaps.append("candidate_source_stale:" + normalized)
+            return total_bytes
+        size = path.stat().st_size
+        if size > MAX_DAILY_SOURCE_BYTES:
+            gaps.append("candidate_source_size_limit:" + normalized)
+        elif total_bytes + size > MAX_DAILY_TOTAL_SOURCE_BYTES:
+            gaps.append("candidate_source_total_size_limit")
+        else:
+            total_bytes += size
+            paths.append(path)
+            if _sha_path(path) != digest:
+                gaps.append("candidate_source_stale:" + normalized)
+    except OSError:
+        gaps.append("candidate_source_unreadable:" + normalized)
+    return total_bytes
+
+
+def _daily_source_identity(item: Any, gaps: list[str]) -> tuple[str, str] | None:
+    if (
+        not isinstance(item, dict)
+        or set(item) != {"path", "sha256"}
+        or not isinstance(item.get("path"), str)
+        or not _valid_sha256(item.get("sha256"))
+    ):
+        gaps.append("candidate_source_manifest_malformed")
+        return None
+    path_text = item["path"].replace("\\", "/")
+    if not path_text or path_text.startswith("/") or ".." in path_text.split("/"):
+        gaps.append("candidate_source_path_invalid")
+        return None
+    return path_text, item["sha256"]
+
+
+def _daily_source_path(
+    path_text: str, root: Path, seen: set[str], gaps: list[str]
+) -> tuple[str, Path] | None:
+    try:
+        path = (Path(root).resolve() / path_text).resolve()
+        normalized = path.relative_to(Path(root).resolve()).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        gaps.append("candidate_source_path_outside_root")
+        return None
+    if normalized in seen:
+        gaps.append("candidate_source_path_duplicate")
+        return None
+    return normalized, path
+
+
+def _valid_sha256(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(character in "0123456789abcdef" for character in value)
+    )
+
+
+def _daily_criteria(
+    value: Any,
+    expected: set[str],
+    source_rows: list[dict[str, str]],
+    root: Path,
+    gaps: list[str],
+    oracle_cache: dict[tuple[str, str, str, str], dict[str, Any] | None],
+    mission: dict[str, Any],
+    candidate_sha: str | None,
+    mission_path: Path | None,
+) -> tuple[list[dict[str, Any]], list[Path]]:
+    if not isinstance(value, list) or len(value) != len(expected):
+        gaps.append("criterion_case_coverage_missing")
+        return [], []
+    source_map = {row["path"]: row["sha256"] for row in source_rows}
+    seen_criteria, results, evidence_paths = set(), [], []
+    for criterion in value:
+        if not isinstance(criterion, dict) or set(criterion) != {
+            "criterion_id",
+            "cases",
+        }:
+            gaps.append("criterion_case_record_malformed")
+            continue
+        criterion_id = criterion.get("criterion_id")
+        cases = criterion.get("cases")
+        if (
+            not isinstance(criterion_id, str)
+            or criterion_id not in expected
+            or criterion_id in seen_criteria
+        ):
+            gaps.append("criterion_case_identity_invalid")
+            continue
+        seen_criteria.add(criterion_id)
+        case_results = _daily_cases(
+            cases,
+            source_map,
+            root,
+            gaps,
+            oracle_cache,
+            mission,
+            criterion_id,
+            candidate_sha,
+            mission_path,
+        )
+        criterion_definition = next(
+            item
+            for item in mission["completion_contract"]["criteria"]
+            if item["id"] == criterion_id
+        )
+        result_row = {"criterion_id": criterion_id, "cases": case_results}
+        if criterion_definition.get("verification_kind") == "deterministic_tool":
+            gate_observation = _daily_native_gate_observation(
+                criterion_definition,
+                case_results,
+                mission,
+                candidate_sha,
+                source_map,
+                root,
+                gaps,
+            )
+            if gate_observation is not None:
+                result_row["native_gate_observation"] = gate_observation
+        results.append(result_row)
+        for case in case_results:
+            evidence_paths.extend(case.pop("_evidence_paths", []))
+    if seen_criteria != expected:
+        gaps.append("criterion_case_coverage_missing")
+    return results, evidence_paths
+
+
+def _daily_native_gate_observation(
+    criterion, cases, mission, candidate_sha, source_map, root, gaps
+):
+    gate = criterion["id"].partition(":")[2]
+    if gate not in {"unit", "requirement-mutation", "receipt-trace"}:
+        gaps.append("native_gate_unsupported:" + criterion["id"])
+        return None
+    sides = {case.get("polarity"): case for case in cases}
+    if len(cases) != 2 or set(sides) != {"positive", "negative"}:
+        gaps.append("native_gate_cases_incomplete:" + criterion["id"])
+        return None
+    positive, negative = sides["positive"], sides["negative"]
+    if not _native_gate_cases_share_receipt(positive, negative):
+        gaps.append("native_gate_receipt_mismatch:" + criterion["id"])
+        return None
+    path = Path(positive["execution_receipt_path"])
+    try:
+        receipt = _load_json(path, "factory.mission.local-mutation-capture.v1")
+        facts = _native_gate_receipt_facts(
+            receipt,
+            positive,
+            negative,
+            criterion["id"],
+            gate,
+            mission,
+            candidate_sha,
+            source_map,
+            root,
+            gaps,
+        )
+    except (OSError, ProductMissionError, TypeError, ValueError, KeyError):
+        facts = None
+    if facts is None:
+        gaps.append("native_gate_receipt_invalid:" + criterion["id"])
+        return None
+    return {
+        "schema": "factory.daily-native-gate-observation.v1",
+        "gate": gate,
+        "status": "OBSERVED",
+        "mission_id": mission["id"],
+        "mission_sha256": mission["mission_sha256"],
+        "criterion_id": criterion["id"],
+        "candidate_sha256": candidate_sha,
+        "source_manifest_sha256": receipt["source_manifest_sha256"],
+        "evidence": facts,
+        "claim_boundary": "Derived from current unsigned local pytest and mutation receipts; it proves selected local execution and receipt lineage under the writable-host trust assumption only.",
+    }
+
+
+def _native_gate_cases_share_receipt(positive, negative):
+    fields = ("execution_receipt_path", "execution_receipt_sha256")
+    return (
+        all(positive.get(key) == negative.get(key) for key in fields)
+        and positive.get("execution_evidence_kind") == "local_production_mutation"
+        and negative.get("execution_evidence_kind") == "local_production_mutation"
+        and positive.get("disposition") == "local_mutation_target_observed"
+        and negative.get("disposition") == "local_mutation_control_observed"
+    )
+
+
+def _native_gate_receipt_facts(
+    receipt,
+    positive,
+    negative,
+    criterion_id,
+    gate,
+    mission,
+    candidate_sha,
+    source_map,
+    root,
+    gaps,
+):
+    expected = (
+        receipt.get("status") == "OBSERVED"
+        and receipt.get("authority") == "none"
+        and receipt.get("mission_id") == mission["id"]
+        and receipt.get("mission_sha256") == mission["mission_sha256"]
+        and receipt.get("criterion_id") == criterion_id
+        and receipt.get("candidate_sha256") == candidate_sha
+        and receipt.get("target_case", {}).get("case_id") == positive["case_id"]
+        and receipt.get("control_case", {}).get("case_id") == negative["case_id"]
+    )
+    if not expected:
+        return None
+    snapshot_ref = receipt.get("daily_contract_snapshot", {})
+    snapshot_path = _daily_local_evidence_path(
+        snapshot_ref.get("path"),
+        snapshot_ref.get("sha256"),
+        root,
+        gaps,
+        "native_gate_contract_snapshot",
+    )
+    capture_paths = _daily_local_capture_paths(receipt, root, gaps)
+    if snapshot_path is None or not isinstance(capture_paths, list):
+        return None
+    target_path, control_path = capture_paths
+    target, control = (
+        _read_local_capture(target_path),
+        _read_local_capture(control_path),
+    )
+    if receipt.get("source_manifest_sha256") != target.get(
+        "source_manifest_sha256"
+    ) or receipt.get("source_manifest_sha256") != control.get("source_manifest_sha256"):
+        return None
+    if not _native_gate_snapshot_matches(
+        receipt,
+        snapshot_path,
+        positive,
+        negative,
+        mission,
+        candidate_sha,
+        source_map,
+        root,
+    ):
+        return None
+    if gate == "unit":
+        observed = _native_gate_unit_observation(target)
+    elif gate == "requirement-mutation":
+        observed = _native_gate_mutation_observation(target, control)
+    else:
+        observed = _native_gate_trace_observation(
+            receipt, target_path, control_path, target, control, root
+        )
+    if observed is None:
+        return None
+    return [
+        {
+            "role": "mission_case",
+            "path": str(Path(positive["execution_receipt_path"]).resolve()),
+            "sha256": positive["execution_receipt_sha256"],
+        },
+        {
+            "role": "daily_contract_snapshot",
+            "path": str(snapshot_path.resolve()),
+            "sha256": snapshot_ref["sha256"],
+        },
+        *observed,
+    ]
+
+
+def _native_gate_snapshot_matches(
+    receipt, path, positive, negative, mission, candidate_sha, source_map, root
+):
+    try:
+        snapshot, observed_sources, digest = _local_capture_contract(
+            _load_json(path, DAILY_VERIFICATION_SCHEMA), mission, root
+        )
+        criteria = {
+            item["criterion_id"]: item["cases"] for item in snapshot["criteria"]
+        }
+        cases = {case["case_id"]: case for case in criteria[receipt["criterion_id"]]}
+        before = receipt["daily_contract_sha256_before_capture"]
+        return (
+            _sha_path(path) == before
+            and digest == candidate_sha
+            and observed_sources == source_map
+            and set(cases) == {positive["case_id"], negative["case_id"]}
+            and all(
+                cases[row["case_id"]]["polarity"] == row["polarity"]
+                and cases[row["case_id"]]["input_paths"] == row["input_paths"]
+                and cases[row["case_id"]]["input_sha256"] == row["input_sha256"]
+                and cases[row["case_id"]]["observed_outcome"] == "unknown"
+                and cases[row["case_id"]]["evidence"] == {}
+                for row in (positive, negative)
+            )
+        )
+    except (KeyError, OSError, ProductMissionError, TypeError, ValueError):
+        return False
+
+
+def _native_gate_unit_observation(target):
+    observation = target.get("baseline_observation", {})
+    selection = target.get("selection", {})
+    reports = observation.get("reports")
+    phases = (
+        {row.get("phase"): row for row in reports if isinstance(row, dict)}
+        if isinstance(reports, list)
+        else {}
+    )
+    selector = selection.get("nodeid_selector")
+    if (
+        target.get("status") != "OBSERVED"
+        or target.get("baseline", {}).get("process", {}).get("exit_code") != 0
+        or observation.get("collected") != [selector]
+        or observation.get("collection_incomplete") is not False
+        or set(phases) != {"setup", "call", "teardown"}
+        or any(
+            row.get("outcome") != "passed" or row.get("xfail") is True
+            for row in phases.values()
+        )
+    ):
+        return None
+    return [
+        {
+            "role": "unit_pytest_baseline",
+            "path": selection["test_path"],
+            "sha256": selection["test_sha256"],
+            "selector": selector,
+        }
+    ]
+
+
+def _native_gate_mutation_observation(target, control):
+    target_mutant = target.get("mutant_observation", {})
+    control_runs = (
+        control.get("baseline_observation", {}),
+        control.get("mutant_observation", {}),
+    )
+    reports = target_mutant.get("reports")
+    failed = isinstance(reports, list) and any(
+        isinstance(row, dict)
+        and row.get("phase") == "call"
+        and row.get("outcome") == "failed"
+        and row.get("xfail") is False
+        for row in reports
+    )
+    if not failed or any(
+        not isinstance(run.get("reports"), list)
+        or any(
+            row.get("outcome") != "passed"
+            for row in run["reports"]
+            if isinstance(row, dict)
+        )
+        for run in control_runs
+    ):
+        return None
+    mutation = target.get("production_mutation", {})
+    if mutation.get("mutation_applied") is not True or mutation.get(
+        "original_sha256"
+    ) == mutation.get("mutant_sha256"):
+        return None
+    return [
+        {
+            "role": "target_mutant_pytest",
+            "path": mutation["path"],
+            "sha256": mutation["mutant_sha256"],
+        }
+    ]
+
+
+def _native_gate_trace_observation(
+    receipt, target_path, control_path, target, control, root
+):
+    refs = (receipt.get("target_capture", {}), receipt.get("control_capture", {}))
+    actual = (target_path, control_path)
+    if any(
+        ref.get("path") != path.relative_to(Path(root).resolve()).as_posix()
+        for ref, path in zip(refs, actual, strict=True)
+    ):
+        return None
+    return [
+        {"role": role, "path": str(path.resolve()), "sha256": ref["sha256"]}
+        for role, path, ref in zip(
+            ("target_capture", "control_capture"), actual, refs, strict=True
+        )
+    ]
+
+
+def _daily_cases(
+    value: Any,
+    source_map: dict[str, str],
+    root: Path,
+    gaps: list[str],
+    oracle_cache: dict[tuple[str, str, str, str], dict[str, Any] | None],
+    mission: dict[str, Any],
+    criterion_id: str,
+    candidate_sha: str | None,
+    mission_path: Path | None,
+) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        gaps.append("required_positive_negative_cases_missing")
+        return []
+    if not 2 <= len(value) <= 8:
+        gaps.append("required_positive_negative_cases_missing")
+    results, ids, polarities = [], set(), set()
+    for item in value:
+        result, paths = _daily_case(
+            item,
+            source_map,
+            root,
+            gaps,
+            oracle_cache,
+            mission,
+            criterion_id,
+            candidate_sha,
+            mission_path,
+        )
+        if result is None:
+            continue
+        case_id = result["case_id"]
+        if case_id in ids:
+            gaps.append("case_id_duplicate")
+        ids.add(case_id)
+        polarities.add(result["polarity"])
+        result["_evidence_paths"] = paths
+        results.append(result)
+    if polarities != {"positive", "negative"}:
+        gaps.append("required_positive_negative_cases_missing")
+    return results
+
+
+def _daily_case(
+    item: Any,
+    source_map: dict[str, str],
+    root: Path,
+    gaps: list[str],
+    oracle_cache: dict[tuple[str, str, str, str], dict[str, Any] | None],
+    mission: dict[str, Any],
+    criterion_id: str,
+    candidate_sha: str | None,
+    mission_path: Path | None,
+) -> tuple[dict[str, Any] | None, list[Path]]:
+    fields = {
+        "case_id",
+        "polarity",
+        "input_paths",
+        "input_sha256",
+        "expected_outcome",
+        "observed_outcome",
+        "evidence",
+    }
+    if not isinstance(item, dict) or set(item) != fields:
+        gaps.append("case_record_malformed")
+        return None, []
+    case_id, polarity = item.get("case_id"), item.get("polarity")
+    if (
+        not isinstance(case_id, str)
+        or not case_id.strip()
+        or len(case_id) > 96
+        or not isinstance(polarity, str)
+        or polarity not in {"positive", "negative"}
+    ):
+        gaps.append("case_identity_invalid")
+        return None, []
+    input_paths = item.get("input_paths")
+    if (
+        not isinstance(input_paths, list)
+        or not input_paths
+        or any(not isinstance(path, str) for path in input_paths)
+        or any(path not in source_map for path in input_paths)
+        or len(set(input_paths)) != len(input_paths)
+    ):
+        gaps.append("case_input_unbound")
+        input_rows = []
+    else:
+        input_rows = [
+            {"path": path, "sha256": source_map[path]} for path in input_paths
+        ]
+    input_digest = _sha_bytes(_canonical(input_rows)) if input_rows else None
+    if input_digest is None or item.get("input_sha256") != input_digest:
+        gaps.append("case_input_digest_mismatch")
+    expected = item.get("expected_outcome")
+    claimed_observed = item.get("observed_outcome")
+    evidence = item.get("evidence")
+    oracle_evidence = isinstance(evidence, dict) and evidence.get("kind") == (
+        "signed_test_oracle_v3"
+    )
+    local_evidence = isinstance(evidence, dict) and evidence.get("kind") == (
+        "local_production_mutation"
+    )
+    allowed_outcomes = (
+        {"baseline_assertion_pass_mutant_assertion_fail"}
+        if oracle_evidence
+        else {
+            "baseline_assertion_pass_mutant_assertion_fail",
+            "baseline_assertion_pass_mutant_assertion_pass",
+        }
+        if local_evidence
+        else {"exit_zero", "exit_nonzero"}
+    )
+    if (
+        not isinstance(expected, str)
+        or expected not in allowed_outcomes
+        or (
+            not isinstance(claimed_observed, str)
+            or claimed_observed not in allowed_outcomes | {"unknown"}
+        )
+    ):
+        gaps.append("case_outcome_claim_malformed")
+    if oracle_evidence:
+        observed, paths = _daily_oracle_observation(
+            evidence, item, source_map, root, gaps, oracle_cache
+        )
+        disposition = "signer_attested_baseline_and_mutant"
+    elif local_evidence:
+        observed, paths = _daily_local_mutation_observation(
+            evidence,
+            item,
+            source_map,
+            root,
+            gaps,
+            mission,
+            criterion_id,
+            candidate_sha,
+            mission_path,
+        )
+        disposition = (
+            "local_mutation_target_observed"
+            if evidence.get("role") == "target"
+            else "local_mutation_control_observed"
+        )
+    else:
+        observed, path = _daily_e2e_observation(
+            evidence, polarity, source_map, root, gaps
+        )
+        paths = [path] if path is not None else []
+        disposition = "command_pair_observed"
+    if observed is None or item.get("observed_outcome") != observed:
+        gaps.append("case_observed_outcome_unverified")
+    if expected != observed:
+        gaps.append("case_expected_outcome_mismatch")
+    return (
+        {
+            "case_id": case_id,
+            "polarity": polarity,
+            "input_paths": list(input_paths) if isinstance(input_paths, list) else [],
+            "input_sha256": input_digest,
+            "expected_outcome_claim": expected,
+            "observed_outcome_claim": claimed_observed,
+            "observed_outcome": observed,
+            "execution_receipt_path": str(paths[0]) if paths else None,
+            "execution_receipt_sha256": _sha_path(paths[0]) if paths else None,
+            "execution_evidence_kind": evidence.get("kind")
+            if isinstance(evidence, dict)
+            else None,
+            "trust_root_path": evidence.get("trust_root_path")
+            if oracle_evidence
+            else None,
+            "trust_root_sha256": evidence.get("trust_root_sha256")
+            if oracle_evidence
+            else None,
+            "environment_sha256": evidence.get("environment_sha256")
+            if oracle_evidence
+            else None,
+            "oracle_case_id": evidence.get("oracle_case_id")
+            if oracle_evidence
+            else None,
+            "oracle_test_path": evidence.get("test_path") if oracle_evidence else None,
+            "oracle_test_line": evidence.get("test_line") if oracle_evidence else None,
+            "oracle_test_symbol": evidence.get("test_symbol")
+            if oracle_evidence
+            else None,
+            "application_output_observed": None
+            if oracle_evidence or local_evidence
+            else observed,
+            "disposition": disposition
+            if observed is not None and expected == observed
+            else "unverified",
+        },
+        paths,
+    )
+
+
+def _daily_e2e_observation(
+    evidence: Any,
+    polarity: str,
+    source_map: dict[str, str],
+    root: Path,
+    gaps: list[str],
+) -> tuple[str | None, Path | None]:
+    if (
+        not isinstance(evidence, dict)
+        or set(evidence) != {"kind", "path", "sha256", "result"}
+        or evidence.get("kind") != "e2e_command_pair"
+    ):
+        gaps.append("execution_evidence_unsupported")
+        return None, None
+    receipt, path = _daily_e2e_receipt(evidence, root, gaps)
+    if receipt is None:
+        return None, path
+    _daily_e2e_artifacts(receipt, source_map, root, gaps)
+    if evidence.get("result") != polarity:
+        gaps.append("execution_result_side_mismatch")
+        return None, path
+    return _daily_e2e_command_outcome(receipt, polarity, gaps), path
+
+
+def _daily_local_mutation_observation(
+    evidence,
+    case,
+    source_map,
+    root,
+    gaps,
+    mission,
+    criterion_id,
+    candidate_sha,
+    mission_path,
+):
+    fields = {"kind", "path", "sha256", "role"}
+    if not isinstance(evidence, dict) or set(evidence) != fields:
+        gaps.append("execution_evidence_unsupported")
+        return None, []
+    path = _daily_local_evidence_path(
+        evidence.get("path"),
+        evidence.get("sha256"),
+        root,
+        gaps,
+        "local_mutation_receipt",
+    )
+    if path is None:
+        return None, []
+    try:
+        receipt = _load_json(path, "factory.mission.local-mutation-capture.v1")
+        target_path, control_path = _daily_local_capture_paths(receipt, root, gaps)
+        target, control = (
+            _read_local_capture(target_path),
+            _read_local_capture(control_path),
+        )
+        _verify_local_capture_pair(
+            receipt,
+            target,
+            control,
+            case,
+            source_map,
+            candidate_sha,
+            mission,
+            criterion_id,
+            mission_path,
+            root,
+            gaps,
+        )
+        snapshot_path = _daily_capture_contract_snapshot(
+            receipt, case, criterion_id, mission, source_map, candidate_sha, root, gaps
+        )
+        if snapshot_path is None:
+            raise ValueError("pre-capture case contract is missing or stale")
+        binding = (
+            receipt["target_case"]
+            if evidence["role"] == "target"
+            else receipt["control_case"]
+        )
+        capture_path = target_path if evidence["role"] == "target" else control_path
+        expected_role = "positive" if evidence["role"] == "target" else "negative"
+        if (
+            evidence["role"] not in {"target", "control"}
+            or binding["case_id"] != case["case_id"]
+            or binding["polarity"] != expected_role
+            or binding["input_paths"] != case["input_paths"]
+            or binding["input_sha256"] != case["input_sha256"]
+            or binding["evidence_sha256"] != _sha_path(capture_path)
+        ):
+            raise ValueError("capture case binding mismatch")
+        outcome = binding["expected_outcome"]
+        paths = [path, target_path, control_path]
+        for capture_path, capture in ((target_path, target), (control_path, control)):
+            diff_path = (
+                capture_path.parent / capture["production_mutation"]["diff_path"]
+            )
+            if (
+                not _valid_sha256(capture["production_mutation"].get("diff_sha256"))
+                or _sha_path(diff_path) != capture["production_mutation"]["diff_sha256"]
+            ):
+                raise ValueError("capture diff is stale")
+            paths.append(diff_path)
+        paths.append(snapshot_path)
+        return outcome, paths
+    except (KeyError, OSError, ProductMissionError, TypeError, ValueError):
+        gaps.append("execution_local_capture_invalid_or_stale")
+        return None, [path]
+
+
+def _daily_capture_contract_snapshot(
+    receipt, case, criterion_id, mission, source_map, candidate_sha, root, gaps
+):
+    reference = receipt.get("daily_contract_snapshot", {})
+    path = _daily_local_evidence_path(
+        reference.get("path"),
+        reference.get("sha256"),
+        root,
+        gaps,
+        "local_capture_contract_snapshot",
+    )
+    if path is None or reference.get("sha256") != receipt.get(
+        "daily_contract_sha256_before_capture"
+    ):
+        return None
+    try:
+        snapshot, observed_sources, observed_candidate = _local_capture_contract(
+            _load_json(path, DAILY_VERIFICATION_SCHEMA), mission, root
+        )
+        criteria = {
+            item["criterion_id"]: item["cases"] for item in snapshot["criteria"]
+        }
+        saved_case = next(
+            row for row in criteria[criterion_id] if row["case_id"] == case["case_id"]
+        )
+        return (
+            path
+            if (
+                observed_sources == source_map
+                and observed_candidate == candidate_sha
+                and saved_case["polarity"] == case["polarity"]
+                and saved_case["input_paths"] == case["input_paths"]
+                and saved_case["input_sha256"] == case["input_sha256"]
+                and saved_case["observed_outcome"] == "unknown"
+                and saved_case["evidence"] == {}
+            )
+            else None
+        )
+    except (
+        KeyError,
+        OSError,
+        ProductMissionError,
+        StopIteration,
+        TypeError,
+        ValueError,
+    ):
+        return None
+
+
+def _daily_local_capture_paths(receipt, root, gaps):
+    paths = []
+    for key in ("target_capture", "control_capture"):
+        binding = receipt.get(key)
+        if not isinstance(binding, dict) or set(binding) != {"path", "sha256"}:
+            gaps.append("execution_local_capture_binding_malformed")
+            return None, None
+        path = _daily_local_evidence_path(
+            binding.get("path"),
+            binding.get("sha256"),
+            root,
+            gaps,
+            "local_mutation_capture",
+        )
+        if path is None:
+            return None, None
+        paths.append(path)
+    return paths
+
+
+def _verify_local_capture_pair(
+    receipt,
+    target,
+    control,
+    case,
+    source_map,
+    candidate_sha,
+    mission,
+    criterion_id,
+    mission_path,
+    root,
+    gaps,
+):
+    from .runtime_audit_runner import project_local_production_mutation_v3_candidate
+
+    mission_file = Path(mission_path).resolve() if mission_path else None
+    mission_file_sha = (
+        _sha_path(mission_file) if mission_file and mission_file.is_file() else None
+    )
+    mission_bound_path = receipt.get("mission_path")
+    mission_bound_file = _local_receipt_mission_path(mission_bound_path, root)
+    mission_bound_file_sha = (
+        _sha_path(mission_bound_file) if mission_bound_file else None
+    )
+    budget = receipt.get("execution_budget")
+    if not all(
+        (
+            receipt.get("status") == "OBSERVED",
+            receipt.get("authority") == "none",
+            receipt.get("local_execution_observed") is True,
+            receipt.get("mission_id") == mission.get("id"),
+            receipt.get("mission_sha256") == mission.get("mission_sha256"),
+            receipt.get("mission_file_sha256") == mission_file_sha,
+            receipt.get("mission_file_sha256") == mission_bound_file_sha,
+            mission_bound_file == mission_file,
+            receipt.get("criterion_id") == criterion_id,
+            receipt.get("candidate_sha256") == candidate_sha,
+            receipt.get("captures_same_candidate_and_mutation") is True,
+            receipt.get("claim_boundary", "").startswith(
+                "Explicit operator-invoked local process observation"
+            ),
+            _local_capture_budget_valid(budget),
+        )
+    ):
+        raise ValueError("local observation identity or trust boundary mismatch")
+    source_manifest = _candidate_manifest_for_local_capture(target)
+    if source_manifest != _candidate_manifest_for_local_capture(control):
+        raise ValueError("target and control source manifests differ")
+    if any(source_manifest.get(path) != digest for path, digest in source_map.items()):
+        raise ValueError("capture source manifest differs from candidate inputs")
+    target_projection = project_local_production_mutation_v3_candidate(target)
+    if target_projection.get("status") != "CANDIDATE":
+        raise ValueError("target natural assertion is not observed")
+    if not _validate_unaffected_control_capture(control, target, root):
+        raise ValueError("unaffected control did not pass under the candidate mutation")
+    if not all(
+        _local_capture_current_source(item, root, source_manifest)
+        for item in (target, control)
+    ):
+        raise ValueError(
+            "capture no longer matches current source and runtime configuration"
+        )
+    mutation = target.get("production_mutation", {})
+    selection = target.get("selection", {})
+    if (
+        selection.get("test_path") not in case.get("input_paths", [])
+        or mutation.get("path") not in case.get("input_paths", [])
+        or mutation.get("path") not in source_map
+        or source_manifest.get(mutation.get("path")) != mutation.get("original_sha256")
+    ):
+        raise ValueError("target test or production source is not bound to this case")
+    if receipt.get("source_manifest_sha256") != target.get("source_manifest_sha256"):
+        raise ValueError("receipt source manifest binding differs")
+
+
+def _local_receipt_mission_path(value, root):
+    if not isinstance(value, str) or not value or Path(value).is_absolute():
+        return None
+    try:
+        workspace = Path(root).resolve()
+        candidate = (workspace / value).resolve(strict=True)
+        candidate.relative_to(workspace)
+        return candidate if candidate.is_file() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _local_capture_budget_valid(value):
+    if not isinstance(value, dict) or set(value) != {
+        "overall_timeout_seconds",
+        "target_child_timeout_seconds",
+        "control_child_timeout_seconds",
+        "maximum_child_processes",
+    }:
+        return False
+    overall = value.get("overall_timeout_seconds")
+    target, control = (
+        value.get("target_child_timeout_seconds"),
+        value.get("control_child_timeout_seconds"),
+    )
+    return (
+        all(type(item) is int for item in (overall, target, control))
+        and 1 <= target <= 300
+        and 1 <= control <= 300
+        and max(target, control) <= overall <= 1200
+        and value.get("maximum_child_processes") == 4
+    )
+
+
+def _candidate_manifest_for_local_capture(capture):
+    from .runtime_audit_runner import _candidate_manifest
+
+    return _candidate_manifest(capture)
+
+
+def _daily_oracle_observation(
+    evidence: Any,
+    case: dict[str, Any],
+    source_map: dict[str, str],
+    root: Path,
+    gaps: list[str],
+    cache: dict[tuple[str, str, str, str], dict[str, Any] | None],
+) -> tuple[str | None, list[Path]]:
+    fields = {
+        "kind",
+        "path",
+        "sha256",
+        "trust_root_path",
+        "trust_root_sha256",
+        "environment_sha256",
+        "test_path",
+        "test_line",
+        "test_symbol",
+        "oracle_case_id",
+    }
+    if not isinstance(evidence, dict) or set(evidence) != fields:
+        gaps.append("execution_evidence_unsupported")
+        return None, []
+    receipt_path = _daily_local_evidence_path(
+        evidence.get("path"), evidence.get("sha256"), root, gaps, "oracle_receipt"
+    )
+    trust_path = _daily_local_evidence_path(
+        evidence.get("trust_root_path"),
+        evidence.get("trust_root_sha256"),
+        root,
+        gaps,
+        "oracle_trust_root",
+    )
+    if receipt_path is None or trust_path is None:
+        return None, [path for path in (receipt_path, trust_path) if path is not None]
+    environment_sha = evidence.get("environment_sha256")
+    if not _valid_sha256(environment_sha):
+        gaps.append("execution_environment_pin_invalid")
+        return None, [receipt_path, trust_path]
+    source_rows = [
+        {"path": path, "sha256": digest} for path, digest in sorted(source_map.items())
+    ]
+    source_sha = _sha_bytes(_canonical(source_rows))
+    cache_key = (
+        str(receipt_path),
+        str(trust_path),
+        evidence["trust_root_sha256"],
+        environment_sha,
+    )
+    if cache_key not in cache:
+        try:
+            from .runtime_attestation import (
+                TEST_ORACLE_VERIFICATION_SCHEMA_V3,
+                verify_signed_test_oracles,
+            )
+
+            verified = verify_signed_test_oracles(
+                receipt_path,
+                trust_path,
+                trust_root_sha256=evidence["trust_root_sha256"],
+                source_manifest_sha256=source_sha,
+                environment_sha256=environment_sha,
+            )
+            cache[cache_key] = (
+                verified
+                if verified.get("schema") == TEST_ORACLE_VERIFICATION_SCHEMA_V3
+                and verified.get("source_manifest_sha256") == source_sha
+                and verified.get("environment_sha256") == environment_sha
+                else None
+            )
+            if cache[cache_key] is None:
+                gaps.append("execution_oracle_v3_required")
+        except (OSError, TypeError, ValueError, KeyError, RuntimeError):
+            cache[cache_key] = None
+            gaps.append("execution_oracle_invalid_or_stale")
+    verified = cache[cache_key]
+    if verified is None:
+        if "execution_oracle_invalid_or_stale" not in gaps:
+            gaps.append("execution_oracle_invalid_or_stale")
+        return None, [receipt_path, trust_path]
+    row = _daily_oracle_case_row(evidence, verified, case, source_map, gaps)
+    if row is None:
+        return None, [receipt_path, trust_path]
+    return "baseline_assertion_pass_mutant_assertion_fail", [
+        receipt_path,
+        trust_path,
+    ]
+
+
+def _daily_local_evidence_path(
+    value: Any,
+    digest: Any,
+    root: Path,
+    gaps: list[str],
+    label: str,
+) -> Path | None:
+    if not isinstance(value, str) or not value.strip() or not _valid_sha256(digest):
+        gaps.append(label + "_missing_or_malformed")
+        return None
+    supplied = Path(value)
+    candidate = supplied if supplied.is_absolute() else Path(root).resolve() / supplied
+    try:
+        path = candidate.resolve()
+        path.relative_to(Path(root).resolve())
+        if not path.is_file() or path.stat().st_size > MAX_DAILY_RECEIPT_BYTES:
+            raise ValueError("evidence is missing or oversized")
+        if _sha_path(path) != digest:
+            raise ValueError("evidence digest is stale")
+    except (OSError, RuntimeError, ValueError):
+        gaps.append(label + "_invalid_or_stale")
+        return None
+    return path
+
+
+def _daily_oracle_case_row(
+    evidence: dict[str, Any],
+    verified: dict[str, Any],
+    case: dict[str, Any],
+    source_map: dict[str, str],
+    gaps: list[str],
+) -> dict[str, Any] | None:
+    test_path = evidence.get("test_path")
+    line = evidence.get("test_line")
+    symbol = evidence.get("test_symbol")
+    oracle_case_id = evidence.get("oracle_case_id")
+    rows = [
+        row
+        for row in verified.get("tests", [])
+        if isinstance(row, dict)
+        and (row.get("path"), row.get("line"), row.get("symbol"))
+        == (test_path, line, symbol)
+    ]
+    if (
+        not isinstance(test_path, str)
+        or type(line) is not int
+        or not isinstance(evidence.get("test_symbol"), str)
+        or not isinstance(oracle_case_id, str)
+        or len(rows) != 1
+    ):
+        gaps.append("execution_oracle_test_identity_unmatched")
+        return None
+    row = rows[0]
+    baseline, mutation = row.get("baseline"), row.get("mutation")
+    if not isinstance(baseline, dict) or not isinstance(mutation, dict):
+        gaps.append("execution_oracle_case_missing")
+        return None
+    catalogs = [baseline.get("collection_catalog"), mutation.get("collection_catalog")]
+    source_paths = _daily_oracle_catalog_sources(catalogs, source_map)
+    if source_paths is None or not _daily_oracle_run_matches(
+        row, baseline, mutation, test_path, oracle_case_id, source_map, catalogs
+    ):
+        gaps.append("execution_oracle_sources_or_case_unbound")
+        return None
+    source_paths.update({test_path, mutation.get("source_path")})
+    input_paths = case.get("input_paths")
+    if not isinstance(input_paths, list) or not source_paths <= set(input_paths):
+        gaps.append("execution_oracle_inputs_not_bound_to_case")
+        return None
+    return row
+
+
+def _daily_oracle_run_matches(
+    row, baseline, mutation, test_path, case_id, source_map, catalogs
+):
+    return (
+        baseline.get("status") == "PASS"
+        and mutation.get("status") == "FAIL"
+        and baseline.get("phase") == "call"
+        and mutation.get("phase") == "call"
+        and baseline.get("setup_status") == "PASS"
+        and mutation.get("setup_status") == "PASS"
+        and baseline.get("teardown_status") == "PASS"
+        and mutation.get("teardown_status") == "PASS"
+        and source_map.get(test_path) == row.get("test_sha256")
+        and source_map.get(mutation.get("source_path")) == mutation.get("source_sha256")
+        and case_id in baseline.get("case_ids", [])
+        and case_id in mutation.get("case_ids", [])
+        and mutation.get("failure_kind") == "assertion"
+        and all(isinstance(item, dict) for item in catalogs)
+        and _daily_oracle_assertions_match(baseline, mutation, case_id)
+    )
+
+
+def _daily_oracle_catalog_sources(catalogs, source_map):
+    source_paths = set()
+    for catalog in catalogs:
+        if not isinstance(catalog, dict):
+            return None
+        config = catalog.get("config_manifest")
+        if not isinstance(config, list):
+            return None
+        if catalog.get("config_identity") != (
+            "manifest" if config else "pytest-default"
+        ):
+            return None
+        for item in config:
+            if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                return None
+            path, digest = item["path"], item.get("sha256")
+            if source_map.get(path) != digest:
+                return None
+            source_paths.add(path)
+    return source_paths
+
+
+def _daily_oracle_assertions_match(
+    baseline: dict[str, Any], mutation: dict[str, Any], case_id: str
+) -> bool:
+    baseline_rows = baseline.get("assertion_observations")
+    mutation_rows = mutation.get("assertion_observations")
+    return (
+        isinstance(baseline_rows, list)
+        and isinstance(mutation_rows, list)
+        and any(
+            isinstance(row, dict)
+            and row.get("case_id") == case_id
+            and row.get("outcome") == "PASS"
+            and row.get("failure_visible") is False
+            for row in baseline_rows
+        )
+        and any(
+            isinstance(row, dict)
+            and row.get("case_id") == case_id
+            and row.get("outcome") == "FAIL"
+            and row.get("failure_visible") is True
+            for row in mutation_rows
+        )
+    )
+
+
+def _daily_e2e_receipt(
+    evidence: dict[str, Any], root: Path, gaps: list[str]
+) -> tuple[dict[str, Any] | None, Path | None]:
+    path_text = evidence.get("path")
+    if not isinstance(path_text, str) or not path_text.strip():
+        gaps.append("execution_evidence_path_missing")
+        return None, None
+    path = Path(path_text)
+    path = path if path.is_absolute() else Path(root).resolve() / path
+    try:
+        path = path.resolve()
+        path.relative_to(Path(root).resolve())
+    except (OSError, RuntimeError, ValueError):
+        gaps.append("execution_evidence_outside_root")
+        return None, None
+    if not path.is_file() or not _valid_sha256(evidence.get("sha256")):
+        gaps.append("execution_evidence_missing_or_malformed")
+        return None, None
+    if path.stat().st_size > MAX_DAILY_RECEIPT_BYTES:
+        gaps.append("execution_evidence_size_limit")
+        return None, path
+    if _sha_path(path) != evidence["sha256"]:
+        gaps.append("execution_evidence_stale")
+        return None, None
+    try:
+        receipt = validate_e2e_proof_receipt(_load_json(path))
+    except (ValueError, KeyError, TypeError, OSError, RuntimeError):
+        gaps.append("execution_evidence_invalid")
+        return None, None
+    return receipt, path
+
+
+def _daily_e2e_command_outcome(
+    receipt: dict[str, Any], polarity: str, gaps: list[str]
+) -> str | None:
+    commands = receipt.get("commands")
+    command = commands.get(polarity) if isinstance(commands, dict) else None
+    if not isinstance(command, dict) or command.get("status") != "completed":
+        gaps.append("execution_infrastructure_failure")
+        return None
+    exit_code = command.get("exit_code")
+    if isinstance(exit_code, bool) or not isinstance(exit_code, int):
+        gaps.append("execution_infrastructure_failure")
+        return None
+    if receipt.get("ok") is not True or receipt.get("run_state") != "proof_pass":
+        gaps.append("execution_receipt_not_green")
+        return None
+    return "exit_zero" if exit_code == 0 else "exit_nonzero"
+
+
+def _daily_e2e_artifacts(
+    receipt: dict[str, Any],
+    source_map: dict[str, str],
+    root: Path,
+    gaps: list[str],
+) -> None:
+    for artifact in receipt.get("artifacts", []):
+        if not isinstance(artifact, dict) or not isinstance(artifact.get("path"), str):
+            gaps.append("execution_artifact_manifest_malformed")
+            continue
+        try:
+            artifact_path = (Path(root).resolve() / artifact["path"]).resolve()
+            artifact_path.relative_to(Path(root).resolve())
+        except (OSError, RuntimeError, ValueError):
+            gaps.append("execution_artifact_outside_root")
+            continue
+        if (
+            not artifact_path.is_file()
+            or not _valid_sha256(artifact.get("sha256"))
+            or artifact_path.stat().st_size > MAX_DAILY_SOURCE_BYTES
+            or _sha_path(artifact_path) != artifact["sha256"]
+        ):
+            gaps.append("execution_artifact_stale")
+    source_artifacts = {
+        artifact.get("path"): artifact.get("sha256")
+        for artifact in receipt.get("artifacts", [])
+        if isinstance(artifact, dict) and isinstance(artifact.get("path"), str)
+    }
+    if any(
+        source_artifacts.get(source) != digest for source, digest in source_map.items()
+    ):
+        gaps.append("execution_candidate_source_binding_missing")

@@ -137,7 +137,7 @@ def test_doctor_reports_server_freshness_and_adapter(tmp_path):
 def test_deep_scan_save_writes_workspace_artifacts(tmp_path, capsys):
     def rpc(req, auth):
         name = req["params"]["name"]
-        args = req["params"]["arguments"]
+        _args = req["params"]["arguments"]
         if name == "platform_health":
             return _ok({"backend_state": "UP"})
         if name == "engage_create":

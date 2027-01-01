@@ -33,6 +33,8 @@ function stopTree(child) {
 function runCommand(command, args, options) {
   const { root } = options;
   if (!path.isAbsolute(root)) return Promise.reject(new Error("An absolute workspace root is required."));
+  if (options.stdin !== undefined && (typeof options.stdin !== "string" || Buffer.byteLength(options.stdin) > 1024 * 1024))
+    return Promise.reject(new Error("Command input exceeds the supported bound."));
   return new Promise(resolve => _executeCommand(command, args, options, resolve));
 }
 
@@ -41,7 +43,12 @@ function _executeCommand(command, args, options, resolve) {
     let stdout = "", stderr = "", bytes = 0, stopped, finished = false, fallback;
     const started = Date.now();
     if (signal?.aborted) { resolve(_commandResult("CANCELLED", stdout, stderr, null, 0)); return; }
-    const child = spawn(executable(command), args, { cwd: root, shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+    const env = options.liveHost === "opencode"
+      ? { ...process.env, FACTORY_LIVE_HOST: "opencode", FACTORY_LIVE_APP: "opencode" }
+      : ["vscode", "cursor"].includes(options.liveHost)
+        ? { ...process.env, FACTORY_LIVE_HOST: options.liveHost }
+        : undefined;
+    const child = spawn(executable(command), args, { cwd: root, env, shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
     const finish = (state, exitCode = null) => {
       if (finished) return;
       finished = true;
@@ -58,6 +65,10 @@ function _executeCommand(command, args, options, resolve) {
     const timer = setTimeout(() => stop("TIMEOUT"), timeoutMs);
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
+    if (child.stdin) {
+      child.stdin.on("error", () => stop("ERROR"));
+      child.stdin.end(options.stdin);
+    }
     const collect = (kind, chunk) => {
       if (stopped || finished) return;
       bytes += Buffer.byteLength(chunk);

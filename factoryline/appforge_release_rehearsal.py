@@ -10,6 +10,7 @@ provider.
 
 from __future__ import annotations
 
+from .contract import bounded_text
 from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 from .contract import write_atomic_json as _atomic_json
@@ -71,13 +72,13 @@ def _read_json(root: Path, path: Path, schema: str) -> tuple[dict[str, Any], Pat
 
 
 def _text(value: object, field: str, *, limit: int = 160) -> str:
-    result = str(value or "").strip()
-    if not result or len(result) > limit:
-        raise RevenueForgeError(
-            "APPFORGE_REHEARSAL_PROFILE_INVALID",
-            f"{field} must be a non-empty bounded string",
-        )
-    return result
+    return bounded_text(
+        value,
+        field,
+        limit=limit,
+        error_type=RevenueForgeError,
+        code="APPFORGE_REHEARSAL_PROFILE_INVALID",
+    )
 
 
 def _sealed(value: object, schema: str) -> bool:

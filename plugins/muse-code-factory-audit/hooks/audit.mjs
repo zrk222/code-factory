@@ -2,18 +2,22 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import {
-  appendFileSync,
   closeSync,
+  constants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -31,10 +35,57 @@ const RECEIPT_TTL_MS = 24 * 60 * 60 * 1_000;
 const MAX_HOOK_STDOUT_BYTES = 16 * 1024;
 const MAX_RECEIPT_FINDINGS = 1_000;
 const MAX_RECEIPT_BYTES = 8 * 1024 * 1024;
-const STATE_DIR = path.join(
-  process.env.MUSE_PLUGIN_DATA_DIR || os.tmpdir(),
-  'cf-build-audit',
-);
+function resolveStateDir() {
+  if (process.env.MUSE_PLUGIN_DATA_DIR) {
+    return path.join(process.env.MUSE_PLUGIN_DATA_DIR, 'cf-build-audit');
+  }
+  return path.join(os.homedir(), '.factoryline', 'muse', 'cf-build-audit');
+}
+export const STATE_DIR = resolveStateDir();
+
+function ensurePrivateDir(dir) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const info = lstatSync(dir);
+  if (info.isSymbolicLink() || !info.isDirectory()) {
+    throw new Error(`Local audit state directory is not a regular directory: ${dir}`);
+  }
+  if (typeof process.getuid === 'function' && info.uid !== process.getuid()) {
+    throw new Error(`Local audit state directory is not owned by the current user: ${dir}`);
+  }
+}
+
+function openTurnMarker(file) {
+  const flags = constants.O_WRONLY | constants.O_APPEND
+    | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  try {
+    return openSync(file, flags | constants.O_CREAT | constants.O_EXCL, 0o600);
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    return openSync(file, flags);
+  }
+}
+
+function appendJsonlRecord(file, record) {
+  const line = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8');
+  const fd = openTurnMarker(file);
+  try {
+    // Check the actual write handle, including where O_NOFOLLOW is unavailable.
+    const opened = fstatSync(fd, { bigint: true });
+    const named = lstatSync(file, { bigint: true });
+    if (!opened.isFile() || !named.isFile() || opened.nlink !== 1n
+      || opened.dev !== named.dev || opened.ino !== named.ino) {
+      throw new Error('Audit enforcement state path is not a private regular file');
+    }
+    let offset = 0;
+    while (offset < line.length) {
+      const count = writeSync(fd, line, offset, line.length - offset);
+      if (!count) throw new Error('Audit marker write made no progress');
+      offset += count;
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
 const BUILD_PATTERNS = [
   /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?build(?:[:_-][\w.-]+)?\b/i,
   /\b(?:vite|webpack|rollup|esbuild|next|nuxt|astro|parcel)\s+build\b/i,
@@ -66,8 +117,55 @@ const SPEC_HEADING = new RegExp([
 ].join('|'), 'im');
 const SUPPORTED_SPEC_EXTENSIONS = new Set(['.md', '.markdown', '.rst', '.txt', '.adoc', '.yaml', '.yml', '.json']);
 const SCANNABLE_DOC_EXTENSIONS = new Set(['.md', '.markdown', '.rst', '.txt', '.adoc', '.yaml', '.yml', '.json']);
+const UNREADABLE_SPEC = 'changed PRD/spec candidate could not be read (including a deleted file)';
 const FINAL_STATUSES = new Set(['passed', 'findings', 'failed', 'incomplete', 'unavailable', 'reported', 'not_routed']);
 const UNICODE_FORMAT_CONTROLS = /[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+
+function readOpened(fd, size) {
+  const buffer = Buffer.alloc(size + 1);
+  let length = 0;
+  let count;
+  do {
+    count = readSync(fd, buffer, length, buffer.length - length, null);
+    length += count;
+  } while (count && length < buffer.length);
+  if (length > size) throw new Error('File grew while it was read');
+  return buffer.subarray(0, length);
+}
+
+// Check and read one open file, so that a file swapped in between cannot pass the check.
+function openForRead(file) {
+  // Read-only, so nothing is created. The private mode states that for the temporary folder.
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0), 0o600);
+  try {
+    const info = fstatSync(fd, { bigint: true });
+    return {
+      isFile: info.isFile(),
+      size: Number(info.size),
+      matches: (other) => other.isFile() && other.dev === info.dev && other.ino === info.ino,
+      read: () => readOpened(fd, Number(info.size)),
+      close: () => closeSync(fd),
+    };
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+
+export function readBoundedFile(file, limit, verify = () => true) {
+  const opened = openForRead(file);
+  try {
+    if (!verify(opened) || !opened.isFile || opened.size > limit) {
+      throw new Error('File is not regular, exceeds its size limit, or changed');
+    }
+    return opened.read();
+  } finally {
+    opened.close();
+  }
+}
+
+// The path itself, not a link, still leads to the open file.
+const isDirectPath = (file) => (opened) => opened.matches(lstatSync(file, { bigint: true }));
 
 function emit(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -104,6 +202,7 @@ function isRelevantWork(command, toolName = '') {
 function runRtk(args, cwd, input, timeoutMs = CLI_TIMEOUT_MS) {
   const result = spawnSync('rtk', ['proxy', ...args], {
     cwd,
+    env: { ...process.env, FACTORY_LIVE_HOST: 'muse' },
     encoding: 'utf8',
     input,
     windowsHide: true,
@@ -353,7 +452,7 @@ function compactForge(result) {
   return `ForgeLine repo-wide QA: incomplete (no structured report), scope=inventory-only${result.stdout ? `; output=${clipped(result.stdout)}` : ''}; next_step=restore structured JSON output and rerun forge qa --repo-wide --root .`;
 }
 
-function projectRoot(cwd) {
+export function projectRoot(cwd) {
   let current = path.resolve(cwd);
   while (true) {
     if (existsSync(path.join(current, '.git'))) return current;
@@ -429,10 +528,43 @@ function changedWorkspacePaths(root, gitRunner = runGit) {
   return { paths: changedPaths.slice(0, MAX_CHANGED_PATHS), issues };
 }
 
+function specCandidateIssue(rootRealPath, absolute, opened) {
+  try {
+    const actual = realpathSync(absolute);
+    if (!workspaceContains(rootRealPath, actual)) return 'changed PRD/spec candidate resolves outside the workspace';
+    return opened.isFile && opened.matches(statSync(actual, { bigint: true })) ? ''
+      : 'changed PRD/spec candidate is not a regular file';
+  } catch {
+    return UNREADABLE_SPEC;
+  }
+}
+
+function readSpecCandidate(opened, namedSpec, budget) {
+  if (!namedSpec && opened.size > MAX_DISCOVERY_BYTES - budget.inspected) {
+    return { issue: 'changed document heading-scan byte limit exceeded while inspecting' };
+  }
+  const oversized = opened.size > MAX_SPEC_BYTES - budget.total;
+  if (namedSpec && oversized) return { issue: 'PRD/spec byte limit exceeded while reading' };
+  let content;
+  try {
+    content = opened.read().toString('utf8');
+  } catch {
+    return { issue: namedSpec ? 'PRD/spec candidate could not be read:'
+      : 'changed document could not be inspected for a PRD/spec heading:' };
+  }
+  const bytes = Buffer.byteLength(content, 'utf8');
+  if (!namedSpec) {
+    budget.inspected += bytes;
+    if (!SPEC_HEADING.test(content)) return {};
+    if (oversized) return { issue: 'PRD/spec byte limit exceeded while reading' };
+  }
+  budget.total += bytes;
+  return { content };
+}
+
 function readPrdAndSpecSources(root, gitRunner = runGit) {
   const sources = [];
-  let totalBytes = 0;
-  let inspectedBytes = 0;
+  const budget = { inspected: 0, total: 0 };
   const discovery = changedWorkspacePaths(root, gitRunner);
   const issues = [...discovery.issues];
   let rootRealPath;
@@ -450,54 +582,27 @@ function readPrdAndSpecSources(root, gitRunner = runGit) {
       continue;
     }
     const absolute = path.resolve(root, relative);
-    let content;
-    let info;
+    let opened;
     try {
-      const actualPath = realpathSync(absolute);
-      const relativeToRoot = path.relative(rootRealPath, actualPath);
-      if (!relativeToRoot || relativeToRoot === '..' || relativeToRoot.startsWith(`..${path.sep}`) || path.isAbsolute(relativeToRoot)) {
-        issues.push(`changed PRD/spec candidate resolves outside the workspace: ${relative}`);
-        continue;
-      }
-      info = statSync(absolute);
-      if (!info.isFile()) {
-        issues.push(`changed PRD/spec candidate is not a regular file: ${relative}`);
-        continue;
-      }
+      opened = openForRead(absolute);
     } catch {
-      issues.push(`changed PRD/spec candidate could not be read (including a deleted file): ${relative}`);
+      issues.push(`${UNREADABLE_SPEC}: ${relative}`);
       continue;
     }
-    if (!namedSpec) {
-      if (info.size > MAX_DISCOVERY_BYTES - inspectedBytes) {
-        issues.push(`changed document heading-scan byte limit exceeded while inspecting ${relative}`);
-        continue;
-      }
-      try {
-        content = readFileSync(absolute, 'utf8');
-        inspectedBytes += Buffer.byteLength(content, 'utf8');
-      } catch {
-        issues.push(`changed document could not be inspected for a PRD/spec heading: ${relative}`);
-        continue;
-      }
-      if (!SPEC_HEADING.test(content)) continue;
-    }
-    if (info.size > MAX_SPEC_BYTES - totalBytes) {
-      issues.push(`PRD/spec byte limit exceeded while reading ${relative}`);
-      continue;
-    }
+    let result;
     try {
-      content ??= readFileSync(absolute, 'utf8');
-      totalBytes += Buffer.byteLength(content, 'utf8');
-    } catch {
-      issues.push(`PRD/spec candidate could not be read: ${relative}`);
-      continue;
+      const issue = specCandidateIssue(rootRealPath, absolute, opened);
+      result = issue ? { issue: `${issue}:` } : readSpecCandidate(opened, namedSpec, budget);
+    } finally {
+      opened.close();
     }
+    if (result.issue) issues.push(`${result.issue} ${relative}`);
+    if (result.content === undefined) continue;
     if (sources.length >= MAX_SPEC_FILES) {
       issues.push(`PRD/spec file limit exceeded (${MAX_SPEC_FILES})`);
       continue;
     }
-    sources.push({ path: relative.replaceAll('\\', '/'), content });
+    sources.push({ path: relative.replaceAll('\\', '/'), content: result.content });
   }
   return { sources, complete: issues.length === 0, issues: [...new Set(issues)] };
 }
@@ -606,12 +711,23 @@ function hashUntrackedFile(root, hash, relative, budget) {
   if (path.isAbsolute(relative) || relative.split(/[\\/]/).includes('..')) return false;
   const target = path.join(root, relative);
   try {
-    const actual = realpathSync(target);
-    if (!workspaceContains(root, actual)) return false;
-    const info = statSync(target);
-    budget.bytes += info.size;
-    if (!info.isFile() || budget.bytes > 8 * 1024 * 1024) return false;
-    hash.update(relative).update(readFileSync(target));
+    const info = lstatSync(target);
+    if (relative.endsWith('/') || info.isDirectory()) {
+      const actual = realpathSync(target);
+      if (!workspaceContains(root, actual)) return false;
+      const nestedHead = invokeGitState(actual, ['rev-parse', '--verify', 'HEAD']);
+      const marker = nestedHead.status === 0 && !nestedHead.error
+        ? `nested-git:${nestedHead.stdout.trim().toLowerCase()}`
+        : 'dir';
+      hash.update('\0dir:').update(relative).update('\0').update(marker);
+      return true;
+    }
+    const content = readBoundedFile(target, 8 * 1024 * 1024 - budget.bytes, (opened) => {
+      const actual = realpathSync(target);
+      return workspaceContains(root, actual) && opened.matches(statSync(actual, { bigint: true }));
+    });
+    budget.bytes += content.length;
+    hash.update(relative).update(content);
     return true;
   } catch { return false; }
 }
@@ -624,11 +740,6 @@ function hashUntrackedFiles(root, hash, output) {
   return true;
 }
 
-function validFactoryPolicy(root, policyPath, info) {
-  return info.isFile() && workspaceContains(root, realpathSync(policyPath)) &&
-    info.size <= MAX_SPEC_BYTES;
-}
-
 function hashFactoryPolicy(root, hash) {
   // Project audit policy is commonly ignored under .factory, yet it controls
   // which Code Factory checks run. Bind both its presence and exact bytes.
@@ -636,15 +747,15 @@ function hashFactoryPolicy(root, hash) {
   const policyPath = path.join(root, policyRelative);
   hash.update('\0factory-policy:').update(policyRelative);
   try {
-    const info = lstatSync(policyPath);
-    if (!validFactoryPolicy(root, policyPath, info)) return undefined;
-    const content = readFileSync(policyPath);
-    if (content.length > MAX_SPEC_BYTES) return undefined;
+    const direct = isDirectPath(policyPath);
+    const content = readBoundedFile(policyPath, MAX_SPEC_BYTES, (opened) =>
+      direct(opened) && workspaceContains(root, realpathSync(policyPath)));
     const policySha256 = createHash('sha256').update(content).digest('hex');
     hash.update('present:').update(content);
     return policySha256;
   } catch (error) {
-    if (error?.code !== 'ENOENT') return undefined;
+    // A link to a missing file is not the same as no policy.
+    if (error?.code !== 'ENOENT' || lstatSync(policyPath, { throwIfNoEntry: false })) return undefined;
     hash.update('absent');
     return null;
   }
@@ -686,9 +797,11 @@ export function receiptMac(payload, createKey = false) {
       if (error?.code !== 'EEXIST') throw error;
     }
   }
-  const info = lstatSync(keyPath);
-  if (!info.isFile() || info.size !== 32) throw new Error('Invalid local audit key');
-  const key = readFileSync(keyPath);
+  const direct = isDirectPath(keyPath);
+  const key = readBoundedFile(keyPath, 32, (opened) => {
+    if (!opened.isFile || opened.size !== 32 || !direct(opened)) throw new Error('Invalid local audit key');
+    return true;
+  });
   if (key.length !== 32) throw new Error('Invalid local audit key');
   return createHmac('sha256', key).update(payload).digest('hex');
 }
@@ -725,7 +838,8 @@ function saveReviewReceipt(root, summary, outcomes, findings, auditId, expectedS
   if (!state) return { status: 'unavailable' };
   if (!sameGitState(state, expectedState)) return { status: 'changed' };
   const directory = path.join(STATE_DIR, 'receipts');
-  mkdirSync(directory, { recursive: true });
+  ensurePrivateDir(STATE_DIR);
+  ensurePrivateDir(directory);
   const workspace = realpathSync(root);
   const receipt = {
     schemaVersion: 'muse.cf-build-review.v2', workspace, ...state, auditId,
@@ -758,33 +872,40 @@ function removeOwnReceipt(target, auditId) {
 }
 
 function removeStaleState() {
-  try {
-    const cutoff = Date.now() - STATE_TTL_MS;
-    for (const name of readdirSync(STATE_DIR).slice(0, 500)) {
-      if (name === 'receipt-key.bin') continue;
-      const target = path.join(STATE_DIR, name);
-      try {
-        if (statSync(target).mtimeMs < cutoff) rmSync(target, { force: true });
-      } catch {
-        // A concurrently completed session may already have removed the file.
+  const cleanDir = (dir, ttlMs, skip = new Set()) => {
+    try {
+      const cutoff = Date.now() - ttlMs;
+      for (const name of readdirSync(dir).slice(0, 500)) {
+        if (skip.has(name)) continue;
+        const target = path.join(dir, name);
+        try {
+          const info = lstatSync(target);
+          if (info.isFile() && info.mtimeMs < cutoff) rmSync(target, { force: true });
+        } catch {
+          // A concurrently completed session may already have removed the file.
+        }
       }
+    } catch {
+      // The directory is created when an audit summary is first written.
     }
-  } catch {
-    // The directory is created when an audit summary is first written.
-  }
+  };
+  cleanDir(STATE_DIR, STATE_TTL_MS, new Set(['receipt-key.bin', 'receipts']));
+  cleanDir(path.join(STATE_DIR, 'receipts'), RECEIPT_TTL_MS);
 }
 
 function startBuildAudit(event, root, onDemand, auditId, emitOutput) {
   try {
-    mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-    // A fresh attempt supersedes the previous workspace result, even if this
-    // attempt later exceeds a bound or cannot persist its own receipt.
-    rmSync(receiptPath(root), { force: true });
+    ensurePrivateDir(STATE_DIR);
+    // Invalidate the current workspace pointer before any lane can throw,
+    // time out or produce an oversized result on otherwise unchanged files.
+    const target = receiptPath(root);
+    ensurePrivateDir(path.dirname(target));
+    rmSync(target, { force: true });
     // MCP on-demand calls have no Muse Stop event, so they never create turn
     // enforcement files. The returned MCP result and workspace receipt apply.
     if (!onDemand) {
       const auditStatePath = stateFile(event, root);
-      appendFileSync(auditStatePath, `${JSON.stringify({ phase: 'started', audit_id: auditId, at: new Date().toISOString() })}\n`, 'utf8');
+      appendJsonlRecord(auditStatePath, { phase: 'started', audit_id: auditId, at: new Date().toISOString() });
       return { auditStatePath };
     }
     return { auditStatePath: undefined };
@@ -966,15 +1087,14 @@ function persistAuditCompletion(
       }
     }
     if (!onDemand) {
-      appendFileSync(auditStatePath, `${JSON.stringify({
+      appendJsonlRecord(auditStatePath, {
         phase: 'completed', audit_id: auditId, summary: finalSummary, outcomes, at: new Date().toISOString(),
-      })}\n`, 'utf8');
+      });
     }
     removeStaleState();
     stateSaved = true;
   } catch (error) {
     removeOwnReceipt(receiptTarget, auditId);
-    try { rmSync(receiptPath(root), { force: true }); } catch { /* already unavailable */ }
     finalSummary += `\nAudit summary enforcement state could not be saved: ${error.message}`;
   }
   return { finalSummary, stateSaved, receiptTarget, outcomes };
@@ -1080,7 +1200,7 @@ function stopCheck(event) {
   if (!existsSync(file)) return;
   let stateText;
   try {
-    stateText = readFileSync(file, 'utf8');
+    stateText = readBoundedFile(file, MAX_RECEIPT_BYTES, isDirectPath(file)).toString('utf8');
   } catch (error) {
     emit({
       decision: 'block',

@@ -1,0 +1,22 @@
+{
+  "checks": [
+    {
+      "name": "audit_scope_cannot_checkout",
+      "kind": "python",
+      "run": "import json, os\nfrom api.index import app\nfor mode, extra in [('', {}), ('sandbox', {'HTTP_X_FACTORY_MUSE_SCOPE': 'cf.audit.read'})]:\n    os.environ['CF_MUSE_COMMERCE'] = mode\n    response = []\n    body = app(dict(PATH_INFO='/api/commerce/v1/quote', REQUEST_METHOD='POST', **extra), lambda s, h: response.append((s, dict(h))))\n    assert response[0][0] == '404 Not Found'\n    assert response[0][1]['Cache-Control'] == 'no-store'\n    assert json.loads(b''.join(body)) == {'error': 'NOT_FOUND'}\nprint('ISOLATED')\n",
+      "expect_exit": 0,
+      "expect_stdout": "ISOLATED",
+      "timeout_s": 10,
+      "must_fail_on_stub": true
+    },
+    {
+      "name": "order_must_match_provider",
+      "kind": "python",
+      "run": "from api.index import _validate_session, ConnectorError\nterms = dict(order='test', price='p', amount_cents=2900, interval=None)\nitem = dict(quantity=1, price=dict(id='p', currency='usd', unit_amount=2900))\ndata = dict(livemode=False, mode='payment', client_reference_id='test', metadata={'cf_order': 'test'}, currency='usd', amount_subtotal=2900, amount_total=2900, line_items=dict(has_more=False, data=[item]))\n_validate_session(data, terms)\nfor change in [dict(livemode=True), dict(amount_total=2901), dict(client_reference_id='other')]:\n    try:\n        _validate_session(dict(data, **change), terms)\n    except ConnectorError as exc:\n        assert exc.code == 'CHECKOUT_MISMATCH'\n    else:\n        raise AssertionError('accepted mismatched checkout')\nprint('MATCHED')\n",
+      "expect_exit": 0,
+      "expect_stdout": "MATCHED",
+      "timeout_s": 10,
+      "must_fail_on_stub": true
+    }
+  ]
+}

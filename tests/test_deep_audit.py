@@ -10,7 +10,7 @@ import time
 import pytest
 
 from test_deep_audit_contract import fixture
-from test_deep_audit_sarif import report
+from test_change_review import report
 from factoryline.deep_audit import (
     execute_deep_audit,
     evaluate_deep_audit,
@@ -18,7 +18,7 @@ from factoryline.deep_audit import (
 )
 from factoryline.deep_audit_contract import verify_deep_audit_plan
 from factoryline.deep_audit_sarif import normalize_sarif
-from factoryline.deep_audit_io import digest
+from factoryline.deep_audit_io import digest, inventory_candidate
 from factoryline.runtime_audit_common import RuntimeAuditError, sha256_bytes
 
 
@@ -36,7 +36,7 @@ from factoryline.runtime_audit_common import RuntimeAuditError, sha256_bytes
     ],
 )
 def test_codeql_model_verifiers_reject_mutable_images_before_docker(
-    relative_path, verifier_name
+    relative_path, verifier_name, tmp_path
 ):
     node = shutil.which("node")
     if node is None:
@@ -52,9 +52,13 @@ def test_codeql_model_verifiers_reject_mutable_images_before_docker(
         "docker: () => { dockerCalled = true; return '{}'; }"
         "}), /Immutable image ID required/);\n"
         "assert.equal(dockerCalled, false);\n"
+        "console.log('verifier checks finished');\n"
     )
+    # Some Windows launchers drop a multi-line -e script and still exit 0.
+    program = tmp_path / "verifier.mjs"
+    program.write_text(script, encoding="utf-8")
     result = subprocess.run(
-        [node, "--input-type=module", "-e", script],
+        [node, str(program)],
         cwd=verifier_path.parents[5],
         capture_output=True,
         text=True,
@@ -62,6 +66,7 @@ def test_codeql_model_verifiers_reject_mutable_images_before_docker(
         timeout=10,
     )
     assert result.returncode == 0, result.stderr
+    assert "verifier checks finished" in result.stdout
 
 
 @pytest.mark.parametrize("failure", ["timeout", "launch", "output", "cleanup", "exit"])
@@ -197,6 +202,173 @@ def test_local_failure_verification_reason_is_closed(message, reason):
     assert _local_failure_diagnostic(RuntimeAuditError("OTHER", message)) == {}
 
 
+@pytest.mark.parametrize("case", ["complete", "missing", "non_script", "other_rule"])
+def test_local_script_scope_preflight_before_version_probe(tmp_path, monkeypatch, case):
+    from factoryline import deep_audit_io as io
+    from factoryline.deep_audit_contract import script_evaluation_rule
+    from factoryline.runtime_audit_recovery import semgrep_verification_diagnostic
+
+    scripts = ["launch", "setup.ps1", "scripts/ci_postgres.sh"]
+    files = [
+        dict(path=path, language=lang, sha256="a" * 64)
+        for path, lang in zip(
+            [*scripts, "app.py"],
+            ["shell", "powershell", "shell", "python"],
+            strict=True,
+        )
+    ]
+    paths = scripts[:-1] if case == "missing" else scripts
+    rule = script_evaluation_rule(paths + (["app.py"] if case == "non_script" else []))
+    if case == "other_rule":
+        rule = dict(id="python.control", languages=["python"], pattern="print(...)")
+    config = tmp_path / "rules.yml"
+    config.write_bytes(json.dumps({"rules": [rule]}).encode())
+    lane = dict(
+        engine="semgrep",
+        native_artifact_roles=[],
+        rule_ids=[rule["id"]],
+        ruleset_sha256=sha256_bytes(config.read_bytes()),
+        timeout_seconds=190,
+    )
+    calls = []
+
+    def probe(*args, **kwargs):
+        calls.append("probe")
+        raise AssertionError("version probe reached")
+
+    monkeypatch.setattr(io, "_native_version", probe)
+
+    def run():
+        io._run_native_profile(
+            {},
+            {},
+            tmp_path,
+            tmp_path,
+            {"files": files},
+            lane,
+            [],
+            execution_context={"rules_path": config, "scratch_root": tmp_path},
+        )
+
+    if case in ("complete", "other_rule"):
+        with pytest.raises(AssertionError, match="version probe reached"):
+            run()
+        assert calls == ["probe"]
+    else:
+        with pytest.raises(
+            RuntimeAuditError, match="script inventory differs"
+        ) as caught:
+            run()
+        assert not calls and caught.value.code == "E_SEMGREP_EXECUTION"
+        assert semgrep_verification_diagnostic(caught.value.message) == {
+            "command_diagnostic": {
+                "stage": "semgrep_verification",
+                "reason": "script_inventory",
+            }
+        }
+        assert (
+            semgrep_verification_diagnostic("script inventory differs: private") == {}
+        )
+
+
+@pytest.mark.parametrize("stale", [True, False])
+def test_local_semgrep_mutation_preflight_checks_only_owned_targets(
+    tmp_path, monkeypatch, stale
+):
+    from factoryline import deep_audit_io as io
+    from factoryline.deep_audit_contract import script_evaluation_rule
+
+    baseline = dict(id="python.control", languages=["python"], pattern="print(...)")
+
+    def config(paths):
+        return json.dumps({"rules": [baseline, script_evaluation_rule(paths)]}).encode()
+
+    raw = config(["old.sh", "new.sh"])
+    path = tmp_path / "rules.yml"
+    path.write_bytes(raw)
+    detector = baseline["id"]
+    mode = "pattern"
+    pinned = io._semgrep_disable_rule(
+        config(["old.sh"]) if stale else raw, detector, mode=mode
+    )
+    lane = dict(
+        engine="semgrep",
+        family="static",
+        mode=mode,
+        native_artifact_roles=[],
+        rule_ids=[detector, "script.dynamic-evaluation"],
+        ruleset_sha256=sha256_bytes(raw),
+        mutation_config_sha256={
+            detector: sha256_bytes(pinned),
+            "script.dynamic-evaluation": "a" * 64,
+        },
+        timeout_seconds=190,
+    )
+    files = [
+        dict(path=name, language="shell", sha256="b" * 64)
+        for name in ("old.sh", "new.sh")
+    ]
+    obligation = dict(
+        engine="semgrep",
+        family="static",
+        detector_rule_id=detector,
+        challenges=[{"kind": "mutation"}],
+    )
+    other = dict(obligation, detector_rule_id="script.dynamic-evaluation")
+    contract = {
+        "obligations": [
+            obligation,
+            obligation,
+            dict(other, engine="other"),
+            dict(other, challenges=[{"kind": "positive"}]),
+        ]
+    }
+    calls = []
+    disable = io._semgrep_disable_rule
+
+    def observed(config, rule, *, mode):
+        calls.append((rule, mode))
+        return disable(config, rule, mode=mode)
+
+    def probe(*args, **kwargs):
+        raise AssertionError("version probe reached")
+
+    monkeypatch.setattr(io, "_semgrep_disable_rule", observed)
+    monkeypatch.setattr(io, "_native_version", probe)
+    expected = (
+        pytest.raises(RuntimeAuditError, match="signed target removal differs")
+        if stale
+        else pytest.raises(AssertionError, match="version probe reached")
+    )
+    with expected as caught:
+        io._run_native_profile(
+            {},
+            contract,
+            tmp_path,
+            tmp_path,
+            {"files": files},
+            lane,
+            [],
+            execution_context={"rules_path": path, "scratch_root": tmp_path},
+        )
+    if stale:
+        assert caught.value.code == "E_SEMGREP_MUTATION"
+    assert calls == [(detector, mode)]
+
+
+def test_semgrep_verification_diagnostic_rejects_untrusted_values():
+    from factoryline.runtime_audit_recovery import semgrep_verification_diagnostic
+
+    assert semgrep_verification_diagnostic("raw report binding differs") == {
+        "command_diagnostic": {
+            "stage": "semgrep_verification",
+            "reason": "raw_report_binding",
+        }
+    }
+    for value in (None, {"message": "private"}, "raw report binding differs: private"):
+        assert semgrep_verification_diagnostic(value) == {}
+
+
 def _workspace_policy319_request_pickle_fixture(root):
     (root / "app.py").write_text(
         "import pickle\nfrom flask import request\n"
@@ -205,11 +377,90 @@ def _workspace_policy319_request_pickle_fixture(root):
     )
 
 
+def test_slim_worker_can_import_audit_io_without_checkout(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    recipe = (root / "deploy/deep-adapters/Dockerfile").read_text(encoding="utf-8")
+    shipped = next(
+        line.split()[1:-1]
+        for line in recipe.splitlines()
+        if line.startswith("COPY factoryline/__init__.py ")
+    )
+    package = tmp_path / "factoryline"
+    package.mkdir()
+    for source in (root / "factoryline").glob("*.py"):
+        if source.relative_to(root).as_posix() in shipped:
+            shutil.copyfile(source, package / source.name)
+    assert (package / "deep_audit_io.py").is_file()
+    # Exclude installed wheels, PYTHONPATH and the full checkout.
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "from factoryline.deep_audit_io import sha256_bytes",
+            str(tmp_path),
+        ],
+        cwd=tmp_path,
+        check=True,
+        timeout=15,
+    )
+
+
+def test_candidate_live_state_is_exact_and_untracked_only(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "app.py").write_text("value = 1\n")
+    baseline = inventory_candidate(tmp_path)
+    live = tmp_path / ".factory" / ("live-" + "a" * 24)
+    live.mkdir(parents=True)
+    policy = live / ".gitignore"
+    policy.write_bytes(
+        b"/.gitignore\n/viewer.json\n/viewer-builds.json\n/viewer.lock\n"
+        b"/recheck.lock\n/telemetry.sqlite3*\n/panel.json\n/popup-[0-9]*.once\n/fleet-counts.json\n/bridge-report.json\n"
+        b"/operation-*.json\n/operation-*.daily\n/context/\n/checks/operation-????????????????????-*.json\n"
+    )
+    viewer = live / "viewer.json"
+    viewer.write_text("{}")
+    operation = f"operation-{'1' * 20}-{'b' * 16}-{'c' * 32}.json"
+    (live / operation).write_text("{}")
+    context = live / "context"
+    context.mkdir()
+    (context / ("d" * 64 + ".json")).write_text("{}")
+    (live / "telemetry.sqlite3-wal").write_bytes(b"")
+    cache = live.parent / "cache"
+    cache.mkdir()
+    (cache / "security-sensors.v1.json").write_text("{}")
+    current = inventory_candidate(tmp_path)
+    assert not current["gaps"]
+    assert current["candidate_sha256"] == baseline["candidate_sha256"]
+    (cache / "security-sensors.v1.py").write_text("value = 3")
+    assert (
+        inventory_candidate(tmp_path)["candidate_sha256"]
+        != baseline["candidate_sha256"]
+    )
+    (live / "operation-custom.json").write_text("{}")
+    assert inventory_candidate(tmp_path)["gaps"][0]["code"] == "IGNORED_INPUT_SCOPE"
+    policy.write_bytes(policy.read_bytes() + b"*.py\n")
+    (live / "viewer.py").write_text("value = 2")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-f", str(viewer)], check=True)
+    gaps = {
+        Path(g["path"]).name: g["code"] for g in inventory_candidate(tmp_path)["gaps"]
+    }
+    assert gaps["viewer.json"] == "E_RESERVED_SOURCE"
+    (context / "project.json").write_text("{}")
+    assert any(
+        gap["path"].endswith("/context/project.json")
+        and gap["code"] == "IGNORED_INPUT_SCOPE"
+        for gap in inventory_candidate(tmp_path)["gaps"]
+    )
+    assert gaps["viewer.py"] == gaps[".gitignore"] == "IGNORED_INPUT_SCOPE"
+
+
 def _capture_scope_gap_control(
     tmp_path, monkeypatch, *, gap=None, drift=False, denied=False
 ):
     from factoryline import deep_audit
-    from factoryline.deep_audit_io import inventory_candidate
 
     root, output = tmp_path / "candidate", tmp_path / "evidence"
     root.mkdir()
@@ -322,6 +573,27 @@ def test_uncovered_static_source_gives_language_specific_guidance(
     assert static["code"] == "UNCOVERED_SOURCE"
     assert guidance in static["action"]
     assert ".json" not in static["action"]
+
+
+def test_source_gaps_index_each_obligation_once_and_preserve_family_boundaries():
+    from factoryline.deep_audit import _source_gaps
+
+    class Once(list):
+        reads = 0
+
+        def __iter__(self):
+            self.reads += 1
+            return super().__iter__()
+
+    files = {f"f{i}.ts": {"language": "typescript"} for i in range(128)}
+    lanes = {
+        family: {"typescript"} for family in ("static", "runtime", "fuzz", "secrets")
+    }
+    rows = Once({"family": family, "paths": list(files)} for family in lanes)
+    rows[0]["paths"].remove("f66.ts")
+    [missing] = _source_gaps(files, lanes, rows)
+    assert missing["path"] == "f66.ts" and "static" in missing["action"]
+    assert rows.reads == 1
 
 
 @pytest.mark.parametrize("code", ["UNCOVERED_SOURCE", "DEPENDENCY_DEPTH"])
@@ -815,7 +1087,7 @@ def test_workspace_source_cache_requires_exact_inventory_and_runtime_identity(
 
 def test_zap_source_trace_mount_preserves_isolation_and_signed_python(tmp_path):
     from factoryline.deep_audit import _zap_app_argv
-    from test_deep_audit_sarif import _host_zap_lane_fixture
+    from test_change_review import _host_zap_lane_fixture
 
     lane = _host_zap_lane_fixture()
     lane["native_target"]["argv"] = ["/usr/local/bin/python", "/src/app.py", "arg"]
@@ -831,7 +1103,7 @@ def test_zap_source_trace_mount_preserves_isolation_and_signed_python(tmp_path):
 
 def test_zap_prepare_trace_activates_only_signed_bound_python_provider(tmp_path):
     from factoryline.deep_audit import _zap_prepare_trace
-    from test_deep_audit_sarif import _zap_source_trace_fixture
+    from test_change_review import _zap_source_trace_fixture
 
     request, inventory, _, _ = _zap_source_trace_fixture(tmp_path)
     inventory["candidate_sha256"] = digest(inventory["files"])
@@ -1021,7 +1293,7 @@ def test_workspace_policy319_rejects_inconsistent_native_tier_gate(
 def test_zap_source_trace_cannot_clear_unobserved_or_unreplayed_sources(mode):
     from copy import deepcopy
     from factoryline.deep_audit import _zap_source_trace_gaps
-    from test_deep_audit_sarif import _host_zap_lane_fixture
+    from test_change_review import _host_zap_lane_fixture
 
     trace = {"observations": [{"route_id": "home", "path": "app.py", "lines": [3]}]}
     primary = {"native_execution": {"source_trace": trace}}
@@ -1119,19 +1391,19 @@ def test_semgrep_signed_mutation_preserves_every_other_rule(tmp_path, shard):
         _semgrep_mutation_file,
         _semgrep_mutation_valid,
     )
+    from factoryline import read_yaml
 
     baseline = Path(
         "deploy/deep-adapters/rules/semgrep-pattern-limited.yml"
     ).read_bytes()
     original = yaml.safe_load(baseline)
-    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-    assert yaml.load(baseline, Loader=loader) == original
+    assert read_yaml(baseline) == original
     for rule in original["rules"][shard::8]:
         target = rule["id"]
         effective = _semgrep_disable_rule(baseline, target)
         expected = deepcopy(original)
         expected["rules"] = [r for r in expected["rules"] if r["id"] != target]
-        assert yaml.load(effective, Loader=loader) == expected
+        assert read_yaml(effective) == expected
         assert _semgrep_mutation_valid(baseline, effective, target)
         assert not _semgrep_mutation_valid(baseline, baseline, target)
         lane = {"mutation_config_sha256": {target: sha256_bytes(effective)}}
@@ -1938,7 +2210,7 @@ def test_challenge_gap_errors_keep_only_bounded_codes():
 
 
 def test_native_empty_string_fingerprints_are_preserved_and_location_bound(tmp_path):
-    from test_deep_audit_sarif import location
+    from test_change_review import location
 
     from factoryline.deep_audit_sarif import normalize_sarif
 
@@ -2597,6 +2869,32 @@ def test_signed_gitleaks_mutation_digest_map_must_cover_exact_rule_inventory(tmp
         _execution_lane(lane)
 
 
+def test_gitleaks_ledger_bounded_read_keeps_exact_boundary(tmp_path, monkeypatch):
+    from factoryline import deep_audit_attestation, deep_audit_io
+
+    target = tmp_path / "ledger.json"
+    target.write_bytes(b"{}")
+    reads = []
+
+    def bounded_read(stream, limit):
+        raw = deep_audit_io.read_bounded(stream, limit)
+        reads.append((limit, raw))
+        return raw
+
+    monkeypatch.setattr(deep_audit_attestation, "read_bounded", bounded_read)
+    monkeypatch.setattr(deep_audit_io, "NATIVE_LEDGER_LIMIT", 2)
+    assert deep_audit_io._read_gitleaks_ledger(target) == (
+        {},
+        sha256_bytes(b"{}"),
+        "{}",
+    )
+    assert reads == [(2, b"{}")]
+    target.write_bytes(b"{} ")
+    with pytest.raises(RuntimeAuditError, match="E_GITLEAKS_LEDGER_SIZE"):
+        deep_audit_io._read_gitleaks_ledger(target)
+    assert reads == [(2, b"{}")]
+
+
 def test_gitleaks_ledger_stable_read_rejects_metadata_drift(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -2623,6 +2921,39 @@ def test_gitleaks_ledger_stable_read_rejects_metadata_drift(tmp_path, monkeypatc
         )
 
     monkeypatch.setattr(deep_audit_io.os, "fstat", changed_fstat)
+    with pytest.raises(RuntimeAuditError, match="E_GITLEAKS_LEDGER_SIZE"):
+        deep_audit_io._read_gitleaks_ledger(target)
+
+
+def test_gitleaks_ledger_ignores_stale_path_times_but_not_a_swapped_file(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from factoryline import deep_audit_io
+
+    target = tmp_path / "ledger.json"
+    target.write_bytes(b"{}")
+    real_stat = type(target).stat
+
+    def path_stat(shift_ino):
+        def stat(self, *, follow_symlinks=True):
+            result = real_stat(self, follow_symlinks=follow_symlinks)
+            return SimpleNamespace(
+                st_mode=result.st_mode,
+                st_dev=result.st_dev,
+                st_ino=result.st_ino + shift_ino,
+                st_size=result.st_size + 1,
+                st_mtime_ns=result.st_mtime_ns - 1,
+                st_ctime_ns=result.st_ctime_ns - 1,
+            )
+
+        return stat
+
+    # Windows can report a just-written file's directory entry with stale times.
+    monkeypatch.setattr(type(target), "stat", path_stat(0))
+    assert deep_audit_io._read_gitleaks_ledger(target)[0] == {}
+    monkeypatch.setattr(type(target), "stat", path_stat(1))
     with pytest.raises(RuntimeAuditError, match="E_GITLEAKS_LEDGER_SIZE"):
         deep_audit_io._read_gitleaks_ledger(target)
 
@@ -3207,6 +3538,7 @@ _WORKER_IMPORT_MODULES = frozenset(
         "factoryline/deep_audit_loop.py",
         "factoryline/deep_audit_attestation.py",
         "factoryline/audit_taxonomy.py",
+        "factoryline/agent_contract.py",
         "factoryline/enterprise_receipts.py",
         "factoryline/runtime_audit_common.py",
         "factoryline/runtime_audit_process.py",
@@ -3270,6 +3602,10 @@ def _run_worker_import(
         "import factoryline; "
         "assert pathlib.Path(factoryline.__file__).resolve()==root/'factoryline/__init__.py'; "
         "factoryline.__path__=[str(root/'factoryline')]; "
+        "import ast; tree=ast.parse('x = 1'); nodes=list(ast.walk(tree)); "
+        "assert factoryline.fast_ast_nodes(tree) == nodes; "
+        "assert factoryline.fast_ast_nodes(tree,limit=1) is None; "
+        "assert factoryline.tree_index(tree)[0] == tuple(nodes); "
         "import factoryline.deep_audit_loop; "
         "import factoryline.deep_audit_attestation; "
         "import factoryline.runtime_audit_process; "
@@ -4397,10 +4733,16 @@ def test_php_accounting_distinguishes_rule_exclusions_from_missing_sources(fault
             _semgrep_source_accounting(execution, inventory, lane)
     else:
         result = _semgrep_source_accounting(execution, inventory, lane)
-        assert result["state"] == "COMPLETE"
-        assert result["required_paths"] == measured
+        assert result["state"] == "INCOMPLETE"
+        assert result["required_paths"] == sorted([*measured, *scoped])
+        assert result["measured_paths"] == sorted(measured)
         assert result["policy_excluded_paths"] == sorted(scoped)
-        assert result["missing_paths"] == []
+        assert result["missing_paths"] == sorted(scoped)
+        from factoryline.deep_audit_sarif import _semgrep_rule_execution_gaps
+
+        assert _semgrep_rule_execution_gaps(
+            {**execution, "complete": True}, lane, sources, baseline
+        ) == ["SEMGREP_NATIVE_SOURCES_MISSING"]
         assert _semgrep_rule_exclusions(
             config["rules"][0],
             {
@@ -5354,29 +5696,25 @@ def content_addressed_writer(request):
 def test_content_addressed_writer_does_not_publish_while_temp_is_incomplete(
     tmp_path, monkeypatch, content_addressed_writer
 ):
-    import threading
-
     from factoryline import deep_audit
 
     writer, payload, relative_directory = content_addressed_writer
     original_fsync = deep_audit.os.fsync
-    writing = threading.Event()
-    resume = threading.Event()
+    directory = tmp_path / relative_directory
+    observed = []
 
-    def paused_fsync(descriptor):
-        writing.set()
-        assert resume.wait(5)
-        return original_fsync(descriptor)
+    def inspect_fsync(descriptor):
+        # Observe the exact durability boundary, independent of runner scheduling.
+        assert not list(directory.glob("*.json"))
+        original_fsync(descriptor)
+        assert not list(directory.glob("*.json"))
+        observed.append(True)
 
-    monkeypatch.setattr(deep_audit.os, "fsync", paused_fsync)
-    thread = threading.Thread(target=writer, args=(tmp_path, payload))
-    thread.start()
-    assert writing.wait(5)
-    assert list((tmp_path / relative_directory).glob("*.json")) == []
-    resume.set()
-    thread.join(5)
-    assert not thread.is_alive()
-    assert len(list((tmp_path / relative_directory).glob("*.json"))) == 1
+    monkeypatch.setattr(deep_audit.os, "fsync", inspect_fsync)
+    path = writer(tmp_path, payload)
+    assert observed
+    assert list(directory.glob("*.json")) == [path]
+    assert path.read_bytes() == deep_audit.canonical_bytes(payload)
 
 
 def test_content_addressed_writer_identical_race_is_idempotent(
@@ -5860,12 +6198,13 @@ def test_semgrep_challenge_fixture_may_bind_one_obligation_path(tmp_path):
         "clean.py": sha256_bytes((tmp_path / "clean.py").read_bytes()),
     }
 
-    _semgrep_fixture_binding(
+    bound = _semgrep_fixture_binding(
         {"app.py": source["app.py"]},
         {"paths": ["app.py", "clean.py"]},
         tmp_path,
         "app.py",
     )
+    assert bound is None  # A bad binding raises; see the next test.
 
 
 @pytest.mark.parametrize(
@@ -6146,15 +6485,18 @@ def test_codeql_selection_verifier_accepts_baseline_and_exact_target_mutation():
     from factoryline.deep_audit_io import verify_codeql_query_selection, digest
 
     baseline = _codeql_selection_fixture()
-    verify_codeql_query_selection(baseline, baseline=baseline)
+    assert verify_codeql_query_selection(baseline, baseline=baseline) is None
     changed = json.loads(json.dumps(baseline))
     del changed["queries"]["codeql/test/target.ql"]
     del changed["query_ids"]["js/target"]
     changed["query_inventory_sha256"] = digest(changed["queries"])
     changed["suite_sha256"] = "d" * 64
-    verify_codeql_query_selection(
+    accepted = verify_codeql_query_selection(
         changed, baseline=baseline, disabled_rule_id="js/target"
     )
+    assert accepted is None
+    with pytest.raises(RuntimeAuditError):
+        verify_codeql_query_selection(changed, baseline=baseline)
 
 
 @pytest.mark.parametrize(
@@ -6811,6 +7153,35 @@ def _codeql_result_record_args(tmp_path):
     }
 
 
+def test_codeql_batched_query_bounded_read_rejects_changed_artifact(
+    tmp_path, monkeypatch
+):
+    from factoryline import deep_audit_attestation, deep_audit_io
+
+    query = "codeql/javascript-queries/2.4.6/Security/A.ql"
+    artifact = tmp_path / deep_audit_io._codeql_result_path(query)
+    artifact.parent.mkdir(parents=True)
+    artifact.write_bytes(b"original")
+    reads = []
+
+    def bounded_read(stream, limit):
+        raw = deep_audit_io.read_bounded(stream, limit)
+        reads.append((limit, raw))
+        return raw
+
+    def inspect(*_args):
+        artifact.write_bytes(b"replaced")
+        return [b"{}"], {}
+
+    monkeypatch.setattr(deep_audit_attestation, "read_bounded", bounded_read)
+    monkeypatch.setattr(deep_audit_attestation, "_codeql_run_info_batch", inspect)
+    with pytest.raises(RuntimeAuditError, match="result artifact changed"):
+        deep_audit_attestation._codeql_query_batches(
+            {}, {"query_ids": {"rule/a": query}}, tmp_path, tmp_path, 0
+        )
+    assert reads == [(67_108_864, b"original")]
+
+
 def test_codeql_query_execution_inspects_in_pairs_and_retains_rule_order(
     tmp_path, monkeypatch
 ):
@@ -7206,13 +7577,14 @@ def test_codeql_archived_sources_ignores_duplicate_member_names(tmp_path):
         _codeql_source_accounting,
     )
 
-    source, scratch, _, member, source_sha = _codeql_archive_fixture(
-        tmp_path,
-        lambda name: [
-            (name, b"candidate source bytes"),
-            (name, b"different duplicate bytes"),
-        ],
-    )
+    with pytest.warns(UserWarning, match="Duplicate name:"):
+        source, scratch, _, member, source_sha = _codeql_archive_fixture(
+            tmp_path,
+            lambda name: [
+                (name, b"candidate source bytes"),
+                (name, b"different duplicate bytes"),
+            ],
+        )
     archived, _ = _codeql_archived_sources(source, scratch, {"src/a.js": source_sha})
     assert archived == {}
     accounting = _codeql_source_accounting(
@@ -11488,7 +11860,7 @@ def test_zap_measurement_marks_zero_enabled_as_disabled_control_without_ledger(
                 raise FileNotFoundError
             return object()
 
-    monkeypatch.setattr(audit_io, "Path", LedgerPath)
+    monkeypatch.setattr("factoryline.deep_audit.Path", LedgerPath)
     monkeypatch.setattr(
         audit_io, "_zap_wait_ready", lambda *_args: {"version": "2.17.0"}
     )
@@ -11552,7 +11924,7 @@ def test_zap_zero_enabled_control_rejects_nonempty_or_unsafe_ledger(monkeypatch)
             return object()
 
     def prepare(state):
-        monkeypatch.setattr(audit_io, "Path", PresentLedgerPath)
+        monkeypatch.setattr("factoryline.deep_audit.Path", PresentLedgerPath)
         monkeypatch.setattr(
             audit_io, "_zap_wait_ready", lambda *_args: {"version": "2.17.0"}
         )
@@ -12224,16 +12596,18 @@ def test_polyglot_semgrep_rejects_unsupported_native_grammar(languages):
 
 def _local_activation_inputs(tmp_path):
     import platform
+    import sysconfig
     from test_deep_audit_contract import _local_tool_bundle
     from factoryline.deep_audit_io import canonical_bytes, sha256_bytes
 
     lane, operator = _local_tool_bundle(tmp_path)
     binding = lane["runner_binding"]
+    machine = platform.machine().lower()
+    if not machine and sys.platform == "win32":
+        machine = sysconfig.get_platform().lower().removeprefix("win-")
     binding["platform"] = {
         "os": platform.system().lower(),
-        "architecture": {"amd64": "x86_64", "arm64": "aarch64"}.get(
-            platform.machine().lower(), platform.machine().lower()
-        ),
+        "architecture": {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine),
     }
     rules = b'{"rules":[{"id":"test-rule","languages":["typescript"],"pattern":"eval($X)","message":"test","severity":"ERROR"}]}'
     (operator / "rules").write_bytes(rules)
@@ -12583,3 +12957,38 @@ def test_score_lines_stays_fast_on_a_dense_file():
     middle = next(row for row in rows if row["line"] == 100)
     assert middle["reasons"] == ["7-rule-agreement", "busy-file"]
     assert middle["score"] == pytest.approx(4 - 0.5 * math.log2(20_000), abs=1e-3)
+
+
+def test_live_atomic_write_preserves_worker_inventory_during_replace(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    live = tmp_path / ".factory" / ("live-" + "a" * 24)
+    live.mkdir(parents=True)
+    (tmp_path / "app.py").write_text("a = 1")
+    base = inventory_candidate(tmp_path)["candidate_sha256"]
+    replace = live_activity.os.replace
+    witnessed = []
+
+    def observe(src, dest):
+        with monkeypatch.context() as context:
+            context.setattr(live_activity.os, "replace", replace)
+            snap = inventory_candidate(tmp_path)
+            assert not snap["gaps"] and snap["candidate_sha256"] == base
+        witnessed.append(Path(src).name)
+        replace(src, dest)
+
+    monkeypatch.setattr(live_activity.os, "replace", observe)
+    live_activity.write_live_record(live / "viewer.json", {"ready": True})
+    [name] = witnessed
+    for extra in ("tmp12345678", name + ".py", name):
+        candidate = live / extra
+        candidate.write_text("unrelated")
+        if extra == name:
+            subprocess.run(
+                ["git", "add", "-f", str(candidate)], cwd=tmp_path, check=True
+            )
+        assert inventory_candidate(tmp_path)["candidate_sha256"] != base
+        candidate.unlink()

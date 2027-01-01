@@ -18,6 +18,42 @@ from xml.etree import ElementTree
 from . import file_sha256 as _file_sha256
 
 
+FIRST_PROOF_OTHER_TEST_PATTERNS = {
+    "JavaScript/TypeScript": tuple(
+        f".{kind}.{ext}"
+        for kind in ("test", "spec")
+        for ext in ("js", "ts", "jsx", "tsx", "mjs", "cjs", "mts", "cts")
+    ),
+    "C": ("_test.c", "Test.c"),
+    "C++": ("_test.cpp", "Test.cpp", "_test.cc", "_test.cxx"),
+    "Go": ("_test.go",),
+    "Java": ("Test.java", "Tests.java"),
+    "Ruby": ("_spec.rb", "_test.rb"),
+    "PHP": ("Test.php",),
+    "Kotlin": ("Test.kt", "Tests.kt"),
+    "Swift": ("Tests.swift", "Test.swift"),
+}
+_PROOF_HINT_SUFFIXES = tuple(
+    suffix
+    for language, group in FIRST_PROOF_OTHER_TEST_PATTERNS.items()
+    if language != "JavaScript/TypeScript"
+    for suffix in group
+)
+
+
+def proof_test_language(name: str, folder: str = "") -> str | None:
+    """Identify non-executing filename hints shared by First Proof and Junie."""
+    if name.endswith(".rs"):
+        return "Rust" if name == "tests.rs" or folder == "tests" else None
+    if name.lower().endswith(FIRST_PROOF_OTHER_TEST_PATTERNS["JavaScript/TypeScript"]):
+        return "JavaScript/TypeScript"
+    if name.endswith(_PROOF_HINT_SUFFIXES):
+        for language, suffixes in FIRST_PROOF_OTHER_TEST_PATTERNS.items():
+            if name.endswith(suffixes):
+                return language
+    return None
+
+
 REPORT_PATH = Path(".factory/test-reports/coverage.json")
 RECEIPT_PATH = Path(".factory/test-reports/coverage.run.json")
 MAX_REPORT_BYTES = 16 * 1024 * 1024
@@ -532,7 +568,8 @@ def _validate_source_hashes(
     if not isinstance(receipt.get("dirty_tree"), bool):
         raise ValueError("coverage run receipt lacks worktree state.")
     if (
-        receipt.get("exit_code") != 0
+        type(receipt.get("exit_code")) is not int
+        or receipt["exit_code"] != 0
         or receipt.get("source_code_sha256_before") != code_hash
         or receipt.get("source_code_sha256_after") != code_hash
     ):
@@ -608,6 +645,19 @@ def _validate_receipt_artifacts(
             )
     if artifacts["coverage_json"]["sha256"] != report_hash:
         raise ValueError("coverage run receipt digest does not match the JSON report.")
+    junit = read_junit_report(root)
+    counts = junit["counts"]
+    if (
+        junit["state"] != "OBSERVED"
+        or junit["source_sha256"] != artifacts["junit_xml"]["sha256"]
+        or not counts["passed"]
+        or counts["failed"]
+        or counts["error"]
+    ):
+        raise ValueError(
+            "Coverage receipt requires a matching JUnit report with passing cases "
+            "and no failures or errors."
+        )
 
 
 def _read_payload(path: Path) -> object:
@@ -1357,3 +1407,116 @@ def deep_scan_projection(root: Path) -> tuple[dict[str, Any], str | None]:
         )
         return projection, "DEEP_RUN_STATUS_INVALID"
     return projection, None
+
+
+# Tracked-file size scans used by the architecture size guard.
+
+SIZE_COVERAGE_MAX_LINES = 6_000
+SIZE_COVERAGE_MAX_BYTES = 240_000
+
+
+def large_module_coverage_gaps(
+    root: Path, tracked_paths: list[Path], covered_paths: set[str]
+) -> list[dict[str, int | str]]:
+    """Find tracked production modules above discovery limits but outside the pin."""
+    root = root.resolve()
+    gaps: list[dict[str, int | str]] = []
+    for path in tracked_paths:
+        candidate, relative, error = _coverage_path(root, path)
+        if error:
+            gaps.append({"path": relative, "error": error})
+            continue
+        if not _uncovered_module(relative, covered_paths):
+            continue
+        gap = _module_size_gap(root, candidate, relative)
+        if gap:
+            gaps.append(gap)
+    return gaps
+
+
+def _coverage_path(root: Path, path: Path) -> tuple[Path | None, str, str | None]:
+    try:
+        candidate = path if path.is_absolute() else root / path
+        return candidate, candidate.relative_to(root).as_posix(), None
+    except (OSError, ValueError):
+        outside = "factoryline" in path.parts and path.suffix == ".py"
+        return None, path.as_posix(), "outside_root" if outside else None
+
+
+def _uncovered_module(relative: str, covered_paths: set[str]) -> bool:
+    return (
+        relative.startswith("factoryline/")
+        and relative.endswith(".py")
+        and relative not in covered_paths
+    )
+
+
+def _module_size_gap(root: Path, candidate: Path, relative: str) -> dict | None:
+    try:
+        resolved = candidate.resolve(strict=True)
+        resolved.relative_to(root)
+        text = resolved.read_bytes().decode("utf-8")
+        lines = len(text.splitlines())
+        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        size_bytes = len(normalized.encode("utf-8"))
+    except (OSError, UnicodeDecodeError, RuntimeError, ValueError):
+        return {"path": relative, "error": "unreadable"}
+    if lines > SIZE_COVERAGE_MAX_LINES or size_bytes > SIZE_COVERAGE_MAX_BYTES:
+        return {"path": relative, "lines": lines, "bytes": size_bytes}
+    return None
+
+
+_ALLOWED_LARGE_BINARY_SUFFIXES = frozenset(
+    {".png", ".jpg", ".jpeg", ".gif", ".mp4", ".vsix", ".zip", ".whl"}
+)
+
+
+def tracked_file_sizes(paths: list[Path]) -> dict[Path, int]:
+    """Stat each path once; paths that cannot be statted are left out."""
+    sizes: dict[Path, int] = {}
+    for path in paths:
+        try:
+            sizes[path] = path.stat().st_size
+        except OSError:
+            continue
+    return sizes
+
+
+def find_oversized_tracked_files(
+    root: Path,
+    tracked_paths: list[Path] | None = None,
+    *,
+    max_bytes: int = 5_000_000,
+    sizes: dict[Path, int] | None = None,
+) -> list[dict[str, Any]]:
+    """Flag tracked text/JSON/code blobs above ``max_bytes`` (catches scratch dumps)."""
+    resolved = Path(root).resolve()
+    candidates = (
+        tracked_paths
+        if tracked_paths is not None
+        else [p for p in resolved.rglob("*") if p.is_file() and ".git" not in p.parts]
+    )
+    oversized: list[dict[str, Any]] = []
+    for path in candidates:
+        if path.suffix.lower() in _ALLOWED_LARGE_BINARY_SUFFIXES:
+            continue
+        if sizes is not None:
+            size = sizes.get(path)
+        else:
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+        if size is None:
+            continue
+        if size > max_bytes:
+            oversized.append(
+                {
+                    "path": path.relative_to(resolved).as_posix()
+                    if path.is_relative_to(resolved)
+                    else path.as_posix(),
+                    "bytes": size,
+                    "max_bytes": max_bytes,
+                }
+            )
+    return sorted(oversized, key=lambda row: row["bytes"], reverse=True)

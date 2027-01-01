@@ -1,7 +1,10 @@
 from argparse import ArgumentTypeError
+from importlib.util import module_from_spec, spec_from_file_location
+import tempfile
 from collections import deque
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import queue
 import shutil
@@ -11,6 +14,10 @@ import threading
 import time
 
 import pytest
+
+# The runtime gate reads these. Tests must not inherit the agent that runs them.
+for _name in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "FACTORY_LIVE_HOST"):
+    os.environ.pop(_name, None)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -22,12 +29,18 @@ _NODE_STDERR_CHUNK_BYTES = 1024
 _NODE_PROTOCOL_LINE_BYTES = 65536
 
 
-@pytest.fixture(autouse=True)
-def _dev_entitlement_pin_default(monkeypatch):
-    """Tests that are not about pinning run in dev mode."""
-    monkeypatch.setenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", "1")
-    monkeypatch.delenv("FACTORY_COMMERCIAL_TRUST_PIN", raising=False)
-    yield
+def run_script(source, path=None):
+    """Run Python source from a real file and return its module.
+
+    `path` keeps the file for tests that check where the code came from.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        script = Path(folder) / "script.py" if path is None else Path(path)
+        script.write_text(source, encoding="utf-8")
+        spec = spec_from_file_location(script.stem, script)
+        module = module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
 
 
 def _parse_ci_shard(value):
@@ -315,3 +328,15 @@ def isolated_ty_host_configuration(monkeypatch, tmp_path_factory):
         "TY_CONFIG_FILE",
     ):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def no_plugin_autoload(monkeypatch):
+    """Probe workers need no installed pytest plugins; each costs seconds to load."""
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+
+
+@pytest.fixture(autouse=True)
+def _no_first_proof_cache(monkeypatch):
+    """Keep First Proof's per-user fact cache out of the suite unless a test opts in."""
+    monkeypatch.setenv("FACTORY_FIRST_PROOF_CACHE", "off")

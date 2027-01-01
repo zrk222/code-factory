@@ -1,0 +1,230 @@
+{
+  "schema": "factory.q9-rebuild-evidence.v1",
+  "date": "2026-12-12",
+  "status": "development evidence; precision not yet measured",
+  "scope": "Independent rebuild of the Q9 model stages from the hosted static artifact, to test whether the retained model result reproduces. It does not replace or calibrate heldout-recall-results-20261212-q9-model.json: models, model versions and one input digest differ (see deviations).",
+  "registered": 102,
+  "source": {
+    "hosted_run": 48727934050,
+    "artifact": "q9-heldout-static-and-packets",
+    "source_commit": "a68440f5",
+    "tools": "scripts/lead_hunter_cli.mjs and scripts/lead_router_cli.mjs, prompts under deploy/deep-adapters, all at a68440f5",
+    "static_inputs_matching_receipt": [
+      "sink-score.json",
+      "baseline-score.json",
+      "sink-evaluation.json",
+      "goldfish-packets.json",
+      "hunter-v4-eco items.json"
+    ]
+  },
+  "models": {
+    "hunter": "claude-opus-5-5 (effort high)",
+    "goldfish": "claude-sonnet-5-5 (effort medium)",
+    "verify_and_caller_pass": "claude-opus-5-5 (effort high)",
+    "router_elephant": "claude-opus-5-5 (effort high)",
+    "falsifier": "claude-haiku-5-5 (effort high)"
+  },
+  "recall": {
+    "baseline": {
+      "hits": 10,
+      "of": 102,
+      "rate": 0.098,
+      "wilson95": [
+        0.0541,
+        0.1711
+      ]
+    },
+    "sink_coverage": {
+      "hits": 57,
+      "of": 102,
+      "rate": 0.5588,
+      "wilson95": [
+        0.4621,
+        0.6513
+      ]
+    },
+    "hunter_leads": {
+      "hits": 73,
+      "of": 102,
+      "rate": 0.7157,
+      "wilson95": [
+        0.6216,
+        0.7942
+      ]
+    },
+    "union_leads": {
+      "hits": 82,
+      "of": 102,
+      "rate": 0.8039,
+      "wilson95": [
+        0.7165,
+        0.8693
+      ]
+    },
+    "ecosystem_scope": {
+      "hunter_leads": {
+        "hits": 67,
+        "of": 102,
+        "rate": 0.6569,
+        "wilson95": [
+          0.5605,
+          0.7418
+        ]
+      },
+      "union_leads": {
+        "hits": 77,
+        "of": 102,
+        "rate": 0.7549,
+        "wilson95": [
+          0.6632,
+          0.8281
+        ]
+      }
+    },
+    "hunter_first_pass_confirmed": {
+      "hits": 38,
+      "of": 102,
+      "rate": 0.3725,
+      "wilson95": [
+        0.2849,
+        0.4694
+      ]
+    },
+    "hunter_after_caller_pass": {
+      "hits": 40,
+      "of": 102,
+      "rate": 0.3922,
+      "wilson95": [
+        0.303,
+        0.4892
+      ]
+    },
+    "hunter_consensus": {
+      "hits": 9,
+      "of": 102,
+      "rate": 0.0882,
+      "wilson95": [
+        0.0471,
+        0.1592
+      ]
+    },
+    "router_confirmed": {
+      "hits": 15,
+      "of": 102,
+      "rate": 0.1471,
+      "wilson95": [
+        0.0912,
+        0.2285
+      ]
+    }
+  },
+  "published_comparison": {
+    "union_leads": "85/102",
+    "hunter_first_pass": "36/102",
+    "hunter_after_caller_pass": "38/102",
+    "hunter_consensus": "24/102",
+    "router_confirmed": "4/102"
+  },
+  "workload": {
+    "hunter_v5_items": 523,
+    "hunter_lines_per_scored_case": 7.9,
+    "goldfish": {
+      "packets": 890,
+      "labels": {
+        "TP": 68,
+        "UNCLEAR": 103,
+        "FP": 719
+      }
+    },
+    "first_pass": {
+      "packets": 791,
+      "labels": {
+        "TP": 163,
+        "FP": 379,
+        "UNCLEAR": 249
+      },
+      "confirmed_lines": 163
+    },
+    "caller_pass": {
+      "packets": 249,
+      "labels": {
+        "UNCLEAR": 185,
+        "FP": 39,
+        "TP": 25
+      },
+      "confirmed_lines": 188
+    },
+    "router_elephant": {
+      "packets": 171,
+      "labels": {
+        "FP": 52,
+        "TP": 46,
+        "UNCLEAR": 73
+      }
+    },
+    "falsifier": {
+      "packets": 188,
+      "labels": {
+        "UNCLEAR": 135,
+        "TP": 32,
+        "FP": 21
+      },
+      "consensus_lines": 32,
+      "rejected": 21,
+      "disputed": 135
+    }
+  },
+  "precision": {
+    "status": "unmeasured",
+    "population": 70,
+    "drawn": 70,
+    "lanes": {
+      "sink": 38,
+      "hunter": 24,
+      "hunter+sink": 8
+    },
+    "cases": 26,
+    "seed": "q9-rebuild-2026-12-12",
+    "seed_fixed_before_packets": true,
+    "remaining": [
+      "two independent model labellers and an adjudicator",
+      "60-line blind human audit"
+    ],
+    "human_labels": 0
+  },
+  "subagent_tokens": {
+    "stage1_hunter_goldfish": 9265857,
+    "stage2_verify_goldfish_redo": 8480874,
+    "stage3_caller_router": 4125767,
+    "stage4_falsifier": 1928161,
+    "total": 23800659
+  },
+  "deviations": [
+    "Hunter v5 items.json from the artifact has sha256 7a5aafe5..., not the receipt digest 942eef45...; item count matches (523).",
+    "The artifact omits hidden folders, so GHSA-w6hh-w36c-vxmw lacks .github/ci/modelslist.go; evaluate lists that case unreadable and union recall may undercount by one.",
+    "Goldfish packets were first read with lines over 2000 characters truncated; the 411 affected packets were re-rendered without loss and relabelled (34 of 411 labels changed). The relabelled verdicts are used.",
+    "Verifier packets were rendered as wrapped plain text; content is unchanged. The verify packets memory block was not shown to hunter-confirm.v2, whose prompt does not name it; the router elephant saw it.",
+    "The falsifier ran on claude-haiku-5-5 by operator choice. It kept 32 of 188 lines (published run: 88 of 200), mostly by marking unseen-callee dependencies UNCLEAR, which lowers consensus recall."
+  ],
+  "retained_sha256": {
+    "run1/hunter-findings.json": "aa4ffef23f851e312d1a2160e7ee3624096f291aec6d553c29269930652aa7e1",
+    "run1/hunter-evaluation.json": "563c3ee9e1f12b0174e458165a63009a4c615802786586a3ec8c742d3cf827ac",
+    "run1/verify-packets.json": "245c63758d9a521999c767cf341769822fe143f3968a89b61a83a009db68ba82",
+    "run1/goldfish-verdicts.json": "032e6e5fde47203d6fbeae6919cc9d83afa6c0efaf96b01fb6544b5096464879",
+    "run2/goldfish-verdicts.json": "30f0fac8f7aa4adedfa2ebb072b10965a130bc73dd5e3ae157cb569b22bd851a",
+    "run2/elephant-verdicts.json": "4b37398f26ae467b1b7aed047b74213533c44df5f7ec2cac9641d4f3ac276b4b",
+    "run2/confirm-v1.json": "9338e51dd88ad13b5eec5575018f7c66085ee986fdb26e1e2206b29c7f76d5d1",
+    "run2/caller-packets.json": "1d137f3cac8ccc0f577f768bed6d3127aa7f3fac26fe771a3eb7a6f52d756834",
+    "run2/router-elephant-packets.json": "b4a80fc3fc951574f8f4d22ef5b1cdc1955b81adb1fd190b9b7a2a32a429a2e4",
+    "run3/caller-verdicts.json": "2e6b110282d7a6697c2fb792af213bc22e0353ab87a5422ba83244d857675162",
+    "run3/router-elephant-verdicts.json": "5f09276c86b466c2176a584ec285dd93c3b3f3e98d1f017bfeb0698e526b7e43",
+    "run3/confirm-v2.json": "b7389f4da3f81f712954c8254f30e141eed8662f09736870d3ff7bcbba3b5a5d",
+    "run3/router-evaluation.json": "feec3221588e624116a2b1443298ca78fccb90a71ba4061cc96d51e96a638d3b",
+    "run3/falsify-packets.json": "6b5c21081acbc0440bfab3c107906f5295c6c98705082ba3d463c9c2f8408238",
+    "run4/falsifier-verdicts.json": "e46a4da0c030e675edf13651901281d5622ef9ffa9ec4089509dfc8242c3dbf2",
+    "run4/confirm-consensus.json": "091669a8a1c43e99b69e89b7bdbb12ad13f3a6cef7c8c592078dd5b7679ef62c",
+    "run4/precision-seed.json": "d746027ea9c7fd3471f09a354347d5ca8a1b14f19c34aaa6bf44c1f09b26440a",
+    "run4/precision/key.json": "9136e1b89361dad5792f5cd540bb84d44def398c14b73b22e3c91c84dfd72198"
+  },
+  "local_evidence_access": "Only this aggregate is in the repository. Retained files are identified by digest."
+}

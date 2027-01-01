@@ -1,0 +1,40 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {"type": "command", "command": "factory agent claude-start", "timeout": 10}
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {"type": "command", "command": "factory agent claude-prompt", "timeout": 25}
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {"type": "command", "command": "factory agent claude-pre-tool", "timeout": 60, "onFailure": "block"}
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(Bash|PowerShell)$",
+        "hooks": [
+          {"type": "command", "command": "factory agent claude-post-tool", "timeout": 10}
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {"type": "command", "command": "factory agent stop-gate --strict", "timeout": 30}
+        ]
+      }
+    ]
+  }
+}

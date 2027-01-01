@@ -274,6 +274,59 @@ def _new_evidence(
     return [item for item in repair if (item["path"], item["sha256"]) not in previous]
 
 
+def _compare_scan_evidence(previous, result):
+    """Compare observations only on measured paths, retaining prior evidence elsewhere."""
+    static = result["static_security"]
+    lane = static.get("python_ast_security", static)
+    coverage = lane.get("audit_coverage", {})
+    if not coverage.get("complete") and lane.get("state") != "NO_SOURCES":
+        raise ValueError("Static source observations are incomplete.")
+    if result.get("divergent_index_paths"):
+        raise ValueError("The working snapshot differs from staged bytes.")
+    if result["assessment"]["files_truncated"]:
+        raise ValueError("The source inventory is truncated.")
+    findings = sorted(
+        ({"path": r["path"], "sha256": r["finding_id"]} for r in result["results"]),
+        key=lambda row: (row["path"], row["sha256"]),
+    )
+    old = (previous or {}).get("findings", [])
+    measured = {r["path"] for r in lane.get("sources", [])}
+    measured.update(r["path"] for r in findings)
+    measured.update(result.get("unavailable_paths", []))
+    if result.get("scope") == "full":
+        # An omitted directory cannot prove that its previously observed children disappeared.
+        inventory = {r["path"]: r for r in result["file_policy"]["files"]}
+        directories = {p for p, row in inventory.items() if row.get("directory")}
+        for row in old:
+            path = row["path"]
+            if path not in inventory and all(
+                p.as_posix() not in directories for p in Path(path).parents
+            ):
+                measured.add(path)
+    compared = [r for r in old if r["path"] in measured]
+    untouched = [r for r in old if r["path"] not in measured]
+    added = _new_evidence(compared, findings)
+    disappeared = _new_evidence(findings, compared)
+    added_ids = {r["sha256"] for r in added}
+    persistent = [r for r in findings if r["sha256"] not in added_ids]
+    groups = {
+        "new": added,
+        "still_present": persistent,
+        "no_longer_observed": disappeared,
+    }
+    delta = {
+        "state": "compared" if previous is not None else "first_observation",
+        "prior_receipt_sha256": (previous or {}).get("receipt_sha256"),
+        "scope": "static findings at measured paths",
+        "counts": {name: len(rows) for name, rows in groups.items()},
+        **{
+            name: [{"path": r["path"], "finding_id": r["sha256"]} for r in rows]
+            for name, rows in groups.items()
+        },
+    }
+    return delta, untouched + findings
+
+
 def _reason(disposition: str) -> str:
     return (
         "The repair candidate changes the bound diff and contributes at least one new hash-checked evidence reference. Independent validation remains required."
@@ -579,7 +632,12 @@ def proof_delta_status(root: Path, mission_id: str | None = None) -> dict[str, A
     workspace = Path(root).resolve()
     directory = workspace / ".factory" / "proof-deltas"
     rows: list[dict[str, Any]] = []
-    for path in sorted(directory.glob("*.json")) if directory.is_dir() else []:
+    # Names come from --out, so name order is not recency (attempt-9 > attempt-10).
+    paths = sorted(
+        directory.glob("*.json") if directory.is_dir() else [],
+        key=lambda item: (item.stat().st_mtime_ns, item.name),
+    )
+    for path in paths:
         try:
             verification = verify_proof_delta(workspace, path)
         except ProofDeltaError as exc:

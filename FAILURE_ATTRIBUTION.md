@@ -3,6 +3,9 @@
 The factory reports which build-time unit failed, its stable failure class, and
 concrete evidence. Attribution explains a gate verdict; it never changes it.
 
+The rollup below shows the output format with illustrative values. It is not a
+measured run and makes no claim about pass rates.
+
 ```text
 specline:strict      0.83 (10/12)  ambiguous_requirement
 specline:verify-validators 0.92 (11/12)  hollow_validator

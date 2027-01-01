@@ -106,7 +106,7 @@ class FactoryLineJudgmentPanel(private val project: Project) : JPanel(BorderLayo
         val controls = JPanel(FlowLayout(FlowLayout.LEFT, 8, 0)).apply {
             add(JButton("Inspect decisions").apply { addActionListener { FactoryLineController.inspectJudgment(project) } })
             add(JButton("Safety-case selected Change List").apply { addActionListener { FactoryLineController.inspectJudgmentSafetyCase(project) } })
-            add(JButton("Copy review brief").apply { copyBrief() })
+            add(briefButton("Copy review brief", ::copyBrief))
         }
         val header = JPanel(BorderLayout(8, 0)).apply {
             add(JLabel("Judgment status:"), BorderLayout.WEST)

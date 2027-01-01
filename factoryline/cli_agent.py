@@ -2,286 +2,944 @@
 
 from __future__ import annotations
 
+import argparse
+import contextlib
+import io
 import json
+import os
+import re
+import shlex
+import subprocess
+from functools import partial
+from importlib import import_module
 from pathlib import Path
 from typing import Any
+import sys
+
+from . import __version__, cli_wrap
+from .cli_wrap import (
+    _SHELL_TOOLS,
+    _check_dirty,
+    _found_nothing,
+    _js_worktree_matches as _js_worktree_matches,
+    _result_text,
+    add_contract_parsers,
+    repo_untouched,
+    run_contract_command,
+    unchanged_check,
+    _ide_marker,
+    _ide_coordination,
+    _check_ide_health,
+    _git_out,
+    _failed_check_label,
+    _read_session,
+    _claims,
+    _verification_name,
+    probe_factory_hygiene as probe_factory_hygiene,
+)
+from .platform_adapters import (
+    _native_governor,
+    governor_host_event,
+    run_governor_shadow_hook as _run_governor_shadow_hook,
+)
+from .failure_guidance import (
+    _remember_run,
+    _repeat_guard,
+    _unchanged_message,
+    _running_check as _running_check,
+)
+from .ide_playbook import (
+    _ASSEMBLY_HINT,
+    _live_child,
+    _live_module,
+    _host_live_start,
+    _cd_check_rerun,
+    _blocks,
+    _claude_prompt,
+    _claude_start,
+    _deny,
+    _runs_checks_directly,
+    _edits_nothing,
+    _REDIRECT,
+    _shell_text,
+    _without_heredocs,
+    _HOSTS,
+    _p0_decision,
+    RepairInputError,
+    record_repair,
+    _failure_text,  # noqa: F401 - read by the runtime gate
+    _open_failure,  # noqa: F401 - read by the runtime gate
+    _open_failure_stop,
+    _final_text,
+    _host_inputs,
+    _host_output,
+    _PATCH_FILES,
+    _HOST_EDITS,
+    _HOST_SHELLS,
+    _host_reply,
+    _host_hooks_plan,
+    _install_codex_plan_skill,
+    _ledger,
+    _ledger_add,
+    _ledger_events,
+    _repo_root,
+    _stop_gate_plan,
+    _verified_detail,
+)
 
 COMMAND_GROUP = "agent"
 OWNER = "agent-governance"
+_repo_untouched = partial(repo_untouched, _git_out)
+
+
+def _note_not_run():
+    """Record a refusal before execution, never a failed or successful stage."""
+    live = _live_module()
+    name = os.environ.get("FACTORY_LIVE_OPERATION", "")
+    try:
+        path = live._DIRECT.get() or live.live_directory(Path.cwd()) / name
+        if live._OPERATION_FILE.fullmatch(path.name) and live.live_record(path):
+            live.write_live_record(path.with_suffix(".current"), {"not_run": "usage"})
+    except (OSError, ValueError):
+        pass  # Without the note, Live keeps the exit as an open issue.
 
 
 def add_parser(sub: Any) -> None:
     """Register the agent command family without loading verifier engines."""
-    agent = sub.add_parser(
-        "agent",
-        help="validate secret-free Core-5 agent contracts and verifier receipts",
-    )
-    agent_sub = agent.add_subparsers(dest="agent_cmd", required=True)
-    contract = agent_sub.add_parser(
-        "contract", help="validate one hash-bound Core-5 contract"
-    )
-    contract.add_argument("manifest")
-    contract.add_argument("--json", action="store_true")
-    attestation = agent_sub.add_parser(
-        "attestation", help="validate a fresh creator/verifier adapter attestation"
-    )
-    attestation.add_argument("receipt")
-    attestation.add_argument("--mission-digest")
-    attestation.add_argument("--contract-digest")
-    attestation.add_argument("--json", action="store_true")
-    control = agent_sub.add_parser(
-        "control", help="show the deterministic agent-access control-plane projection"
-    )
-    control.add_argument("--root", default=".")
-    control.add_argument("--json", action="store_true")
-    plan = agent_sub.add_parser(
-        "plan",
-        help="compile a human-gated request-routing plan without dispatching work",
-    )
-    plan.add_argument(
-        "request", help="JSON request with intent, workflows, recipes, and task ids"
-    )
-    plan.add_argument("--out", help="write the sealed plan to a workspace path")
-    plan.add_argument("--json", action="store_true")
-    route = agent_sub.add_parser(
-        "route", help="compile a sealed, read-only tiered model-route receipt"
-    )
-    route.add_argument("task_class", choices=("routine", "standard", "critical"))
-    route.add_argument(
-        "--risk", choices=("low", "medium", "high", "critical"), default="medium"
-    )
-    route.add_argument("--latency-budget-ms", type=int)
-    route.add_argument("--token-budget", type=int)
-    route.add_argument("--json", action="store_true")
-    route_audit = agent_sub.add_parser(
-        "route-audit",
-        help="recompute the sealed route against the current deterministic routing policy",
-    )
-    route_audit.add_argument("receipt", help="factory.model-route.v1 JSON receipt")
-    route_audit.add_argument("--json", action="store_true")
-    card_audit = agent_sub.add_parser(
-        "card-audit",
-        help="validate an imported A2A v0.3 Agent Card declaration without contacting it",
-    )
-    card_audit.add_argument("card", help="local JSON Agent Card file")
-    card_audit.add_argument("--json", action="store_true")
-    drift = agent_sub.add_parser(
-        "drift", help="compare a prior control projection with the current one"
-    )
-    drift.add_argument("baseline", nargs="?")
-    drift.add_argument(
-        "--current", help="current projection JSON; defaults to the live projection"
-    )
-    drift.add_argument("--root", default=".")
-    drift.add_argument("--out", help="write the hash-bound drift receipt")
-    drift.add_argument("--verify", help="verify an existing drift receipt")
-    drift.add_argument("--json", action="store_true")
-    extended = agent_sub.add_parser(
-        "extended",
-        help="validate optional lanes 7-8 from supplied evidence into Receipt v2",
-    )
-    extended.add_argument("feature")
-    extended.add_argument("--root", default=".")
-    extended.add_argument(
-        "--evidence", help="JSON evidence object for the two extended lanes"
-    )
-    extended.add_argument("--extended-assurance", action="store_true")
-    extended.add_argument("--required-lane", action="append", default=[])
-    extended.add_argument("--tenant-id", default="local")
-    extended.add_argument("--run-id", default="extended-assurance")
-    extended.add_argument("--timestamp")
-    extended.add_argument(
-        "--verify", help="verify an existing Receipt v2 payload instead of building one"
-    )
-    extended.add_argument("--json", action="store_true")
-    prove = agent_sub.add_parser(
-        "prove", help="run one approved mission's signed six-business-lane proof plan"
-    )
-    for name in (
-        "plan",
-        "trust-root",
-        "trust-root-sha256",
-        "environment-digest",
-        "mission-binding",
-        "mission-root",
-        "owner",
-        "confirmation",
+    agent = sub.add_parser("agent", help="validate agent contracts and receipts")
+    commands = agent.add_subparsers(dest="agent_cmd", required=True)
+    add_contract_parsers(commands, _HOSTS)
+
+
+# Stop hooks check transcript evidence after the last edit and never run commands.
+# Repeated stops pass through with a visible warning to avoid loops.
+_EDIT_TOOLS = dict.fromkeys(("Edit", "Write", "MultiEdit"), "file_path")
+_EDIT_TOOLS["NotebookEdit"] = "notebook_path"
+_DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc"})
+_FAILED = re.compile(
+    r"\b[1-9]\d*\s+(?:failed|errors?)\b|\bFAILED\b|FAILURES!|Traceback \(most recent"
+    r"|(?i:exit code)\s+[1-9]|npm ERR!|BUILD FAILED|(?i:tests? failed)"
+    r"|\b(?:BLOCK(?:ED)?|INCOMPLETE|WARN(?:ING)?)\b|(?i:\btimed? out\b|\bno tests ran\b)"
+)
+_MUTATE = re.compile(
+    r"\bsed\s+(?:-[a-zA-Z]+\s+)*(?:-[a-zA-Z]*i|--in-place)|\btee\b|\bpatch\s+-|\bwrite_(?:text|bytes)\b"
+    r"|(?<![<>0-9&|=-])>{1,2}(?!\s*(?:/dev/null|&|\$null\b|nul\b))\s*[\w./\"'$~\\-]"
+    r"|\b(?:mv|cp|rm|rmdir|mkdir|touch|truncate)\s"
+    r"|\bgit\s+(?:apply|am|checkout|switch|reset|merge(?!-(?:base|tree)\b)|pull|rebase|cherry-pick"
+    r"|revert|restore|stash\s+(?:pop|apply))\b"
+    r"|\b(?:Set-Content|Out-File|Add-Content|Remove-Item|New-Item|Move-Item"
+    r"|Copy-Item)\b"
+)
+_GATE_NOTE = (
+    "Run the checks that prove it against the current files, such as "
+    "`factory check --json` or the project's tests, then report the result. "
+    "If you cannot verify it, say exactly what is unverified instead of claiming it."
+)
+
+
+def _tool_event(use: dict[str, Any], results: dict[str, Any]):
+    """Classify one tool call as ('edit', label, path) or ('verify', label, ok)."""
+    name, inputs = use.get("name"), use.get("input") or {}
+    if name in _EDIT_TOOLS:
+        path = str(inputs.get(_EDIT_TOOLS[name]) or "")
+        return ("edit", f"{name} {path[-120:] or 'a file'}", path)
+    command = str(inputs.get("command") or "") if name in _SHELL_TOOLS else ""
+    short = f"`{command.strip()[:80]}`"
+    check_name = _verification_name(command)
+    if check_name and not inputs.get("run_in_background"):
+        error, output = results.get(use.get("id"), (True, ""))
+        if (
+            not error
+            and check_name == "factory check"
+            and unchanged_check(output, _unchanged_message)
+        ):
+            return None
+        passed = _check_passed(check_name, output) and not error
+        clean = not (passed or error) and _found_nothing(check_name, output)
+        kind = "audit" if check_name.startswith("factory audit ") else "verify"
+        if clean and "|" not in command:
+            kind = "clean"
+        if check_name.split()[0] in _CF_CHECK_TOOLS and not passed:
+            check_name = _failed_check_label(check_name, output)
+        return (kind, check_name, passed and "|" not in command)
+    if _edits_nothing(command, _MUTATE):
+        return None
+    if _MUTATE.search(text := _shell_text(command)):
+        targets = tuple(target.strip("\"'") for target in _REDIRECT.findall(text))
+        only = targets and not _MUTATE.search(_REDIRECT.sub(" ", text))
+        return ("edit", f"{name} {short}", targets if only else "")
+    return None
+
+
+def _check_passed(name, output, response=None):
+    if not output.strip():
+        return False
+    if name.split()[0] not in _CF_CHECK_TOOLS:
+        return not _FAILED.search(output)
+    from .agentic_control import cf_verification_passed, tool_failed
+
+    if isinstance(response, dict) and tool_failed(response):
+        return False
+    return cf_verification_passed(name, output)
+
+
+def _session_tools(rows):
+    """Only credit a unique result following its matching assistant request."""
+    from .agentic_control import tool_failed
+
+    uses, results = {}, {}
+    for row in rows:
+        for block in _blocks(row):
+            kind = block.get("type")
+            if kind == "tool_use":
+                key = block.get("id")
+                if (
+                    not key
+                    or key in uses
+                    or key in results
+                    or row.get("type") != "assistant"
+                ):
+                    raise ValueError("Ambiguous tool request")
+                uses[key] = block
+            elif kind == "tool_result":
+                key = block.get("tool_use_id")
+                if not key or key in results or row.get("type") != "user":
+                    raise ValueError("Ambiguous tool response")
+                results[key] = (tool_failed(block), _result_text(block))
+    return uses.values(), results
+
+
+def _session_events(rows: list[dict[str, Any]], root=None) -> list[tuple]:
+    blocks, results = _session_tools(rows)
+    events, last, checks = [], None, []
+    for block in blocks:
+        if not (event := _tool_event(block, results)):
+            continue
+        if _cf_check(event) or event[0] == "clean":
+            last = (len(events), results.get(block.get("id"), (True, ""))[1])
+            if event == ("verify", "factory check", True):
+                checks.append(last)
+        events.append(event)
+    if (
+        root
+        and last
+        and events[last[0]][2]
+        and (edits := cli_wrap.js_edits(root, events, _code_edit))
     ):
-        prove.add_argument("--" + name, required=True)
-    prove.add_argument("--root", default=".")
-    prove.add_argument("--out", default=".factory/runtime-audits")
-    prove.add_argument("--json", action="store_true")
+        kind, name, _ = events[last[0]]
+        if name != "factory check" or not cli_wrap._current_js_check(
+            root, last[1], edits, checks[:-1]
+        ):
+            hint = (
+                "unsupported JSX/TSX/MTS/CTS inputs need separate verification"
+                if any(
+                    Path(p).suffix.lower() in {".jsx", ".tsx", ".mts", ".cts"}
+                    for p in edits
+                )
+                else "check staged JS/TS with trusted Node pins and the TypeScript library for .ts, then rerun factory check --staged --strict --json"
+            )
+            events[last[0]] = (kind, f"{name}: {hint}", False)
+    return events
 
 
-def _run_contract_command(args: Any) -> dict[str, Any]:
-    from .agent_contract import (
-        validate_agent_contract,
-        validate_verifier_attestation,
-    )
-
-    if args.agent_cmd == "contract":
-        return validate_agent_contract(Path(args.manifest))
-    return validate_verifier_attestation(
-        Path(args.receipt),
-        mission_digest=args.mission_digest,
-        contract_digest=args.contract_digest,
-    )
+def _code_edit(event: tuple, root: Path) -> bool:
+    """Shell edits count unless they only redirect into files outside the project."""
+    if event[0] != "edit":
+        return False
+    if not event[2]:
+        return True
+    paths = (event[2],) if isinstance(event[2], str) else event[2]
+    return any(_project_file(Path(path), root) for path in paths)
 
 
-def _write_json_result(result: dict[str, Any], output: str | Path) -> None:
-    destination = Path(output)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(
-        json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+def _project_file(target: Path, root: Path) -> bool:
+    """A code file in the project; relative paths count, docs and scratch do not."""
+    if target.suffix.lower() in _DOC_SUFFIXES:
+        return False
+    return not target.is_absolute() or target.resolve().is_relative_to(root)
 
 
-def _read_agentic_json(
-    path: str | Path,
-    *,
-    encoding: str,
-    error_type: type[Exception],
-    error_code: str,
-    error_message: str,
-) -> Any:
+def _unverified(events: list[tuple], root: Path) -> str | None:
+    """Describe why the latest code edit lacks a passing verification, if it does."""
+    code_edits = [
+        index for index, event in enumerate(events) if _code_edit(event, root)
+    ]
+    if not code_edits:
+        return None
+    last = code_edits[-1]
+    checks = [event for event in events[last + 1 :] if event[0] == "verify"]
+    if not checks:
+        return f"nothing has verified the code since your last edit ({events[last][1]})"
+    if not checks[-1][2]:
+        return f"the last check after your edit failed ({checks[-1][1]})"
+    return None
+
+
+def _verified_by(events: list[tuple], root: Path) -> str | None:
+    """The passing check that last verified the latest code edit, if one did."""
+    edits = [index for index, event in enumerate(events) if _code_edit(event, root)]
+    checks = [e for e in events[edits[-1] + 1 :] if e[0] == "verify"] if edits else []
+    return checks[-1][1] if checks and checks[-1][2] else None
+
+
+def _hollow_survivors(root: Path) -> str | None:
+    """Surviving mutants from this branch's latest hollow-lane run, if any."""
+    from .cli_deep_audit import _lane_merge_base, read_hollow_run
+
+    run = read_hollow_run(root)
     try:
-        return json.loads(Path(path).read_text(encoding=encoding))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise error_type(error_code, error_message) from exc
+        if not run or not run["survivors"]:
+            return None
+        if _lane_merge_base(root, run["base"])[1] != run["merge_base"]:
+            return None  # a run from another branch
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return (
+        f"the hollow-test lane still reports {run['survivor_count']} surviving "
+        "mutant(s); fix the tests and confirm with factory.verify_fix "
+        "(factory mcp serve --profile hollow) or `factory check --lanes hollow`"
+    )
 
 
-def _run_plan_command(args: Any, create_orchestrator_plan: Any) -> dict[str, Any]:
-    request = json.loads(Path(args.request).read_text(encoding="utf-8"))
-    result = create_orchestrator_plan(request)
-    if args.out:
-        _write_json_result(result, args.out)
+def _cf_check_problem(events: list[tuple], root: Path) -> str | None:
+    """Strict mode: a Code Factory check must pass after the latest code edit."""
+    edits = [index for index, event in enumerate(events) if _code_edit(event, root)]
+    if not edits:
+        return None
+    last = events[edits[-1]]
+    checks = [e for e in events[edits[-1] + 1 :] if _cf_check(e) or e[0] == "clean"]
+    if not checks:
+        return f"{_NO_CF_CHECK} ({last[1]})"
+    if checks[-1][0] == "clean" and not _repo_untouched(last, root):
+        return f"the last Code Factory check found nothing to check, not your edit ({last[1]})"
+    if checks[-1][0] != "clean" and not checks[-1][2]:
+        return f"the last Code Factory check after your edit did not pass ({checks[-1][1]})"
+    return None
+
+
+def _cf_check(event: tuple) -> bool:
+    return event[0] == "verify" and event[1].split()[0] in _CF_CHECK_TOOLS
+
+
+def _unreadable_session(event, strict):
+    if strict:
+        return _strict_stop_response(
+            "session evidence is missing or ambiguous. Restore a readable Claude transcript",
+            event.get("stop_hook_active") is True,
+        )
+    return {
+        "systemMessage": "Code Factory stop gate could not read this session's "
+        "transcript, so no completion claim was checked."
+    }
+
+
+def _stop_gate_decision(event: dict[str, Any], strict: bool = False) -> dict[str, Any]:
+    """Return the Claude Code Stop hook response for one Stop event."""
+    if stop := _open_failure_stop(event, "claude"):
+        return stop
+    if os.environ.get("FACTORY_STOP_GATE", "").lower() in {"off", "0", "false"}:
+        return {}
+    latest = event.get("last_assistant_message")
+    if not strict and isinstance(latest, str) and not _claims(latest):
+        return {}  # nothing is claimed, so the transcript need not be read
+    try:
+        rows = _read_session(event.get("transcript_path"))
+        claims = _claims(latest if isinstance(latest, str) else _final_text(rows))
+        root = Path(str(event.get("cwd") or ".")).resolve()
+        events = (
+            _session_events(rows, root if strict else None) if claims or strict else []
+        )
+    except (OSError, ValueError, TypeError, LookupError, AttributeError, RuntimeError):
+        return _unreadable_session(event, strict)
+    problem = (_cf_check_problem(events, root) if strict else None) or (
+        (_unverified(events, root) or _hollow_survivors(root)) if claims else None
+    )
+    shadow = _governor_hook(
+        event, "stop_gate", failure_sig=(problem or "")[:120], record_certificate=True
+    )
+    if shadow.get("enforced"):
+        return _strict_stop_response(
+            shadow["message"], bool(event.get("stop_hook_active"))
+        )
+    if not problem:
+        if shadow.get("message"):
+            return _governor_reply(shadow, {})
+        check = _verified_by(events, root)
+        return (
+            {
+                "systemMessage": f"\u2705 [CF VERIFIED] {check} passed after the last code edit."
+            }
+            if check
+            else {}
+        )
+    problem += " " + shadow["message"] if shadow.get("message") else ""
+    quoted = ", ".join(f'"{claim}"' for claim in claims)
+    if not claims:
+        return _strict_stop_response(problem, bool(event.get("stop_hook_active")))
+    if event.get("stop_hook_active"):
+        return {
+            "systemMessage": f"Code Factory stop gate: Claude stopped with an "
+            f"unverified claim ({quoted}): {problem}. Check it before relying on it."
+        }
+    return {
+        "decision": "block",
+        "reason": f"Code Factory stop gate: your last message claims {quoted}, "
+        f"but {problem}. {_GATE_NOTE}",
+    }
+
+
+def _strict_stop_response(problem: str, active: bool) -> dict[str, Any]:
+    if active:
+        return {
+            "systemMessage": f"Code Factory stop gate: Claude stopped with unverified "
+            f"code: {problem}. Check it before relying on it."
+        }
+    return {
+        "decision": "block",
+        "reason": f"Code Factory stop gate: {problem}. Run `{_LIVE_PREFIX}factory "
+        "check --json` in the foreground against the current files, then report "
+        "the result. If it cannot pass, say exactly what is unverified.",
+    }
+
+
+# --- Claude Code tool hooks ------------------------------------------------
+# A failed check admits diagnostics, declared repair files and verification.
+_CF_TOOLS = r"(?:factory|specline|forgeline|hsf|prestige|appforge)(?:\.exe|\.cmd)?"
+_CF_CHECK_TOOLS = frozenset({"factory", "forge"})
+_CF_COMMAND = re.compile(
+    r"^(?P<lead>\s*(?:timeout\s+\d+\s+)?)" + _CF_TOOLS + r"(?=\s|$)", re.IGNORECASE
+)
+_CF_CHAINED = re.compile(
+    r'"(?:\\.|[^"\\$]|\$(?!\())*"|\x27[^\x27]*\x27|(?:&&|\|\||[;|\n(]|\$\()\s*(?P<cf>(?:timeout\s+\d+\s+)?'
+    + _CF_TOOLS
+    + r"(?=\s|$)[^;&|\n)]*)",
+    re.IGNORECASE,
+)
+_CD_LEAD = re.compile(r"\s*cd\s+(\"[^\"]+\"|'[^']+'|[^\s;&|]+)\s*&&")
+_LIVE_PREFIX = "factory-live --root . --host claude -- "
+_LIVE_SCRIPT = (
+    "import sys; from factoryline.cli_bootstrap import live_main; "
+    "sys.exit(live_main(sys.argv[1:]))"
+)
+_CF_PREFIX = r"^\s*(?:timeout\s+\d+\s+)?(?:factory-live\s+[^;|\n]*?\s+--\s+)?"
+_CHECK_ARGS = re.compile(
+    _CF_PREFIX + r"factory(?:\.exe|\.cmd)?\s+check\b(?P<args>[^;&|\n)]*)", re.IGNORECASE
+)
+_SINCE = re.compile(r"--since(?:=|\s+)(\"[^\"]+\"|'[^']+'|[^\s\"']+)")
+_ROOT_ARG = re.compile(r"--root(?:=|\s+)(\"[^\"]+\"|'[^']+'|[^\s\"']+)")
+_CF_ARGS = re.compile(
+    _CF_PREFIX
+    + r"factory(?:\.exe|\.cmd)?\s+(?P<sub>scan|check|first-proof|first-lap|adopt)\b"
+    r"(?P<args>[^;&|\n)<>]*)",
+    re.IGNORECASE,
+)
+_DOCTOR_TIMEOUT = 45
+
+_NO_CF_CHECK = "no Code Factory check ran after your last code edit"
+_HOOKS_OFF = frozenset({"off", "0", "false"})
+
+
+def _live_rerun(command: str, root: str = ".") -> str:
+    match = _CF_COMMAND.match(command)
+    prefix = _LIVE_PREFIX.replace(" . ", f" {root} ")
+    return (match["lead"].lstrip() + prefix + command[match.end("lead") :]).strip()
+
+
+def _check_preflight(command: str, root: Path) -> str | None:
+    """Name the fix when a PR or trusted `factory check` would BLOCK unrun."""
+    found = _CHECK_ARGS.search(command)
+    since = found and _SINCE.search(found["args"])
+    if not found or not (since or "--trust-tests" in found["args"]):
+        return None
+    base, git = since and since[1].strip("\"'"), partial(_git_out, root)
+    try:
+        if base:
+            sha = git("rev-parse", "--verify", "--end-of-options", base + "^{commit}")
+            sha = sha.decode().strip()
+            ancestor = ["git", "merge-base", "--is-ancestor", sha, "HEAD"]
+            done = subprocess.run(ancestor, cwd=root, capture_output=True, timeout=10)
+            if done.returncode == 1:
+                fork = git("merge-base", sha, "HEAD").decode().strip()
+                return (
+                    f"`--since {base}` is not an ancestor of HEAD; use "
+                    f"`--since {fork}`, the merge base"
+                )
+        if _check_dirty(git, base):
+            return (
+                "the worktree has uncommitted or untracked changes, and a PR or "
+                "trusted check needs a clean, committed tree; commit them first"
+            )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None  # let the check itself report what git could not answer
+    return None
+
+
+def _cf_usage_error(command: str) -> str | None:
+    """Parse a scan or check's flags with CF's own parser before it runs."""
+    found = _CF_ARGS.search(re.sub(r"\s\d>{1,2}(?=[&\s/\w])", " >", command))
+    if not found or re.search(r"[$`%]", found["args"]):
+        return None  # shell expansion: the real arguments are unknown here
+    from .cli_first_lap import add_parser
+
+    parser = argparse.ArgumentParser(prog="factory")
+    add_parser(parser.add_subparsers(dest="cmd"))
+    try:
+        argv = [a.strip("\"'") for a in shlex.split(found["args"], posix=False)]
+        errors = io.StringIO()  # help goes to stdout, a usage error to stderr
+        with contextlib.redirect_stdout(errors), contextlib.redirect_stderr(errors):
+            parser.parse_args([found["sub"].lower(), *argv])
+    except ValueError:
+        return None
+    except SystemExit as exc:
+        lines = exc.code and errors.getvalue().strip().splitlines()
+        return lines[-1].removeprefix("factory: error: ") if lines else None
+    return None
+
+
+def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
+    """Refuse a direct or chained CF command and name the exact command to run."""
+    command = _without_heredocs(command)
+    chained = next((m for m in _CF_CHAINED.finditer(command) if m["cf"]), None)
+    direct = _CF_COMMAND.match(command)
+    invocation = chained["cf"] if chained and not direct else command
+    if usage := _cf_usage_error(invocation):
+        sub = _CF_ARGS.search(invocation)["sub"].lower()
+        return _deny(
+            f"Code Factory: `factory {sub}` would stop with a usage error ({usage}). "
+            f"Run `factory {sub} --help` "
+            "for its options, then retry with valid ones."
+        )
+    found = _CHECK_ARGS.search(invocation)
+    own = _ROOT_ARG.search(found["args"]) if found else None
+    marks = (_CD_LEAD.match(command), own or _ROOT_ARG.search(command))
+    where = Path(cwd, *(mark[1].strip("\"'") for mark in marks if mark))
+    if problem := _check_preflight(invocation, where):
+        return _deny(
+            f"Code Factory: this check would BLOCK before it runs: {problem}. "
+            "Fix that, then run the check again."
+        )
+    if rerun := _cd_check_rerun(command):
+        return _deny(
+            "Code Factory: a check after `cd` is not counted, because the gate cannot "
+            f"tell which folder it covered. Run it alone: {rerun}"
+        )
+    if direct:
+        return _deny(
+            "Code Factory: run CF commands through factory-live so the live pane "
+            f"records them. Rerun as: {_live_rerun(command)}"
+        )
+    if chained:
+        root = (cd := _CD_LEAD.match(command)) and cd[1] or "."
+        return _deny(
+            "Code Factory: run each CF command on its own through factory-live, not "
+            "chained after other commands, so the live pane records it. Run the "
+            f"other commands first, then: {_live_rerun(chained['cf'], root)}"
+        )
+    return {}
+
+
+def _doctor_marker(root: Path) -> Path:
+    """Bind a cached companion check to this environment and workspace."""
+    return _ide_marker(root, __version__)
+
+
+def _run_cf_doctor(root: Path, host: str = "claude") -> dict[str, Any]:
+    """Check managed hook readiness without requiring uninstalled optional bricks."""
+    command = [sys.executable, "-I", "-c", _LIVE_SCRIPT, "--root", str(root)]
+    command += [
+        "--host",
+        host,
+        "--",
+        "factory",
+        "doctor",
+        "--strict",
+        "--managed-hook",
+        "--json",
+    ]
+    try:
+        done = subprocess.run(
+            command,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_DOCTOR_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        detail = f"factory doctor could not run ({type(exc).__name__})"
+        return {"ok": False, "url": None, "detail": detail}
+    found = re.search(r"http://127\.0\.0\.1:\d+/\S*", done.stderr + done.stdout)
+    start = done.stdout.find("{")
+    try:
+        report = json.JSONDecoder().raw_decode(done.stdout[start:])[0]
+    except ValueError:
+        report = {}
+    report = report if isinstance(report, dict) and start >= 0 else {}
+    ok = done.returncode == 0 and report.get("ok") is True
+    failed = [
+        f"{key} is false"
+        for key, value in report.items()
+        if key.endswith("_ok") and value is not True
+    ]
+    fixes = [fix for fix in report.get("fixes") or () if isinstance(fix, str)]
+    decision = report.get("diagnosis")
+    step = decision.get("first_action") if isinstance(decision, dict) else None
+    if isinstance(step, dict) and isinstance(step.get("next"), str):
+        fixes.insert(0, step["next"][:250])
+    detail = "; ".join(fixes) or ", ".join(failed) or f"exit code {done.returncode}"
+    return {"ok": ok, "url": found and found.group(0), "detail": "" if ok else detail}
+
+
+def _ide_studio():
+    return import_module(".cli_studio", __package__)
+
+
+def _ensure_doctor(root: Path, *hosts: str) -> tuple[bool, dict[str, Any]]:
+    verify = partial(_run_cf_doctor, root, *hosts)
+    refresh = partial(cli_wrap._refresh_ide, _ide_studio, _live_module)
+    return _check_ide_health(
+        root, _doctor_marker(root), verify, _ide_coordination, refresh=refresh
+    )
+
+
+def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
+    """Run strict doctor before code edits until a pass is recorded for this setup."""
+    key = _EDIT_TOOLS[event["tool_name"]]
+    raw = str((event.get("tool_input") or {}).get(key) or "")
+    path = Path(os.path.abspath(Path(str(event.get("cwd") or ".")) / raw))
+    root = _repo_root(path.parent) if raw else None
+    if root is None or path.suffix.lower() in _DOC_SUFFIXES:
+        return {}
+    fresh, result = _ensure_doctor(root)
+    if fresh:
+        return {}
+    if not result["ok"]:
+        return _deny(
+            f"Code Factory: `factory doctor --strict` must pass in {root.name} before "
+            f"code edits ({result['detail']}). Apply that fix, or run `factory-live "
+            f'--root "{root}" --host claude -- factory doctor --strict` to see each '
+            "failing brick's fix, then retry this edit. To pause the Code Factory "
+            "tool hooks, the user can start Claude Code with `FACTORY_CLAUDE_HOOKS=off`."
+        )
+    pane = f" Live pane: {result['url']}." if result["url"] else ""
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "additionalContext": f"Code Factory doctor passed for {root.name}.{pane} "
+            f"After the last edit run `{_LIVE_PREFIX}factory check --json` in the "
+            "foreground with the edited scope." + _ASSEMBLY_HINT,
+        }
+    }
+
+
+def _cf_check_first(event: dict[str, Any], command: str) -> dict[str, Any]:
+    """Refuse direct tests and linters until CF has checked the latest code edit."""
+    if not _runs_checks_directly(command):
+        return {}
+    problem, root = "", Path(str(event.get("cwd") or ".")).resolve()
+    with contextlib.suppress(
+        OSError, ValueError, TypeError, LookupError, AttributeError, RuntimeError
+    ):
+        events = _session_events(_read_session(event.get("transcript_path")))
+        problem = _cf_check_problem(events, root) or ""
+    if not problem.startswith(_NO_CF_CHECK):
+        return {}
+    return _deny(
+        f"Code Factory: {problem}. Run `{_LIVE_PREFIX}factory check --json` first; on a "
+        "commit, `--since BASE --trust-tests` runs the tests. Direct runs work after it."
+    )
+
+
+def _governor_hook(event, phase, **options):
+    result = governor_host_event(_run_governor_shadow_hook, event, phase, **options)
+    verdict = result.get("advisory_verdict")
+    if verdict in {"DENY", "HALT", "ESCALATE_HITL"} or result.get("enforced"):
+        repair = "Review the operation and policy with the owner before retrying."
+        result.setdefault("message", f"Code Factory Governor {verdict}. {repair}")
     return result
 
 
-def _run_route_audit(
-    args: Any, error_type: type[Exception], audit_model_route_policy: Any
-) -> dict[str, Any]:
-    route_receipt = _read_agentic_json(
-        args.receipt,
-        encoding="utf-8",
-        error_type=error_type,
-        error_code="E_MODEL_ROUTE_INPUT",
-        error_message="route receipt could not be read as JSON",
-    )
-    if not isinstance(route_receipt, dict):
-        raise error_type("E_MODEL_ROUTE_INPUT", "route receipt must be a JSON object")
-    return audit_model_route_policy(route_receipt)
+def _governor_reply(shadow, reply):
+    if message := shadow.get("message"):
+        prior = reply.get("systemMessage", "")
+        return {**reply, "systemMessage": f"{prior} {message}".strip()}
+    return reply
 
 
-def _run_card_audit(
-    args: Any, error_type: type[Exception], audit_a2a_agent_card: Any
-) -> dict[str, Any]:
-    card = _read_agentic_json(
-        args.card,
-        encoding="utf-8-sig",
-        error_type=error_type,
-        error_code="E_A2A_CARD_INPUT",
-        error_message="Agent Card file could not be read as UTF-8 JSON",
-    )
-    return audit_a2a_agent_card(card)
-
-
-def _run_drift_command(
-    args: Any,
-    error_type: type[Exception],
-    agentic_control_projection: Any,
-    compare_agentic_control_drift: Any,
-    verify_agentic_control_drift: Any,
-) -> dict[str, Any]:
-    if args.verify:
-        receipt = json.loads(Path(args.verify).read_text(encoding="utf-8"))
-        return verify_agentic_control_drift(receipt)
-    if not args.baseline:
-        raise error_type(
-            "E_AGENTIC_DRIFT_INPUT",
-            "baseline projection is required unless --verify is used",
+def _claude_pre_tool(event: object) -> dict[str, Any]:
+    if not isinstance(event, dict) or event.get("hook_event_name") != "PreToolUse":
+        raise ValueError("expected a Claude Code PreToolUse event")
+    name = event.get("tool_name")
+    guard = _p0_decision(event, "claude", Path(event.get("cwd") or ".").resolve())
+    off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
+    if off or "permissionDecision" in guard.get("hookSpecificOutput", {}):
+        return guard
+    if name not in _EDIT_TOOLS and name not in _SHELL_TOOLS:
+        return guard
+    shadow = _governor_hook(event, "pre_tool_use")
+    if shadow.get("enforced"):
+        return _deny(shadow["message"])
+    if name in _SHELL_TOOLS:
+        command = str((event.get("tool_input") or {}).get("command") or "")
+        routed = _route_cf_command(command, str(event.get("cwd") or "."))
+        return _governor_reply(
+            shadow,
+            (
+                routed
+                or _cf_check_first(event, command)
+                or guard
+                or _repeat_guard(event, _verification_name(command))
+            ),
         )
-    baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
-    current = (
-        json.loads(Path(args.current).read_text(encoding="utf-8"))
-        if args.current
-        else agentic_control_projection(Path(args.root))
-    )
-    result = compare_agentic_control_drift(baseline, current)
-    if args.out:
-        _write_json_result(result, args.out)
-    return result
-
-
-def _run_extended_command(
-    args: Any, build_receipt: Any, verify_receipt: Any
-) -> dict[str, Any]:
-    if args.verify:
-        receipt = json.loads(Path(args.verify).read_text(encoding="utf-8"))
-        return verify_receipt(receipt)
-    evidence = (
-        json.loads(Path(args.evidence).read_text(encoding="utf-8"))
-        if args.evidence
-        else {}
-    )
-    return build_receipt(
-        args.feature,
-        extended_assurance=args.extended_assurance,
-        evidence=evidence,
-        required_lanes=args.required_lane,
-        tenant_id=args.tenant_id,
-        run_id=args.run_id,
-        timestamp=args.timestamp,
+    return _governor_reply(
+        shadow, (_doctor_gate(event) if name in _EDIT_TOOLS else {}) or guard
     )
 
 
-def _run_agentic_control_command(args: Any) -> dict[str, Any]:
-    from .agentic_control import (
-        AgenticControlError,
-        agentic_control_projection,
-        audit_model_route_policy,
-        audit_a2a_agent_card,
-        build_extended_assurance_receipt,
-        compare_agentic_control_drift,
-        create_orchestrator_plan,
-        route_model,
-        verify_agentic_control_drift,
-        verify_extended_assurance_receipt,
+def _claude_post_tool(event: object) -> dict[str, Any]:
+    """Show CF VERIFIED in the chat as soon as a foreground CF check passes."""
+    if not isinstance(event, dict) or event.get("hook_event_name") != "PostToolUse":
+        raise ValueError("expected a Claude Code PostToolUse event")
+    inputs = event.get("tool_input") or {}
+    command = str(inputs.get("command") or "")
+    name = _verification_name(command)
+    off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
+    if off or event.get("tool_name") not in _SHELL_TOOLS:
+        return _open_failure_stop(event, "claude", post=True)
+    failed, text = _host_output(event.get("tool_response"), _FAILED)
+    shadow = _governor_hook(
+        event, "post_tool_use", failure_sig=(text[:120] or "failed") if failed else ""
     )
+    if alert := _open_failure_stop(event, "claude", post=True):
+        return _governor_reply(shadow, alert)
+    if shadow.get("message"):
+        return _governor_reply(shadow, {})
+    if not name or failed:
+        return {}
+    _remember_run(event, name, _check_passed)
+    background = inputs.get("run_in_background")
+    if name.split()[0] not in _CF_CHECK_TOOLS or background or "|" in command:
+        return {}
+    response = event.get("tool_response")
+    output = response.get("stdout") if isinstance(response, dict) else response
+    if not _check_passed(name, str(output or ""), response):
+        return {}
+    folder = Path(str(event.get("cwd") or ".")).name
+    detail = _verified_detail(str(output or ""))
+    message = f"\u2705 [CF VERIFIED] {name} passed in {folder}{detail}."
+    if name.startswith("factory audit "):
+        return _host_reply("claude", "post-tool", message)
+    return {"systemMessage": message}
 
-    if args.agent_cmd == "control":
-        return agentic_control_projection(Path(args.root))
-    if args.agent_cmd == "plan":
-        return _run_plan_command(args, create_orchestrator_plan)
-    if args.agent_cmd == "route":
-        return route_model(
-            args.task_class,
-            risk=args.risk,
-            latency_budget_ms=args.latency_budget_ms,
-            token_budget=args.token_budget,
+
+def _host_events(raw: dict[str, Any]) -> list[tuple]:
+    """Classify one host tool call with the rules the Claude stop gate uses."""
+    inputs = _host_inputs(raw)
+    tool = str(raw.get("tool_name") or raw.get("toolName")).lower()
+    if tool == "apply_patch":
+        patch = str(inputs.get("command") or inputs.get("patch") or inputs.get("input"))
+        paths = _PATCH_FILES.findall(patch) or [""]
+        uses = [{"name": "Edit", "input": {"file_path": path}} for path in paths]
+    elif raw.get("file_path") or tool in _HOST_EDITS:
+        keys = ("file_path", "path", "filePath", "notebook_path")
+        path = raw.get("file_path") or next(
+            (inputs[k] for k in keys if k in inputs), ""
         )
-    if args.agent_cmd == "route-audit":
-        return _run_route_audit(args, AgenticControlError, audit_model_route_policy)
-    if args.agent_cmd == "card-audit":
-        return _run_card_audit(args, AgenticControlError, audit_a2a_agent_card)
-    if args.agent_cmd == "drift":
-        return _run_drift_command(
-            args,
-            AgenticControlError,
-            agentic_control_projection,
-            compare_agentic_control_drift,
-            verify_agentic_control_drift,
+        uses = [{"name": "Edit", "input": {"file_path": str(path or "")}}]
+    else:
+        command = raw.get("command") or inputs.get("command") or inputs.get("cmd")
+        known = tool in _HOST_SHELLS or (tool == "none" and "command" in raw)
+        shell = {
+            "command": str(command),
+            "run_in_background": inputs.get("run_in_background"),
+        }
+        uses = [{"name": "Bash", "input": shell}] if command and known else []
+    keys = "tool_response tool_result toolResult tool_output output".split()
+    response = next((raw[k] for k in keys if k in raw), None)
+    results = {None: _host_output(response, _FAILED)}
+    return [event for event in (_tool_event(use, results) for use in uses) if event]
+
+
+def _host_engage(host: str, root: Path) -> str:
+    """Strict doctor unless a recent pass is cached; name the Live pane."""
+    _, result = _ensure_doctor(root, host)
+    live = f"factory-live --root . --host {host}"
+    if not result["ok"]:
+        return (
+            f"Code Factory: `factory doctor --strict` must pass in {root.name} "
+            f"({result['detail']}). Run `{live} -- factory doctor --strict`, apply "
+            "its fixes, then continue."
         )
-    return _run_extended_command(
-        args, build_extended_assurance_receipt, verify_extended_assurance_receipt
+    pane = result["url"] or f"run `{live} --attach` to open it"
+    return (
+        f"Code Factory is auditing this session in {root.name} (Live pane: {pane}). "
+        f"After the last edit run `{live} -- factory check --json` in the foreground."
+        + _ASSEMBLY_HINT
     )
+
+
+def _host_stop(host: str, raw: dict, events: list[tuple], root: Path, ledger: Path):
+    problem = _cf_check_problem(events, root)
+    if not problem:
+        edited = any(_code_edit(event, root) for event in events)
+        checks = [e for e in events if _cf_check(e) or e[0] == "clean"]
+        passed = edited and checks and checks[-1][0] == "verify" and checks[-1][2]
+        stamp = passed and f"\u2705 [CF VERIFIED] {checks[-1][1]} passed"
+        return _host_reply(
+            host, "stop", f"{stamp} after the last code edit." if stamp else ""
+        )
+    if raw.get("stop_hook_active") is True or (events and events[-1][0] == "stop"):
+        warning = f"Code Factory stop gate: the agent stopped with unverified code: {problem}."
+        return _host_reply(host, "stop", warning)
+    _ledger_add(ledger, [("stop", "gate", False)])  # let the next stop through
+    return _host_reply(
+        host,
+        "stop",
+        "",
+        f"Code Factory stop gate: {problem}. Run `factory-live --root . --host {host} "
+        "-- factory check --json` in the foreground against the current files, then "
+        "report the result. If it cannot pass, say exactly what is unverified.",
+    )
+
+
+def _host_guard(args, event, path):
+    if args.event == "pre-tool":
+        if guard := _p0_decision(event, args.host, path):
+            return guard
+    elif args.event != "start":
+        if stop := _open_failure_stop(event, args.host, post=args.event == "post-tool"):
+            return stop
+    if os.environ.get("FACTORY_AGENT_HOOKS", "").lower() in _HOOKS_OFF:
+        return {}
+    return _native_governor(_governor_hook, args, event, _FAILED)
+
+
+def _host_hook(args: Any, raw: object) -> dict[str, Any]:
+    """Run one Codex, Cursor, Copilot or Junie hook from its JSON payload."""
+    if not isinstance(raw, dict):
+        raise ValueError(f"expected one {args.host} hook event as a JSON object")
+    roots = raw.get("workspace_roots")
+    folder = raw.get("cwd") or raw.get("project_path") or (roots or ["."])[0]
+    path = Path(str(folder)).resolve()
+    if (reply := _host_guard(args, dict(raw, cwd=folder), path)) is not None:
+        return reply
+    root = _live_child(path) or _repo_root(path)
+    if root is None:
+        return {}
+    session = (
+        raw.get("session_id") or raw.get("sessionId") or raw.get("conversation_id")
+    )
+    if args.event == "start":
+        return _host_live_start(root, args.host, session)
+    ledger = _ledger(args.host, f"{os.path.normcase(root)}\0{session or ''}")
+    events = _ledger_events(ledger)
+    if args.event == "stop":
+        return _host_stop(args.host, raw, events, root, ledger)
+    new = _host_events(raw)
+    _ledger_add(ledger, new)
+    notes = []
+    if any(_code_edit(e, root) for e in new) and not any(
+        _code_edit(e, root) for e in events
+    ):
+        notes.append(_host_engage(args.host, root))
+    notes += [
+        f"\u2705 [CF VERIFIED] {event[1]} passed in {root.name}."
+        for event in new
+        if (_cf_check(event) or event[0] == "audit") and event[2]
+    ]
+    return _host_reply(args.host, args.event, " ".join(notes))
+
+
+def _install_settings(plan: tuple) -> dict[str, Any]:
+    """Write one planned hook settings file; mcp_setup loads only to install."""
+    from .mcp_setup import write_editor_settings
+
+    target, original, config, editor, report = plan
+    if report.get("host") == "codex":
+        report["plan_skill"] = _install_codex_plan_skill(target.parent.parent)
+        report["updated"] |= report["plan_skill"]["updated"]
+    if config is not None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_editor_settings(target, original, config, editor)
+    return report
+
+
+def _install_stop_gate(root: str, *, strict=False) -> dict[str, Any]:
+    return _install_settings(_stop_gate_plan(root, strict=strict))
+
+
+def _claude_input(raw):
+    try:
+        if len(raw.encode()) > 1024 * 1024:
+            raise ValueError
+        event = cli_wrap._hook_object(raw)
+        if type(event.get("stop_hook_active", False)) is not bool:
+            raise ValueError
+        for key in ("cwd", "tool_name", "transcript_path", "session_id"):
+            value = event.get(key, "")
+            if not isinstance(value, str) or "\0" in value:
+                raise ValueError
+        if not isinstance(event.get("tool_input", {}), dict):
+            raise ValueError
+        return event
+    except (ValueError, RecursionError):
+        print("Invalid or ambiguous Claude Code hook input.", file=sys.stderr)
+        raise SystemExit(2) from None
+
+
+def _run_stop_gate(args: Any) -> dict[str, Any]:
+    if getattr(args, "host", None) == "opencode" and (
+        args.install or args.event != "pre-tool"
+    ):
+        raise ValueError("OpenCode supports --event pre-tool through its plugin")
+    if args.agent_cmd == "host-hook" and args.install:
+        try:
+            return _install_settings(_host_hooks_plan(args))
+        except (ValueError, OSError) as exc:
+            raise SystemExit(str(exc)) from None
+    if getattr(args, "install", False):
+        return _install_stop_gate(args.root, strict=args.strict)
+    raw = sys.stdin.read(1024 * 1024 + 1)
+    if args.agent_cmd == "host-hook":
+        if not args.event:
+            raise ValueError("host-hook needs --event or --install")
+        return _host_hook(args, json.loads(raw) if len(raw) <= 1024 * 1024 else None)
+    event = _claude_input(raw)
+    claude = (_claude_start, _claude_prompt, _claude_pre_tool, _claude_post_tool)
+    if hook := dict(zip(_CLAUDE_COMMANDS, claude)).get(args.agent_cmd):
+        return hook(event)
+    if not isinstance(event, dict) or event.get("hook_event_name") != "Stop":
+        raise ValueError("expected one Claude Code Stop event on standard input")
+    return _stop_gate_decision(event, strict=bool(getattr(args, "strict", False)))
+
+
+_CLAUDE_COMMANDS = "claude-start claude-prompt claude-pre-tool claude-post-tool".split()
+_HOOK_COMMANDS = frozenset({"stop-gate", "host-hook", *_CLAUDE_COMMANDS})
 
 
 def run(args: Any) -> dict[str, Any]:
     """Execute one selected agent command after the parser has resolved it."""
+    if args.agent_cmd == "repair":
+        try:
+            correction = getattr(args, "correct_protected", None)
+            if correction and (
+                len(correction) != 1
+                or not _live_module().protected_repair_pin(
+                    str(Path.cwd()), *correction[0]
+                )
+            ):
+                raise RepairInputError("Expected a prior reference and protected path.")
+            return record_repair(args.failure, args.paths)
+        except RepairInputError as exc:
+            _note_not_run()
+            print(f"Repair declaration refused. {exc}", file=sys.stderr)
+            raise SystemExit(2) from None
+    if args.agent_cmd in _HOOK_COMMANDS:
+        return _run_stop_gate(args)
     if args.agent_cmd == "prove":
-        from .runtime_audit import execute_proof_agent
-        from .runtime_audit_common import RuntimeAuditError
+        from .runtime_audit import RuntimeAuditError, execute_proof_agent
 
         try:
             return execute_proof_agent(
@@ -306,5 +964,7 @@ def run(args: Any) -> dict[str, Any]:
                 "release_approval": False,
             }
     if args.agent_cmd in {"contract", "attestation"}:
-        return _run_contract_command(args)
-    return _run_agentic_control_command(args)
+        return run_contract_command(args)
+    from .agentic_control import run_agentic_control_command
+
+    return run_agentic_control_command(args)

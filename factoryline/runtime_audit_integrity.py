@@ -1,7 +1,9 @@
 """Runtime evidence joins, callback reconciliation, and advisory repair routing."""
 
 import ast
+from .security_effect_audit import _SHARED_AST_LEAVES
 from .import_context import (
+    _exact_source_call as _exact_source_call,
     _full_repository_workspace_security_context as _full_repository_workspace_security_context,
 )
 
@@ -13,7 +15,12 @@ from typing import Any
 from pathlib import Path
 
 from .runtime_audit_common import RuntimeAuditError
-from .runtime_audit_contract import LANES
+from .runtime_audit_policy import (
+    LANES as LANES,
+    index_executions as index_executions,
+    repair_guidance as repair_guidance,
+    validate_receipt_decision as validate_receipt_decision,
+)
 from . import finite_capture as _finite_capture
 from .finite_capture import (
     _fixed_program_span as _fixed_program_span,
@@ -75,9 +82,18 @@ from .finite_capture import (
     finite_literal_eval_input_witness,  # noqa: F401
     finite_template_program_hashes,
 )
-from .provenance import _LiteralConsumers as _LiteralConsumers
+from .source_provenance import _LiteralConsumers as _LiteralConsumers
 from . import node_span as _source_span
 from . import node_span as _source_eval_span
+import json
+import keyword
+from itertools import islice
+from pathlib import PurePosixPath
+from . import pickle_model_audit
+from .pickle_model_audit import closed_literal_pickle_witness as build_witness
+from .pickle_model_audit import closed_local_pickle_origin as find_origin
+from .pickle_model_audit import pickle_serializer_imports_closed
+from .pickle_model_audit import provider_native_sources_clear
 
 
 def _full_repository_workspace_store_prefix(
@@ -133,7 +149,6 @@ def _closed_declaration_program(node, call_name):
         or node.args[2].value is not None
     ):
         return None
-    import keyword
 
     match = re.fullmatch(r"type ([A-Za-z][A-Za-z0-9_]*) = int", node.args[0].value)
     if not match or keyword.iskeyword(match[1]) or match[1] in {"type", "int"}:
@@ -292,22 +307,6 @@ def _closed_declaration_binding(tree, call):
         ):
             return False
     return True
-
-
-def _exact_source_call(source_bytes, node):
-    """Return the source call only when its complete AST and span match."""
-    try:
-        tree = ast.parse(source_bytes)
-    except (SyntaxError, ValueError, TypeError, RecursionError):
-        return None
-    matches = [
-        item
-        for item in ast.walk(tree)
-        if isinstance(item, ast.Call) and _source_span(item) == _source_span(node)
-    ]
-    if len(matches) != 1 or ast.dump(matches[0]) != ast.dump(node):
-        return None
-    return tree, matches[0]
 
 
 def _closed_declaration_source_call(node, call_name, source_bytes, source_path):
@@ -796,7 +795,6 @@ def source_generated_eval_input_witness(
     if captured is None:
         return {}
     call, comprehension, rows, programs = captured
-    import json
 
     return {
         "schema": "factory.finite-eval-input.v1",
@@ -818,26 +816,10 @@ def source_generated_eval_input_witness(
     }
 
 
-def _workspace_namespace_hazard(node, parent=None):
-    if isinstance(node, ast.Name) and node.id in {"eval", "exec"}:
-        return not (isinstance(parent, ast.Call) and parent.func is node)
-    if isinstance(
-        node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-    ) and node.name in {"eval", "exec"}:
-        return True
-    if isinstance(node, ast.arg) and node.arg in {"eval", "exec"}:
-        return True
-    if isinstance(node, ast.Import) and any(
-        alias.name.split(".", 1)[0] in {"builtins", "__builtin__"}
-        for alias in node.names
-    ):
-        return True
-    if isinstance(node, ast.ImportFrom) and (
-        node.module in {"builtins", "__builtin__"}
-        or any(a.name == "*" for a in node.names)
-    ):
-        return True
-    if isinstance(node, ast.Name) and node.id in {
+_WS_EXEC_NAMES = frozenset({"eval", "exec"})
+_WS_BUILTIN_MODS = frozenset({"builtins", "__builtin__"})
+_WS_HAZARD_NAMES = frozenset(
+    {
         "__builtins__",
         "globals",
         "locals",
@@ -846,11 +828,10 @@ def _workspace_namespace_hazard(node, parent=None):
         "setattr",
         "delattr",
         "__import__",
-    }:
-        return True
-    if not isinstance(node, ast.Attribute):
-        return False
-    if node.attr in {
+    }
+)
+_WS_HAZARD_ATTRS = frozenset(
+    {
         "__dict__",
         "__globals__",
         "__builtins__",
@@ -860,18 +841,46 @@ def _workspace_namespace_hazard(node, parent=None):
         "getattr",
         "setattr",
         "delattr",
-    }:
-        return True
-    return node.attr in {"exec", "eval", "AssertionError"} and isinstance(
-        node.ctx, (ast.Store, ast.Del)
-    )
+    }
+)
+_WS_WRITE_ATTRS = frozenset({"exec", "eval", "AssertionError"})
+_WS_DEF_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+_WS_WRITE_CTX = (ast.Store, ast.Del)
+
+
+def _workspace_namespace_hazard(node, parent=None):
+    t = type(node)
+    if t is ast.Name:
+        nid = node.id
+        if nid in _WS_EXEC_NAMES:
+            return not (isinstance(parent, ast.Call) and parent.func is node)
+        return nid in _WS_HAZARD_NAMES
+    if t is ast.Attribute:
+        attr = node.attr
+        if attr in _WS_HAZARD_ATTRS:
+            return True
+        return attr in _WS_WRITE_ATTRS and isinstance(node.ctx, _WS_WRITE_CTX)
+    if t in _WS_DEF_NODES:
+        return node.name in _WS_EXEC_NAMES
+    if t is ast.arg:
+        return node.arg in _WS_EXEC_NAMES
+    if t is ast.Import:
+        return any(
+            alias.name.split(".", 1)[0] in _WS_BUILTIN_MODS for alias in node.names
+        )
+    if t is ast.ImportFrom:
+        return node.module in _WS_BUILTIN_MODS or any(a.name == "*" for a in node.names)
+    return False
+
+
+_STOCK_WS_HAZARD = _workspace_namespace_hazard
 
 
 def _workspace_dynamic_exec_risk(node, remaining_nodes):
     if not (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
-        and node.func.id in {"exec", "eval"}
+        and node.func.id in _WS_EXEC_NAMES
     ):
         return False, 0, True
     call = _fixed_literal_call(node, node.func.id)
@@ -887,6 +896,9 @@ def _workspace_dynamic_exec_risk(node, remaining_nodes):
         literal.value, normalized, node_limit=remaining_nodes
     )
     return kinds is None, examined, examined <= remaining_nodes
+
+
+_STOCK_WS_DYNAMIC_RISK = _workspace_dynamic_exec_risk
 
 
 def _workspace_source_hashes(snapshots, files):
@@ -913,6 +925,27 @@ def _workspace_source_hashes(snapshots, files):
     return source_hashes
 
 
+def _workspace_snapshot_nodes(snapshots):
+    ast_cls = ast.AST
+    for path in sorted(snapshots, key=str):
+        pending = [(snapshots[path], None)]
+        while pending:
+            node, parent = pending.pop()
+            yield node, parent
+            for field in node._fields:
+                value = getattr(node, field, None)
+                if isinstance(value, ast_cls):
+                    pending.append((value, node))
+                elif isinstance(value, list):
+                    for item in value:
+                        if isinstance(item, ast_cls):
+                            pending.append((item, node))
+
+
+def _workspace_provider_mutation(snapshots):
+    return any(_fixed_eval_builtin_provider_risk(tree) for tree in snapshots.values())
+
+
 def workspace_builtin_profile(snapshots, files):
     """Summarize namespace hazards over the complete verified AST index."""
     profile = {
@@ -926,21 +959,21 @@ def workspace_builtin_profile(snapshots, files):
     if source_hashes is None:
         return profile
     profile["source_hashes"] = source_hashes
-    eval_provider_mutation_risk = any(
-        _fixed_eval_builtin_provider_risk(tree) for tree in snapshots.values()
-    )
+    eval_provider_mutation_risk = _workspace_provider_mutation(snapshots)
     nodes_examined = 0
     namespace_mutation_risk = False
-    for path in sorted(snapshots, key=str):
-        pending = [(snapshots[path], None)]
-        while pending:
-            node, parent = pending.pop()
-            nodes_examined += 1
-            if nodes_examined > 200_000:
-                profile["nodes_examined"] = nodes_examined
-                return profile
-            if _workspace_namespace_hazard(node, parent):
-                namespace_mutation_risk = True
+    stock_calls = _workspace_dynamic_exec_risk is _STOCK_WS_DYNAMIC_RISK
+    for node, parent in _workspace_snapshot_nodes(snapshots):
+        nodes_examined += 1
+        if nodes_examined > 200_000:
+            profile["nodes_examined"] = nodes_examined
+            return profile
+        if (
+            not namespace_mutation_risk
+            or _workspace_namespace_hazard is not _STOCK_WS_HAZARD
+        ):
+            namespace_mutation_risk |= _workspace_namespace_hazard(node, parent)
+        if not stock_calls or isinstance(node, ast.Call):
             risk, extra_nodes, bounded = _workspace_dynamic_exec_risk(
                 node, 200_000 - nodes_examined
             )
@@ -949,7 +982,6 @@ def workspace_builtin_profile(snapshots, files):
                 profile["nodes_examined"] = nodes_examined
                 return profile
             namespace_mutation_risk |= risk
-            pending.extend((child, node) for child in ast.iter_child_nodes(node))
     return {
         "complete": True,
         "namespace_mutation_risk": namespace_mutation_risk,
@@ -965,7 +997,6 @@ def workspace_builtin_profile(snapshots, files):
 
 def workspace_builtin_helpers():
     """Return workspace builtin and source-analysis helpers used by fixed-program and literal-input proofs."""
-    from . import pickle_model_audit
 
     return (
         _workspace_namespace_hazard,
@@ -1013,112 +1044,6 @@ def workspace_builtin_helpers():
         ),
         *pickle_model_audit.cache_helpers(),
     )
-
-
-def _expected_lanes(plan):
-    lanes = plan["lanes"]
-    expected = {lane["id"]: lane["kind"] for lane in lanes}
-    if (
-        len(lanes) != len(LANES)
-        or len(expected) != len(LANES)
-        or sorted(expected.values()) != sorted(LANES)
-    ):
-        raise RuntimeAuditError(
-            "E_AUDIT_LANE_SET", "exactly one signed lane of each kind required"
-        )
-    return expected
-
-
-def index_executions(plan, executions):
-    """Reject ambiguous execution collections rather than silently overwriting evidence."""
-    expected = _expected_lanes(plan)
-    entries = executions.get("executions", [])
-    if not isinstance(entries, list) or len(entries) > len(LANES):
-        raise RuntimeAuditError(
-            "E_AUDIT_EXECUTION_SET", "bounded execution list required"
-        )
-    result = {}
-    for entry in entries:
-        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
-            raise RuntimeAuditError(
-                "E_AUDIT_EXECUTION_SET", "execution identity required"
-            )
-        key = entry["id"]
-        if key in result or key not in expected or entry.get("kind") != expected[key]:
-            raise RuntimeAuditError(
-                "E_AUDIT_EXECUTION_SET",
-                "duplicate, unknown or mismatched execution identity",
-            )
-        result[key] = entry
-    return result
-
-
-def repair_guidance(result, lane):
-    """Separate evidence repair from application repair without granting execution authority."""
-    evidence_problem = (
-        result["state"] == "INCOMPLETE" or result["finding"] == "HOLLOW_RUNTIME_AUDIT"
-    )
-    return {
-        "action_summary": "Repair audit evidence before judging the application."
-        if evidence_problem
-        else "Review the observed application behavior against the signed obligation.",
-        "repair_target": "audit_evidence"
-        if evidence_problem
-        else "application_behavior",
-        "required": result["state"] != "PASS",
-        "authority": "none",
-        "target_argv": list(lane["target_argv"]),
-        "negative_argv": list(lane["known_bad_argv"]),
-        "expected_negative_code": lane["expected_negative_code"],
-        "acceptance": "Target must pass and known-bad control must trigger the unchanged signed expected finding.",
-        "execution_boundary": "Suggestions only; replay requires the verified plan and supervised runner.",
-    }
-
-
-def validate_receipt_decision(receipt):
-    """Reject false readiness even when a local author recomputes the self-hash."""
-    lanes = receipt.get("lanes")
-    if not isinstance(lanes, list) or len(lanes) != len(LANES):
-        raise RuntimeAuditError("E_RECEIPT_LANES", "complete six-lane receipt required")
-    _validate_receipt_lanes(lanes)
-    if (
-        receipt.get("authority") != "none"
-        or receipt.get("release_approval") is not False
-    ):
-        raise RuntimeAuditError(
-            "E_RECEIPT_AUTHORITY", "runtime audit cannot authorize release"
-        )
-    boundary = receipt.get("runtime_boundary")
-    boundary_blocked = isinstance(boundary, dict) and boundary.get("state") == "BLOCKED"
-    expected = (
-        "READY_FOR_HUMAN_REVIEW"
-        if all(lane["state"] == "PASS" for lane in lanes) and not boundary_blocked
-        else "BLOCKED"
-    )
-    if receipt.get("decision") != expected:
-        raise RuntimeAuditError(
-            "E_RECEIPT_DECISION", "decision contradicts lane results"
-        )
-
-
-def _validate_receipt_lanes(lanes):
-    ids, kinds = set(), set()
-    for lane in lanes:
-        if not isinstance(lane, dict):
-            raise RuntimeAuditError("E_RECEIPT_LANES", "lane object required")
-        identity, kind = lane.get("id"), lane.get("lane")
-        if not isinstance(identity, str) or not identity.strip() or identity in ids:
-            raise RuntimeAuditError(
-                "E_RECEIPT_LANES", "distinct nonempty lane identities required"
-            )
-        if not isinstance(kind, str) or kind not in LANES or kind in kinds:
-            raise RuntimeAuditError(
-                "E_RECEIPT_LANES", "distinct recognized lane kinds required"
-            )
-        if lane.get("state") not in ("PASS", "FAIL", "INCOMPLETE"):
-            raise RuntimeAuditError("E_RECEIPT_LANES", "recognized lane state required")
-        ids.add(identity)
-        kinds.add(kind)
 
 
 def _runtime_callback_nodes(test: ast.AST, test_qualname: str) -> dict[str, ast.AST]:
@@ -1636,7 +1561,6 @@ def _oracle_bound_names(statement):
 
 def native_execution_helpers():
     """Return helpers that analyze native test execution and correlated source-bound calls."""
-    from . import pickle_model_audit
 
     return (
         assigned_sync_function_call,
@@ -1656,14 +1580,16 @@ def native_execution_helpers():
 
 
 def credential_validation_helpers():
-    """Collect callable validators from the credential-related analysis modules while excluding imported callables."""
+    """Track validator definitions and the live effect aliases used by the sensor."""
     from . import (
         credential_endpoint_admission,
         credential_role_constructor_provider as credential_role_scope_bindings,
     )
     from . import (
         finite_capture,
+        test_callback_closure as scopes,
         semantic_credential_sensor,
+        security_effect_audit,
         primitive_observation_binding,
     )
 
@@ -1671,10 +1597,30 @@ def credential_validation_helpers():
         credential_role_scope_bindings,
         finite_capture,
         primitive_observation_binding,
+        security_effect_audit,
         *semantic_credential_sensor.validation_modules(),
     )
     return (
         *credential_endpoint_admission.validation_helpers(),
+        # Keep lexical and oracle definitions in the validator fingerprint.
+        scopes._security_ast_span_contains,
+        scopes._record_security_scope_call,
+        scopes._function_annotations,
+        scopes._security_scope_nonlocal_names,
+        scopes._security_scope_declared_names,
+        scopes._security_module_scope,
+        scopes._collect_import_bound_names,
+        scopes._security_call_leaf,
+        scopes._oracle_body_layout,
+        scopes._append_oracle_statement,
+        *(
+            getattr(semantic_credential_sensor, name)
+            for name, value in vars(security_effect_audit).items()
+            if callable(value)
+            and getattr(value, "__module__", None) == security_effect_audit.__name__
+            and hasattr(semantic_credential_sensor, name)
+            and getattr(semantic_credential_sensor, name) is not value
+        ),
         *(
             value
             for module in modules
@@ -1686,7 +1632,6 @@ def credential_validation_helpers():
 
 def finite_template_input_helpers():
     """Return the finite-template capture and provider-closure helpers used by source analysis."""
-    from . import pickle_model_audit
 
     return (
         credential_validation_helpers,
@@ -1801,7 +1746,6 @@ def _test_serialization_roundtrip(relative, node, aliases):
 
 def closed_literal_pickle_witness(relative, node, aliases):
     """Retain the runtime facade while delegating pickle proof to its model."""
-    from .pickle_model_audit import closed_literal_pickle_witness as build_witness
 
     return build_witness(
         relative,
@@ -1814,8 +1758,6 @@ def closed_literal_pickle_witness(relative, node, aliases):
 
 def _closed_pickle_inventory(root, sources, audit):
     """Reject captured provider shadowing and mutation before granting a witness."""
-    import json
-    from itertools import islice
 
     if not isinstance(sources, dict) or len(sources) > 2000:
         return None
@@ -2001,7 +1943,6 @@ def closed_local_pickle_origin(
     node, loaded_name, aliases, audit, *, serializer_namespace_only=False
 ):
     """Retain the runtime facade while delegating native origin proof."""
-    from .pickle_model_audit import closed_local_pickle_origin as find_origin
 
     return find_origin(
         node,
@@ -2179,8 +2120,6 @@ def _pickle_direct_serializer_imports_closed(
     *,
     serializer_namespace_only=False,
 ):
-    from .pickle_model_audit import pickle_serializer_imports_closed
-
     return pickle_serializer_imports_closed(
         module,
         scope,
@@ -2384,7 +2323,6 @@ def _pickle_serializer_imports_closed(
     serializer_namespace_only=False,
 ):
     index = scope.body.index(scope_statement)
-    from .pickle_model_audit import pickle_serializer_imports_closed
 
     return pickle_serializer_imports_closed(
         module,
@@ -2883,7 +2821,6 @@ def _conditional_provider_v4_witness(
     profile, source_bytes, caller, sink_span, flow, view, binding, audit
 ):
     """Admit only independently regenerated generic source-object graphs."""
-    from .pickle_model_audit import provider_native_sources_clear
 
     if not provider_native_sources_clear(view["contract"], source_bytes):
         return None
@@ -3887,6 +3824,8 @@ def _conditional_provider_parents(tree):
     pending = [(tree, None, None)]
     while pending:
         node, parent, scope = pending.pop()
+        if isinstance(node, _SHARED_AST_LEAVES):
+            continue
         if parent is not None:
             node._security_parent = parent
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
@@ -4480,8 +4419,6 @@ def _conditional_registry_path(node, audit, aliases):
 
 
 def _conditional_module_name(path):
-    from pathlib import PurePosixPath
-
     parts = PurePosixPath(path).with_suffix("").parts
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
@@ -5949,3 +5886,50 @@ def _pickle_direct_dump_origin(node, scope, load_index, loaded_name, aliases, au
         if _pickle_bytes_flow_closed(scope, name, statement, node)
         else None
     )
+
+
+def _runtime_completion_only_eligible(schema, eligible, parameterized):
+    from .runtime_attestation import (
+        TEST_ORACLE_VERIFICATION_SCHEMA,
+        TEST_ORACLE_VERIFICATION_SCHEMA_V2,
+    )
+
+    return bool(
+        eligible
+        and not parameterized
+        and schema
+        in {TEST_ORACLE_VERIFICATION_SCHEMA, TEST_ORACLE_VERIFICATION_SCHEMA_V2}
+    )
+
+
+def ready_scan_capacity(budget, stats, retained, lookup):
+    """An admitted worker already owns its ASTs. No new allocation or transfer."""
+    if not stats or not stats.get("_resident_scan"):
+        return False
+    profile = budget.cpu_kernel_profile()
+    limits = (profile.get("override"), budget._positive_env_int("FACTORY_SCAN_WORKERS"))
+    return (
+        profile["effective_cpus"] >= 2
+        and 1 not in limits
+        and (profile.get("busy_percent") or 0) < 85
+        and profile["worker_budget_mib"] - profile["reserved_mib"]
+        >= budget._PROCESS_SLOT_MIB
+        and stats.get("_scan_deadline", 0) - budget.monotonic() >= 30
+        and getattr(budget._SPAWN_POOL, "_max_workers", 0) == 1
+        and lookup(retained, 1)
+    )
+
+
+def scan_parallel_admission(owner, jobs, work, retained):
+    """Only a memory-limited dispatch may reuse a resident without fresh transfer."""
+    count = owner.spawn_scan_workers(len(jobs), work)
+    if count != 1 or len(jobs) < 4 or work < owner._SPAWN_SCAN_WARM_BYTES:
+        return count, None
+    budget = owner.worker_budget
+    if not budget.spawn_pool_running() or owner._can_fork():
+        return count, None
+    if wire := ready_scan_capacity(
+        budget, owner._SCAN_STATS.get(), retained, owner._resident_scan_wire
+    ):
+        return 2, wire
+    return count, None

@@ -2,7 +2,7 @@
 import { createEvidenceValidators } from './jev_evidence.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, lstat, mkdir, open, readFile, realpath } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -48,7 +48,7 @@ function validate(cases, rubric, options) {
   requireValue(typeof options.live === 'boolean', 'invalid_live_flag');
   requireValue(typeof options.grade === 'boolean', 'invalid_grade_flag');
   requireValue(Array.isArray(cases) && cases.length > 0 && cases.length <= MAX_CASES, 'invalid_corpus');
-  const ids = new Set();
+  const ids = new Set(), contexts = new Set();
   for (const item of cases) {
     requireValue(object(item) && typeof item.id === 'string' && /^[\w.-]{1,128}$/.test(item.id)
       && !ids.has(item.id) && (typeof item.expected === 'boolean'
@@ -63,7 +63,9 @@ function validate(cases, rubric, options) {
       'missing_path_guard_operation');
     requireValue(Buffer.byteLength(encode(item.state)) <= 131_072, 'state_too_large');
     ids.add(item.id);
+    if (options.live && options.profile === 'security_actionability') contexts.add(sha(encode(item.state)));
   }
+  requireValue(!contexts.size || contexts.size === cases.length, 'duplicate_review_context');
   requireValue(object(rubric) && typeof rubric.instructions === 'string'
     && rubric.instructions.trim().length > 0 && Buffer.byteLength(rubric.instructions) <= 32_768, 'invalid_rubric');
   validateEvidenceInstructions(rubric);
@@ -614,14 +616,12 @@ function unwrapFramework(rubric, profile) {
 }
 
 export async function loadTrial(casesPath, rubricPath, profile, budgetPolicyPath, sourceRoot = process.cwd()) {
-  const input = await readBounded(casesPath);
-  const question = await readBounded(rubricPath);
+  const [input, question] = await Promise.all([readBounded(casesPath), readBounded(rubricPath)]);
   let parsed, rubric;
   try { parsed = JSON.parse(input.toString('utf8')); rubric = JSON.parse(question.toString('utf8')); }
   catch { throw new TrialError('invalid_input_json'); }
-  const selected = unwrapFramework(selectProfile(rubric, profile), profile);
-  rubric = selected.rubric;
-  const framework = selected.framework;
+  const {rubric: selected, framework} = unwrapFramework(selectProfile(rubric, profile), profile);
+  rubric = selected;
   const cases = Array.isArray(parsed) ? parsed : parsed?.cases;
   let budgetPolicy, budgetPolicySha256;
   if (budgetPolicyPath) {
@@ -698,62 +698,65 @@ async function appendJournal(journal, event) {
   } catch { throw new TrialError('journal_write_error'); }
 }
 
-async function ensureJournalComponent(path) {
-  try { await mkdir(path, { mode: 0o700 }); }
-  catch (error) { if (error.code !== 'EEXIST') throw error; }
-  const stat = await lstat(path);
-  requireValue(stat.isDirectory() && !stat.isSymbolicLink(), 'journal_path_error');
-}
-
-async function secureJournalRoot(root, boundary) {
+async function exclusiveRecord(root, boundary, filename) {
   const suffix = relative(resolve(boundary), resolve(root));
-  requireValue(suffix && !isAbsolute(suffix) && suffix !== '..'
-    && !suffix.startsWith(`..${sep}`), 'journal_path_error');
-  let directory = await realpath(boundary);
+  requireValue(suffix && !isAbsolute(suffix) && suffix !== '..' && !suffix.startsWith(`..${sep}`), 'journal_path_error');
+  let directory = await realpath(boundary), parent;
   for (const component of suffix.split(sep)) {
     directory = resolve(directory, component);
-    await ensureJournalComponent(directory);
+    try { await mkdir(directory, { mode: 0o700 }); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+    parent = await lstat(directory);
+    requireValue(parent.isDirectory() && !parent.isSymbolicLink(), 'journal_path_error');
   }
-  await chmod(directory, 0o700);
-  if (process.platform !== 'win32') {
-    const stat = await lstat(directory);
-    requireValue((stat.mode & 0o077) === 0, 'journal_permissions_error');
+  if (process.platform !== 'win32' && (parent.mode & 0o077)) {
+    const dir = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      const current = await dir.stat();
+      requireValue(current.dev === parent.dev && current.ino === parent.ino, 'journal_path_error');
+      await dir.chmod(0o700);
+    } finally { await dir.close(); }
   }
-  return directory;
+  const path = resolve(directory, filename);
+  const handle = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+  try {
+    const [current, target, opened, canonical] = await Promise.all([lstat(directory), lstat(path), handle.stat(), realpath(path)]);
+    requireValue(canonical === path && current.dev === parent.dev && current.ino === parent.ino
+      && target.dev === opened.dev && target.ino === opened.ino && target.isFile() && opened.nlink === 1, 'journal_path_error');
+    requireValue(process.platform === 'win32' || !(current.mode & 0o077), 'journal_permissions_error');
+    return handle;
+  } catch (error) { await handle.close(); throw error; }
 }
 
 async function reserveJournal(root, boundary, trial, options) {
-  const runId = randomUUID();
+  const hashes = await trialHashes(trial.cases, trial.rubric, options);
+  const guarded = options.live && options.profile === 'security_actionability';
+  const runId = guarded ? sha(encode(hashes)) : randomUUID();
   let handle;
   try {
-    const directory = await secureJournalRoot(root, boundary);
-    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
-    handle = await open(resolve(directory, `${runId}.jsonl`), flags, 0o600);
+    handle = await exclusiveRecord(root, boundary, `${runId}.jsonl`);
     const journal = { handle, runId };
     await appendJournal(journal, { schema: 'factory.jev-journal.v1', event: 'start', run_id: runId,
-      observed_at: new Date().toISOString(), hashes: await trialHashes(trial.cases, trial.rubric, options),
+      observed_at: new Date().toISOString(), hashes,
       model: MODEL, mode: options.live ? 'live' : 'dry_run', total_criteria: trial.cases.length,
       case_manifest: trial.cases.map((item) => ({ id: item.id, case_sha256: sha(encode(item)) })) });
     return journal;
-  } catch { await handle?.close(); throw new TrialError('journal_write_error'); }
+  } catch (error) {
+    await handle?.close();
+    throw new TrialError(guarded && error.code === 'EEXIST' ? 'review_already_reserved' : 'journal_write_error');
+  }
 }
 
 async function recordRejectedTrial(error, root, boundary) {
   const runId = randomUUID();
-  const unrecorded = { state: 'UNRECORDED', error: 'rejection_write_error' };
-  let handle, tracking = unrecorded;
   try {
-    const directory = await secureJournalRoot(root, boundary);
-    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
-    handle = await open(resolve(directory, `${runId}.jsonl`), flags, 0o600);
-    await appendJournal({ handle, runId }, { schema: 'factory.jev-rejection.v1', event: 'rejected',
-      run_id: runId, observed_at: new Date().toISOString(), error: error.code, provider_requests: 0 });
-    tracking = { state: 'RECORDED', run_id: runId, journal_filename: `${runId}.jsonl` };
-  } catch { tracking = unrecorded; }
-  finally {
-    try { await handle?.close(); } catch { tracking = unrecorded; }
-  }
-  return tracking;
+    const handle = await exclusiveRecord(root, boundary, `${runId}.jsonl`);
+    try {
+      await appendJournal({ handle, runId }, { schema: 'factory.jev-rejection.v1', event: 'rejected',
+        run_id: runId, observed_at: new Date().toISOString(), error: error.code, provider_requests: 0 });
+    } finally { await handle.close(); }
+    return { state: 'RECORDED', run_id: runId, journal_filename: `${runId}.jsonl` };
+  } catch { return { state: 'UNRECORDED', error: 'rejection_write_error' }; }
 }
 
 function validateOperatorFeedback(feedback) {
@@ -773,9 +776,7 @@ function validateOperatorFeedback(feedback) {
 async function persistOperatorFeedback(record, root, boundary) {
   let handle;
   try {
-    const directory = await secureJournalRoot(root, boundary);
-    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
-    handle = await open(resolve(directory, `${record.feedback_id}.json`), flags, 0o600);
+    handle = await exclusiveRecord(root, boundary, `${record.feedback_id}.json`);
     await handle.writeFile(`${encode(record)}\n`);
     await handle.sync();
   } catch { throw new TrialError('feedback_write_error'); }
@@ -866,20 +867,16 @@ function validateLegacyJournalResults(events, start) {
 function validateJournalResults(events, start) {
   const results = [];
   if (!start.case_manifest) return validateLegacyJournalResults(events, start);
-  requireValue(Array.isArray(start.case_manifest) && start.case_manifest.length === start.total_criteria,
-    'invalid_journal_manifest');
   for (let index = 0; index < events.length; index += 2) {
     const admissionEvent = events[index], resultEvent = events[index + 1];
     const expected = start.case_manifest[results.length];
-    if (!resultEvent && admissionEvent?.event === 'admission' && admissionEvent.run_id === start.run_id
-      && admissionEvent.admission?.id === expected?.id
-      && admissionEvent.admission?.case_sha256 === expected?.case_sha256) break;
-    requireValue(admissionEvent?.event === 'admission' && admissionEvent.run_id === start.run_id
+    requireValue(expected && admissionEvent?.event === 'admission' && admissionEvent.run_id === start.run_id
       && object(admissionEvent.admission) && admissionEvent.admission.id === expected?.id
       && admissionEvent.admission.case_sha256 === expected?.case_sha256
       && ['admitted', 'denied', 'not_selected', 'halted', 'not_run'].includes(admissionEvent.admission.disposition)
-      && resultEvent?.event === 'result' && resultEvent.run_id === start.run_id && object(resultEvent.result),
-    'invalid_journal_sequence');
+      && (!resultEvent || (resultEvent.event === 'result' && resultEvent.run_id === start.run_id && object(resultEvent.result))),
+      'invalid_journal_sequence');
+    if (!resultEvent) break;
     const result = resultEvent.result;
     requireValue(result.id === expected.id && result.case_sha256 === expected.case_sha256
       && result.admission === admissionEvent.admission.disposition
@@ -962,6 +959,8 @@ export async function runCli(argv, { env = process.env, fetchImpl = globalThis.f
     if (!journal) {
       const failure = error instanceof TrialError ? error : new TrialError('preflight_failed');
       failure.rejection = await recordRejectedTrial(failure, archiveRoot, archiveBoundary);
+      if (failure.code === 'review_already_reserved') await persistReport(output, {
+        schema: 'factory.jev-experimental-trial.error.v1', state: 'BLOCKED', error: failure.code, provider_requests: 0 });
       throw failure;
     }
     throw error;

@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.1.6 - Candidate
+
+- Pair with Code Factory 0.56.7 to keep previous token totals visible in Live and see report sizes in bytes when the offline tokenizer is unavailable.
+- Fix broken documentation links in the packaged extension and update the minimatch dependency used to build the VSIX.
+
+## 2.1.5 - Candidate
+
+- Pair with Code Factory core 0.56.5 to keep Live meters connected across source updates.
+
+## 2.1.1 - 2026-12-27
+
+- Pair with Code Factory core 0.56.3 to keep local governor records out of workspace change checks.
+
+## 2.1.0 - 2026-12-26
+
+- Pair the editor with Code Factory core 0.56.2. Review unresolved checks in Live and rerun the affected check in the same workspace.
+- Install the CLI separately. The editor package grants no release approval.
+
+## 2.0.0 - 2026-12-18
+
+- Recover verified scan results after dropped file events. Keep Live handoffs scoped to the workspace and viewer build.
+
+## 1.5.1 - 2026-12-13
+
+- The optional Sponsor link supports Code Factory with a one-time tip. It grants no licence or paid features.
+- Update installation and optional reporting guidance for Code Factory 0.52.10.
+
+## 1.5.0 - 2026-12-11
+
+- Pair with Code Factory 0.52.7 and its signed offline six-brick bundle.
+- Update setup and evidence guidance for the published core.
+
 ## 1.4.0 - Release candidate
 
 - Pair with Code Factory core 0.51.0 for broader TypeScript, Ruby, Go and PHP analysis with configured workers.

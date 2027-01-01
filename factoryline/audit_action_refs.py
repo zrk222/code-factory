@@ -5,8 +5,12 @@ import weakref
 import hashlib
 
 import ast
+import gc
+import sys
 import re
 import json
+from . import worker_budget, runtime_audit_stateful as _local_batch
+from .worker_budget import _SCAN_STATS, run_scan_child, scan_file_progress
 import threading
 from collections import Counter, OrderedDict
 from contextvars import ContextVar
@@ -16,46 +20,224 @@ from types import SimpleNamespace
 from typing import Any
 from pathlib import Path
 
+from .captured_operand_audit import (
+    _provisional_witnesses as _provisional_witnesses,
+    _declaration_source_stage as _declaration_source_stage,
+    _stage_operand_proof,
+    captured_local_representation_proof,
+    captured_command_operand_proof,
+    _attach_installer_prerequisite as _attach_installer_prerequisite,
+    _attach_validation_marker_context as _attach_validation_marker_context,
+    _bound_operand_refutation as _bound_operand_refutation,
+)
 from .runtime_audit_common import canonical_bytes
-
-from .audit_taxonomy import _canonical
-
-
-_ACTION_CONTRACT_EXPORTS = frozenset(
-    """_expected_reference
-    derive_agent_action_references
-    _bound_report
-    _validate_report_shape
-    _validate_report_contract
-    _validate_report_digest
-    _taxonomy_value
-    _denominator
-    resolve_agent_action_reference
-    ACTION_EXECUTION_CONTRACT
-    _CODE_RULES
-    _NUMBER_FIELDS
-    _DENOMINATOR_STATES""".split()
+from .import_context import _declaration_bindings
+from .repo_coordination import (
+    _STATIC_SCAN_DISK_MAX_ENTRIES,
+    _static_scan_cache_dir,
+    _read_scan_cache,
+    _write_scan_cache,
+    _scan_cache_files,
 )
 
+from .agent_contract import (
+    audit_remediation_packet as audit_remediation_packet,
+    _expected_reference as _expected_reference,
+    derive_agent_action_references as derive_agent_action_references,
+    _bound_report as _bound_report,
+    _validate_report_shape as _validate_report_shape,
+    _validate_report_contract as _validate_report_contract,
+    _validate_report_digest as _validate_report_digest,
+    _taxonomy_value as _taxonomy_value,
+    _denominator as _denominator,
+    resolve_agent_action_reference as resolve_agent_action_reference,
+    ACTION_EXECUTION_CONTRACT as ACTION_EXECUTION_CONTRACT,
+    _NUMBER_FIELDS as _NUMBER_FIELDS,
+    _DENOMINATOR_STATES as _DENOMINATOR_STATES,
+    _CODE_RULES as _CODE_RULES,
+)
+from . import import_context
+from .import_context import binding_walker_epoch
+from .import_context import prepared_security_snapshot_batch, with_discarded_sources
+from .runtime_audit_common import RuntimeAuditError
+from collections import defaultdict
+from functools import lru_cache
+from .runtime_audit_stateful import (
+    database_note as database_note,
+    record_database_note as record_database_note,
+    _security_scan_action_summary as _security_scan_action_summary,
+    _WORKER_MODEL_CACHE as _WORKER_MODEL_CACHE,
+    _database_utf8,
+    _checkpoint_chunk,
+    _collect_windowed_batches as _windowed,
+    _LocalScanError,
+    _ScanDrainTimeout,
+    _drain_scan_siblings,
+    _spawn_snapshots,
+    _spawn_replica_limit,
+    _resident_scan_wire,
+    _spawn_precomputed_fingerprints,
+    _skip_scan_startup,
+    _late_parent_rows,
+    _use_windowed_dispatch,
+)
+import os
 
-def __getattr__(name: str):
-    """Resolve legacy action exports without loading worker contracts on import."""
-    if name in _ACTION_CONTRACT_EXPORTS:
-        from . import deep_audit_contract
-
-        return getattr(deep_audit_contract, name)
-    raise AttributeError(name)
+_canonical = canonical_bytes
 
 
-def audit_remediation_packet(
-    candidate_sha256: str,
-    finding: dict[str, Any],
-    source_bound_security_precondition: dict[str, Any] | None = None,
-) -> dict:
-    """Create a deterministic host-agent handoff; evidence remains untrusted data."""
-    from .deep_audit_contract import audit_remediation_packet as packet
+def _security_scan_hash(value: Any, *, ensure_ascii: bool) -> str:
+    encoded = json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=ensure_ascii,
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
-    return packet(candidate_sha256, finding, source_bound_security_precondition)
+
+def security_scan_pytest_collection_snapshot(
+    root: Path, *, security_only: bool = False
+) -> dict[str, Any]:
+    """Capture effective pytest collection settings without executing project code."""
+    from .pytest_collection_audit import _pytest_collection_config
+
+    patterns, identity = _pytest_collection_config(
+        Path(root).resolve(), allow_unknown=security_only
+    )
+    return {**identity, "patterns": sorted(patterns)}
+
+
+def _capture_security_scan_collection(root, security_only):
+    try:
+        return security_scan_pytest_collection_snapshot(
+            root, security_only=security_only
+        )
+    except Exception:
+        return None
+
+
+def _bind_security_scan_collection_observation(
+    report,
+    before,
+    after,
+    *,
+    scan_identity=None,
+    final=None,
+    final_checked=False,
+    strict_transaction=False,
+):
+    """Bind collection observations into a report before its independent seal."""
+    prepared = deepcopy(report)
+    oracle = prepared.get("oracle_context")
+    if not isinstance(oracle, dict):
+        raise ValueError("security scan oracle context is malformed")
+    if scan_identity is None:
+        scan_identity = oracle.get("static_pytest_collection")
+    scan_matches = not strict_transaction or (
+        isinstance(scan_identity, dict)
+        and isinstance(before, dict)
+        and {key: value for key, value in before.items() if key != "patterns"}
+        == scan_identity
+    )
+    previous = oracle.get("pytest_collection")
+    prior_state = previous.get("capture_state") if isinstance(previous, dict) else None
+    prior_drift = prior_state == "changed_during_scan"
+    diverged = (
+        prior_drift
+        or isinstance(before, dict)
+        and isinstance(after, dict)
+        and before != after
+        or strict_transaction
+        and isinstance(before, dict)
+        and isinstance(scan_identity, dict)
+        and not scan_matches
+        or final_checked
+        and isinstance(final, dict)
+        and isinstance(after, dict)
+        and final != after
+    )
+    stable = (
+        isinstance(before, dict)
+        and isinstance(after, dict)
+        and before == after
+        and scan_matches
+        and (not strict_transaction or isinstance(scan_identity, dict))
+        and (not final_checked or isinstance(final, dict) and final == after)
+        and not prior_drift
+    )
+    capture_state = (
+        "stable_pre_post"
+        if stable
+        else "changed_during_scan"
+        if diverged
+        else "collection_unresolved"
+    )
+    collection = {
+        **(after if isinstance(after, dict) else {}),
+        "capture_state": capture_state,
+        "capture_observations": {
+            "before": before,
+            **({"scan": scan_identity} if strict_transaction else {}),
+            "post_scan": after,
+        },
+    }
+    if final_checked:
+        collection["capture_observations"]["final"] = final
+    oracle["pytest_collection"] = collection
+    configs = oracle.get("configuration_sources")
+    if not isinstance(configs, list):
+        raise ValueError("security scan configuration manifest is malformed")
+    observed = (after, final) if final_checked else (after,)
+    for item in observed:
+        if (
+            isinstance(item, dict)
+            and isinstance(item.get("path"), str)
+            and isinstance(item.get("sha256"), str)
+            and type(item.get("bytes")) is int
+        ):
+            row = {
+                "path": item["path"],
+                "sha256": item.get("sha256"),
+                "bytes": item.get("bytes"),
+            }
+            existing_index = next(
+                (
+                    index
+                    for index, existing in enumerate(configs)
+                    if isinstance(existing, dict)
+                    and existing.get("path") == row["path"]
+                ),
+                None,
+            )
+            if existing_index is None:
+                configs.append(row)
+            else:
+                configs[existing_index] = row
+            configs.sort(key=lambda item: item.get("path", ""))
+    if not stable:
+        coverage = prepared.get("audit_coverage")
+        source_limit_blocked = (
+            oracle.get("mode") == "not_assessed_source_limit"
+            or isinstance(coverage, dict)
+            and coverage.get("measurement_state") == "blocked"
+        )
+        if prepared.get("state") != "BLOCKED" or not source_limit_blocked:
+            prepared["state"] = "INCOMPLETE"
+        reason = (
+            "Pytest collection configuration changed during the scan; rerun before relying on coverage."
+            if diverged
+            else "Pytest collection configuration could not be verified; rerun before relying on coverage."
+        )
+        prepared["action_summary"] = (
+            str(prepared.get("action_summary", "")) + " " + reason
+        ).strip()
+    prepared["source_manifest_sha256"] = _security_scan_hash(
+        {"sources": prepared.get("sources", []), "oracle_context": oracle},
+        ensure_ascii=False,
+    )
+    return prepared
 
 
 def _security_scan_candidate_payload(
@@ -129,21 +311,6 @@ def _security_scan_state(
     return "FINDINGS" if findings else "CLEAN"
 
 
-def _security_scan_action_summary(state: str) -> str:
-    if state == "INCOMPLETE":
-        return (
-            "Some sources or database details could not be verified. "
-            "Review the reported coverage gaps and rerun after resolving them."
-        )
-    if state == "NO_SOURCES":
-        return (
-            "No eligible Python sources were found; no security conclusions were drawn."
-        )
-    if state == "CLEAN":
-        return "No high-risk static security or quality patterns found."
-    return "Resolve each listed finding and rerun this deterministic scan before release review."
-
-
 def _application_configuration_hashes(class_profiles):
     from .captured_security_audit import _application_configuration_hashes as capture
 
@@ -151,10 +318,20 @@ def _application_configuration_hashes(class_profiles):
 
 
 def _captured_application_source_bytes(
-    workspace, findings, bindings, source_bytes, *, capture_all_sources=False
+    workspace,
+    findings,
+    bindings,
+    source_bytes,
+    *,
+    capture_all_sources=False,
+    read_source=None,
 ):
     from .captured_security_audit import _captured_application_source_bytes as capture
 
+    if capture_all_sources and read_source is not None:
+        source_bytes = with_discarded_sources(
+            workspace, bindings, source_bytes, read_source
+        )
     captured = capture(
         workspace,
         findings,
@@ -236,17 +413,19 @@ class _CapturedSecuritySources(dict):
 class _SourceBoundSecurityReport(dict):
     """Keep captured bytes outside the serializable report for local revalidation."""
 
-    __slots__ = ("_captured_sources", "_source_role_capture")
+    __slots__ = ("_captured_sources", "_source_role_capture", "scan_dispatch")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._captured_sources = ()
         self._source_role_capture = {}
+        self.scan_dispatch = None
 
     def copy(self):
         """Copy public fields while retaining the immutable source capture."""
         result = _SourceBoundSecurityReport(self)
         result._captured_sources = self._captured_sources
+        result.scan_dispatch = self.scan_dispatch
         result._source_role_capture = deepcopy(self._source_role_capture)
         return result
 
@@ -484,10 +663,6 @@ def _finish_security_scan_seal(audit, core, captured, baseline, input_physical):
 
 def _security_fixture_verifier_bindings(audit, core, root, verified):
     """Validate current collection and configuration; producer proof rows are not inputs."""
-    from .import_context import (
-        application_configuration_names,
-        application_profile_configuration,
-    )
     from .pytest_collection_audit import pytest_collection_authoritative
 
     if root is None and _has_application_fixture_claim(core):
@@ -504,12 +679,12 @@ def _security_fixture_verifier_bindings(audit, core, root, verified):
         _, current = audit._pytest_collection_config(root, files, allow_unknown=True)
         if current != expected or not pytest_collection_authoritative(current):
             return None
-        _, identities, valid = application_profile_configuration(
+        _, identities, valid = import_context.application_profile_configuration(
             root, audit._security_source_bytes, audit.MAX_BYTES
         )
     except (OSError, ValueError, audit.ReviewAuditError, audit.RuntimeAuditError):
         return None
-    names = application_configuration_names(verified) & verified.keys()
+    names = import_context.application_configuration_names(verified) & verified.keys()
     reads = {
         name: item["sha256"]
         for name, item in identities.items()
@@ -608,8 +783,10 @@ def _tier_native_evidence(findings, bindings, source_bytes, verifier_rows):
         )
         if bound:
             captured[path] = raw
-    if not captured:
-        return {}, False
+    kept = (_SCAN_STATS.get() or {}).get("second_pass")
+    native = kept.checked(captured) if kept else {}
+    if native.keys() == captured.keys():
+        return native, False
 
     from . import review_audits as audit
 
@@ -619,12 +796,15 @@ def _tier_native_evidence(findings, bindings, source_bytes, verifier_rows):
     mutations = {}
     try:
         with audit._security_snapshot_analysis_batch({"source": model}):
-            native = {
-                path: _regenerate_native_findings(
-                    path, raw, source_model=model, provider_mutation_cache=mutations
+            for path in [name for name in captured if name not in native]:
+                native[path] = _regenerate_native_findings(
+                    path,
+                    captured[path],
+                    source_model=model,
+                    provider_mutation_cache=mutations,
                 )
-                for path, raw in captured.items()
-            }
+                if kept:
+                    kept.keep_check(path, native[path])
     except Exception:
         return {}, True
     return native, False
@@ -1043,18 +1223,15 @@ _VERIFIER_BINDING_MEMO = ContextVar("factory_verifier_binding_memo", default=Non
 
 def _verifier_binding_helpers():
     from . import import_context, semantic_credential_sensor as sensor
-    from .credential_role_constructor_provider import (
-        SourceSnapshotIndex,
-        _ast_matches_source,
-    )
+    from . import credential_role_constructor_provider as provider
 
     return (
         import_context.epoch_binding_occurrences,
         import_context.binding_walker_epoch,
         sensor.signing_configuration_inventory,
         sensor._signing_inventory_snapshots,
-        SourceSnapshotIndex._matches_snapshot,
-        _ast_matches_source,
+        provider.SourceSnapshotIndex._matches_snapshot,
+        provider._ast_matches_source,
         _verifier_owned_nodes,
         _verifier_binding_query,
         ast.walk,
@@ -1089,7 +1266,6 @@ class _VerifierBindingMemo:
             SourceSnapshotIndex,
             _helper_snapshot,
         )
-        from .import_context import binding_walker_epoch
 
         index = inventory.get("index") if isinstance(inventory, dict) else None
         if (
@@ -1120,7 +1296,6 @@ class _VerifierBindingMemo:
 
     def query(self, statements, name):
         from .credential_role_constructor_provider import _binding_occurrence_events
-        from .import_context import binding_walker_epoch
 
         if (
             not self.active
@@ -1159,7 +1334,6 @@ class _VerifierBindingMemo:
             _helper_snapshot,
             _same_helper_epoch,
         )
-        from .import_context import binding_walker_epoch
 
         if self.inputs is None:
             return not self.changed
@@ -1335,20 +1509,6 @@ def _restore_provisional_rows(core):
 
 def _without_provisional_rows(rows, keys, primitive):
     return [row for row in rows if primitive._native_surface_identity(row) not in keys]
-
-
-def _declaration_bindings(nodes, names):
-    from .import_context import _binding_name
-
-    return {
-        node
-        for node in nodes
-        if _binding_name(node) in names
-        or isinstance(node, ast.alias)
-        and (node.asname or node.name.split(".")[0]) in names
-        or isinstance(node, (ast.Global, ast.Nonlocal))
-        and names.intersection(node.names)
-    }
 
 
 def _declaration_record_field(node, owner):
@@ -1612,9 +1772,16 @@ def with_captured_declaration_proof(relative, node, row):
         case {"code": "SECURITY_DYNAMIC_EXECUTION", "severity": "HIGH"}, ast.Call(
             func=ast.Name(id="eval"), args=[ast.Attribute(), ast.Name()], keywords=[]
         ):
+            from .finite_capture import _fixed_eval_builtin_provider_risk
             from .xonsh_program_audit import stage_xonsh_program_refutation
 
-            stage_xonsh_program_refutation(relative, node, row)
+            stage_xonsh_program_refutation(
+                relative,
+                node,
+                row,
+                _declaration_source_stage,
+                _fixed_eval_builtin_provider_risk,
+            )
             return row
         case {"code": "SECURITY_DYNAMIC_EXECUTION", "severity": "HIGH"}, ast.Call(
             func=ast.Name(id="exec"), args=[ast.Subscript(), ast.Name()], keywords=[]
@@ -1623,11 +1790,8 @@ def with_captured_declaration_proof(relative, node, row):
         case _:
             return _with_captured_operand_proof(relative, node, row)
     from .captured_security_audit import _native_span
-    from .pytest_collection_audit import _captured_pytest_inputs
-    from .semantic_credential_sensor import _security_helper_source_context
 
-    module, index, path = _security_helper_source_context(node, None)
-    stage = getattr(_captured_pytest_inputs(module)[1], "provisional_exclusions", None)
+    index, path, stage = _declaration_source_stage(node)
     if type(stage) is not set or path is None or len(index.snapshots) > 128:
         return row
     try:
@@ -1648,12 +1812,8 @@ def _captured_operand_prover(code, node):
         case "SECURITY_DYNAMIC_EXECUTION", ast.Call(
             func=ast.Name(id="eval"), args=[ast.Call()], keywords=[]
         ):
-            from .captured_operand_audit import captured_local_representation_proof
-
             return captured_local_representation_proof
         case "SECURITY_OS_COMMAND", ast.Call(args=[_], keywords=[]):
-            from .captured_operand_audit import captured_command_operand_proof
-
             return captured_command_operand_proof
         case "SECURITY_UNSAFE_DESERIALIZATION", ast.Call(
             args=[ast.Call()], keywords=[]
@@ -1675,7 +1835,7 @@ def _captured_credential_operand_proof(index, path, node):
         captured_hash_fixture_proof,
         captured_password_validation_proof,
     )
-    from .provenance import (
+    from .source_provenance import (
         captured_oauth_placeholder_proof,
         captured_oauth_service_locator_proof,
     )
@@ -1699,129 +1859,10 @@ def _with_captured_operand_proof(relative, node, row):
     prove = _captured_operand_prover(row["code"], node)
     if prove is None or row["facts"].get("security_precondition") is not None:
         return row
+    from .fixture_scope_value_audit import HASH_FIXTURE_MAX_SNAPSHOTS as cap
 
-    from .captured_security_audit import _native_span
-    from .fixture_scope_value_audit import HASH_FIXTURE_MAX_SNAPSHOTS
-    from .pytest_collection_audit import _captured_pytest_inputs
-    from .semantic_credential_sensor import _security_helper_source_context
-
-    module, index, path = _security_helper_source_context(node, None)
-    span = _native_span(node)
-    if path is None or span is None or index.relative(path) != relative:
-        return row
-    point = (row["code"], relative, *span, row["severity"])
-    max_snapshots = (
-        HASH_FIXTURE_MAX_SNAPSHOTS
-        if row["code"] == "SECURITY_HARDCODED_SECRET"
-        else 128
-    )
-    evidence = _bound_operand_refutation(
-        index, path, node, point, prove, max_snapshots=max_snapshots
-    )
-    if evidence is None:
-        if row["code"] == "SECURITY_OS_COMMAND":
-            _attach_installer_prerequisite(index, path, node, point, row)
-        elif row["code"] == "SECURITY_HARDCODED_SECRET":
-            _attach_validation_marker_context(index, path, node, point, row)
-        return row
-    row["facts"]["captured_operand_role"] = evidence
-    stage = getattr(_captured_pytest_inputs(module)[1], "provisional_exclusions", None)
-    if type(stage) is set:
-        stage.add((*point, evidence["source_authority_sha256"]))
-    return row
-
-
-def _attach_installer_prerequisite(index, path, node, point, row):
-    """Record a conditional manifest guard while preserving the shell finding."""
-    from .captured_operand_audit import captured_installer_prerequisite
-    from .pytest_collection_audit import captured_pytest_documents
-
-    evidence = _bound_operand_refutation(
-        index, path, node, point, captured_installer_prerequisite
-    )
-    if evidence is None:
-        return
-    manifest = evidence["manifest"]
-    documents = captured_pytest_documents(index.snapshots[path]) or {}
-    raw = documents.get(manifest["path"])
-    if not isinstance(raw, bytes) or sha256(raw).hexdigest() != manifest["sha256"]:
-        return
-    row["facts"]["captured_installer_prerequisite"] = evidence
-    row["message"] = (
-        "The script raises before this shell call when the working directory selects "
-        "the captured root manifest. The actual invocation directory remains unresolved."
-    )
-
-
-def _attach_validation_marker_context(index, path, node, point, row):
-    """Record the local test use while keeping the unresolved credential review."""
-    from .pytest_collection_audit import captured_validation_marker_context
-
-    evidence = _bound_operand_refutation(
-        index, path, node, point, captured_validation_marker_context
-    )
-    if evidence is None:
-        return
-    row["facts"]["captured_validation_marker_context"] = evidence
-    row["message"] = (
-        "The captured in-process test uses this literal as a validation marker. "
-        "The declared classifier engine reads a shared registry. "
-        "Actual consumer selection remains unresolved."
-    )
-
-
-def _bound_operand_refutation(index, path, node, point, prove, *, max_snapshots=128):
-    from .credential_role_constructor_provider import SourceSnapshotIndex
-
-    if (
-        not index.bounded
-        or len(index.snapshots) > max_snapshots
-        or not index.validate(path)
-    ):
-        return None
-    try:
-        proof = prove(index, path, node)
-        if proof is None:
-            return None
-        # A successful proof must survive a fresh byte-to-AST check and freshly
-        # built parent maps before even its first-pass evidence is attached.
-        source = SourceSnapshotIndex(
-            index.root,
-            dict(index.snapshots),
-            dict(index.source_bytes),
-            dict(index.inventory),
-        )
-        if not all(source.validate(peer) for peer in source.snapshots):
-            return None
-        if prove(source, path, node) != proof:
-            return None
-        manifest = sorted(
-            (source.relative(peer), source.inventory[peer]) for peer in source.snapshots
-        )
-        authority = sha256(
-            canonical_bytes(["captured-operand-refutation-v1", point, manifest, proof])
-        ).hexdigest()
-    except (SyntaxError, TypeError, ValueError, RecursionError, MemoryError):
-        return None
-    return {**proof, "source_authority_sha256": authority}
-
-
-def _provisional_witnesses(points):
-    witnesses = {}
-    for point in points:
-        if len(point) not in (7, 8):
-            raise ValueError("invalid source role point")
-        identity = tuple((type(value), value) for value in point[:7])
-        authority = point[7] if len(point) == 8 else None
-        if identity in witnesses or (
-            len(point) == 8
-            and not (
-                type(authority) is str and re.fullmatch(r"[0-9a-f]{64}", authority)
-            )
-        ):
-            raise ValueError("ambiguous or invalid source role point")
-        witnesses[identity] = authority
-    return witnesses
+    limit = cap if row["code"] == "SECURITY_HARDCODED_SECRET" else 128
+    return _stage_operand_proof(relative, node, row, prove, limit)
 
 
 def _bound_test_configuration_refutation(
@@ -2389,10 +2430,6 @@ def security_scan_report(
     ).hexdigest()
     core["action_summary"] = audit._security_scan_action_summary(state)
     if collection_observation is not None and not defer_collection_binding:
-        from .mission_control_status import (
-            _bind_security_scan_collection_observation,
-        )
-
         core = _bind_security_scan_collection_observation(
             core,
             collection_observation.get("before"),
@@ -2456,37 +2493,8 @@ def _security_scan_context(audit, security_only, evidence, configuration=None):
     return audit._security_only_scan_context(enabled)
 
 
-def sqlite_parameter_bindings(scope, module, aliases, resolve_imports):
-    """Recognize explicitly imported SQLite types at a top-level function signature."""
-    if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return set(), set()
-    if module is None or scope not in module.body:
-        return set(), set()
-    imports = resolve_imports(module, aliases, scope)
-    annotations = {
-        "sqlite3.Connection": set(),
-        "sqlite3.Cursor": set(),
-    }
-    arguments = scope.args
-    for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs):
-        annotation = arg.annotation
-        if isinstance(annotation, ast.Name):
-            name = imports.get(annotation.id)
-        elif isinstance(annotation, ast.Attribute) and isinstance(
-            annotation.value, ast.Name
-        ):
-            name = f"{imports.get(annotation.value.id)}.{annotation.attr}"
-        else:
-            continue
-        if name in annotations:
-            annotations[name].add(arg.arg)
-    return (
-        {
-            ("sql-connection", "sqlite3", name)
-            for name in annotations["sqlite3.Connection"]
-        },
-        {("sql-cursor", "sqlite3", name) for name in annotations["sqlite3.Cursor"]},
-    )
+# Retain the existing import for consumers of the SQL binding helper.
+sqlite_parameter_bindings = import_context.sqlite_parameter_bindings
 
 
 def _prepare_security_scan_transaction(
@@ -2518,8 +2526,6 @@ def _prepare_security_scan_transaction(
     effective_security_only = audit._SECURITY_ONLY_SCAN.get() is True
     receipt_before = None
     if bind_collection_receipt:
-        from .mission_control_status import _capture_security_scan_collection
-
         receipt_before = _capture_security_scan_collection(
             workspace, effective_security_only
         )
@@ -2569,11 +2575,6 @@ def _prepare_security_scan_transaction(
             tenant_read_configuration,
         )
         if bind_collection_receipt:
-            from .mission_control_status import (
-                _bind_security_scan_collection_observation,
-                _capture_security_scan_collection,
-            )
-
             after = _capture_security_scan_collection(
                 workspace, effective_security_only
             )
@@ -2634,6 +2635,108 @@ def _collect_security_scan_inputs(audit, transaction, runtime_requested):
     )
 
 
+_STATIC_SCAN_MEM_CACHE_LOCK = threading.Lock()
+_STATIC_SCAN_MEM_CACHE: dict[str, dict[str, Any]] = {}
+_STATIC_SCAN_MEM_MAX = 32
+_STATIC_SCAN_ENGINE_DIGEST: str | None = None
+_STATIC_SCAN_CACHE_STATS: dict[str, int] = {
+    "mem_hits": 0,
+    "disk_hits": 0,
+    "misses": 0,
+    "stores": 0,
+}
+_STATIC_SCAN_DISK_DISABLED_AFTER_CLEAR = False
+
+
+def static_scan_cache_clear(*, disable_disk: bool = False) -> None:
+    """Clear in-memory static scan cache (and optionally bypass disk cache for deterministic tests)."""
+    global _STATIC_SCAN_DISK_DISABLED_AFTER_CLEAR
+    with _STATIC_SCAN_MEM_CACHE_LOCK:
+        _STATIC_SCAN_MEM_CACHE.clear()
+        _STATIC_SCAN_DISK_DISABLED_AFTER_CLEAR = disable_disk
+
+
+def static_scan_cache_stats() -> dict[str, Any]:
+    """Return real bounded counters for the static security scan cache."""
+    cache_dir = _static_scan_cache_dir()
+    disk_entries = 0
+    if cache_dir is not None and cache_dir.is_dir():
+        try:
+            disk_entries = sum(1 for _ in _scan_cache_files(cache_dir))
+        except OSError:
+            disk_entries = 0
+    with _STATIC_SCAN_MEM_CACHE_LOCK:
+        return {
+            "mem_entries": len(_STATIC_SCAN_MEM_CACHE),
+            "mem_capacity": _STATIC_SCAN_MEM_MAX,
+            "disk_entries": disk_entries,
+            "disk_capacity": _STATIC_SCAN_DISK_MAX_ENTRIES,
+            "mem_hits": _STATIC_SCAN_CACHE_STATS["mem_hits"],
+            "disk_hits": _STATIC_SCAN_CACHE_STATS["disk_hits"],
+            "misses": _STATIC_SCAN_CACHE_STATS["misses"],
+            "stores": _STATIC_SCAN_CACHE_STATS["stores"],
+            "engine_sha256_prefix": _static_scan_engine_digest()[:12],
+        }
+
+
+def _static_scan_engine_digest() -> str:
+    """Content digest of core scanner modules so any rule/code change invalidates disk cache."""
+    global _STATIC_SCAN_ENGINE_DIGEST
+    if _STATIC_SCAN_ENGINE_DIGEST is not None:
+        return _STATIC_SCAN_ENGINE_DIGEST
+    pkg_dir = Path(__file__).resolve().parent
+    h = hashlib.sha256(b"cf.static-scan-engine.v2\0")
+    for source in sorted(pkg_dir.rglob("*.py")):
+        h.update(source.relative_to(pkg_dir).as_posix().encode() + b"\0")
+        h.update(hashlib.sha256(source.read_bytes()).digest())
+    _STATIC_SCAN_ENGINE_DIGEST = h.hexdigest()
+    return _STATIC_SCAN_ENGINE_DIGEST
+
+
+def _record_static_match(report):
+    """Deduplicate verified fingerprints only. A stored match never supplies a verdict."""
+    digest = report.get("audit_sha256")
+    if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
+        return
+    key = hashlib.sha256((_static_scan_engine_digest() + digest).encode()).hexdigest()
+    payload = {"audit_sha256": digest}
+    with _STATIC_SCAN_MEM_CACHE_LOCK:
+        if key in _STATIC_SCAN_MEM_CACHE:
+            _STATIC_SCAN_CACHE_STATS["mem_hits"] += 1
+            return
+        disk_allowed = not _STATIC_SCAN_DISK_DISABLED_AFTER_CLEAR
+    matched = disk_allowed and _read_scan_cache(key) == payload
+    with _STATIC_SCAN_MEM_CACHE_LOCK:
+        _STATIC_SCAN_CACHE_STATS["disk_hits" if matched else "misses"] += 1
+        _STATIC_SCAN_MEM_CACHE[key] = payload
+        if len(_STATIC_SCAN_MEM_CACHE) > _STATIC_SCAN_MEM_MAX:
+            _STATIC_SCAN_MEM_CACHE.pop(next(iter(_STATIC_SCAN_MEM_CACHE)))
+        if not matched:
+            _STATIC_SCAN_CACHE_STATS["stores"] += 1
+    if disk_allowed and not matched:
+        _write_scan_cache(key, canonical_bytes(payload), payload)
+
+
+def _scan_profile(
+    evidence, source_partition, bind_collection_receipt, analysis_profile, defect_policy
+):
+    runtime_requested = any(value is not None for value in evidence)
+    evidence_profile = (
+        runtime_requested,
+        bool(bind_collection_receipt),
+        analysis_profile,
+        defect_policy,
+    )
+    if source_partition is not None and evidence_profile != (
+        False,
+        False,
+        "source-closed-v1",
+        "legacy-v1",
+    ):
+        raise ValueError("Partitioned scans support local static evidence only.")
+    return runtime_requested
+
+
 def security_scan(
     audit,
     root: Path,
@@ -2663,20 +2766,15 @@ def security_scan(
         oracle_trust_sha256,
         oracle_environment_sha256,
     )
-    runtime_requested = any(value is not None for value in evidence)
-    evidence_profile = (
-        runtime_requested,
-        bool(bind_collection_receipt),
+    runtime_requested = _scan_profile(
+        evidence,
+        source_partition,
+        bind_collection_receipt,
         analysis_profile,
         defect_policy,
     )
-    if source_partition is not None and evidence_profile != (
-        False,
-        False,
-        "source-closed-v1",
-        "legacy-v1",
-    ):
-        raise ValueError("Partitioned scans support local static evidence only.")
+    dispatch = {}
+    _SCAN_DISPATCH.set(dispatch)
     with _security_scan_context(
         audit, security_only, evidence, tenant_read_configuration
     ):
@@ -2709,7 +2807,14 @@ def security_scan(
         tenant_read_bindings = transaction.tenant_read_bindings
         files = transaction.files
         (
-            (bindings, findings, counts, outcomes, oracle_edges, oracle_configuration),
+            (
+                bindings,
+                findings,
+                counts,
+                outcomes,
+                oracle_edges,
+                oracle_configuration,
+            ),
             database_context,
             primitive_source_bytes,
             producer_source_model,
@@ -2717,8 +2822,6 @@ def security_scan(
         ) = _collect_security_scan_inputs(audit, transaction, runtime_requested)
         receipt_observation = None
         if bind_collection_receipt:
-            from .mission_control_status import _capture_security_scan_collection
-
             receipt_after = _capture_security_scan_collection(
                 workspace, effective_security_only
             )
@@ -2762,7 +2865,7 @@ def security_scan(
             producer_source_model,
             tenant_read_configuration,
         )
-        return _finish_security_scan_collection_receipt(
+        final_result = _finish_security_scan_collection_receipt(
             audit,
             workspace,
             result,
@@ -2773,6 +2876,16 @@ def security_scan(
             producer_source_model,
             enabled=bind_collection_receipt,
         )
+        if transaction.cache_enabled and not runtime_requested:
+            _record_static_match(final_result)
+        return _bind_scan_dispatch(final_result, dispatch)
+
+
+def _bind_scan_dispatch(result, dispatch):
+    """Keep process telemetry outside the signed report and detach mutable state."""
+    if isinstance(result, _SourceBoundSecurityReport):
+        result.scan_dispatch = dict(dispatch) or None
+    return result
 
 
 def _finish_security_scan_collection_receipt(
@@ -2789,11 +2902,6 @@ def _finish_security_scan_collection_receipt(
 ):
     if not enabled:
         return report
-    from .mission_control_status import (
-        _bind_security_scan_collection_observation,
-        _capture_security_scan_collection,
-    )
-
     final = _capture_security_scan_collection(workspace, security_only)
     current = report.get("oracle_context", {}).get("pytest_collection", {})
     if (
@@ -2939,7 +3047,7 @@ def blocked_security_scan_report(
             f"Eligible Python source inventory contains {len(files)} files, above "
             f"the {source_limit}-file scan limit. No files were scanned; {advice}"
         ),
-        "HIGH",
+        "INFO",
         files_discovered=len(files),
         files_scanned=0,
     )
@@ -2959,6 +3067,7 @@ def blocked_security_scan_report(
             "audit_rate": 0.0,
             "rate_defined": True,
             "measurement_state": "blocked",
+            "reason": "BUDGET",
             "inventory_complete": True,
             "complete": False,
             "limit": source_limit,
@@ -3001,6 +3110,7 @@ _DUMP_DIGESTS = weakref.WeakKeyDictionary()
 
 
 _FORKED_JOB = None
+_FORKED_JOB_LOCK = threading.Lock()
 
 
 def ast_dump_digest(node):
@@ -3017,21 +3127,34 @@ def ast_dump_digest(node):
     return digest
 
 
+def _single_native_thread():
+    """Native threads started outside Python are absent from active_count()."""
+    try:
+        return len(os.listdir("/proc/self/task")) == 1
+    except OSError:
+        return False
+
+
+def _can_fork():
+    return (
+        os.name == "posix"
+        and os.uname().sysname == "Linux"
+        and threading.active_count() == 1
+        and _single_native_thread()
+    )
+
+
 def scan_workers(jobs):
     """Forked workers on Linux for four or more files; FACTORY_SCAN_WORKERS overrides the count."""
-    import os
-    import threading
 
-    if jobs < 4 or os.name != "posix" or os.uname().sysname != "Linux":
+    if jobs < 4 or not _can_fork():
         return 1
-    if threading.active_count() > 1:  # fork() from a threaded process can deadlock
-        return 1
-    try:
-        wanted = int(os.environ.get("FACTORY_SCAN_WORKERS", "0"))
-    except ValueError:
-        wanted = 0
-    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 1
-    return max(1, min(wanted if wanted > 0 else min(8, cpus), jobs))
+    return max(
+        1,
+        worker_budget.optimal_worker_count(
+            "process_pool", items=jobs, env_var="FACTORY_SCAN_WORKERS", cap=16
+        ),
+    )
 
 
 def _run_forked(index):
@@ -3055,25 +3178,422 @@ def map_scan_jobs(jobs, scan, settle=None, absorb=None):
 
     global _FORKED_JOB
     workers = scan_workers(len(jobs))
-    if workers < 2:
-        return [(job[0], scan(*job)) for job in jobs]
+    if workers < 2 or not _FORKED_JOB_LOCK.acquire(blocking=False):
+        return [(job[0], scan_file_progress(job[0], scan(*job))) for job in jobs]
     settle = settle or (lambda: None)
-    _FORKED_JOB = lambda index: (scan(*jobs[index]), settle())  # noqa: E731
     try:
-        context = multiprocessing.get_context("fork")
-        with ProcessPoolExecutor(workers, mp_context=context) as pool:
-            results = list(pool.map(_run_forked, range(len(jobs))))
-    except Exception:  # noqa: BLE001 - dead worker or unpicklable result: rerun serially
-        return [(job[0], scan(*job)) for job in jobs]
+        _FORKED_JOB = lambda index: (scan(*jobs[index]), settle())  # noqa: E731
+        try:
+            context = multiprocessing.get_context("fork")
+            with ProcessPoolExecutor(workers, mp_context=context) as pool:
+                results = []
+                for job, result in zip(jobs, pool.map(_run_forked, range(len(jobs)))):
+                    if result[0]:
+                        scan_file_progress(job[0], result[1][0])
+                    results.append(result)
+        except Exception:  # noqa: BLE001 - dead worker or unpicklable result: rerun serially
+            return [(job[0], scan_file_progress(job[0], scan(*job))) for job in jobs]
     finally:
         _FORKED_JOB = None
+        _FORKED_JOB_LOCK.release()
 
     if absorb is not None:
         absorb([result[1][1] for result in results if result[0]])
     rows = [
-        result[1][0] if result[0] else scan(*job) for job, result in zip(jobs, results)
+        result[1][0] if result[0] else scan_file_progress(job[0], scan(*job))
+        for job, result in zip(jobs, results)
     ]
     return [(job[0], row) for job, row in zip(jobs, rows)]
+
+
+# Job source bytes where a spawn pool beat a warm serial scan on Windows (4 workers,
+# 16 CPUs): a cold pool crossed over between 141 KB and 289 KB, a running one near 61 KB.
+_SPAWN_SCAN_COLD_BYTES = 256 * 1024
+_SPAWN_SCAN_WARM_BYTES = 64 * 1024
+_SCAN_DISPATCH: ContextVar[dict | None] = ContextVar("scan_dispatch", default=None)
+
+
+def last_scan_dispatch():
+    """How the latest scan in this context ran, even for a plain-dict report."""
+    record = _SCAN_DISPATCH.get()
+    return dict(record) if record else None
+
+
+def note_scan_dispatch(**fields):
+    """Record how per-file scans ran. Reports carry it outside audit_sha256."""
+    if fields.get("mode") in ("serial", "fork"):
+        worker_budget.scan_progress(phase=f"Python {fields['mode']} analysis")
+    record = _SCAN_DISPATCH.get()
+    if record is not None:
+        record.update(fields)
+
+
+def spawn_scan_workers(job_count: int, source_bytes: int) -> int:
+    """Use spawn for sufficiently large work when fork is unavailable or unsafe."""
+
+    warm = worker_budget.spawn_pool_running()
+    if _skip_scan_startup(_SCAN_STATS.get(), job_count, warm, worker_budget.monotonic):
+        return 1
+    floor = _SPAWN_SCAN_WARM_BYTES if warm else _SPAWN_SCAN_COLD_BYTES
+    if job_count < 2 or source_bytes < floor:
+        return 1
+    if _can_fork():
+        return 1
+    return max(
+        1,
+        worker_budget.optimal_worker_count(
+            "process_pool", items=job_count, env_var="FACTORY_SCAN_WORKERS", cap=8
+        ),
+    )
+
+
+def _run_spawned_scan_chunk(payload):
+    """Spawn starts a fresh interpreter without the parent's scan GC budget."""
+    previous = gc.get_threshold()
+    tune = (
+        sys.implementation.name == "cpython"
+        and sys.version_info < (3, 14)
+        and previous == (700, 10, 10)
+    )
+    try:
+        if tune:
+            gc.set_threshold(20000, 50, 50)
+        return run_scan_child(_local_batch.run_batch_rows, _scan_chunk, payload)
+    finally:
+        if tune:
+            gc.set_threshold(*previous)
+
+
+_STOCK_SPAWN_SNAPSHOTS = _spawn_snapshots
+
+
+def _warm_scan_imports():
+    """Load the regular worker dependencies without accepting any source data."""
+    from .review_audits import _security_scan_file_snapshot
+
+    return _security_scan_file_snapshot.__name__
+
+
+def _prime_resident_database(root, wire):
+    """Warm the authenticated DB cache from the child's existing verified trees."""
+    from . import context_efficiency, review_audits, runtime_audit_stateful
+
+    cached = runtime_audit_stateful._WORKER_PARSE_CACHE.get((root, wire))
+    if cached is None:
+        return
+    retained, snapshots, _ = cached
+    if retained.keys() != snapshots.keys():
+        return
+    inventory = [
+        dict(
+            path=p.relative_to(root).as_posix(),
+            state="read",
+            retained=True,
+            sha256=tree._oracle_source_sha256,
+        )
+        for p, tree in snapshots.items()
+    ]
+    with review_audits._scan_gc_budget(len(retained)):
+        worker_budget.run_scan_child(
+            context_efficiency._database_workspace_context,
+            root,
+            retained,
+            review_audits._security_source_bytes,
+            inventory,
+            snapshots,
+        )
+
+
+def queue_resident_database(root, retained, stats):
+    """Send only a cache reference. The parent still validates every input."""
+    from . import credential_role_constructor_provider as provider
+
+    iq = provider.iq
+    pool = worker_budget.persistent_spawn_pool(0)
+    owner, _, wire = stats["_resident_scan"]
+    if (
+        id(pool) != owner
+        or not wire
+        or getattr(pool, "_max_workers", None) != 1
+        or not all(map(_database_utf8, retained.values()))
+        or not any(sig in data for data in retained.values() for sig in iq._DB_SIGNALS)
+        or not iq._database_prefetch_available()
+        or worker_budget.optimal_worker_count(
+            "process_pool", items=len(retained), env_var="FACTORY_SCAN_WORKERS", cap=8
+        )
+        < 2
+    ):
+        return None
+    return pool, pool.submit(_prime_resident_database, root, wire)
+
+
+def _prime_scan_replica(stats, bundle, request, workers, limit):
+    """Submit one compressed snapshot at admission, before parent AST growth."""
+    if request is None or bundle[:2] != request[:2]:
+        return False
+    root, paths, submit = request
+    retained = bundle[2][0]
+    if len(paths) != len(retained) or any(
+        type(retained.get(p)) is not bytes for p in paths
+    ):
+        return False
+    size = sum(map(len, retained.values()))
+    if not limit < size <= min(workers * limit, 32 * 1024 * 1024):
+        return False
+    return submit(root, paths, retained, stats, admitted=workers) is not None
+
+
+def _warm_replica_count(retained, workers, size, limit):
+    if workers < 2 or size > workers * limit:
+        return 0
+    slots = worker_budget._scan_warmup_slots(workers, size, limit)
+    return min(8, _spawn_replica_limit(retained, slots, limit))
+
+
+def warm_scan_pool(stats, request=None):
+    """Overlap Windows imports and a bounded model with parent preparation."""
+    from .credential_role_constructor_provider import _SPAWN_WIRE_BYTES
+
+    bundle = stats.get("_prescan")
+    if (
+        not bundle
+        or worker_budget.spawn_pool_running()
+        or worker_budget.spawn_pool_failure()
+    ):
+        return
+    retained = bundle[2][0]
+    if _skip_scan_startup(stats, len(retained), False, worker_budget.monotonic):
+        return
+    size = sum(map(len, retained.values()))
+    workers = spawn_scan_workers(len(retained), size)
+    worker_budget.scan_progress(warm_slots=workers)
+    count = _warm_replica_count(retained, workers, size, _SPAWN_WIRE_BYTES)
+    if not count:
+        return
+    executor = None
+    try:
+        executor = worker_budget.persistent_spawn_pool(count)
+        if count == 1 and _prime_scan_replica(
+            stats, bundle, request, workers, _SPAWN_WIRE_BYTES
+        ):
+            return
+        for _ in range(count):
+            executor.submit(_warm_scan_imports)
+    except (OSError, RuntimeError) as exc:
+        worker_budget.retire_spawn_pool(
+            f"worker startup: {type(exc).__name__}", expected=executor
+        )
+
+
+def _scan_chunk(payload):
+    from . import review_audits as audit
+    from .credential_role_constructor_provider import (
+        _own_security_snapshot,
+        _restore_scan_sources,
+        _SPAWN_WIRE_BYTES,
+        _rebind_worker_callbacks as rebind,
+    )
+
+    return _checkpoint_chunk(
+        payload,
+        _spawn_snapshots,
+        _spawn_snapshots is _STOCK_SPAWN_SNAPSHOTS,
+        prepared_security_snapshot_batch,
+        _batch_settle,
+        audit,
+        _own_security_snapshot,
+        _restore_scan_sources,
+        rebind,
+        _SPAWN_WIRE_BYTES,
+        audit.integrity._seed_fresh_worker_epoch,
+    )
+
+
+def _merge_spawned_chunks(source_model_out, parts, order=None):
+    """Absorb every chunk's settle state, as the fork path does, then merge rows."""
+    _batch_absorb(source_model_out, [part[1] for part in parts])
+    rows = [row for part in parts for row in part[0]]
+    if order is not None:
+        rows.sort(key=lambda row: order.get(row[0], len(order)))
+    return rows
+
+
+_SPAWN_JOB_LOCK = threading.Lock()
+
+
+def _settle_scan(pending):
+    _drain_scan_siblings(pending, (_SCAN_STATS.get() or {}).get("_scan_deadline"))
+
+
+def _first_scan_window(chunks, limit):
+    """Interleave large jobs at startup and where the parent and child meet."""
+    if limit != 1 or not chunks or type(chunks[0][1]) is not str:
+        return chunks
+    head, items = chunks[0], chunks[0][6]
+    if len(items) < 48:
+        return chunks
+    parts = items[::3], [item for i, item in enumerate(items) if i % 3]
+    result = [(*head[:6], part, *head[7:]) for part in parts]
+    for i, chunk in enumerate(chunks[1:], 1):
+        if len(chunks) == 6 and i in (2, 3) and len(chunk[6]) >= 48:
+            result.extend((*chunk[:6], chunk[6][j::2], *chunk[7:]) for j in (0, 1))
+        else:
+            result.append(chunk)
+    return result
+
+
+def _collect_windowed_batches(pool, chunks, local, max_in_flight):
+    chunks = _local_batch.attach_batch_rows(_first_scan_window(chunks, max_in_flight))
+    callbacks = _run_spawned_scan_chunk, scan_file_progress, _settle_scan
+    return _windowed(pool, chunks, local, max_in_flight, *callbacks)
+
+
+def _collect_spawned_parts(pool, chunks, local=None, max_in_flight=None):
+    """Checkpoint ready chunks immediately, preserving deterministic batch order."""
+    from .credential_role_constructor_provider import _collect_scan_batches
+
+    if _use_windowed_dispatch(chunks, local, max_in_flight):
+        return _collect_windowed_batches(
+            pool, chunks, local, max(1, int(max_in_flight))
+        )
+    return _collect_scan_batches(
+        pool, chunks, local, _run_spawned_scan_chunk, scan_file_progress, _settle_scan
+    )
+
+
+def _spawn_fallback(reason):
+    """Scan serially. The serial rows must replace any the failed pool returned."""
+    if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
+        kept.forget(resumed=False)
+    return note_scan_dispatch(fallback=reason)
+
+
+def _dispatch_pool_matches(pool, replicas, chunks):
+    """Only the executor owning a ready, single replica can consume its reference."""
+    stats = _SCAN_STATS.get() or {}
+    if "_scan_deadline" in stats and getattr(pool, "_max_workers", replicas) > replicas:
+        return False
+    if chunks and isinstance(chunks[0], tuple) and type(chunks[0][1]) is str:
+        identity = stats.get("_resident_scan")
+        return bool(
+            identity and identity[0] == id(pool) and identity[2] == chunks[0][1]
+        )
+    return True
+
+
+def _dispatch_spawn_chunks(chunks, jobs, retained, replicas, scan):
+    parent_jobs = 0
+
+    def scan_parent(*job):
+        nonlocal parent_jobs
+        row = scan(*job)
+        parent_jobs += 1
+        return row
+
+    local = (jobs, scan_parent if scan is not None else None, retained)
+    worker_budget.scan_progress(
+        phase="Python spawn analysis",
+        replicas=replicas,
+        checkpoint=int(bool((_SCAN_STATS.get() or {}).get("keep_row"))),
+    )
+    pool = None
+    try:
+        if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
+            kept._write(spawn_pending=True)
+        pool = worker_budget.persistent_spawn_pool(replicas)
+        if not _dispatch_pool_matches(pool, replicas, chunks):
+            return _spawn_fallback("worker pool changed or exceeds replica budget")
+        parts = _collect_spawned_parts(pool, chunks, local, max_in_flight=replicas)
+        return (parts, parent_jobs) if parts is not None else None
+    except _LocalScanError as exc:
+        raise exc.cause from None
+    except Exception as exc:  # noqa: BLE001 - retain serial fallback for this scan
+        reason = f"{type(exc).__name__}: {exc}"[:200]
+        if isinstance(exc, _ScanDrainTimeout):
+            exc.stop_workers(pool)
+        worker_budget.retire_spawn_pool(reason, expected=pool)
+        if isinstance(exc, _ScanDrainTimeout):
+            if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
+                kept.forget(resumed=False)
+            raise RuntimeAuditError("E_SCAN_DRAIN", reason) from exc
+        return _spawn_fallback(reason)
+
+
+def _finish_spawn_batch(batch, jobs, replicas, model):
+    if batch is None:
+        return None
+    parts, parent_jobs = batch
+    if any(part is None for part in parts):
+        return _spawn_fallback("worker could not verify the full snapshot")
+    # Workers is the pool limit. Count completed files separately by execution site.
+    if parent_jobs:
+        child_jobs = sum(len(part[0]) for part in parts) - parent_jobs
+        note_scan_dispatch(parent_jobs=parent_jobs, child_jobs=child_jobs)
+    note_scan_dispatch(mode="spawn", workers=min(replicas, len(parts)), fallback=None)
+    order = {job[0]: idx for idx, job in enumerate(jobs)}
+    return _merge_spawned_chunks(model, parts, order=order)
+
+
+def _dispatch_capacity(replicas):
+    """Use the existing warm pool within the current snapshot and memory budget."""
+    pool = worker_budget._SPAWN_POOL
+    capacity = getattr(pool, "_max_workers", replicas)
+    if capacity > replicas and "_scan_deadline" in (_SCAN_STATS.get() or {}):
+        return 0
+    return min(replicas, capacity)
+
+
+def map_scan_jobs_spawned(
+    jobs, workspace, retained, patterns, security_only, model, scan=None
+):
+    """Run fresh per-file scans on a persistent spawn pool; None means scan serially."""
+    from . import credential_role_constructor_provider as provider
+
+    from .runtime_audit_integrity import scan_parallel_admission
+
+    work = sum(len(retained.get(job[0], b"")) for job in jobs)
+    workers, pinned = scan_parallel_admission(
+        sys.modules[__name__], jobs, work, retained
+    )
+    size = sum(map(len, retained.values()))
+    worker_budget.scan_progress(jobs=len(jobs), slots=workers, retained_bytes=size)
+    if workers < 2:
+        return note_scan_dispatch(fallback="spawn admission below two slots")
+    if (failure := worker_budget.spawn_pool_failure()) is not None:
+        return note_scan_dispatch(fallback="pool disabled: " + failure)
+    if not _SPAWN_JOB_LOCK.acquire(blocking=False):
+        return note_scan_dispatch(fallback="spawn pool busy")
+    try:
+        context = model or {}
+        source = context.get("source")
+        configs = context.get("configuration_bytes", {})
+        paths = None if source is None else tuple(source.snapshots)
+        replicas = _spawn_replica_limit(retained, workers, provider._SPAWN_WIRE_BYTES)
+        if not (replicas := _dispatch_capacity(replicas)):
+            return _spawn_fallback("warm pool exceeds the current replica budget")
+        late = _late_parent_rows(jobs, retained, scan, replicas)
+        if late is not None:
+            note_scan_dispatch(mode="serial", workers=1, fallback="late single replica")
+            return late
+        precomputed = _spawn_precomputed_fingerprints(source)
+        settings = patterns, security_only, configs, paths
+        chunks = provider._spawn_scan_chunks(
+            jobs,
+            workers,
+            workspace,
+            retained,
+            *settings,
+            precomputed=precomputed,
+            parent=scan is not None,
+            resident=pinned or _resident_scan_wire(retained, replicas),
+            replica_cap=replicas,
+        )
+        if chunks is None:
+            return note_scan_dispatch(fallback="context not transferable")
+        batch = _dispatch_spawn_chunks(chunks, jobs, retained, replicas, scan)
+        return _finish_spawn_batch(batch, jobs, replicas, model)
+    finally:
+        _SPAWN_JOB_LOCK.release()
 
 
 def _batch_memo(source_model_out):
@@ -3100,11 +3620,11 @@ def _batch_settle(source_model_out):
 
 
 def _batch_absorb(source_model_out, states):
-    from .runtime_audit_common import RuntimeAuditError
-
     current = _batch_memo(source_model_out)
     for item in states:
         if item is not None and (current is None or not item[0]):
+            if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
+                kept.forget()
             raise RuntimeAuditError("E_INPUT_CHANGED", "Shared batch rejected.")
         if item is not None:
             current.index.validated.update(item[1])
@@ -3125,25 +3645,27 @@ def provider_expr_root(expr):
     return expr.id if isinstance(expr, ast.Name) else None
 
 
-def provider_event_roots(node):
-    """Root names through which _provider_mutation_for_node could record a fact for node.
+@lru_cache(maxsize=4096)
+def _single_root(name):
+    return frozenset((name,)) if name else frozenset()
 
-    Facts come only from _provider_paths on the receiver or value below, and a
-    bare name resolves only through the alias map or its recorded bindings.
-    """
+
+def provider_event_roots(node):
+    """Root names through which _provider_mutation_for_node could record a fact for node."""
+    if isinstance(node, ast.Name):
+        return _single_root(node.id)
     if isinstance(node, ast.Call):
-        exprs = node.args[:1]
-        if isinstance(node.func, ast.Attribute):
-            exprs = [*exprs, node.func.value]
-    elif isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(
-        node.ctx, (ast.Store, ast.Del)
-    ):
-        exprs = [node.value]
-    elif isinstance(node, (ast.Name, ast.Attribute)):
-        exprs = [node]  # a provider passed as a call argument
-    else:
-        exprs = [getattr(node, "value", None)]
-    return frozenset(root for root in map(provider_expr_root, exprs) if root)
+        first = provider_expr_root(node.args[0]) if node.args else None
+        rec = (
+            provider_expr_root(node.func.value)
+            if isinstance(node.func, ast.Attribute)
+            else None
+        )
+        if first and rec and first != rec:
+            return frozenset((first, rec))
+        return _single_root(first or rec)
+    value = node if _predicate_argument(node) else getattr(node, "value", None)
+    return _single_root(provider_expr_root(value))
 
 
 def provider_reachable_names(aliases, binding_roots):
@@ -3173,26 +3695,30 @@ def _provider_event_index(nodes, parents):
 
     module = _owning_module(nodes, parents)
     cached = getattr(module, "_security_provider_events", None)
-    if not (
-        cached and cached[1] is parents and (cached[0] is nodes or cached[0] == nodes)
+    if (
+        cached
+        and cached[1] is parents
+        and (cached[0] is nodes or cached[2] is nodes or cached[0] == nodes)
     ):
-        events, bindings = (
-            _provider_events(nodes, parents),
-            _provider_alias_bindings(nodes),
-        )
-        roots = tuple(map(provider_event_roots, events))
-        values = {
-            name: frozenset(filter(None, map(provider_expr_root, bound)))
-            for name, bound in bindings.items()
-        }
-        cached = (nodes, parents, events, bindings, roots, values)
-        if module is not None:
-            module._security_provider_events = cached
+        return cached[2:]
+    events, bindings = _provider_events(nodes, parents), _provider_alias_bindings(nodes)
+    roots = tuple(map(provider_event_roots, events))
+    by_root = defaultdict(list)
+    for idx, root_set in enumerate(roots):
+        for name in root_set:
+            by_root[name].append(idx)
+    values = {
+        n: frozenset(filter(None, map(provider_expr_root, b)))
+        for n, b in bindings.items()
+    }
+    cached = (nodes, parents, events, bindings, roots, values, by_root)
+    if module is not None:
+        module._security_provider_events = cached
     return cached[2:]
 
 
 def provider_reachable_events(
-    nodes, parents, aliases, audit, capture=False, argument=False
+    nodes, parents, aliases, audit, capture=False, argument=False, *, pure_capture=False
 ):
     """Provider events for nodes that can record a fact, and the alias bindings.
 
@@ -3205,10 +3731,13 @@ def provider_reachable_events(
     """
     from .review_audits import _resolved_ast_name
 
-    events, bindings, roots, values = _provider_event_index(nodes, parents)
+    events, bindings, roots, values, by_root = _provider_event_index(nodes, parents)
     if getattr(audit, "_resolved_ast_name", None) is not _resolved_ast_name:
         return events, bindings
     reachable = provider_reachable_names(aliases, values)
+    if pure_capture and not argument:
+        hit = {i for name in reachable for i in by_root.get(name, ())}
+        return tuple(events[i] for i in sorted(hit)), bindings
     gated = (ast.Assign, ast.AnnAssign, ast.NamedExpr) if capture else ()
     kept = tuple(
         e
@@ -3229,80 +3758,24 @@ def _predicate_argument(node):
     )
 
 
-def _security_scope_helper_table(scope, scope_body):
-    cached = getattr(scope, "_security_helper_table", None)
-    if cached is not None:
-        return cached
-    from . import review_audits as audit
-
-    body = scope_body(scope)
-    if not any(isinstance(i, (ast.FunctionDef, ast.AsyncFunctionDef)) for i in body):
-        table = (False, {}, ())
-        scope._security_helper_table = table
-        return table
-    bindings, steps = {}, []
-    for item in body:
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            bindings[item.name] = item
-            steps.append((item, True, item.name, item))
-            continue
-        bound = audit._bound_names(item)
-        value = getattr(item, "value", None)
-        targets = getattr(item, "targets", [getattr(item, "target", None)])
-        alias_target = (
-            targets[0].id
-            if len(targets) == 1 and isinstance(targets[0], ast.Name)
-            else None
-        )
-        alias_src = value.id if alias_target and isinstance(value, ast.Name) else None
-        alias = bindings.get(alias_src) if alias_src is not None else None
-        for bound_name in bound:
-            bindings[bound_name] = alias if bound_name == alias_target else None
-        steps.append((item, False, bound, (alias_src, alias_target)))
-    table = (True, bindings, tuple(steps))
-    scope._security_helper_table = table
-    return table
-
-
-def _security_prefix_helper_binding(steps, stop_statement, name):
-    bindings = {}
-    for item, is_func, info, payload in steps:
-        if item is stop_statement:
-            break
-        if is_func:
-            bindings[info] = payload
-            continue
-        alias_src, alias_target = payload
-        alias = bindings.get(alias_src) if alias_src is not None else None
-        for bound_name in info:
-            bindings[bound_name] = alias if bound_name == alias_target else None
-    return bindings.get(name)
-
-
-_PROTOCOL_CATALOG_LOCK = threading.Lock()
-_PROTOCOL_CATALOG_CACHE: dict = {}
-
-
-def _cached_protocol_catalog(raw, expected_sha, reader):
-    from types import MappingProxyType
-
-    if not isinstance(raw, bytes):
-        return (), {}
-    key = (raw, expected_sha)
-    with _PROTOCOL_CATALOG_LOCK:
-        hit = _PROTOCOL_CATALOG_CACHE.get(key)
-    if hit is not None:
-        return hit
-    facts = tuple(MappingProxyType(fact) for fact in reader(raw))
-    grouped = {}
-    for fact in facts:
-        grouped.setdefault(fact["value"], []).append(fact)
-    entry = (facts, {v: tuple(items) for v, items in grouped.items()})
-    with _PROTOCOL_CATALOG_LOCK:
-        if len(_PROTOCOL_CATALOG_CACHE) >= 4:
-            _PROTOCOL_CATALOG_CACHE.clear()
-        _PROTOCOL_CATALOG_CACHE[key] = entry
-    return entry
+def _query_owner(root, facts):
+    """A lexical link is a lookup hint only. Membership still requires identity."""
+    owner = facts.top_level.get(id(root))
+    if owner is not None:
+        return owner
+    for _ in range(32):
+        if type(root) is ast.Module:
+            return root
+        if type(root).__module__ != "ast":
+            return None
+        hint = root.__dict__.get("_oracle_module")
+        if type(hint) is ast.Module and hint in facts.waiting:
+            return hint
+        parent = root.__dict__.get("_security_lexical_scope")
+        if parent is None or parent is root:
+            return None
+        root = parent
+    return None
 
 
 def _valid_owned_roots(query_facts, roots) -> bool:
@@ -3312,14 +3785,216 @@ def _valid_owned_roots(query_facts, roots) -> bool:
     if valid_roots is None:
         valid_roots = set()
         query_facts.valid_roots = valid_roots
-    try:
-        if roots in valid_roots:
-            return True
-    except TypeError:
-        return False
+    cacheable = type(roots) is tuple and all(
+        type(n).__eq__ is object.__eq__ and type(n).__hash__ is object.__hash__
+        for n in roots
+    )
+    if cacheable and roots in valid_roots:
+        return True
     nodes = query_facts.nodes
     if any(nodes.get(id(node), (None,))[0] is not node for node in roots):
         return False
-    if all(type(node).__eq__ is object.__eq__ for node in roots):
+    if cacheable:
         valid_roots.add(roots)
     return True
+
+
+def _pure_argument_predicate_token(argument_predicate):
+    if argument_predicate is None:
+        return None
+    token = getattr(argument_predicate, "_pure_provider_predicate", None)
+    if token is None:
+        return None
+    return (
+        token,
+        argument_predicate,
+        getattr(argument_predicate, "__code__", None),
+        id(getattr(argument_predicate, "__defaults__", None)),
+    )
+
+
+def _build_foreign_provider_batch_entry(fc, module, state, *analysis):
+    from .source_provenance import _foreign_batch_file_facts
+
+    manifest, wildcard_for_all, cache = state
+    files = cache.setdefault("facts", {})
+    by_hash, fact_counts, error_hashes = {}, defaultdict(int), set()
+    for _, data, source_hash in manifest:
+        if source_hash in by_hash or source_hash in error_hashes:
+            continue
+        if source_hash not in files:
+            files[source_hash] = _foreign_batch_file_facts(
+                fc, module, data, source_hash, *analysis
+            )
+        file_facts = files[source_hash]
+        if file_facts is None:
+            error_hashes.add(source_hash)
+            continue
+        by_hash[source_hash] = file_facts
+        for fact in file_facts:
+            fact_counts[fact] += 1
+    counts = dict(fact_counts)
+    return by_hash, counts, frozenset(counts), wildcard_for_all, frozenset(error_hashes)
+
+
+def _provider_batch_index(module, sources, capture, argument, projector):
+    if len(sources) > 2048 or (
+        capture is not None and (argument is not None or projector is not None)
+    ):
+        return None
+    context = getattr(module, "_security_oracle_context", None)
+    if isinstance(context, dict):
+        return context.get("_security_provider_batch_index")
+    return None
+
+
+_STOCK_SILENT = import_context._foreign_source_silent
+
+
+def _stock_provider_arg_helpers(fc):
+    from . import finite_capture
+
+    return (
+        fc is finite_capture
+        and fc._provider_paths is fc._STOCK_PROVIDER_PATHS
+        and fc._provider_argument_escapes is fc._STOCK_PROVIDER_ESCAPES
+    )
+
+
+def _root_filter(reader, resolver, argument, projector, foreign_root=None, fc=None):
+    from .review_audits import integrity
+
+    silent = import_context._foreign_source_silent
+    if (
+        projector is not None
+        or silent is not _STOCK_SILENT
+        or not integrity._original_readers(reader, resolver)
+        or type(foreign_root) is not str
+        or not foreign_root
+        or "." in foreign_root
+    ):
+        return silent
+    if argument is None or (
+        _pure_argument_predicate_token(argument) is not None
+        and getattr(argument, "_only_provider_root", None) == foreign_root
+        and _stock_provider_arg_helpers(fc)
+    ):
+        return integrity._silent_import
+    return silent
+
+
+def foreign_provider_batch_aggregate(
+    fc,
+    module,
+    sources,
+    current_hash,
+    audit,
+    aliases,
+    alias_reader,
+    capture_predicate,
+    argument_predicate,
+    inventory_projector,
+    inventory_dependencies,
+    foreign_root=None,
+):
+    """Share foreign facts while the source paths, bytes and resolver identity match."""
+    from .source_provenance import (
+        _foreign_batch_file_facts,
+        _other_provider_facts,
+        foreign_provider_capture_batch,
+        foreign_provider_lazy_batch,
+    )
+
+    index = _provider_batch_index(
+        module, sources, capture_predicate, argument_predicate, inventory_projector
+    )
+    if not isinstance(index, dict):
+        return None
+    token = _pure_argument_predicate_token(argument_predicate)
+    if argument_predicate is not None and token is None:
+        return None
+    cache, key = fc._foreign_provider_mutation_cache(
+        module,
+        "",
+        audit,
+        alias_reader,
+        None,
+        None,
+        inventory_projector,
+        inventory_dependencies,
+    )
+    if cache is None or key is None:
+        return None
+    shared = fc, module, sources, current_hash, audit, aliases, alias_reader
+    lookup = (
+        import_context._provider_source_digest,
+        import_context._foreign_source_silent,
+    )
+    if capture_predicate is not None:
+        return foreign_provider_capture_batch(
+            *shared,
+            capture_predicate,
+            foreign_root,
+            index,
+            key,
+            _current_ast_name_resolver(),
+            *lookup,
+        )
+    batch = (
+        _provider_batch_key(sources, key, token),
+        _foreign_batch_file_facts,
+        getattr(_foreign_batch_file_facts, "__code__", None),
+    )
+    predicates = argument_predicate, inventory_projector
+    if foreign_root is not None:
+        lookup = (
+            lookup[0],
+            _root_filter(
+                alias_reader,
+                audit._resolved_ast_name,
+                argument_predicate,
+                inventory_projector,
+                foreign_root=foreign_root,
+                fc=fc,
+            ),
+        )
+        return foreign_provider_lazy_batch(
+            *shared,
+            *predicates,
+            foreign_root,
+            index,
+            batch,
+            *lookup,
+            _foreign_batch_file_facts,
+        )
+    analysis = audit, alias_reader, *predicates
+    entry = _provider_inventory_entry(index, batch, sources, fc, module, *analysis)
+    return _other_provider_facts(entry, current_hash, aliases)
+
+
+def _provider_inventory_entry(index, batch, sources, fc, module, *analysis):
+    """Reuse individual facts, never a root-filtered answer, for the full inventory."""
+    from .source_provenance import _capture_batch_state
+
+    digest = import_context._provider_source_digest
+    state = _capture_batch_state(
+        fc, module, sources, index, ("lazy-root", batch), digest
+    )
+    cache = state[2]
+    if "inventory" not in cache:
+        cache["inventory"] = _build_foreign_provider_batch_entry(
+            fc, module, state, *analysis
+        )
+    return cache["inventory"]
+
+
+def _current_ast_name_resolver():
+    from . import review_audits
+
+    return review_audits._resolved_ast_name
+
+
+def _provider_batch_key(sources, base_key, arg_token):
+    resolver = _current_ast_name_resolver() if arg_token is not None else None
+    code = getattr(resolver, "__code__", None)
+    return (id(sources), base_key, arg_token, resolver, code)

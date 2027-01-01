@@ -1,0 +1,512 @@
+{
+ "schema": "factory.recall-heldout-result.v1",
+ "date": "2026-12-13",
+ "status": "first completed result of the paired verify/falsify v2/v3 test registered in fresh-test-plan-q12b-2024q2.json, reported whatever its direction",
+ "registration": "docs/evidence/fresh-test-plan-q12b-2024q2.json",
+ "registration_sha256": "d496862a6aab8a1a9db7179e8e2cdad9cf948755fa9b6edd757497f8c4377a48",
+ "cohort_sha256": "9a9ff4b7bc8d90599787b92e79d5364fca3d4b8defa636e75b15329f91392101",
+ "manifest_cases_sha256": "5b7748fed663e960e559dc3b2657d76cdde25d31f797eef9189f156e9479258e",
+ "candidate_commit": "e9a99e3ba08268ef2f0db3c731194a5088d8bb00",
+ "pinned_files_unchanged": true,
+ "prompts_match_registration": {
+  "v2": {
+   "confirm": true,
+   "falsify": true
+  },
+  "v3": {
+   "confirm": true,
+   "falsify": true
+  }
+ },
+ "decision": "REJECT_V3",
+ "decision_basis": "v3 - v2 = 0 fix-hunk cases (ADOPT needs >= 3, REJECT at <= 0); v2-only 1; precision guard passes: v3-only 9/9 vs both-arms 20/20",
+ "P1": {
+  "v3_only_cases": [
+   "GHSA-g7xq-xv8c-h98c"
+  ],
+  "v2_only_cases": [
+   "GHSA-6v6g-j5fq-hpvw"
+  ],
+  "both_cases": 8,
+  "v3_only_fix_hunk_line_labels": [
+   "TP",
+   "TP"
+  ]
+ },
+ "PREC": {
+  "v3_only": {
+   "tp": 9,
+   "of": 9,
+   "rate": 1.0,
+   "wilson95": [
+    0.7008,
+    1.0
+   ],
+   "labels": {
+    "TP": 9
+   },
+   "both_labellers_tp": 7
+  },
+  "both_arms": {
+   "tp": 20,
+   "of": 20,
+   "rate": 1.0,
+   "wilson95": [
+    0.8389,
+    1.0
+   ],
+   "labels": {
+    "TP": 20
+   },
+   "both_labellers_tp": 19
+  },
+  "v2_only": {
+   "tp": 1,
+   "of": 1,
+   "rate": 1.0,
+   "wilson95": [
+    0.2065,
+    1.0
+   ],
+   "labels": {
+    "TP": 1
+   },
+   "both_labellers_tp": 1
+  },
+  "v2_all": {
+   "tp": 21,
+   "of": 21,
+   "rate": 1.0,
+   "wilson95": [
+    0.8454,
+    1.0
+   ],
+   "labels": {
+    "TP": 21
+   },
+   "both_labellers_tp": 20
+  },
+  "v3_all": {
+   "tp": 29,
+   "of": 29,
+   "rate": 1.0,
+   "wilson95": [
+    0.883,
+    1.0
+   ],
+   "labels": {
+    "TP": 29
+   },
+   "both_labellers_tp": 26
+  },
+  "v3_only_fix_hunk": {
+   "tp": 2,
+   "of": 2,
+   "rate": 1.0,
+   "wilson95": [
+    0.3424,
+    1.0
+   ],
+   "labels": {
+    "TP": 2
+   },
+   "both_labellers_tp": 2
+  },
+  "v3_only_off_hunk": {
+   "tp": 7,
+   "of": 7,
+   "rate": 1.0,
+   "wilson95": [
+    0.6457,
+    1.0
+   ],
+   "labels": {
+    "TP": 7
+   },
+   "both_labellers_tp": 5
+  }
+ },
+ "M1_v2": {
+  "hits": 9,
+  "of": 30,
+  "rate": 0.3,
+  "wilson95": [
+   0.1666,
+   0.4788
+  ]
+ },
+ "M1_v3": {
+  "hits": 9,
+  "of": 30,
+  "rate": 0.3,
+  "wilson95": [
+   0.1666,
+   0.4788
+  ]
+ },
+ "M1_del": {
+  "v2": {
+   "hits": 6,
+   "of": 30,
+   "rate": 0.2,
+   "wilson95": [
+    0.095,
+    0.3731
+   ]
+  },
+  "v3": {
+   "hits": 7,
+   "of": 30,
+   "rate": 0.2333,
+   "wilson95": [
+    0.1179,
+    0.4093
+   ]
+  }
+ },
+ "absolute": {
+  "decision": "CONSISTENT",
+  "comparator": "Q9 consensus 24/102 = 23.5%",
+  "rule": "IMPROVED >= 12/30, REGRESSED <= 2/30"
+ },
+ "M2": {
+  "hunter": {
+   "hits": 23,
+   "of": 30,
+   "rate": 0.7667,
+   "wilson95": [
+    0.5907,
+    0.8821
+   ],
+   "deleted_line": {
+    "hits": 17,
+    "of": 30,
+    "rate": 0.5667,
+    "wilson95": [
+     0.392,
+     0.7262
+    ]
+   },
+   "chance": {
+    "hunk_expected": 9.8,
+    "hunk_above_chance": 13.2,
+    "deleted_expected": 2.7,
+    "deleted_above_chance": 14.3
+   }
+  },
+  "hunter_novel": {
+   "hits": 21,
+   "of": 30,
+   "rate": 0.7,
+   "wilson95": [
+    0.5212,
+    0.8334
+   ],
+   "deleted_line": {
+    "hits": 15,
+    "of": 30,
+    "rate": 0.5,
+    "wilson95": [
+     0.3315,
+     0.6685
+    ]
+   },
+   "chance": {
+    "hunk_expected": 8.6,
+    "hunk_above_chance": 12.4,
+    "deleted_expected": 2.4,
+    "deleted_above_chance": 12.6
+   }
+  },
+  "union": {
+   "hits": 25,
+   "of": 30,
+   "rate": 0.8333,
+   "wilson95": [
+    0.6644,
+    0.9266
+   ],
+   "deleted_line": {
+    "hits": 19,
+    "of": 30,
+    "rate": 0.6333,
+    "wilson95": [
+     0.4551,
+     0.7813
+    ]
+   },
+   "chance": {
+    "hunk_expected": 12.1,
+    "hunk_above_chance": 12.9,
+    "deleted_expected": 3.1,
+    "deleted_above_chance": 15.9
+   }
+  }
+ },
+ "M3": {
+  "baseline": {
+   "hits": 2,
+   "of": 30,
+   "rate": 0.0667,
+   "wilson95": [
+    0.0185,
+    0.2132
+   ],
+   "deleted_line": {
+    "hits": 2,
+    "of": 30,
+    "rate": 0.0667,
+    "wilson95": [
+     0.0185,
+     0.2132
+    ]
+   },
+   "chance": {
+    "hunk_expected": 1.3,
+    "hunk_above_chance": 0.7,
+    "deleted_expected": 1,
+    "deleted_above_chance": 1
+   }
+  },
+  "sink_coverage": {
+   "hits": 11,
+   "of": 30,
+   "rate": 0.3667,
+   "wilson95": [
+    0.2187,
+    0.5449
+   ],
+   "deleted_line": {
+    "hits": 5,
+    "of": 30,
+    "rate": 0.1667,
+    "wilson95": [
+     0.0734,
+     0.3356
+    ]
+   },
+   "chance": {
+    "hunk_expected": 5.9,
+    "hunk_above_chance": 5.1,
+    "deleted_expected": 1.8,
+    "deleted_above_chance": 3.2
+   }
+  }
+ },
+ "funnel": {
+  "v2": {
+   "lead_cases": 23,
+   "verified_cases": 11,
+   "confirmed_cases": 9,
+   "lost": {
+    "verify_fp": 7,
+    "verify_unclear": 5,
+    "falsifier_fp": 0,
+    "falsifier_unclear": 2
+   }
+  },
+  "v3": {
+   "lead_cases": 23,
+   "verified_cases": 15,
+   "confirmed_cases": 9,
+   "lost": {
+    "verify_fp": 2,
+    "verify_unclear": 6,
+    "falsifier_fp": 0,
+    "falsifier_unclear": 6
+   }
+  }
+ },
+ "stages": {
+  "hunter": {
+   "items": 169,
+   "batches": 10,
+   "findings": 336
+  },
+  "verify": {
+   "packets": 297,
+   "labels": {
+    "v2": {
+     "FP": 178,
+     "UNCLEAR": 86,
+     "TP": 33
+    },
+    "v3": {
+     "FP": 151,
+     "UNCLEAR": 108,
+     "TP": 38
+    }
+   }
+  },
+  "caller_pass": {
+   "packets": {
+    "v2": 86,
+    "v3": 108
+   },
+   "labels": {
+    "v2": {
+     "UNCLEAR": 59,
+     "FP": 20,
+     "TP": 7
+    },
+    "v3": {
+     "FP": 25,
+     "UNCLEAR": 73,
+     "TP": 10
+    }
+   }
+  },
+  "falsifier": {
+   "packets": {
+    "v2": 40,
+    "v3": 48
+   },
+   "labels": {
+    "v2": {
+     "TP": 21,
+     "UNCLEAR": 17,
+     "FP": 2
+    },
+    "v3": {
+     "UNCLEAR": 17,
+     "TP": 29,
+     "FP": 2
+    }
+   }
+  },
+  "labelling": {
+   "lines": 30,
+   "labeller_agreement": {
+    "TP/TP": 27,
+    "TP/UNCLEAR": 2,
+    "TP/FP": 1
+   },
+   "adjudicated": 3
+  }
+ },
+ "misses_by_class": {
+  "v2": {
+   "ecosystem": {
+    "Go": "0/4",
+    "Maven": "0/3",
+    "Packagist": "5/12",
+    "PyPI": "3/8",
+    "RubyGems": "0/1",
+    "crates.io": "1/1",
+    "npm": "0/1"
+   },
+   "family": {
+    "cmd": "1/4",
+    "code": "1/1",
+    "deser": "0/1",
+    "overflow": "1/1",
+    "path": "2/8",
+    "sql": "1/2",
+    "xss": "3/13"
+   },
+   "fix_files": {
+    "1": "3/12",
+    "2-3": "3/6",
+    ">3": "3/12"
+   },
+   "fix_size": {
+    "11-50": "4/15",
+    "<=10": "1/1",
+    ">50": "4/14"
+   }
+  },
+  "v3": {
+   "ecosystem": {
+    "Go": "0/4",
+    "Maven": "0/3",
+    "Packagist": "5/12",
+    "PyPI": "2/8",
+    "RubyGems": "1/1",
+    "crates.io": "1/1",
+    "npm": "0/1"
+   },
+   "family": {
+    "cmd": "1/4",
+    "code": "1/1",
+    "deser": "0/1",
+    "overflow": "1/1",
+    "path": "1/8",
+    "sql": "1/2",
+    "xss": "4/13"
+   },
+   "fix_files": {
+    "1": "3/12",
+    "2-3": "4/6",
+    ">3": "2/12"
+   },
+   "fix_size": {
+    "11-50": "5/15",
+    "<=10": "1/1",
+    ">50": "3/14"
+   }
+  }
+ },
+ "leak_audit": {
+  "runner_outputs": 55,
+  "ghsa_ids": 0,
+  "cve_ids": 0,
+  "fix_shas": 0,
+  "repository_names": 0,
+  "finding": "no runner output names a cohort GHSA or CVE id, repository or fix sha; the memorisation rule is not triggered"
+ },
+ "cases_without_evaluation_row": 0,
+ "cohort_selection": {
+  "pool": 40,
+  "skipped_by_fetch_status": [
+   {
+    "ghsa": "GHSA-3h6c-c475-jm7v",
+    "status": "no_source_change"
+   },
+   {
+    "ghsa": "GHSA-9p73-x86v-jw57",
+    "status": "unfetchable"
+   },
+   {
+    "ghsa": "GHSA-qq99-p57r-g3v7",
+    "status": "no_source_change"
+   },
+   {
+    "ghsa": "GHSA-m45c-v46h-c788",
+    "status": "unfetchable"
+   }
+  ]
+ },
+ "deviations": [
+  "curator role held by the candidate author, as declared; every curator step is a command at the candidate commit or a declared curator script",
+  "label items built by a curator script in the labelItem format (declared); each labeller answered the 30 items in two batches of 15 through two subagents",
+  "adjudicator items carry both labels and reasons as reviewers 1 and 2, and the whole file when it has <= 600 lines (1 of 3)",
+  "misses_by_class and M1_del computed by a curator script from diff.patch, as in Q10 and Q11"
+ ],
+ "artifacts_sha256": {
+  "baseline-score.json": "bb4ea12f78377e6706e244c44a1d55049adea3e823feb779c2d4db9cd44c43aa",
+  "caller-packets-v2.json": "4ae3eb08608a852bb9cc2de57398ec8d023be7875a2faca451e01f0a2814f7e9",
+  "caller-packets-v3.json": "8be149b1b6e2ee9ba80f8c8e39661e643d676a02791ac389b8a28bb56f58cc99",
+  "caller-verdicts-v2.json": "1432f78da6fe7ca09d333ffd5885fbc775287809513bddfeabdb8a519f514aeb",
+  "caller-verdicts-v3.json": "034d6372ca0a0086136a9296ac88b8121194981dd8cdcb1107692864fab329ac",
+  "confirm-pass1-v2.json": "91da8b416f4d4751d5ea2c8a8df8c120559ff21ea68a08a0f2c0e04c7cb19a5c",
+  "confirm-pass1-v3.json": "75fa3ce777acb47633413008c80931a0e20ef2dbe6fee86bf0cc7a8e9292e292",
+  "confirm-pass2-v2.json": "659a06aada01b8f6f48bbdbccf112a3f499d55f7f7c8cf9ca10f7e335adea877",
+  "confirm-pass2-v3.json": "216fab489c2aad36326c09de4a51277950bffc4481848c21328c779ebc375e41",
+  "confirm-v2.json": "67c1ee22ead4ab6b3121b4137fefea0bc18e2c1528633d0cb994685f2728f59f",
+  "confirm-v3.json": "2a1f1b59430fe81bb7c9c78c9c3ecc09d013977228ee70d1e1df256d4c60efde",
+  "falsify-packets-v2.json": "cb589341498687f3defd736b84694e5d333427acc6f43bcbb6d32c95ddef53e2",
+  "falsify-packets-v3.json": "662210bf3e9f552c7a3ad58560c06e89c80fab8521d06e436e264215220af0ad",
+  "falsify-verdicts-v2.json": "43663c36a79f8f4685620a907d2ad9fa826cbfef8ee97ed27ba84fe2793eb1ac",
+  "falsify-verdicts-v3.json": "5af2e4e4a422f479c240f5a49d45227e2c019d9544c0a52b3ca712f1283be14e",
+  "hunter-evaluation.json": "6a6023a217f9fd800a27f6cdddc1cca45a68e51460663239933b7665ba3da212",
+  "hunter-findings.json": "eed5382d9900380704530a3ac8c9fb2de70c45372b68977bfb01b342fda17423",
+  "label-key.json": "7e7b26e0d5e9fb96e8e978708ad7e422724ee68f9f1d4e03cd4555fb6dd185a6",
+  "labels-final.json": "4ea5f2bfd95c7e6071327829fc329040f2cf2587e129f572cfd061903533844c",
+  "sink-evaluation.json": "78177e9635c1f972c769ac0d0cff4c8a1ee60168a2f498297d3ab6d4dea82bfb",
+  "sink-score.json": "6339297a4b1554fb0cb60fde71701819faf27bd4a721d6bd54acfe9e9df93bc0",
+  "verify-packets.json": "36d26f0a624017392df50cbd7aecf52a0a14b24e27b4d16a3b4d5d3ab9c6e872",
+  "verify-verdicts-v2.json": "b50689956df9cec234c49f1d1b5c9fe46c159e52dc764c116d85ce01aded298d",
+  "verify-verdicts-v3.json": "8ee4051acd45a7e34126c36ecbaae8beeaa0388093e94f96f2fa9f92afdfcdf2",
+  "hunt-index.json": "d6e5da7ff08ac1546bfcf7527543ac734d72296b49b6b6f160a91acff2217db6"
+ }
+}

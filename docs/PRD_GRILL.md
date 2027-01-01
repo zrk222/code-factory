@@ -134,3 +134,66 @@ and explicitly report that their task packet is unavailable.
 This supplies bounded agent context. Whether a smaller model achieves the same
 app quality at lower total cost still requires the paired benchmark in
 [the upgrade plan](../plans/prd-grill.md); no equivalence result is claimed.
+
+
+## Compile and approve intent
+
+Use named EARS requirements in the PRD and describe their measurable checks in
+a separate assertion manifest. The same requirement can have several checks.
+The compiler produces a SpecLine draft and a receipt with links in both
+directions between requirement IDs and assertions.
+
+```json
+{
+  "schema": "factory.prd-assertions.v1",
+  "assertions": [
+    {
+      "id": "qualifying-shipping",
+      "requirement_id": "REQ-SHIPPING",
+      "given": "the cart meets the free-shipping threshold",
+      "when": "checkout totals the cart",
+      "metric": "shipping_cents",
+      "expected": 0,
+      "counterexample": 500,
+      "counterexample_reason": "The cart qualifies, but the customer is charged shipping.",
+      "test": "tests/test_checkout.py::test_free_shipping"
+    }
+  ]
+}
+```
+
+```powershell
+factory prd intent PRD.md --assertions assertions.json --root . --json
+```
+
+The generated spec and receipt are stored under
+`.factory/prd-intents/<draft_sha256>/`. Structural findings block sealing.
+The receipt names open review findings and preserves optional `model_leads` as
+advice. The exact test selector is recorded at intake. ForgeLine and First Proof
+evidence is pending until the tests and challenges are run.
+
+Use `domain` to select `fintech`, `healthtech`, `mobile`, or `saas`. Each required
+domain obligation must appear as `domain_evidence` on a testable assertion.
+The receipt identifies the relevant brick for each obligation.
+
+A human records the exact draft hash in a `factory.receipt.prd-intent-approval.v1`
+receipt with `id`, `version`, `approved_by`, `approval_rationale`, and
+`scope_paths`. For an unresolved review finding, include its `finding_id` and
+a specific explanation in a `waivers` entry. Structural blockers require
+corrected input. The designated reviewer signs the approval with the existing
+`factory receipt sign` command.
+
+```powershell
+factory prd seal-intent .factory/prd-intents/<draft_sha256>/draft.json --approval approval.json --signer reviewer@example.com --issuer https://issuer.example.com --out .factory/oracles/checkout.json
+```
+
+Set the signer and issuer from the team's trusted approval policy. The sealer
+verifies the exact approval and bundle and binds their hashes, the live PRD,
+the assertion manifest, and the generated spec into the existing Oracle
+contract. Use its path and hash in the release contract for Assembly and
+AppForge evidence checks. A changed source makes the bound Oracle verification
+fail. Pass the previous draft or sealed Oracle path with `--previous` to see
+which requirements were added, removed, or changed before approving again.
+
+The seal records reviewable, falsifiable intent and test targets. Runtime
+correctness still depends on executing those tests and reviewing the evidence.

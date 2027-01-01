@@ -7,11 +7,24 @@ correctness or release readiness.
 
 from __future__ import annotations
 
+import ast
+from contextlib import contextmanager
+from .test_callback_closure import (
+    record_prefetched_tree as record_prefetched_tree,
+    scan_prefetched_trees as scan_prefetched_trees,
+    take_prefetched_tree as take_prefetched_tree,
+)
+from functools import lru_cache
+import gc
 from hashlib import sha256
 import json
+import os
 from pathlib import Path, PureWindowsPath
 import re
+import stat
+import sys
 import tempfile
+from threading import RLock
 import unicodedata
 import uuid
 from typing import Any
@@ -1498,3 +1511,486 @@ def build_audit_fingerprint(
     if out_path is not None:
         _write_fingerprint(workspace, out_path, result)
     return result
+
+
+_NATIVE_OBSERVATION_KEYS = ("code", "path", "line", "column", "end_line", "end_column")
+_NATIVE_OBSERVATION_SCHEMA = "factory.native-observation-retention.v3"
+
+
+def retain_native_observations(tree, path, findings):
+    """Index complete producer reports by finding on their source generation."""
+    model = getattr(tree, "_security_source_model", None)
+    raw = model.source_bytes.get(path) if model is not None else None
+    if (
+        isinstance(raw, bytes)
+        and model.snapshots.get(path) is tree
+        and model.validate(path)
+    ):
+        grouped = {}
+        for row in findings:
+            if row.get("facts", {}).get("security_precondition"):
+                identity = tuple(row.get(key) for key in _NATIVE_OBSERVATION_KEYS)
+                grouped.setdefault(identity, []).append(
+                    {
+                        **dict(zip(_NATIVE_OBSERVATION_KEYS, identity)),
+                        "security_precondition": row["facts"]["security_precondition"],
+                    }
+                )
+        entries = {}
+        for identity, rows in grouped.items():
+            encoded = json.dumps(rows, sort_keys=True, ensure_ascii=True)
+            entries[identity] = {
+                "count": len(rows),
+                "sha256": sha256(encoded.encode()).hexdigest(),
+                "chunks": tuple(
+                    encoded[i : i + 64000] for i in range(0, len(encoded), 64000)
+                ),
+            }
+        tree._secondary_native_observations = (
+            raw,
+            {
+                "schema": _NATIVE_OBSERVATION_SCHEMA,
+                "count": sum(entry["count"] for entry in entries.values()),
+                "entries": entries,
+                "index_sha256": _native_observation_index_digest(entries),
+            },
+        )
+
+
+def _native_observation_index_digest(entries):
+    rows = [(key, entry["count"], entry["sha256"]) for key, entry in entries.items()]
+    if any(
+        not isinstance(key, tuple) or len(key) != len(_NATIVE_OBSERVATION_KEYS)
+        for key, _, _ in rows
+    ):
+        raise ValueError("invalid native observation identity key")
+    return sha256(json.dumps(rows, ensure_ascii=True).encode()).hexdigest()
+
+
+def _native_observation_entry(payload, finding):
+    entries = payload["entries"]
+    counts = [entry["count"] for entry in entries.values()]
+    if (
+        payload["schema"] != _NATIVE_OBSERVATION_SCHEMA
+        or type(payload["count"]) is not int
+        or any(type(count) is not int or count < 1 for count in counts)
+        or sum(counts) != payload["count"]
+        or _native_observation_index_digest(entries) != payload["index_sha256"]
+    ):
+        raise ValueError("inconsistent native observation inventory")
+    return entries.get(tuple(finding.get(key) for key in _NATIVE_OBSERVATION_KEYS))
+
+
+_SCAN_GC_LOCK = RLock()
+_SCAN_GC_DEPTH = 0
+_SCAN_GC_PREVIOUS: tuple[int, int, int] | None = None
+
+
+@contextmanager
+def _scan_gc_budget(file_count: int):
+    """Refcounted, thread-safe GC threshold tuning for large Python static scans."""
+    global _SCAN_GC_DEPTH, _SCAN_GC_PREVIOUS
+    tune = (
+        file_count >= 8
+        and sys.implementation.name == "cpython"
+        and sys.version_info < (3, 14)
+    )
+    entered = False
+    with _SCAN_GC_LOCK:
+        if tune and (_SCAN_GC_DEPTH > 0 or gc.get_threshold() == (700, 10, 10)):
+            if _SCAN_GC_DEPTH == 0:
+                _SCAN_GC_PREVIOUS = gc.get_threshold()
+                gc.set_threshold(20000, 50, 50)
+            _SCAN_GC_DEPTH += 1
+            entered = True
+    try:
+        yield
+    finally:
+        if entered:
+            with _SCAN_GC_LOCK:
+                _SCAN_GC_DEPTH -= 1
+                if _SCAN_GC_DEPTH == 0 and _SCAN_GC_PREVIOUS is not None:
+                    gc.set_threshold(*_SCAN_GC_PREVIOUS)
+                    _SCAN_GC_PREVIOUS = None
+
+
+def _yaml_source_map(context):
+    return context[1] if isinstance(context, tuple) and len(context) == 2 else None
+
+
+class _ScanBuiltinOwner:
+    """Dynamic scan-context owner so clearing _security_source_model invalidates reuse."""
+
+    __slots__ = (
+        "_security_source_context",
+        "_security_oracle_context",
+        "_security_builtin_identity_cache",
+        "_fallback_model",
+    )
+
+    def __init__(self, src_ctx, ctx, fallback_model):
+        self._security_source_context = src_ctx
+        self._security_oracle_context = ctx
+        self._security_builtin_identity_cache = {}
+        self._fallback_model = fallback_model
+
+    @property
+    def _security_source_model(self):
+        ctx = self._security_oracle_context
+        if type(ctx) is dict and "_security_source_model" in ctx:
+            return ctx.get("_security_source_model")
+        return self._fallback_model
+
+
+def cached_yaml_argument_escapes(module, helpers, *, root=None):
+    """Share the YAML argument-escape predicate across files sharing one scan source map."""
+    consumer_fn, readonly_fn = helpers[0], helpers[1]
+    ctx = getattr(module, "_security_oracle_context", None)
+    src_ctx = getattr(module, "_security_source_context", None)
+    batch_index = (
+        ctx.get("_security_provider_batch_index") if type(ctx) is dict else None
+    )
+    sources = _yaml_source_map(src_ctx)
+    shared = isinstance(batch_index, dict) and isinstance(sources, dict)
+    owner = module
+    if shared:
+        key = (
+            "yaml_arg_escapes",
+            root,
+            id(sources),
+            tuple((fn, getattr(fn, "__code__", None)) for fn in helpers),
+        )
+        snap = tuple(sources.items())
+        hit = batch_index.get(key)
+        if hit is not None and hit[0] == snap:
+            return hit[1]
+        owner = _ScanBuiltinOwner(
+            src_ctx, ctx, getattr(module, "_security_source_model", None)
+        )
+
+    def argument_escapes(node, local_aliases, parents):
+        consumer = consumer_fn(node, local_aliases, parents)
+        return consumer is None and not readonly_fn(node, local_aliases, parents, owner)
+
+    argument_escapes._only_provider_root = root
+    if shared:
+        argument_escapes._pure_provider_predicate = (
+            "yaml_arg_escapes_v2",
+            id(sources),
+            root,
+        )
+        if len(batch_index) < 512:
+            batch_index[key] = (snap, argument_escapes)
+    return argument_escapes
+
+
+_IS_NT = os.name == "nt"
+
+
+def _probe_name(name):
+    return name.casefold() if _IS_NT else name
+
+
+def _scan_dir_names(parent: Path, root_resolved: Path) -> frozenset[str] | None:
+    """Return directory entry names for a real in-root directory, or None to fall back."""
+    try:
+        st = os.lstat(parent)
+        if not stat.S_ISDIR(st.st_mode):
+            return None
+        resolved = parent.resolve()
+        if not resolved.is_relative_to(root_resolved):
+            return None
+        if not stat.S_ISDIR(os.lstat(parent).st_mode):
+            return None
+        with os.scandir(parent) as it:
+            return frozenset(_probe_name(entry.name) for entry in it)
+    except OSError:
+        return None
+
+
+def _directory_miss(batch, path):
+    if getattr(batch, "_dir_cache", None) is None:
+        batch._dir_cache = {}
+    dirs = batch._dir_cache
+    parent = path.parent
+    key = str(parent)
+    if key not in dirs and len(dirs) < 2048:
+        dirs[key] = (parent, _scan_dir_names(parent, batch.resolved))
+    names = dirs.get(key, (None, None))[1]
+    lookup = _probe_name(path.name)
+    if names is None or lookup in names:
+        return False
+    if len(batch.probes) < 16384:
+        if getattr(batch, "_dir_misses", None) is None:
+            batch._dir_misses = {}
+        batch._dir_misses.setdefault(key, set()).add(lookup)
+    return True
+
+
+def batch_probe_import_path(batch, path: Path, root: Path, stock_code):
+    """Fast directory-indexed live probe preserving exact symlink/in-root checks."""
+    key = str(path)
+    if key in batch.probes:
+        return batch.probes[key][1]
+    name = path.name
+    indexed_miss = (
+        getattr(batch.helper, "__code__", None) is stock_code
+        and root == batch.resolved
+        and len(batch.probes) < 16384
+        and name not in {"", ".", ".."}
+        and _directory_miss(batch, path)
+    )
+    result = None if indexed_miss else batch.helper(path, root)
+    if len(batch.probes) < 16384:
+        batch.probes[key] = (path, result)
+    return result
+
+
+def _probe_is_verified_miss(path: Path, expected, misses_by_dir: dict) -> bool:
+    if expected is not None:
+        return False
+    missed = misses_by_dir.get(str(path.parent))
+    if not missed:
+        return False
+    return _probe_name(path.name) in missed
+
+
+def batch_probes_current(batch, stock_code) -> bool:
+    """Verify no probed hit changed and no probed miss appeared on disk."""
+    if not batch._stable():
+        return False
+    misses_by_dir = getattr(batch, "_dir_misses", None) or {}
+    if getattr(batch.helper, "__code__", None) is not stock_code:
+        misses_by_dir = {}
+    dirs = getattr(batch, "_dir_cache", {})
+    for pkey, missing_names in misses_by_dir.items():
+        live_names = _scan_dir_names(dirs[pkey][0], batch.resolved)
+        if live_names is None or not missing_names.isdisjoint(live_names):
+            return False
+    for path, expected in batch.probes.values():
+        if _probe_is_verified_miss(path, expected, misses_by_dir):
+            continue
+        if batch.helper(path, batch.resolved) != expected:
+            return False
+    return batch._stable()
+
+
+def _db_collect_node_mutation(n, mutated, import_names_fn):
+    if isinstance(n, ast.Name):
+        if isinstance(n.ctx, (ast.Store, ast.Del)):
+            mutated.add(n.id)
+    elif isinstance(n, ast.arg):
+        mutated.add(n.arg)
+    elif isinstance(n, ast.Attribute):
+        if isinstance(n.ctx, (ast.Store, ast.Del)) and isinstance(n.value, ast.Name):
+            mutated.add(n.value.id)
+    elif isinstance(n, ast.Call):
+        if (
+            isinstance(n.func, ast.Name)
+            and n.func.id in {"setattr", "delattr"}
+            and n.args
+            and isinstance(n.args[0], ast.Name)
+        ):
+            mutated.add(n.args[0].id)
+    elif isinstance(n, (ast.Import, ast.ImportFrom)):
+        mutated.update(import_names_fn(n))
+        return isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names)
+    elif isinstance(n, (ast.Global, ast.Nonlocal)):
+        mutated.update(n.names)
+    return False
+
+
+def db_module_name_facts(nodes, scope, import_names_fn):
+    """Build single-pass (def_counts, mutated_names, has_star) cached in _DB_PROJECTION."""
+    if scope is not None:
+        cache = getattr(scope, "name_facts", None)
+        if cache is None:
+            cache = {}
+            scope.name_facts = cache
+        hit = cache.get(id(nodes))
+        if hit is not None and hit[0] is nodes:
+            return hit[1]
+    def_counts, mutated, has_star = {}, set(), False
+    def_types = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    for n in nodes:
+        if isinstance(n, def_types):
+            def_counts[n.name] = def_counts.get(n.name, 0) + 1
+        elif _db_collect_node_mutation(n, mutated, import_names_fn):
+            has_star = True
+    facts = (def_counts, frozenset(mutated), has_star)
+    if scope is not None:
+        scope.name_facts[id(nodes)] = (nodes, facts)
+    return facts
+
+
+@lru_cache(maxsize=256)
+def _compiled_root_word_re(literal: bytes) -> re.Pattern[bytes]:
+    # Lead with a literal so search can skip to candidates. At the end of the
+    # match, a word byte followed by that same literal means a joined left edge.
+    word = re.escape(literal)
+    return re.compile(word + rb"(?!\w)(?<!\w" + word + rb")")
+
+
+def foreign_root_absent_ascii(data: bytes, literal: bytes) -> bool:
+    """Return True when ASCII `literal` does not appear as a whole identifier in `data`."""
+    if literal not in data:
+        return True
+    return _compiled_root_word_re(literal).search(data) is None
+
+
+def _encoding_store(store, epoch):
+    enc_cache = store if type(store) is dict else None
+    if enc_cache is None and getattr(epoch, "active", False):
+        enc_cache = getattr(epoch, "encoding_cache", None)
+        if enc_cache is None:
+            enc_cache = {}
+            epoch.encoding_cache = enc_cache
+    return enc_cache
+
+
+def cached_utf8_ascii_flags(data, source_hash, store, epoch, detect_encoding, bytes_io):
+    """Cache (is_utf8, is_ascii) inside a scan batch store or active fingerprint epoch."""
+    enc_cache = _encoding_store(store, epoch)
+    cache_key = None
+    if enc_cache is not None and type(data) is bytes:
+        cache_key = (
+            "__utf8_ascii__",
+            source_hash,
+            len(data),
+            detect_encoding,
+            getattr(detect_encoding, "__code__", None),
+            bytes_io,
+        )
+        hit = enc_cache.get(cache_key)
+        if hit is not None and hit[0] == data:
+            return hit[1]
+    try:
+        encoding, _ = detect_encoding(bytes_io(data).readline)
+    except SyntaxError:
+        return None
+    flags = (encoding == "utf-8", data.isascii())
+    if cache_key is not None and len(enc_cache) < 4096:
+        enc_cache[cache_key] = (data, flags)
+    return flags
+
+
+def scan_retention_options(stats, files):
+    """Keep a supervised scan's input and cache identity within the 32 MiB worker envelope."""
+    # A file is bounded at 1,000,000 bytes. Smaller batches fit the ordinary 16 MiB.
+    if isinstance(stats, dict) and len(files) >= 17:
+        return {"retention_limit": 32 * 1024 * 1024}
+    return {}
+
+
+def consume_prescan_inputs(
+    stats, root, files, read_inputs, read_config, *, cache_enabled=True
+):
+    """Consume one-shot pre-scan manifest/config only for an exact same-scan match."""
+    bundle = stats.pop("_prescan", None) if isinstance(stats, dict) else None
+    if (
+        cache_enabled
+        and isinstance(bundle, tuple)
+        and bundle[0] == root
+        and bundle[1] == tuple(files)
+    ):
+        sb, bindings, manifest, safe = bundle[2]
+        types, cfg_bindings, cfg_id, cfg_valid, benchmarks = bundle[3]
+        return (dict(sb), list(bindings), list(manifest), safe), (
+            set(types),
+            list(cfg_bindings),
+            cfg_id,
+            cfg_valid,
+            benchmarks,
+        )
+    return read_inputs(), read_config()
+
+
+def _file_contract_targets(tree, imports, snapshots):
+    targets = set()
+    for child in tree.body:
+        if not isinstance(child, ast.ClassDef) or child.decorator_list:
+            continue
+        for base in child.bases:
+            if isinstance(base, ast.Name) and base.id in imports:
+                source, symbol = imports[base.id]
+                if symbol is not None and source in snapshots:
+                    targets.add((source, symbol))
+    return targets
+
+
+def select_contract_candidates(snapshots, resolved):
+    """Return only files referencing imported base classes and files able to block them."""
+    subclass_paths, target_pairs = [], set()
+    for path, tree in snapshots.items():
+        imports = resolved[path]
+        if not imports:
+            continue
+        found = _file_contract_targets(tree, imports, snapshots)
+        if found:
+            subclass_paths.append(path)
+            target_pairs.update(found)
+    if not target_pairs:
+        return [], set(), set(), []
+    target_sources = {source for source, _ in target_pairs}
+    needed = set(subclass_paths) | {
+        path
+        for path in snapshots
+        if any(
+            (src, sym) in target_pairs or (sym is None and src in target_sources)
+            for src, sym in resolved[path].values()
+        )
+    }
+    ordered = [p for p in snapshots if p in needed]
+    return subclass_paths, target_pairs, target_sources, ordered
+
+
+def _append_ast_children_fast(node, append, extend, stock_fields: bool):
+    nt = type(node)
+    if nt is ast.Name:
+        return
+    ndict = node.__dict__
+    if not stock_fields or "_fields" in ndict or nt.__module__ != "ast":
+        extend(ast.iter_child_nodes(node))
+        return
+    ast_cls, list_cls = ast.AST, list
+    for field in nt._fields:
+        value = ndict.get(field)
+        if isinstance(value, list_cls):
+            for item in value:
+                if isinstance(item, ast_cls):
+                    append(item)
+        elif isinstance(value, ast_cls):
+            append(value)
+
+
+def fast_stable_import_index(tree, track_fn, stock_fields: bool):
+    """Build (imports, unstable, module_calls) in one iterative pass with minimal overhead."""
+    imports, unstable, module_calls = {}, set(), {}
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            track_fn(stmt, unstable, module_calls, imports)
+    pending = [tree]
+    pop, append, extend = pending.pop, pending.append, pending.extend
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    relevant = (ast.Call, ast.Attribute, *defs)
+    store_del = (ast.Store, ast.Del)
+    while pending:
+        node = pop()
+        if isinstance(node, relevant):
+            track_fn(node, unstable, module_calls)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, store_del):
+            unstable.add(node.id)
+        _append_ast_children_fast(node, append, extend, stock_fields)
+    return imports, unstable, module_calls
+
+
+def _push_ast_children(node, pending, stock):
+    if not stock or "_fields" in node.__dict__ or type(node).__module__ != "ast":
+        pending.extend(ast.iter_child_nodes(node))
+        return
+    for field in node._fields:
+        value = node.__dict__.get(field)
+        if isinstance(value, list):
+            pending.extend(item for item in value if isinstance(item, ast.AST))
+        elif isinstance(value, ast.AST):
+            pending.append(value)

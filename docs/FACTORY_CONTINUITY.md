@@ -111,5 +111,5 @@ or enterprise claim, the remaining independent units include authenticated
 identity lifecycle, tenant isolation under the hosted store, purpose policy
 mutation testing, encrypted record authority and erasure, external anchoring,
 and a separate cross-language verifier. The governing plan is
-[Memory Platform plan](MEMORY_PLATFORM_PRD.md); its labels must not be advanced without the
+[Memory Platform plan](archive/MEMORY_PLATFORM.md#docs-memory-platform-prd-md); its labels must not be advanced without the
 specified exit evidence.

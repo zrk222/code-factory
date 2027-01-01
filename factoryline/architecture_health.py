@@ -5,13 +5,20 @@ from __future__ import annotations
 import json
 import hashlib
 import fnmatch
+import os
 import re
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from .architecture_guard import file_size_report as evaluate_file_size_guard
+from .architecture_guard import (
+    file_size_report as evaluate_file_size_guard,
+    find_oversized_tracked_files,
+    measure_import_coupling,
+    module_regressions,
+    tracked_file_sizes,
+)
 
 DEFAULT_POLICY_NAME = "architecture-policy.json"
 DOCUMENTATION_INDEX_NAME = "docs/DOCUMENTATION_INDEX.json"
@@ -52,9 +59,14 @@ def _tracked_files(root: Path) -> list[Path]:
     ]
 
 
-def _relative_tracked_paths(root: Path, files: list[Path] | None = None) -> list[str]:
+def _relative_tracked_paths(
+    root: Path,
+    files: list[Path] | None = None,
+    sizes: dict[Path, int] | None = None,
+) -> list[str]:
     files = _tracked_files(root) if files is None else files
-    return [path.relative_to(root).as_posix() for path in files if path.exists()]
+    present = tracked_file_sizes(files) if sizes is None else sizes
+    return [path.relative_to(root).as_posix() for path in files if path in present]
 
 
 def _version(root: Path) -> str | None:
@@ -684,8 +696,18 @@ def _matches_release_tag_prefix(name: str, prefix: str) -> bool:
     )
 
 
+def core_tag_version(tag: str) -> str | None:
+    """Return the PEP 440 version a core tag names: v1.0.0-rc1 -> 1.0.0rc1."""
+    match = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)(?:-rc([1-9][0-9]*))?", tag)
+    if match is None:
+        return None
+    return match.group(1) + (f"rc{match.group(2)}" if match.group(2) else "")
+
+
 def _candidate_tag_pattern(prefix: str, channel: str) -> str:
-    revision = r"(?:\+build\.[1-9][0-9]*)?" if channel != "core" else ""
+    revision = (
+        r"(?:\+build\.[1-9][0-9]*)?" if channel != "core" else r"(?:-rc[1-9][0-9]*)?"
+    )
     return re.escape(prefix) + r"[0-9]+\.[0-9]+\.[0-9]+" + revision
 
 
@@ -709,6 +731,7 @@ def _release_cadence_status(
     candidate_tag: str | None = None,
     channel: str = "core",
     tracked_paths: list[Path] | None = None,
+    relative_paths: list[str] | None = None,
 ) -> dict[str, Any]:
     root = Path(root).resolve()
     tag_prefixes = {"core": "v", "vscode": "vscode-v", "jetbrains": "jetbrains-v"}
@@ -734,7 +757,11 @@ def _release_cadence_status(
 
         if commit(f"refs/tags/{candidate_tag}^{{commit}}") != commit("HEAD"):
             raise ValueError("candidate tag must identify the checked-out commit")
-    relative = _relative_tracked_paths(root, tracked_paths)
+    relative = (
+        relative_paths
+        if relative_paths is not None
+        else _relative_tracked_paths(root, tracked_paths)
+    )
     train = _release_train(root, relative)
     cadence = train.get("cadence", {})
     if train.get("status") != "valid":
@@ -824,8 +851,10 @@ def _script_and_evidence_metrics(root: Path, relative: list[str]) -> dict[str, i
     }
 
 
-def _collect_architecture_health(root: Path, files: list[Path]) -> dict[str, Any]:
-    relative = _relative_tracked_paths(root, files)
+def _collect_architecture_health(
+    root: Path, files: list[Path], sizes: dict[Path, int] | None = None
+) -> dict[str, Any]:
+    relative = _relative_tracked_paths(root, files, sizes)
     markdown = [name for name in relative if name.lower().endswith(".md")]
     python = [name for name in relative if name.lower().endswith(".py")]
     implementation_modules = [
@@ -853,7 +882,9 @@ def _collect_architecture_health(root: Path, files: list[Path]) -> dict[str, Any
         )
     ratio = round(len(markdown) / len(python), 4) if python else None
     release_train = _release_train(root, relative)
-    cadence = _release_cadence_status(root, tracked_paths=files)
+    cadence = _release_cadence_status(
+        root, tracked_paths=files, relative_paths=relative
+    )
     return {
         "schema": "factory.architecture-health.v1",
         "root": str(root),
@@ -1040,12 +1071,29 @@ def _budget_regressions(
     metrics: dict[str, Any], budgets: dict[str, Any]
 ) -> list[dict[str, Any]]:
     findings = []
+    if "max_d_module_ratio" in budgets:
+        limit = budgets["max_d_module_ratio"]
+        if type(limit) not in (int, float) or not 0 <= limit <= 1:
+            raise ArchitectureHealthError("max_d_module_ratio must be between 0 and 1")
+        share = metrics.get("d_module_ratio", 0)
+        if share is None or share > limit:
+            findings.append(
+                _finding(
+                    "E_ARCH_D_MODULE_RATIO",
+                    "BLOCKER",
+                    f"D or worse module share unavailable or above {limit:.2%}.",
+                    "Reduce the weakest modules' size, dependencies or cycle membership.",
+                    blocking=True,
+                )
+            )
     for key, budget_key in (
         ("markdown_files", "max_markdown_files"),
         ("python_files", "max_python_files"),
         ("cli_lines", "max_cli_lines"),
         ("cli_command_declarations", "max_cli_command_declarations"),
         ("core_modules", "max_core_modules"),
+        ("largest_import_cycle", "max_import_cycle"),
+        ("function_local_imports", "max_function_local_imports"),
         ("production_script_lines", "max_production_script_lines"),
         ("largest_production_script_lines", "max_production_script_module_lines"),
         ("evidence_tree_bytes", "max_evidence_tree_bytes"),
@@ -1285,14 +1333,59 @@ def evaluate_architecture_health(
     policy_path = (policy_path or (root / DEFAULT_POLICY_NAME)).resolve()
     policy_bytes, policy = _load_architecture_policy(policy_path)
     tracked_paths = _tracked_files(root)
-    snapshot = _collect_architecture_health(root, tracked_paths)
+    sizes = tracked_file_sizes(tracked_paths)
+    snapshot = _collect_architecture_health(root, tracked_paths, sizes)
     metrics = snapshot["metrics"]
     budgets = policy.get("budgets", {})
     file_size_report, file_size_findings = evaluate_file_size_guard(
         root, policy, tracked_paths=tracked_paths, finding=_finding
     )
     metrics["file_size_guard"] = file_size_report
+    modularity: dict[str, Any] = {}
+    metrics["import_coupling"] = measure_import_coupling(
+        root / "factoryline", report=modularity
+    )
+    metrics["largest_import_cycle"] = metrics["import_coupling"]["largest_import_cycle"]
+    metrics["function_local_imports"] = metrics["import_coupling"][
+        "function_local_imports"
+    ]
+    metrics["modularity"] = modularity
+    metrics["at_capacity"] = [
+        key
+        for key, value in budgets.items()
+        if key.startswith("max_")
+        and value is not None
+        and metrics.get(key[4:]) == value
+    ]
+    oversized = find_oversized_tracked_files(root, tracked_paths, sizes=sizes)
+    metrics["oversized_tracked_files"] = oversized
+    counts = modularity["counts"]
+    total = sum(counts.values())
+    metrics["d_module_ratio"] = (counts["D"] + counts["F"]) / total if total else None
     regressions = _budget_regressions(metrics, budgets)
+    if baseline := os.environ.get("FACTORY_MODULE_BASELINE"):
+        drops = module_regressions(Path(baseline), modularity)
+        metrics["module_regressions"] = drops
+        regressions.extend(
+            _finding(
+                "E_ARCH_MODULE_REGRESSION",
+                "BLOCKER",
+                drop,
+                "Reduce this module's size or coupling before merging.",
+                blocking=True,
+            )
+            for drop in drops
+        )
+    if oversized:
+        regressions.append(
+            _finding(
+                "E_ARCH_OVERSIZED_TRACKED_FILE",
+                "BLOCKER",
+                f"Oversized tracked file: {oversized[0]['path']}",
+                "Remove large scratch data or convert to asset storage.",
+                blocking=True,
+            )
+        )
     regressions.extend(file_size_findings)
     regressions.extend(_integrity_regressions(metrics, policy))
     regressions.extend(_changelog_regressions(root, metrics, policy))

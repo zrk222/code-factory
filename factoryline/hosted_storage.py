@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime
+from functools import lru_cache
 import json
+import os
+import re
+from types import MethodType
 import uuid
-from typing import Any, Callable, Iterator
+from typing import Any, Iterator
 
 from .control_plane import Principal, canonical_json, sha256
 from .pr_assurance import PRAssuranceError, PullRequestEvent, github_check_request
@@ -14,6 +20,111 @@ from .pr_assurance import PRAssuranceError, PullRequestEvent, github_check_reque
 
 POSTGRES_SCHEMA = "factory.hosted-pr-assurance.postgres.v1"
 MAX_OUTBOX_ATTEMPTS = 25
+SUPPORT_EVIDENCE = frozenset(
+    {
+        "named_support_owner",
+        "monitored_escalation_channel",
+        "production_telemetry",
+        "dependency_failure_mapping",
+        "tested_restore_drill",
+        "approved_legal_security_privacy_terms",
+        "signed_order_form",
+    }
+)
+
+
+def validate_operations_policy(body: dict) -> None:
+    """Require the complete policy on each edit, including explicit evidence clearing."""
+    fields = {
+        "expected_revision",
+        "pause_approvals",
+        "require_approver_role",
+        "max_approval_age_minutes",
+        "support_evidence",
+    }
+    if set(body) != fields:
+        raise PRAssuranceError(
+            "E_POLICY_INVALID", "supply all and only the documented policy fields"
+        )
+    for key, low, high in (
+        ("expected_revision", 0, 2**63 - 2),
+        ("max_approval_age_minutes", 1, 43200),
+    ):
+        if type(body[key]) is not int or not low <= body[key] <= high:
+            raise PRAssuranceError("E_POLICY_INVALID", f"invalid {key}")
+    if any(
+        type(body[k]) is not bool for k in ("pause_approvals", "require_approver_role")
+    ):
+        raise PRAssuranceError("E_POLICY_INVALID", "approval settings must be booleans")
+    _validate_support(body["support_evidence"])
+
+
+def _validate_support(refs):
+    if not isinstance(refs, dict) or not refs.keys() <= SUPPORT_EVIDENCE:
+        raise PRAssuranceError("E_POLICY_INVALID", "unsupported evidence reference")
+    for pin in refs.values():
+        if not isinstance(pin, str) or not re.fullmatch("[0-9a-f]{64}", pin):
+            raise PRAssuranceError(
+                "E_POLICY_INVALID", "evidence must use SHA-256 digests"
+            )
+
+
+def delivery_policy(cursor, tenant_id, *, edit=False):
+    """Serialize even the first policy insert against concurrent approval decisions."""
+    checked_cursor(cursor).execute(
+        "SELECT pg_advisory_xact_lock(hashtext(%s))"
+        if edit
+        else "SELECT pg_advisory_xact_lock_shared(hashtext(%s))",
+        (tenant_id,),
+    )
+    checked_cursor(cursor).execute(
+        """SELECT revision, policy_json, policy_sha256 FROM factory_delivery_policies
+           WHERE tenant_id=%s ORDER BY revision DESC LIMIT 1""",
+        (tenant_id,),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    revision, policy, pin = row
+    if (
+        policy.get("tenant_id") != tenant_id
+        or policy.get("revision") != revision
+        or sha256(canonical_json(policy)) != pin
+    ):
+        raise PRAssuranceError(
+            "E_DATABASE_POLICY", "stored policy does not match its digest"
+        )
+    fields = {
+        key: value
+        for key, value in policy.items()
+        if key not in ("revision", "tenant_id")
+    }
+    try:
+        validate_operations_policy({**fields, "expected_revision": revision - 1})
+    except PRAssuranceError as exc:
+        raise PRAssuranceError("E_DATABASE_POLICY", "stored policy is invalid") from exc
+    return {**policy, "policy_sha256": pin}
+
+
+def _enforce_policy(cursor, principal, policy, created_at, decision):
+    if not policy or decision != "approved":
+        return
+    if policy["pause_approvals"]:
+        raise PRAssuranceError(
+            "E_APPROVAL_PAUSED", "tenant policy pauses new approvals"
+        )
+    if policy["require_approver_role"] and "approver" not in principal.roles:
+        raise PRAssuranceError(
+            "E_ACTION_DENIED", "tenant policy requires the approver role"
+        )
+    checked_cursor(cursor).execute(
+        "SELECT clock_timestamp() - %s BETWEEN interval '0 seconds' AND make_interval(mins => %s)",
+        (created_at, policy["max_approval_age_minutes"]),
+    )
+    if cursor.fetchone()[0] is not True:
+        raise PRAssuranceError(
+            "E_APPROVAL_EXPIRED", "request is stale, submit fresh evidence"
+        )
 
 
 def _validate_decision(principal: Principal, decision: str, reason: str) -> None:
@@ -114,6 +225,20 @@ CREATE TABLE IF NOT EXISTS factory_oidc_uses (
     used_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (issuer, jti)
 );
+ALTER TABLE factory_pr_deliveries ADD COLUMN IF NOT EXISTS policy_sha256 TEXT;
+CREATE TABLE IF NOT EXISTS factory_delivery_policies (
+    tenant_id TEXT NOT NULL,
+    revision BIGINT NOT NULL CHECK (revision > 0),
+    policy_json JSONB NOT NULL,
+    policy_sha256 TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, revision)
+);
+ALTER TABLE factory_delivery_policies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE factory_delivery_policies FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS factory_policy_tenant ON factory_delivery_policies;
+CREATE POLICY factory_policy_tenant ON factory_delivery_policies
+  USING (tenant_id = current_setting('factory.tenant_id', true))
+  WITH CHECK (tenant_id = current_setting('factory.tenant_id', true));
 CREATE TABLE IF NOT EXISTS factory_check_outbox (
     outbox_id UUID PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -128,6 +253,9 @@ CREATE TABLE IF NOT EXISTS factory_check_outbox (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     published_at TIMESTAMPTZ
 );
+CREATE INDEX IF NOT EXISTS factory_outbox_window ON factory_check_outbox (tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS factory_outbox_backlog ON factory_check_outbox (tenant_id, created_at)
+  WHERE state <> 'published';
 ALTER TABLE factory_pr_deliveries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE factory_pr_deliveries FORCE ROW LEVEL SECURITY;
 ALTER TABLE factory_oidc_uses ENABLE ROW LEVEL SECURITY;
@@ -162,14 +290,177 @@ class OutboxRecord:
     attempts: int
 
 
-def _default_connect(dsn: str):
+@lru_cache(maxsize=1)
+def _native_driver():
     try:
         import psycopg
+
+        Connection, Cursor = psycopg.connection.Connection, psycopg.cursor.Cursor
     except ImportError as exc:  # pragma: no cover - depends on optional install
         raise PRAssuranceError(
             "E_HOSTED_DEPENDENCY", "install factoryline-code-factory[hosted]"
         ) from exc
-    return psycopg.connect(dsn)
+    return psycopg, Connection, Cursor, Connection.connect.__func__, Cursor.execute
+
+
+def _postgres_driver():
+    psycopg, Connection, Cursor, connect, execute = _native_driver()
+    if (
+        psycopg.Connection is not Connection
+        or psycopg.Cursor is not Cursor
+        or type(psycopg.connect) is not MethodType
+        or psycopg.connect.__self__ is not Connection
+        or psycopg.connect.__func__ is not connect
+        or Cursor.execute is not execute
+    ):
+        raise PRAssuranceError("E_DATABASE", "unexpected PostgreSQL driver")
+    return psycopg
+
+
+@dataclass(frozen=True, slots=True)
+class PostgresAdapter:
+    """Connection options only. The store owns the native driver and session."""
+
+    timezone: str | None = None
+
+    def __post_init__(self):
+        if self.timezone is not None and (
+            type(self.timezone) is not str
+            or not re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", self.timezone)
+        ):
+            raise PRAssuranceError("E_DATABASE_CONFIG", "invalid session timezone")
+
+
+def _checked_connection(db, *, idle):
+    pg = _postgres_driver()
+    status = pg.pq.TransactionStatus
+    if (
+        type(db) is not pg.Connection
+        or db.closed
+        or db.autocommit
+        or db.cursor_factory is not pg.Cursor
+        or db.row_factory is not pg.rows.tuple_row
+        or db.info.transaction_status != (status.IDLE if idle else status.INTRANS)
+    ):
+        raise PRAssuranceError("E_DATABASE", "invalid PostgreSQL session")
+    return db
+
+
+def _open_postgres(dsn, adapter):
+    if type(adapter) is not PostgresAdapter or type(dsn) is not str or not dsn.strip():
+        raise PRAssuranceError(
+            "E_DATABASE_CONFIG", "checked PostgreSQL adapter required"
+        )
+    pg = _postgres_driver()
+    if adapter.timezone is not None:
+        options = pg.conninfo.conninfo_to_dict(dsn).get(
+            "options", os.getenv("PGOPTIONS", "")
+        )
+        dsn = pg.conninfo.make_conninfo(
+            dsn, options=f"{options} -c TimeZone={adapter.timezone}"
+        )
+    db = pg.connect(dsn)
+    try:
+        _checked_connection(db, idle=True)
+        if (
+            adapter.timezone
+            and db.info.parameter_status("TimeZone") != adapter.timezone
+        ):
+            raise PRAssuranceError("E_DATABASE", "session timezone was not applied")
+    except Exception:
+        if type(db) is pg.Connection:
+            db.close()
+        raise
+    return db
+
+
+def _bound_value(value):
+    if value is None or any(
+        type(value) is cls for cls in (str, int, bool, datetime, uuid.UUID)
+    ):
+        return value
+    if type(value) is list:
+        ids = value.copy()
+        if ids and all(type(v) is uuid.UUID for v in ids):
+            return ids
+    raise PRAssuranceError("E_DATABASE", "invalid PostgreSQL parameter")
+
+
+def _checked_bindings(sql, params):
+    if type(sql) is not str or not sql.strip() or "\0" in sql:
+        raise PRAssuranceError("E_DATABASE", "invalid PostgreSQL statement")
+    if params is None:
+        if "%" in sql:
+            raise PRAssuranceError("E_DATABASE", "missing PostgreSQL parameters")
+        return None
+    if (
+        type(params) is not tuple
+        or sql.count("%s") != len(params)
+        or "%" in sql.replace("%s", "")
+    ):
+        raise PRAssuranceError("E_DATABASE", "invalid PostgreSQL bindings")
+    return tuple(_bound_value(v) for v in params)
+
+
+_active_session = ContextVar("hosted_postgres_session", default=None)
+_active_cursor = ContextVar("hosted_postgres_cursor", default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class _HostedCursor:
+    db: Any
+    native: Any
+
+    def execute(self, sql, params=None):
+        params = _checked_bindings(sql, params)
+        native = checked_cursor(self).native
+        Cursor = _postgres_driver().Cursor
+
+        Cursor.execute(native, sql, params)
+
+    def fetchone(self):
+        return self.native.fetchone()
+
+    def fetchall(self):
+        return self.native.fetchall()
+
+    @property
+    def rowcount(self):
+        return self.native.rowcount
+
+
+def checked_cursor(cursor):
+    """Recheck the active owner after the caller has evaluated SQL and parameters."""
+    if (
+        type(cursor) is not _HostedCursor
+        or _active_cursor.get() is not cursor
+        or _active_session.get() is not cursor.db
+    ):
+        raise PRAssuranceError("E_DATABASE", "unbound PostgreSQL cursor")
+    native = cursor.native
+    if (
+        type(native) is not _postgres_driver().Cursor
+        or native.closed
+        or native.row_factory is not _postgres_driver().rows.tuple_row
+        or native.connection is not cursor.db
+    ):
+        raise PRAssuranceError("E_DATABASE", "invalid PostgreSQL cursor")
+    _checked_connection(cursor.db, idle=native.statusmessage is None)
+    return cursor
+
+
+@contextmanager
+def postgres_cursor(db):
+    """Yield a checked cursor scoped to the active PostgreSQL session."""
+    if db is None or _active_session.get() is not db:
+        raise PRAssuranceError("E_DATABASE", "unowned PostgreSQL session")
+    with _checked_connection(db, idle=True).cursor() as native:
+        cursor = _HostedCursor(db, native)
+        token = _active_cursor.set(cursor)
+        try:
+            yield checked_cursor(cursor)
+        finally:
+            _active_cursor.reset(token)
 
 
 def _database_error(exc: Exception, duplicate_code: str) -> PRAssuranceError:
@@ -183,18 +474,50 @@ def _database_error(exc: Exception, duplicate_code: str) -> PRAssuranceError:
 class PostgresAssuranceStore:
     """Tenant-isolated PostgreSQL store with atomic approval and Check outbox writes."""
 
-    def __init__(self, dsn: str, *, connect: Callable[[str], Any] | None = None):
-        if not dsn.strip():
+    def __init__(self, dsn: str, *, connect: PostgresAdapter | None = None):
+        if type(dsn) is not str or not dsn.strip():
             raise PRAssuranceError("E_DATABASE_CONFIG", "PostgreSQL DSN is required")
+        if connect is not None and type(connect) is not PostgresAdapter:
+            raise PRAssuranceError(
+                "E_DATABASE_CONFIG", "checked PostgreSQL adapter required"
+            )
         self.dsn = dsn
-        self.connect = connect or _default_connect
+        self._adapter = PostgresAdapter() if connect is None else connect
+
+    @property
+    def connect(self):
+        """Return the checked adapter for opening sessions for this store."""
+        return self._adapter
+
+    @contextmanager
+    def _open(self):
+        if type(self) is not PostgresAssuranceStore:
+            raise PRAssuranceError("E_DATABASE", "invalid PostgreSQL store")
+        try:
+            db = _open_postgres(self.dsn, self.connect)
+        except PRAssuranceError:
+            raise
+        except Exception as exc:
+            raise PRAssuranceError(
+                "E_DATABASE", "PostgreSQL connection failed"
+            ) from exc
+        with db:
+            token = _active_session.set(db)
+            try:
+                yield db
+            finally:
+                _active_session.reset(token)
 
     @contextmanager
     def _transaction(self, tenant_id: str | None = None) -> Iterator[tuple[Any, Any]]:
-        with self.connect(self.dsn) as db:
-            with db.cursor() as cursor:
+        with self._open() as db:
+            with postgres_cursor(db) as cursor:
                 if tenant_id is not None:
-                    cursor.execute(
+                    # A policy read following a lock wait must see the writer's commit.
+                    checked_cursor(cursor).execute(
+                        "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
+                    )
+                    checked_cursor(cursor).execute(
                         "SELECT set_config('factory.tenant_id', %s, true)", (tenant_id,)
                     )
                 yield db, cursor
@@ -203,7 +526,7 @@ class PostgresAssuranceStore:
         """Apply the idempotent schema and forced RLS policies or fail closed."""
         try:
             with self._transaction() as (_db, cursor):
-                cursor.execute(SCHEMA_SQL)
+                checked_cursor(cursor).execute(SCHEMA_SQL)
         except Exception as exc:
             raise _database_error(exc, "E_DATABASE_CONFLICT") from exc
 
@@ -211,7 +534,7 @@ class PostgresAssuranceStore:
         """Return true only when PostgreSQL accepts a minimal query."""
         try:
             with self._transaction() as (_db, cursor):
-                cursor.execute("SELECT 1")
+                checked_cursor(cursor).execute("SELECT 1")
                 return cursor.fetchone()[0] == 1
         except Exception as exc:
             raise _database_error(exc, "E_DATABASE_CONFLICT") from exc
@@ -225,7 +548,7 @@ class PostgresAssuranceStore:
             )
         try:
             with self._transaction() as (_db, cursor):
-                cursor.execute(
+                checked_cursor(cursor).execute(
                     """INSERT INTO factory_installations (installation_id, tenant_id) VALUES (%s, %s)
                        ON CONFLICT (installation_id) DO UPDATE SET tenant_id = factory_installations.tenant_id
                        RETURNING tenant_id""",
@@ -244,7 +567,7 @@ class PostgresAssuranceStore:
         """Resolve the immutable routing tenant for one GitHub installation."""
         try:
             with self._transaction() as (_db, cursor):
-                cursor.execute(
+                checked_cursor(cursor).execute(
                     "SELECT tenant_id FROM factory_installations WHERE installation_id = %s",
                     (installation_id,),
                 )
@@ -278,7 +601,7 @@ class PostgresAssuranceStore:
         retained_event = event
         try:
             with self._transaction(tenant_id) as (_db, cursor):
-                cursor.execute(
+                checked_cursor(cursor).execute(
                     "SELECT tenant_id FROM factory_installations WHERE installation_id = %s",
                     (event.installation_id,),
                 )
@@ -288,10 +611,6 @@ class PostgresAssuranceStore:
                         "E_INSTALLATION_TENANT",
                         "installation does not belong to routed tenant",
                     )
-                insert_sql = """INSERT INTO factory_pr_deliveries
-                       (tenant_id, delivery_id, installation_id, repository, pull_request, head_sha,
-                        actor, action, payload_sha256, evidence_sha256, approval_id, requester)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"""
                 insert_values = (
                     tenant_id,
                     event.delivery_id,
@@ -307,10 +626,11 @@ class PostgresAssuranceStore:
                     requester,
                 )
                 if allow_duplicate:
-                    cursor.execute(
-                        insert_sql
-                        + " ON CONFLICT (tenant_id, delivery_id) DO NOTHING"
-                        + " RETURNING approval_id, evidence_sha256",
+                    checked_cursor(cursor).execute(
+                        """INSERT INTO factory_pr_deliveries
+                       (tenant_id, delivery_id, installation_id, repository, pull_request, head_sha,
+                        actor, action, payload_sha256, evidence_sha256, approval_id, requester)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (tenant_id, delivery_id) DO NOTHING RETURNING approval_id, evidence_sha256""",
                         insert_values,
                     )
                     inserted = cursor.fetchone()
@@ -318,7 +638,7 @@ class PostgresAssuranceStore:
                         approval_id = str(inserted[0])
                         evidence_sha256 = inserted[1]
                     else:
-                        cursor.execute(
+                        checked_cursor(cursor).execute(
                             """SELECT installation_id, repository, pull_request,
                                       head_sha, actor, action, payload_sha256,
                                       evidence_sha256, approval_id
@@ -332,7 +652,13 @@ class PostgresAssuranceStore:
                         )
                         duplicate = True
                 else:
-                    cursor.execute(insert_sql, insert_values)
+                    checked_cursor(cursor).execute(
+                        """INSERT INTO factory_pr_deliveries
+                       (tenant_id, delivery_id, installation_id, repository, pull_request, head_sha,
+                        actor, action, payload_sha256, evidence_sha256, approval_id, requester)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                        insert_values,
+                    )
         except PRAssuranceError:
             raise
         except Exception as exc:  # pragma: no cover - normalized by real driver
@@ -371,14 +697,17 @@ class PostgresAssuranceStore:
         _validate_decision(principal, decision, reason)
         try:
             with self._transaction(principal.tenant_id) as (_db, cursor):
-                cursor.execute(
+                policy = delivery_policy(cursor, principal.tenant_id)
+                policy_pin = policy["policy_sha256"] if policy else None
+                checked_cursor(cursor).execute(
                     """SELECT installation_id, repository, pull_request, head_sha, actor, action,
-                              payload_sha256, evidence_sha256, requester, approval_status, delivery_id
+                              payload_sha256, evidence_sha256, requester, approval_status, delivery_id, created_at
                        FROM factory_pr_deliveries WHERE tenant_id = %s AND approval_id = %s FOR UPDATE""",
                     (principal.tenant_id, approval_id),
                 )
                 row = cursor.fetchone()
                 _require_pending(row, principal)
+                _enforce_policy(cursor, principal, policy, row[11], decision)
                 (
                     installation_id,
                     repository,
@@ -391,8 +720,9 @@ class PostgresAssuranceStore:
                     _requester,
                     _approval_status,
                     delivery_id,
+                    _created_at,
                 ) = row
-                cursor.execute(
+                checked_cursor(cursor).execute(
                     "INSERT INTO factory_oidc_uses (tenant_id,issuer,jti,subject,approval_id) VALUES (%s,%s,%s,%s,%s)",
                     (principal.tenant_id, issuer, jti, principal.subject, approval_id),
                 )
@@ -412,19 +742,20 @@ class PostgresAssuranceStore:
                     approval_id=approval_id,
                     status=decision,
                 )
-                cursor.execute(
+                checked_cursor(cursor).execute(
                     """UPDATE factory_pr_deliveries SET approval_status=%s,approver=%s,
-                       decision_reason=%s,decided_at=now() WHERE tenant_id=%s AND approval_id=%s""",
+                       decision_reason=%s,decided_at=clock_timestamp(),policy_sha256=%s WHERE tenant_id=%s AND approval_id=%s""",
                     (
                         decision,
                         principal.subject,
                         reason.strip(),
+                        policy_pin,
                         principal.tenant_id,
                         approval_id,
                     ),
                 )
                 outbox_id = str(uuid.uuid4())
-                cursor.execute(
+                checked_cursor(cursor).execute(
                     """INSERT INTO factory_check_outbox
                        (outbox_id,tenant_id,approval_id,installation_id,repository,request_json)
                        VALUES (%s,%s,%s,%s,%s,%s::jsonb)""",
@@ -449,6 +780,7 @@ class PostgresAssuranceStore:
             "outbox_id": outbox_id,
             "status": decision,
             "publication": "pending",
+            "policy_sha256": policy_pin,
         }
 
     def claim_outbox(self, tenant_id: str, *, limit: int = 20) -> list[OutboxRecord]:
@@ -458,7 +790,7 @@ class PostgresAssuranceStore:
                 "E_OUTBOX_LIMIT", "outbox claim limit must be between 1 and 20"
             )
         with self._transaction(tenant_id) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 """SELECT outbox_id,tenant_id,approval_id,installation_id,repository,request_json,attempts
                    FROM factory_check_outbox
                    WHERE tenant_id=%s AND state='pending' AND attempts < 25
@@ -468,7 +800,7 @@ class PostgresAssuranceStore:
             rows = cursor.fetchall()
             ids = [row[0] for row in rows]
             if ids:
-                cursor.execute(
+                checked_cursor(cursor).execute(
                     "UPDATE factory_check_outbox SET attempts=attempts+1 WHERE outbox_id = ANY(%s)",
                     (ids,),
                 )
@@ -505,7 +837,7 @@ class PostgresAssuranceStore:
                 "E_GITHUB_RESPONSE", "GitHub check-run id must be positive"
             )
         with self._transaction(record.tenant_id) as (_db, cursor):
-            cursor.execute(
+            checked_cursor(cursor).execute(
                 """UPDATE factory_check_outbox SET state='published',check_run_id=%s,published_at=now(),last_error=NULL
                    WHERE tenant_id=%s AND outbox_id=%s AND state='pending'""",
                 (check_run_id, record.tenant_id, record.outbox_id),
@@ -527,10 +859,19 @@ class PostgresAssuranceStore:
         marker = "OUTBOX_EXHAUSTED" if state == "exhausted" else "OUTBOX_PENDING"
         safe_error = str(error_code)[:1000]
         with self._transaction(record.tenant_id) as (_db, cursor):
-            cursor.execute(
-                "UPDATE factory_check_outbox SET state=%s,last_error=%s WHERE tenant_id=%s AND outbox_id=%s",
-                (state, safe_error, record.tenant_id, record.outbox_id),
+            checked_cursor(cursor).execute(
+                """UPDATE factory_check_outbox SET state=%s,last_error=%s
+                   WHERE tenant_id=%s AND outbox_id=%s AND state='pending' AND attempts=%s""",
+                (
+                    state,
+                    safe_error,
+                    record.tenant_id,
+                    record.outbox_id,
+                    record.attempts,
+                ),
             )
+            if cursor.rowcount != 1:
+                return {"marker": "OUTBOX_STALE_ATTEMPT", "outbox_id": record.outbox_id}
         return {
             "marker": marker,
             "markers": ["OUTBOX_FAILURE_RETAINED"],

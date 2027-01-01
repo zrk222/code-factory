@@ -34,6 +34,7 @@ abstract class MarketplacePreflightTask : DefaultTask() {
 
         val requiredEntries = setOf(
             "META-INF/plugin.xml",
+            "META-INF/factoryline-jcef.xml",
             "META-INF/pluginIcon.svg",
             "META-INF/pluginIcon_dark.svg",
             "META-INF/licenses/LICENSE-MIT.txt",
@@ -85,6 +86,7 @@ abstract class MarketplacePreflightTask : DefaultTask() {
             "<idea-version since-build=\"252\"",
             "<depends>com.intellij.modules.platform</depends>",
             "<depends>com.intellij.modules.vcs</depends>",
+            "com.intellij.modules.jcef",
             "id=\"app.factoryline.intellij.openGuardian\"",
             "class=\"app.factoryline.intellij.OpenGuardianAction\"",
             "Review AI changes with evidence in view",
@@ -138,7 +140,7 @@ plugins {
 }
 
 group = "app.factoryline"
-version = "1.4.0"
+version = "2.1.6"
 
 // Keep release task inputs configuration-cache safe. Do not resolve the
 // Project from a task action: Gradle 9.5 treats that as a release-gate error.

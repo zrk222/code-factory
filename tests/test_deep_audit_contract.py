@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 import json
+import os
 
 import pytest
 
@@ -18,6 +19,24 @@ from factoryline.enterprise_receipts import (
     EnterpriseReceiptError,
 )
 from factoryline.runtime_audit_common import RuntimeAuditError, sha256_bytes
+from conftest import run_script
+
+
+def _run_workflow_script(source):
+    """Pipe the script to Python in a new process, as the workflow step does."""
+    import subprocess
+    import sys
+
+    return subprocess.run(
+        [sys.executable, "-"],
+        input=source,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        # Windows drops empty variables unless the environment is passed explicitly.
+        env=dict(os.environ),
+    )
 
 
 def test_keyless_review_decodes_lossless_bounded_input():
@@ -26,13 +45,13 @@ def test_keyless_review_decodes_lossless_bounded_input():
     import gzip
     import lzma
 
-    import yaml
+    from factoryline import read_yaml
 
     workflow = (
         Path(__file__).resolve().parents[1]
         / ".github/workflows/deep-audit-keyless-reviewer.yml"
     )
-    flow = yaml.load(workflow.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    flow = read_yaml(workflow.read_text(encoding="utf-8"), strings_only=True)
     script = next(
         step["run"]
         for step in flow["jobs"]["analyze"]["steps"]
@@ -45,9 +64,8 @@ def test_keyless_review_decodes_lossless_bounded_input():
         for node in tree.body
         if isinstance(node, (ast.Import, ast.ImportFrom, ast.FunctionDef))
     ]
-    scope = {}
-    exec(compile(tree, str(workflow), "exec"), scope)
-    decode = scope["decode_review_packet"]
+    review = run_script(ast.unparse(tree))
+    decode = review.decode_review_packet
     raw = b'{"evidence":"example"}'
     xz = lzma.compress(raw, preset=6)
     assert decode(b64encode(xz)) == decode(b64encode(gzip.compress(raw))) == raw
@@ -63,11 +81,11 @@ def test_keyless_review_decodes_lossless_bounded_input():
 def test_keyless_coordinator_seals_exact_eight_lane_plan(
     tmp_path, monkeypatch, modified
 ):
-    import yaml
+    from factoryline import read_yaml
 
     repo = Path(__file__).resolve().parents[1]
     workflow = repo / ".github/workflows/deep-audit-keyless-coordinator.yml"
-    flow = yaml.load(workflow.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    flow = read_yaml(workflow.read_text(encoding="utf-8"), strings_only=True)
     step = next(
         item
         for item in flow["jobs"]["authorize"]["steps"]
@@ -75,7 +93,6 @@ def test_keyless_coordinator_seals_exact_eight_lane_plan(
         == "Bind only the approved candidate to exact role workflows"
     )
     source = step["run"].split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
-    command = compile(source, str(workflow), "exec")
     plan_path = Path("scripts/deep-audit-keyless-plan.json")
     raw_plan = (repo / plan_path).read_bytes()
     monkeypatch.chdir(tmp_path)
@@ -87,12 +104,14 @@ def test_keyless_coordinator_seals_exact_eight_lane_plan(
 
     root = Path("control")
     if modified:
-        with pytest.raises(ValueError, match="approved SHA-256"):
-            exec(command, {})
+        refused = _run_workflow_script(source)
+        assert refused.returncode == 1
+        assert "ValueError" in refused.stderr and "approved SHA-256" in refused.stderr
         assert not root.exists()
         return
 
-    exec(command, {})
+    accepted = _run_workflow_script(source)
+    assert accepted.returncode == 0, accepted.stderr
     manifest_bytes = (root / "manifest.json").read_bytes()
     manifest = load_execution_manifest(
         root / "manifest.json", sha256_bytes(manifest_bytes)
@@ -114,14 +133,62 @@ def test_keyless_coordinator_seals_exact_eight_lane_plan(
     assert payload["authority"] == "none"
 
 
+def test_keyless_owner_local_grant_is_static_only_and_revision_bound(
+    tmp_path, monkeypatch
+):
+    from factoryline import read_yaml
+
+    workflow = (
+        Path(__file__).parents[1]
+        / ".github/workflows/deep-audit-keyless-coordinator.yml"
+    )
+    job = read_yaml(workflow.read_bytes(), strings_only=True)["jobs"]["authorize"]
+    for guard in (
+        "github.ref == 'refs/heads/main' && github.ref_protected",
+        "github.actor == github.repository_owner && github.triggering_actor == github.actor",
+        "github.run_attempt == 1",
+    ):
+        assert guard in job["if"]
+    step = next(item for item in job["steps"] if "LOCAL_PINS" in item.get("env", {}))
+    assert step["if"] == "inputs.operation == 'authorize-local'"
+    assert "${{" not in step["run"]
+    source = step["run"].split("\n", 1)[1].rsplit("\nPY", 1)[0]
+    monkeypatch.chdir(tmp_path)
+    revision = "a" * 40
+    monkeypatch.setenv("GITHUB_SHA", revision)
+    candidate, manifest, binding = (c * 64 for c in "bcd")
+    pins = ":".join((revision, candidate, manifest, binding))
+    for invalid in ("", pins + "\n", pins[:-1], pins.replace(revision, "e" * 40)):
+        monkeypatch.setenv("LOCAL_PINS", invalid)
+        refused = _run_workflow_script(source)
+        assert refused.returncode == 1
+        assert "ValueError" in refused.stderr
+        assert not Path("control").exists()
+    monkeypatch.setenv("LOCAL_PINS", pins)
+    accepted = _run_workflow_script(source)
+    assert accepted.returncode == 0, accepted.stderr
+    raw = Path("control/authorization-payload.json").read_bytes()
+    grant = json.loads(raw)
+    assert sha256_bytes(raw) == digest(grant)
+    assert grant["schema"] == "factory.deep-execution-authorization.v1"
+    assert grant["manifest_content_sha256"] == grant["manifest_sha256"] == manifest
+    assert grant["candidate_sha256"] == candidate
+    assert grant["local_runner_bindings"] == {"windows-static": binding}
+    assert not grant["adapter_images"] and grant["authority"] == "none"
+    lifetime = datetime.fromisoformat(grant["expires_at"]) - datetime.fromisoformat(
+        grant["issued_at"]
+    )
+    assert lifetime == timedelta(minutes=59)
+
+
 def test_keyless_artifact_download_follows_producing_job_on_rerun():
-    import yaml
+    from factoryline import read_yaml
 
     workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
 
     def load(role):
         path = workflows / f"deep-audit-keyless-{role}.yml"
-        return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+        return read_yaml(path.read_text(encoding="utf-8"), strings_only=True)
 
     def artifact_step(job, action):
         return next(
@@ -175,18 +242,15 @@ def test_keyless_review_job_isolates_model_and_propagates_failure(
     tmp_path, family, status
 ):
     import os
-    import shutil
     import subprocess
 
-    import yaml
+    from factoryline import read_yaml
 
     workflow = (
         Path(__file__).resolve().parents[1]
         / ".github/workflows/deep-audit-keyless-reviewer.yml"
     )
-    jobs = yaml.load(workflow.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)[
-        "jobs"
-    ]
+    jobs = read_yaml(workflow.read_text(encoding="utf-8"), strings_only=True)["jobs"]
     steps = jobs["analyze" if family else "assemble"]["steps"]
     step = next(
         s for s in steps if s.get("name") == "Run the read-only specialty inference"
@@ -195,11 +259,9 @@ def test_keyless_review_job_isolates_model_and_propagates_failure(
     server.parent.mkdir()
     server.write_text("#!/bin/sh\nexec sleep 30\n", encoding="ascii", newline="\n")
     server.chmod(0o755)
-    bash = (
-        Path(shutil.which("git")).resolve().parents[1] / "bin/bash.exe"
-        if os.name == "nt"
-        else "bash"
-    )
+    bash = _keyless_review_bash()
+    if bash is None:
+        pytest.skip("NOT_RUN: the keyless reviewer step needs a POSIX bash")
     harness = r"""python() {
   cat >/dev/null
   if [[ -z ${REVIEW_FAMILY:-} ]]; then touch assembled; return; fi
@@ -218,7 +280,6 @@ fi
 exit "$status"
 """
     output = tmp_path / "step.log"
-    # Git Bash descendants can keep Windows pipe handles open after the wrapper exits.
     with output.open("wb") as stream:
         result = subprocess.run(
             [bash, "-c", run_step],
@@ -239,22 +300,33 @@ exit "$status"
         assert not part.exists()
 
 
-def _keyless_review_fixture():
-    from types import ModuleType
+def _keyless_review_bash():
+    """Return a POSIX bash that runs the workflow step, or None.
 
-    import yaml
+    The step runs on Ubuntu runners. Git Bash cannot stand in for it: a kill
+    sent while the background model is still inside exec is lost, so the exit
+    trap's wait blocks for the model's whole lifetime and the test times out.
+    PATH on Windows may also hold the WSL launcher, which cannot run it either.
+    """
+    import os
+    import shutil
+
+    return None if os.name == "nt" else shutil.which("bash")
+
+
+def _keyless_review_fixture():
+    from factoryline import read_yaml
 
     repo = Path(__file__).resolve().parents[1]
     workflow_path = repo / ".github/workflows/deep-audit-keyless-reviewer.yml"
-    flow = yaml.load(workflow_path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    flow = read_yaml(workflow_path.read_text(encoding="utf-8"), strings_only=True)
     step = next(
         item
         for item in flow["jobs"]["analyze"]["steps"]
         if item.get("name") == "Run the read-only specialty inference"
     )
     source = step["run"].split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
-    review = ModuleType("family_review")
-    exec(compile(source, str(workflow_path), "exec"), review.__dict__)
+    review = run_script(source)
     plan_path = repo / "scripts/deep-audit-keyless-plan.json"
     plan = json.loads(plan_path.read_bytes())
     jobs = flow["jobs"]
@@ -1411,11 +1483,11 @@ with subprocess.Popen([executable, "-I", "-c", source], env=env, stdout=subproce
     pid, prefix, interpreter = json.loads(raw)
     assert pid == worker.pid and prefix == sys.prefix and interpreter == sys.executable
 """
-    subprocess.run(
+    launched = subprocess.run(
         [str(env_root / "Scripts" / "python.exe"), "-I", "-c", bootstrap, package],
-        check=True,
         timeout=40,
     )
+    assert launched.returncode == 0
 
 
 def test_coordinator_public_cli_status_stop_ndjson(tmp_path):
@@ -1507,7 +1579,6 @@ def test_coordinator_public_cli_rejects_buffered_input_without_closing(
 
 def test_coordinator_public_cli_signed_child_owned_stop(tmp_path):
     import subprocess
-    import time
     import sys
 
     if sys.platform not in {"win32", "linux"}:
@@ -1527,16 +1598,16 @@ def test_coordinator_public_cli_signed_child_owned_stop(tmp_path):
     try:
         child.stdin.write((json.dumps(request) + "\n").encode())
         child.stdin.flush()
-        deadline = time.monotonic() + 45
-        while child.poll() is None and time.monotonic() < deadline:
+
+        def fresh_handshake(_rows):
             for path in (root / ".factory/deep-runs/requests").glob("*/handshake.json"):
                 try:
-                    handshake = json.loads(path.read_bytes())
+                    return json.loads(path.read_bytes())
                 except (OSError, ValueError):
                     continue
-            if handshake:
-                break
-            time.sleep(0.02)
+            return None
+
+        handshake = _coordinator_wait_in_lease(root, child, fresh_handshake)
         assert handshake, "public CLI did not observe a fresh signed child handshake"
         assert handshake["worker_identity"]["pid"] != child.pid
         assert handshake["request_id"] == request["request_id"]
@@ -1577,7 +1648,6 @@ def _coordinator_transport_path(tmp_path):
 
 def test_coordinator_public_cli_terminal_replay_and_restart(tmp_path):
     import subprocess
-    import time
     import os
     import sys
     from factoryline.agentic_control import CoordinatorRequestStore
@@ -1599,9 +1669,7 @@ def test_coordinator_public_cli_terminal_replay_and_restart(tmp_path):
     try:
         child.stdin.write((json.dumps(request) + "\n").encode())
         child.stdin.flush()
-        terminal = _coordinator_cli_wait_terminal(
-            root, request, child, time.monotonic() + 100
-        )
+        terminal = _coordinator_cli_wait_terminal(root, request, child)
         assert terminal["run_id"] and terminal["cleanup_confirmed"] is True
         assert terminal["state"] == "INCOMPLETE"
         status = deep_run_status(root, terminal["run_id"])
@@ -1661,29 +1729,123 @@ def test_coordinator_public_cli_terminal_replay_and_restart(tmp_path):
             child.communicate(timeout=10)
 
 
-def _coordinator_cli_wait_terminal(root, request, child, deadline):
-    import time
-    from factoryline.agentic_control import CoordinatorRequestStore
+def _coordinator_metadata_rows(root):
+    """Read one atomic metadata snapshot without taking the coordinator's lock."""
+    path = root / ".factory/deep-runs/requests/coordinator-metadata.json"
+    try:
+        return json.loads(path.read_bytes())["rows"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
 
-    while child.poll() is None and time.monotonic() < deadline:
-        try:
-            # Observe atomic snapshots without repeatedly competing for the
-            # production coordinator's exclusive metadata lock during launch.
-            metadata = json.loads(
-                (
-                    root / ".factory/deep-runs/requests/coordinator-metadata.json"
-                ).read_bytes()
-            )
-            key = request["session_nonce"] + ":" + request["request_id"]
-            row = json.loads(metadata["rows"][key][0])
-            if row["state"] not in {"ADMITTED", "RUNNING"}:
-                return CoordinatorRequestStore(root).read(
-                    request["session_nonce"], request["request_id"]
-                )
-        except (OSError, ValueError, KeyError):
-            pass
+
+def _coordinator_lease_expiry(rows):
+    try:
+        return json.loads(rows["lease"][0])["expires_monotonic"]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
+# Bounds interpreter start and imports only, before the coordinator holds a
+# lease; never the coordinator behaviour a test asserts.
+_COORDINATOR_STARTUP_SECONDS = 30
+# Failure-detection bound only: every wait is event-driven, so a passing test
+# never spends it.
+_COORDINATOR_FIXTURE_LEASE_SECONDS = 90
+
+
+def _coordinator_wait_in_lease(root, child, observe):
+    """Poll observe(rows) while the coordinator child holds a live lease.
+
+    Return its first non-None value, or None once the child exits or its lease
+    has lapsed by more than the cleanup bound. The coordinator renews its lease
+    while a request runs and must reach each step within it. A fixed wall-clock
+    budget instead also counted host load (package hashing and git inventories,
+    several times per request), so it failed on a slow host while the
+    coordinator was still inside its own lease.
+    """
+    import time
+    from factoryline.assembly_process import CLEANUP_TIMEOUT_SECONDS
+
+    started = time.monotonic()
+    while child.poll() is None:
+        rows = _coordinator_metadata_rows(root)
+        expiry = _coordinator_lease_expiry(rows)
+        bound = (
+            started + _COORDINATOR_STARTUP_SECONDS
+            if expiry is None
+            else expiry + 2 * CLEANUP_TIMEOUT_SECONDS
+        )
+        if time.monotonic() >= bound:
+            return None
+        value = observe(rows)
+        if value is not None:
+            return value
         time.sleep(0.05)
-    pytest.fail("CLI did not retain bounded terminal request history")
+    return None
+
+
+def _coordinator_cli_wait_terminal(root, request, child):
+    from factoryline.agentic_control import AgenticControlError, CoordinatorRequestStore
+
+    nonce, request_id = request["session_nonce"], request["request_id"]
+    key = f"{nonce}:{request_id}"
+    store = CoordinatorRequestStore(root)
+    pending = {"ADMITTED", "RUNNING"}
+
+    def settled(rows):
+        try:
+            if json.loads(rows[key][0])["state"] in pending:
+                return None
+        except (KeyError, IndexError, TypeError, ValueError):
+            return None
+        # An atomic replacement can be visible before the writer releases
+        # the lock. Keep the verified read inside the same child/lease bound.
+        try:
+            terminal = store.read(nonce, request_id)
+        except AgenticControlError as exc:
+            if exc.code != "E_COORDINATOR_BUSY":
+                raise
+            return None
+        return None if terminal["state"] in pending else terminal
+
+    terminal = _coordinator_wait_in_lease(root, child, settled)
+    if terminal is None:
+        pytest.fail("CLI did not settle the request within its own lease")
+    return terminal
+
+
+@pytest.mark.parametrize("code", ["E_COORDINATOR_BUSY", "E_COORDINATOR_INTEGRITY"])
+def test_coordinator_terminal_read_respects_writer_lock(tmp_path, monkeypatch, code):
+    from factoryline.agentic_control import AgenticControlError, CoordinatorRequestStore
+
+    request = {"session_nonce": "s", "request_id": "r"}
+    terminal = {"state": "INCOMPLETE", "run_id": "verified"}
+    rows = {"s:r": [json.dumps({"state": "INCOMPLETE"})]}
+    reads = []
+
+    def read(_store, nonce, key):
+        reads.append((nonce, key))
+        if len(reads) == 1:
+            raise AgenticControlError(code, "writer active")
+        return terminal
+
+    def observe_in_lease(_root, _child, observe):
+        assert observe({}) is None
+        for _ in range(2):
+            result = observe(rows)
+            if result is not None:
+                return result
+        pytest.fail("did not observe verified state on the second read")
+
+    monkeypatch.setattr(CoordinatorRequestStore, "read", read)
+    monkeypatch.setitem(globals(), "_coordinator_wait_in_lease", observe_in_lease)
+    if code == "E_COORDINATOR_BUSY":
+        assert _coordinator_cli_wait_terminal(tmp_path, request, None) is terminal
+        assert reads == [("s", "r")] * 2
+    else:
+        with pytest.raises(AgenticControlError) as exc:
+            _coordinator_cli_wait_terminal(tmp_path, request, None)
+        assert exc.value.code == code and reads == [("s", "r")]
 
 
 def _coordinator_cli_assert_unsupported(result, root):
@@ -2209,6 +2371,7 @@ def test_coordinator_native_open_stdin_expires_and_releases_lease(tmp_path, part
     import time
     import factoryline.cli_deep_audit as module
     from factoryline.agentic_control import CoordinatorRequestStore
+    from factoryline.assembly_process import CLEANUP_TIMEOUT_SECONDS
 
     if sys.platform not in {"win32", "linux"}:
         pytest.skip("native pipe polling unsupported")
@@ -2224,7 +2387,6 @@ def test_coordinator_native_open_stdin_expires_and_releases_lease(tmp_path, part
         "sys.addaudithook(no_child);"
         "sys.exit(main(['deep-audit','coordinator','--root',sys.argv[1],'--lease-seconds','2','--session-nonce','a'*32]))"
     )
-    started = time.monotonic()
     child = subprocess.Popen(
         [sys.executable, "-I", "-c", bootstrap, str(tmp_path.resolve())],
         stdin=subprocess.PIPE,
@@ -2237,7 +2399,19 @@ def test_coordinator_native_open_stdin_expires_and_releases_lease(tmp_path, part
             child.stdin.write(partial)
             child.stdin.flush()
         assert not child.stdin.closed
-        child.wait(timeout=15)
+        # Time expiry from the lease the child acquired, not from launch:
+        # interpreter start and imports scale with host load, the lease does not.
+        startup = time.monotonic() + _COORDINATOR_STARTUP_SECONDS
+        expiry = None
+        while expiry is None and child.poll() is None:
+            assert time.monotonic() < startup, "coordinator acquired no lease"
+            expiry = _coordinator_lease_expiry(_coordinator_metadata_rows(tmp_path))
+            time.sleep(0.05)
+        # A child that already exited released its lease before it was seen.
+        settle = time.monotonic() if expiry is None else expiry
+        child.wait(
+            timeout=max(0.0, settle + CLEANUP_TIMEOUT_SECONDS - time.monotonic())
+        )
         assert not child.stdin.closed, "the writer must remain open through expiry"
         output = child.stdout.read().decode("utf-8")
         error = child.stderr.read().decode("utf-8")
@@ -2249,7 +2423,7 @@ def test_coordinator_native_open_stdin_expires_and_releases_lease(tmp_path, part
         assert rows[0]["code"] == "E_COORDINATOR_LEASE_EXPIRED"
         assert rows[0]["authority"] == "none"
         assert rows[0]["release_approval"] is False
-        assert time.monotonic() - started < 15
+        assert time.monotonic() - settle < CLEANUP_TIMEOUT_SECONDS
         store = CoordinatorRequestStore(tmp_path)
         with store._connect() as records:
             assert records == {}, "idle expiry must release ownership without admission"
@@ -2288,6 +2462,10 @@ def test_coordinator_native_restart_reconciles_expired_lease(
 sys.path.insert(0,sys.argv[1])
 from factoryline.cli_deep_audit import _coordinator_owner,serve_deep_audit_coordinator
 from factoryline.agentic_control import AgenticControlError,CoordinatorRequestStore
+# A fast child must stay alive until the parent records the real creation ID.
+ready=os.path.join(sys.argv[2],"observed-"+str(os.getpid()))
+while not os.path.exists(ready): time.sleep(0.01)
+os.unlink(ready)
 root,phase,mode=sys.argv[2:5]; nonce="a"*32; request_id="e"*32; request_sha="f"*64
 owner=_coordinator_owner(root,nonce); store=CoordinatorRequestStore(root)
 if mode in {"write","crash_write"}:
@@ -2312,12 +2490,15 @@ else:
 
     def started(row):
         observed.append(dict(row))
+        (tmp_path / f"observed-{row['pid']}").touch(exist_ok=False)
 
     def launch(mode):
+        executable, child_env = module._coordinator_worker_launch()
         return run_cli_detailed(
-            sys.executable,
+            executable,
             ["-I", "-c", bootstrap, package, str(tmp_path.resolve()), phase, mode],
             tmp_path,
+            env=child_env,
             timeout=20,
             started_observer=started,
         )
@@ -2682,7 +2863,7 @@ def test_wrong_pin_and_forged_signature(tmp_path):
 
 
 def test_verified_contract_drives_real_report_normalization(tmp_path):
-    from test_deep_audit_sarif import report
+    from test_change_review import report
     from factoryline.deep_audit_sarif import normalize_sarif
 
     def bind_reports(plan):
@@ -2871,12 +3052,14 @@ def _coordinator_signed_fixture(tmp_path):
     )
     owner = module._coordinator_owner(root, request["session_nonce"])
     store = CoordinatorRequestStore(root)
-    lease = store.acquire(owner, 45, time.monotonic())
+    # Admission runs inside this lease unrenewed: about 11 s idle on Windows
+    # (package hash plus git inventory). 45 s left only 4x for host load.
+    lease = store.acquire(owner, _COORDINATOR_FIXTURE_LEASE_SECONDS, time.monotonic())
     context = dict(
         store=store,
         owner=owner,
         root=root,
-        ttl=45,
+        ttl=_COORDINATOR_FIXTURE_LEASE_SECONDS,
         expires_at=lease["expires_monotonic"],
         stop=False,
         job=None,
@@ -2895,6 +3078,7 @@ def test_coordinator_native_signed_child_handshake_and_cleanup(
     from factoryline.deep_audit import deep_run_status
     from factoryline.deep_audit_io import inventory_candidate
     from factoryline.agentic_control import AgenticControlError
+    from factoryline.assembly_process import CLEANUP_TIMEOUT_SECONDS
 
     if sys.platform not in {"win32", "linux"}:
         if os.environ.get("FACTORY_REQUIRE_NATIVE_SIGNED_LIFECYCLE") == "1":
@@ -2911,8 +3095,9 @@ def test_coordinator_native_signed_child_handshake_and_cleanup(
         other = dict(request, request_id="c" * 32)
         with pytest.raises(AgenticControlError, match="retained request"):
             module.dispatch_deep_audit_request(root, other, owner, context)
-        deadline = time.monotonic() + 50
-        while job["thread"].is_alive() and time.monotonic() < deadline:
+        # Bounded by the lease asserted below, not by a fixed budget: the job's
+        # package hashing and git inventories scale with host load.
+        while job["thread"].is_alive():
             # Direct dispatch must service the same active lease as the server.
             # Renewal deliberately cannot revive an already expired owner.
             assert time.monotonic() < context["expires_at"]
@@ -2939,7 +3124,7 @@ def test_coordinator_native_signed_child_handshake_and_cleanup(
                 assert result["cleanup_confirmed"] is True
                 break
             time.sleep(0.01)
-        job["thread"].join(timeout=55)
+        job["thread"].join(timeout=2 * CLEANUP_TIMEOUT_SECONDS)
         assert not job["thread"].is_alive()
         assert observed_handshakes, "fresh child never produced its sealed handshake"
         handshake = observed_handshakes[0]
@@ -2992,19 +3177,19 @@ def test_coordinator_phase_recorders_are_job_local_private_and_preserve_errors(
     import factoryline.cli_deep_audit as module
     from factoryline.ops_telemetry import _measure_call, _phase_telemetry
 
-    secret = "private-arguments-output-and-exception"
-    error = RuntimeError(secret)
+    private_text = "private-arguments-output-and-exception"
+    error = RuntimeError(private_text)
     errors, jobs = [], []
 
     def execute(*args):
-        _measure_call("child_launch", lambda: secret)
+        _measure_call("child_launch", lambda: private_text)
         assert "phase_timings" not in args[-1]
         try:
 
             def wait():
                 if fail:
                     raise error
-                return secret
+                return private_text
 
             _measure_call("child_wait", wait)
         finally:
@@ -3018,7 +3203,7 @@ def test_coordinator_phase_recorders_are_job_local_private_and_preserve_errors(
 
     monkeypatch.setattr(module, "_coordinator_execute_job", execute)
     with _phase_telemetry(0) as parent:
-        _measure_call("source_read", lambda: secret)
+        _measure_call("source_read", lambda: private_text)
         for _ in range(2):
             job = {}
             thread = threading.Thread(target=worker, args=(job,))
@@ -3039,9 +3224,9 @@ def test_coordinator_phase_recorders_are_job_local_private_and_preserve_errors(
         assert telemetry["status"] == ("incomplete" if fail else "complete")
         assert telemetry["dropped_calls"] == 0
         assert telemetry["dropped_phase_names"] == []
-        assert secret not in json.dumps(telemetry) and str(tmp_path) not in json.dumps(
-            telemetry
-        )
+        assert private_text not in json.dumps(telemetry) and str(
+            tmp_path
+        ) not in json.dumps(telemetry)
         phases = {p["phase"]: p for p in telemetry["phases"]}
         assert set(phases) == {"child_launch", "child_wait", "child_cleanup"}
         assert all(p["calls"] == 1 and p["elapsed_ms"] >= 0 for p in phases.values())
@@ -3065,8 +3250,9 @@ def test_coordinator_runtime_identity_binds_loaded_telemetry(monkeypatch):
 def test_coordinator_native_private_worker_rejects_before_lanes(tmp_path, fault):
     """Real private worker only: the test, not a dispatcher, supplies the ACK."""
     import sys
+    import time
     import factoryline.cli_deep_audit as module
-    from factoryline.assembly_process import run_cli_detailed
+    from factoryline.assembly_process import CLEANUP_TIMEOUT_SECONDS, run_cli_detailed
     from factoryline.deep_audit import deep_run_status
     from factoryline.deep_audit_io import digest, read_run_json, run_directory
 
@@ -3075,11 +3261,15 @@ def test_coordinator_native_private_worker_rejects_before_lanes(tmp_path, fault)
     root, request, owner, context, _ = _coordinator_signed_fixture(tmp_path)
     directory = module._coordinator_control_directory(root)
     snapshot = module._coordinator_preflight(root, request["payload"])
+    # Like _coordinator_execute_job, renew right before launch: the fixture's
+    # lease started before this preflight, whose package hashing scales with
+    # host load, and the worker must not inherit only what that left over.
+    lease = context["store"].acquire(owner, context["ttl"], time.monotonic())
     config = dict(
         request=request,
         request_sha256=digest(request),
         snapshot=snapshot,
-        expires_at=context["expires_at"],
+        expires_at=lease["expires_monotonic"],
     )
     observed, handshakes = [], []
 
@@ -3099,11 +3289,17 @@ def test_coordinator_native_private_worker_rejects_before_lanes(tmp_path, fault)
         return True
 
     try:
+        # Use the production launch path so the observed Windows PID is the worker,
+        # not the virtual environment's redirector.
+        executable, child_env = module._coordinator_worker_launch()
         result = run_cli_detailed(
-            sys.executable,
+            executable,
             module._coordinator_worker_args(root, directory, config),
             root,
-            timeout=40,
+            env=child_env,
+            # Production bound: the worker's lease plus cleanup, not a shorter
+            # fixed budget that expires while the worker is still in its lease.
+            timeout=config["expires_at"] - time.monotonic() + CLEANUP_TIMEOUT_SECONDS,
             started_observer=observed.append,
             heartbeat=heartbeat,
         )
@@ -4653,6 +4849,96 @@ def test_tracked_operator_control_collision_is_rejected(tmp_path, name):
     )
 
 
+@pytest.mark.parametrize(
+    "name,kind,required",
+    [
+        ("app.jar", "dependency", "dependencies"),
+        ("build.cmd", "batch", "static"),
+        ("guard.ql", "codeql", "static"),
+        ("controls.fixture", "source-fixture", "static"),
+        ("lib.patch", "patch", "static"),
+        ("policy.mdc", "document-code", "static"),
+        ("data.json.gz", "archive", "static"),
+        ("outputs.jsonl", "structured-data", "static"),
+        ("build.log", "log", "static"),
+        ("env.example", "configuration", "configuration"),
+        ("run.KTS", "kotlin", "static"),
+        ("App.kt", "kotlin", "static"),
+        ("run.SWIFT", "swift", "static"),
+        ("Build.ps1", "powershell", "static"),
+        ("Module.psm1", "powershell", "static"),
+        ("Module.psd1", "powershell", "static"),
+        ("suite.qls", "configuration", "configuration"),
+        ("LICENSE-APACHE", "data", "secrets"),
+        ("opaque.example", "unknown", "static"),
+    ],
+)
+def test_inventory_recognition_preserves_unmeasured_families(name, kind, required):
+    from factoryline.deep_audit import _source_families
+    from factoryline.deep_audit_io import source_language
+
+    assert source_language(name, b"") == kind
+    assert {"secrets", required} <= _source_families(kind)
+    assert source_language(name, b"#!/usr/bin/env python\n") == "python"
+
+
+@pytest.mark.parametrize(
+    "directive,language",
+    [
+        (b"/usr/bin/env kotlin", "kotlin"),
+        (b"/opt/bin/kotlinc -script", "kotlin"),
+        (b"/usr/bin/swift", "swift"),
+        (b"/usr/bin/env -S swift -O", "swift"),
+        (b"/usr/bin/env pwsh", "powershell"),
+        (b"/opt/scripts/powershell.exe -NoProfile", "powershell"),
+        (b"/opt/sh-bin/python3.11 -I", "python"),
+        (b"/usr/bin/env -S node --require python-helper", "javascript"),
+        (b"/usr/bin/nodejs", "javascript"),
+        (b"/usr/bin/php -n", "php"),
+        (b"/usr/bin/env ruby", "ruby"),
+        (b" /bin/bash -e", "shell"),
+        (b"/usr/bin/env\tsh", "shell"),
+        (b"/opt/python-tools/runner --name=bash", "unknown"),
+        (b"/usr/bin/env unknown python", "unknown"),
+        (b"/usr/bin/env -S unknown /bin/sh", "unknown"),
+        (b"/usr/bin/env -i python", "unknown"),
+        (b'/usr/bin/env -S "python3" -I', "unknown"),
+        (b"/usr/bin/env -S ${PYTHON} -I", "unknown"),
+        (b"/usr/bin/env bash -e", "unknown"),
+        (b"/usr/bin/env python-wrapper", "unknown"),
+        (b"/usr/bin/env swiftc", "unknown"),
+        (b"/usr/bin/env bash\0", "unknown"),
+        (b"", "unknown"),
+    ],
+)
+def test_shebang_uses_only_explicit_interpreter(directive, language):
+    from factoryline.deep_audit_io import source_language
+
+    for path in ("run", "run.txt", "run.py"):
+        assert source_language(path, b"#!" + directive + b"\r\n") == language
+
+
+def test_inventory_counts_explicit_shebangs_and_preserves_unclassified_scope(tmp_path):
+    from factoryline.deep_audit_io import inventory_candidate
+
+    root, *_ = execution_fixture(tmp_path)
+    (root / "run").write_bytes(b"#!/usr/bin/env -S swift -O\n")
+    (root / "sample.kts").write_bytes(b"println(1)\n")
+    (root / "sample.psm1").write_bytes(b"Write-Output 1\n")
+    (root / "wrapper.py").write_bytes(b"#!/usr/bin/env -S wrapper python\n")
+    inventory = inventory_candidate(root)
+    observed = {row["path"]: row["language"] for row in inventory["files"]}
+    assert observed["run"] == "swift"
+    assert observed["sample.kts"] == "kotlin"
+    assert observed["sample.psm1"] == "powershell"
+    assert observed["wrapper.py"] == "unknown"
+    assert inventory["discovered_paths"] == inventory["accounted_paths"]
+    assert any(
+        gap["path"] == "wrapper.py" and gap["code"] == "UNCLASSIFIED_INPUT"
+        for gap in inventory["gaps"]
+    )
+
+
 def test_inventory_accounts_ignored_deleted_unknown_and_dirty_inputs(tmp_path):
     from factoryline.deep_audit_io import inventory_candidate
 
@@ -5522,6 +5808,78 @@ def test_specialty_review_reconciles_its_own_findings(
     assert reviewed["authority"] == "none" and not reviewed["release_approval"]
 
 
+def test_signed_review_rechecks_events_after_the_worker_has_finished(
+    tmp_path, monkeypatch
+):
+    from factoryline import deep_audit_attestation as attest
+    from factoryline.deep_audit_io import read_run_json, run_directory, write_run_json
+
+    args, result = synthetic_execution(tmp_path, monkeypatch)
+    root, run_id = args[0], result["run_id"]
+    signed = review_documents(tmp_path, args, result)
+    # Isolate the action chain from the deliberately incomplete secrets fixture.
+    monkeypatch.setattr(attest, "_review_native_lanes", lambda *_: None)
+    inputs = (root, run_id, *signed, args[4], args[5]["trust_root_sha256"])
+    assert attest.verify_execution_review(*inputs)["state"] == "INCOMPLETE"
+    directory = run_directory(root, run_id)
+    event = read_run_json(directory, "event-00001.json")
+    event["kind"] = "altered"
+    write_run_json(directory, "event-00001.json", event)
+    with pytest.raises(RuntimeAuditError, match="E_EVENT_INTEGRITY"):
+        attest.verify_execution_review(*inputs)
+
+
+@pytest.mark.parametrize(
+    "case, expected",
+    [
+        ("verified", "READY_FOR_HUMAN_REVIEW"),
+        ("missing_gaps", "INCOMPLETE"),
+        ("stale", "INCOMPLETE"),
+        ("missing_terminal", "INCOMPLETE"),
+        ("missing_terminal_high", "BLOCKED"),
+    ],
+)
+def test_signed_review_reconciles_worker_actions(tmp_path, monkeypatch, case, expected):
+    from factoryline import deep_audit as module
+    from factoryline import deep_audit_attestation as attest
+    from factoryline.deep_audit_io import read_run_json, run_directory, write_run_json
+
+    args, result = synthetic_execution(tmp_path, monkeypatch)
+    root, run_id = args[0], result["run_id"]
+    directory = run_directory(root, run_id)
+    status, state, events = _observed_action_status(
+        module, root, directory, run_id, read_run_json, digest, write_run_json
+    )
+    assert status["analysis_complete"] is True
+    state["action_coverage"] = status["action_coverage"]
+    if case == "missing_gaps":
+        del state["gaps"]
+    if case == "stale":
+        state["action_coverage"]["terminal_count"] -= 1
+    if case.startswith("missing_terminal"):
+        terminal = next(event for event in events if event["kind"] == "lane_completed")
+        terminal["kind"] = "unrecognized"
+        _rechain_action_test_events(directory, events, state, digest, write_run_json)
+    write_run_json(directory, "evidence.json", state)
+    findings = []
+    if case == "missing_terminal_high":
+        findings.append(
+            {
+                "id": "review-1",
+                "severity": "high",
+                "path": "app.py",
+                "evidence": "fixture",
+                "remediation": "repair",
+            }
+        )
+    signed = review_documents(tmp_path, args, result, findings)
+    monkeypatch.setattr(attest, "_review_native_lanes", lambda *_: None)
+    reviewed = attest.verify_execution_review(
+        root, run_id, *signed, args[4], args[5]["trust_root_sha256"]
+    )
+    assert reviewed["state"] == expected
+
+
 def test_signed_review_and_repairs_keep_sink_coverage_leads_separate(
     tmp_path, monkeypatch
 ):
@@ -5888,6 +6246,32 @@ def test_signed_golden_cannot_replace_positive_detection_semantics(tmp_path):
         )
 
 
+def test_execution_freshness_tolerates_small_clock_skew_only(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    import factoryline.deep_audit_attestation as module
+
+    now = datetime.now(timezone.utc)
+
+    def grant(issued_offset, lifetime=timedelta(minutes=59)):
+        issued = now + issued_offset
+        return {
+            "issued_at": issued.isoformat(),
+            "expires_at": (issued + lifetime).isoformat(),
+            "authority": "none",
+        }
+
+    # The signing runner's clock may run up to two minutes ahead of this one.
+    module._execution_freshness(grant(timedelta(seconds=90)))
+    for rejected in (
+        grant(timedelta(minutes=5)),
+        grant(-timedelta(hours=2)),
+        grant(timedelta(seconds=0), lifetime=timedelta(minutes=61)),
+    ):
+        with pytest.raises(module.RuntimeAuditError, match="current and valid"):
+            module._execution_freshness(rejected)
+
+
 def test_specialty_review_stages_do_not_hide_complexity():
     import ast
     import inspect
@@ -5975,6 +6359,183 @@ def test_secrets_sidecar_cannot_claim_native_scan_coverage(tmp_path):
     )
     assert result["state"] == "INCOMPLETE"
     assert "SECRETS_NATIVE_ACCOUNTING_UNAVAILABLE" in result["gaps"]
+
+
+def test_local_failure_diagnostic_rejects_untrusted_process_fields():
+    from factoryline.runtime_audit_recovery import local_failure_diagnostic
+
+    error = ValueError("sensitive workspace name")
+    error.native_diagnostic = {
+        "stage": "semgrep_rule_command",
+        "rule_index": True,
+        "rule_id": "../private",
+        "argv_sha256": "a" * 63,
+        "deadline_exhausted": "yes",
+        "process": {
+            "stderr": "private",
+            "timed_out": 1,
+            "exit_code": None,
+            "cleanup_confirmed": False,
+        },
+    }
+    assert local_failure_diagnostic(error) == {
+        "command_diagnostic": {
+            "stage": "semgrep_rule_command",
+            "process": {"cleanup_confirmed": False, "exit_code": None},
+        }
+    }
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_local_baseline_failure_records_safe_process_facts(tmp_path, timeout):
+    from factoryline.deep_audit import _local_failure_diagnostic
+    from factoryline.deep_audit_contract import _adapter_invocation
+
+    def fail(*args, **kwargs):
+        return {
+            "exit_code": 2,
+            "timed_out": timeout,
+            "launch_error": False,
+            "output_limit_exceeded": False,
+            "cleanup_confirmed": True,
+            "stderr": "private output",
+            "timeout_seconds": 18,
+        }
+
+    argv = ["opengrep", "scan", "private input"]
+    with pytest.raises(RuntimeAuditError, match="E_ADAPTER_COMMAND") as caught:
+        _adapter_invocation(
+            fail,
+            {"argv": argv, "accepted_exit_codes": [0, 1]},
+            {"engine": "semgrep"},
+            tmp_path,
+            tmp_path,
+            18,
+            0 if timeout else float("inf"),
+            execution_context={"tool_context": {"bundle_root": tmp_path}},
+        )
+    report = _local_failure_diagnostic(caught.value)["command_diagnostic"]
+    assert report["stage"] == "semgrep_baseline_command"
+    assert report["argv_sha256"] == digest(argv)
+    assert report["process"]["exit_code"] == 2
+    assert report["process"]["timed_out"] is timeout
+    assert report["deadline_exhausted"] is timeout
+    assert "private" not in json.dumps(report)
+
+
+def test_failure_burst_keeps_each_event_and_bounds_state_writes(tmp_path, monkeypatch):
+    from factoryline import deep_audit as audit, deep_audit_io as io
+
+    state = {
+        "run_id": "a" * 32,
+        "candidate_sha256": "b" * 64,
+        "manifest_sha256": "c" * 64,
+    }
+    codes = ["UNCOVERED_SOURCE"] * 256 + ["DEPENDENCY_DEPTH"]
+    state["gaps"] = [{"code": code, "path": str(i)} for i, code in enumerate(codes)]
+    writes = []
+    save = io.write_run_json
+
+    def record(directory, name, value):
+        save(directory, name, value)
+        if name == "state.json":
+            writes.append(value["sequence"])
+
+    monkeypatch.setattr(io, "write_run_json", record)
+    audit._record_failures(tmp_path, state, None, codes, None)
+    durable = io.read_run_json(tmp_path, "state.json")
+    assert durable["gaps"] == state["gaps"]
+    assert durable["sequence"] == len(codes)
+    assert (
+        audit._verified_event_chain(tmp_path, durable)[-1]["details"]["code"]
+        == codes[-1]
+    )
+    assert writes == [1, 128, 256, 257]
+    assert "failure_batch_start" not in durable
+    published = []
+
+    def observe(event):
+        assert io.read_run_json(tmp_path, "state.json")["sequence"] == event["sequence"]
+        published.append(event["details"]["code"])
+
+    audit._record_failures(tmp_path, state, "worker", ["A", "B"], observe)
+    assert published == ["A", "B"]
+    assert writes[-2:] == [258, 259]
+
+
+@pytest.mark.parametrize(
+    ("lost_write", "head", "last"),
+    [
+        ("event-00128.json", 1, 127),
+        ("state.json", 128, 256),
+    ],
+)
+def test_interrupted_failure_playback_recovers_bound_tail_only(
+    tmp_path, monkeypatch, lost_write, head, last
+):
+    from factoryline import deep_audit as audit, deep_audit_io as io
+
+    run_id = "a" * 32
+    directory = io.run_directory(tmp_path, run_id, create=True)
+    codes = ["UNCOVERED_SOURCE"] * 257
+    state = dict(
+        run_id=run_id,
+        schema="factory.deep-run.v1",
+        state="RUNNING",
+        candidate_sha256="b" * 64,
+        manifest_sha256="c" * 64,
+        gaps=[{"code": code} for code in codes],
+    )
+    save = io.write_run_json
+
+    def interrupt(folder, name, value):
+        if name == lost_write and value["sequence"] > head:
+            raise OSError("interrupted")
+        save(folder, name, value)
+
+    monkeypatch.setattr(io, "write_run_json", interrupt)
+    with pytest.raises(OSError, match="interrupted"):
+        audit._record_failures(directory, state, None, codes, None)
+    assert io.read_run_json(directory, "state.json")["sequence"] == head
+    page = audit.playback_deep_run(tmp_path, run_id, after=last - 1, limit=1)
+    assert page["observed_state"] == "RUNNING"
+    assert page["next_cursor"] == last and not page["release_approval"]
+    with pytest.raises(RuntimeAuditError, match="E_RESUME_ACTIVE"):
+        audit._check_resume(
+            tmp_path, run_id, "c" * 64, {}, None, io.read_run_json, io.run_directory
+        )
+    name = f"event-{last:05d}.json"
+    event = io.read_run_json(directory, name)
+    if last == 127:
+        event["details"]["code"] = "wrong-code"
+    else:
+        event["details"]["execution"]["untrusted"] = "unexpected"
+    save(directory, name, event)
+    with pytest.raises(RuntimeAuditError, match="E_EVENT_INTEGRITY"):
+        audit.deep_run_status(tmp_path, run_id)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows machine environment")
+def test_local_worker_recovers_missing_arch_without_overriding_mismatch(monkeypatch):
+    from factoryline import deep_audit as audit
+    import sysconfig
+    import winreg
+
+    monkeypatch.setattr(audit.platform, "machine", lambda: "")
+    monkeypatch.setattr(winreg, "QueryValueEx", lambda *_: ("AMD64", winreg.REG_SZ))
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-arm64")
+    assert audit._local_architecture() == ""
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-amd64")
+    assert audit._local_architecture() == "x86_64"
+    monkeypatch.setattr(audit.platform, "machine", lambda: "ARM64")
+    assert audit._local_architecture() == "aarch64"
+    monkeypatch.setattr(audit.platform, "machine", lambda: "")
+
+    def unavailable(*_):
+        raise PermissionError
+
+    monkeypatch.setattr(winreg, "QueryValueEx", unavailable)
+    assert audit._local_architecture() == ""
 
 
 def test_failure_playback_is_paged_and_tamper_checked(tmp_path, monkeypatch):
@@ -6181,7 +6742,12 @@ def test_local_manifest_loader_receives_resolved_candidate_root(tmp_path, monkey
 def test_operator_tool_manifest_rejects_incomplete_or_changed_tree(
     tmp_path, monkeypatch, failure
 ):
-    from factoryline import deep_audit_attestation as attestation
+    from factoryline import (
+        deep_audit_attestation as attestation,
+        deep_audit_contract as contract,
+    )
+
+    assert attestation.verify_local_tool_manifest is contract.verify_local_tool_manifest
 
     lane, root = _local_tool_bundle(tmp_path)
     if failure == "walk":
@@ -6191,9 +6757,9 @@ def test_operator_tool_manifest_rejects_incomplete_or_changed_tree(
             onerror(PermissionError("inaccessible subtree"))
             return iter(())
 
-        monkeypatch.setattr(attestation._deep_audit_io.os, "walk", unreadable)
+        monkeypatch.setattr(contract._deep_audit_io.os, "walk", unreadable)
     else:
-        original = attestation._local_tool_file
+        original = contract._local_tool_file
 
         def change_earlier(bundle, row):
             result = original(bundle, row)
@@ -6202,7 +6768,7 @@ def test_operator_tool_manifest_rejects_incomplete_or_changed_tree(
                 (bundle / target).write_bytes(b"changed after prior verification")
             return result
 
-        monkeypatch.setattr(attestation, "_local_tool_file", change_earlier)
+        monkeypatch.setattr(contract, "_local_tool_file", change_earlier)
     with pytest.raises(
         RuntimeAuditError, match="tool inventory unreadable|tool bundle changed"
     ):
@@ -6352,6 +6918,11 @@ def test_signed_local_static_scan_runs_without_docker_or_full_audit_credit(
     config.write_text(json.dumps(settings), encoding="utf-8")
     with pytest.raises(RuntimeAuditError, match="E_EXECUTION_SCOPE"):
         load_execution_manifest(manifest, pin, candidate_root=root)
+    readiness = adoption.project_readiness(root)
+    assert readiness["worker_state"] == "BLOCKED"
+    assert readiness["worker_stage"] == "manifest"
+    assert readiness["operator_check"] is True
+    assert readiness["coverage_verified"] is False
     assert (
         load_execution_manifest(manifest, pin, candidate_root=root, local_static=True)
         == plan
@@ -6373,6 +6944,47 @@ def test_signed_local_static_scan_runs_without_docker_or_full_audit_credit(
     monkeypatch.setattr(
         deep_audit, "_docker_base", lambda: pytest.fail("Docker reached")
     )
+    preview = adoption.inspect_worker_config(root, adoption._WORKER_CONFIG)
+    assert preview["state"] == "SIGNATURE_VERIFIED"
+    assert preview["static_languages"] == {"python": "limited"}
+    assert preview["missing_execution_families"] == [
+        "configuration",
+        "dependencies",
+        "fuzz",
+        "runtime",
+        "secrets",
+    ]
+    from factoryline.cli_first_lap import _adopt_workers
+
+    _, hint = _adopt_workers(root, adoption._WORKER_CONFIG)
+    assert "cannot complete a full audit" in hint
+    assert all(family in hint for family in preview["missing_execution_families"])
+    assert preview["scope"] == "local-static" and preview["lanes"] == 1
+    assert preview["independent_review_required"] is True
+    assert not preview["executed"] and not preview["coverage_verified"] and not calls
+    assert preview["candidate_sha256"] == plan["candidate_sha256"]
+    assert preview["manifest_sha256"] == pin
+    original = authorization.read_bytes()
+    authorization.write_text("{}", encoding="utf-8")
+    bad = adoption.inspect_worker_config(root, adoption._WORKER_CONFIG)
+    assert bad["state"] == "BLOCKED" and bad["stage"] == "authorization"
+    execution_sign(
+        authorization,
+        dict(
+            payload,
+            issued_at=(now - timedelta(minutes=10)).isoformat(),
+            expires_at=(now - timedelta(minutes=5)).isoformat(),
+        ),
+        material["coordinator"],
+    )
+    expired = adoption.inspect_worker_config(root, adoption._WORKER_CONFIG)
+    assert expired["state"] == "BLOCKED" and expired["code"] == "E_REVIEW_FRESHNESS"
+    authorization.write_bytes(original)
+    manifest.write_text("{}", encoding="utf-8")
+    bad = adoption.inspect_worker_config(root, adoption._WORKER_CONFIG)
+    assert bad["state"] == "BLOCKED" and bad["stage"] == "manifest"
+    manifest.write_text(json.dumps(plan), encoding="utf-8")
+    assert not calls
     worker = adoption._native_worker_lane(root, None, True)
     assert calls == [lane["id"]]
     result = worker["result"]
@@ -6960,3 +7572,32 @@ def test_codeql_csharp_compiler_messages_preserve_semantic_rows(mutation):
     else:
         with pytest.raises(RuntimeAuditError, match="E_CODEQL_REPLAY"):
             _codeql_replay_query_digest(record, record, left, right, {"sources": {}})
+
+
+@pytest.mark.parametrize("reported", [None, 0, 3])
+def test_read_bounded_matches_plain_bounded_read(tmp_path, monkeypatch, reported):
+    """Same bytes as read(limit + 1), also when the file outgrew its fstat size."""
+    import io
+    import os
+    import factoryline.deep_audit_io as module
+
+    limit = 16
+    for size in (0, 5, limit, limit + 9):
+        path = tmp_path / f"f{size}"
+        path.write_bytes(bytes(range(65, 65 + size)))
+        with path.open("rb") as stream:
+            expected = stream.read(limit + 1)
+        if reported is not None:
+            real = os.fstat
+
+            def shrunk(fd, real=real):
+                info = real(fd)
+                fields = list(info)
+                fields[6] = min(info.st_size, reported)
+                return os.stat_result(fields)
+
+            monkeypatch.setattr(module.os, "fstat", shrunk)
+        with path.open("rb") as stream:
+            assert module.read_bounded(stream, limit) == expected
+        monkeypatch.undo()
+    assert module.read_bounded(io.BytesIO(b"x" * 40), limit) == b"x" * (limit + 1)

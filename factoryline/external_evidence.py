@@ -135,11 +135,20 @@ def _load_json(
         raw = path.read_bytes()
     except OSError as exc:
         _reject("EXTERNAL_EVIDENCE_BUNDLE_INVALID", f"{field} cannot be read: {exc}")
+    return _decode_json(raw, field, max_bytes=max_bytes), raw
+
+
+def _decode_json(
+    raw: bytes, field: str, *, max_bytes: int = MAX_SOURCE_BYTES, strict: bool = False
+) -> dict[str, Any]:
     if len(raw) > max_bytes:
         _reject("EXTERNAL_EVIDENCE_SIZE_LIMIT", f"{field} exceeds {max_bytes} bytes")
     try:
-        value = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        value = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_unique_members if strict else None,
+        )
+    except (ValueError, RecursionError) as exc:
         _reject(
             "EXTERNAL_EVIDENCE_BUNDLE_INVALID", f"{field} must be UTF-8 JSON: {exc}"
         )
@@ -147,7 +156,39 @@ def _load_json(
         _reject(
             "EXTERNAL_EVIDENCE_BUNDLE_INVALID", f"{field} must contain one JSON object"
         )
-    return value, raw
+    return value
+
+
+def _unique_members(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("duplicate JSON member")
+    return value
+
+
+def _redteam_workspace_read(root: Path, value: object, field: str) -> tuple[bytes, str]:
+    from .meta_connector_api import _workspace_bytes
+    from .runtime_audit_common import RuntimeAuditError, local_file, relative_path
+
+    try:
+        if not isinstance(value, (str, Path)):
+            raise ValueError("invalid file reference")
+        path = Path(value)
+        relative = (
+            path.relative_to(root).as_posix() if path.is_absolute() else str(value)
+        )
+        relative = relative_path(
+            relative.replace("\\", "/") if isinstance(value, Path) else relative
+        )
+        raw = _workspace_bytes(root, local_file(root, relative))
+    except (OSError, ValueError, RuntimeError, RuntimeAuditError) as exc:
+        raise ExternalEvidenceError(
+            "EXTERNAL_EVIDENCE_PATH_INVALID",
+            f"{field} must be a readable workspace file",
+        ) from exc
+    if len(raw) > MAX_SOURCE_BYTES:
+        _reject("EXTERNAL_EVIDENCE_SIZE_LIMIT", f"{field} exceeds the size limit")
+    return raw, relative
 
 
 def _text(
@@ -197,7 +238,9 @@ def _normalize_step(value: object) -> dict[str, object]:
     return {"index": index, "label": label}
 
 
-def _normalize_artifacts(root: Path, value: object) -> list[dict[str, str]]:
+def _normalize_artifacts(
+    root: Path, value: object, *, read=None
+) -> list[dict[str, str]]:
     if not isinstance(value, list) or len(value) > MAX_ARTIFACTS:
         _reject(
             "EXTERNAL_EVIDENCE_ARTIFACT_INVALID",
@@ -211,16 +254,11 @@ def _normalize_artifacts(root: Path, value: object) -> list[dict[str, str]]:
                 "EXTERNAL_EVIDENCE_ARTIFACT_INVALID",
                 f"artifacts[{index}] must contain path, sha256, and kind",
             )
-        path, relative = _workspace_file(
-            root, item.get("path"), f"artifacts[{index}].path"
+        raw, relative = _receipt_bytes(
+            root, item.get("path"), f"artifacts[{index}].path", read
         )
-        if path.stat().st_size > MAX_ARTIFACT_BYTES:
-            _reject(
-                "EXTERNAL_EVIDENCE_SIZE_LIMIT",
-                f"artifact {relative} exceeds {MAX_ARTIFACT_BYTES} bytes",
-            )
         digest = _hash(item.get("sha256"), f"artifacts[{index}].sha256")
-        actual = _sha_bytes(path.read_bytes())
+        actual = _sha_bytes(raw)
         if actual != digest:
             _reject(
                 "EXTERNAL_EVIDENCE_ARTIFACT_STALE",
@@ -237,7 +275,7 @@ def _normalize_artifacts(root: Path, value: object) -> list[dict[str, str]]:
     return sorted(rows, key=lambda item: (item["path"], item["sha256"], item["kind"]))
 
 
-def _normalize_bundle(root: Path, value: object) -> dict[str, Any]:
+def _normalize_bundle(root: Path, value: object, *, read=None) -> dict[str, Any]:
     if not isinstance(value, dict) or set(value) != _BUNDLE_FIELDS:
         _reject(
             "EXTERNAL_EVIDENCE_BUNDLE_INVALID", "bundle has an unsupported field set"
@@ -295,7 +333,7 @@ def _normalize_bundle(root: Path, value: object) -> dict[str, Any]:
         "recommended_fix": _text(
             value.get("recommended_fix"), "recommended_fix", allow_empty=True
         ),
-        "artifacts": _normalize_artifacts(root, value.get("artifacts")),
+        "artifacts": _normalize_artifacts(root, value.get("artifacts"), read=read),
         "observed_at": _text(value.get("observed_at"), "observed_at"),
     }
 
@@ -341,11 +379,29 @@ def _receipt_from_bundle(
     return {**core, "receipt_sha256": _sha(core)}
 
 
+def _receipt_bytes(root, value, field, read):
+    if read is not None:
+        return read(root, value, field)
+    path, relative = _workspace_file(root, value, field)
+    from . import read_bounded
+
+    try:
+        with path.open("rb") as stream:
+            raw = read_bounded(stream, MAX_SOURCE_BYTES)
+    except OSError as exc:
+        raise ExternalEvidenceError(
+            "EXTERNAL_EVIDENCE_BUNDLE_INVALID", f"{field} cannot be read"
+        ) from exc
+    if len(raw) > MAX_SOURCE_BYTES:
+        _reject("EXTERNAL_EVIDENCE_SIZE_LIMIT", f"{field} exceeds the size limit")
+    return raw, relative
+
+
 def _load_and_verify_receipt(
-    root: Path, receipt_path: Path
+    root: Path, receipt_path: Path, *, read=None, verify_scope=None
 ) -> tuple[dict[str, Any], str]:
-    path, relative = _workspace_file(root, receipt_path, "receipt")
-    value, raw = _load_json(path, "receipt")
+    raw, relative = _receipt_bytes(root, receipt_path, "receipt", read)
+    value = _decode_json(raw, "receipt", strict=read is not None)
     if value.get("schema") != RECEIPT_SCHEMA:
         _reject(
             "EXTERNAL_EVIDENCE_RECEIPT_INVALID",
@@ -357,21 +413,20 @@ def _load_and_verify_receipt(
             "EXTERNAL_EVIDENCE_RECEIPT_STALE",
             "receipt canonical bytes do not match receipt_sha256",
         )
+    if verify_scope is not None:
+        verify_scope(value, relative)
     source = value.get("source_bundle")
     if not isinstance(source, dict) or set(source) != {"path", "sha256"}:
         _reject(
             "EXTERNAL_EVIDENCE_RECEIPT_INVALID",
             "source_bundle must contain path and sha256",
         )
-    source_path, _source_relative = _workspace_file(
-        root, source.get("path"), "source_bundle.path"
-    )
     source_digest = _hash(source.get("sha256"), "source_bundle.sha256")
-    source_raw = source_path.read_bytes()
+    source_raw, _ = _receipt_bytes(root, source.get("path"), "source_bundle.path", read)
     if _sha_bytes(source_raw) != source_digest:
         _reject("EXTERNAL_EVIDENCE_BUNDLE_STALE", "source bundle bytes changed")
-    source_value, _ = _load_json(source_path, "source_bundle")
-    normalized = _normalize_bundle(root, source_value)
+    source_value = _decode_json(source_raw, "source_bundle", strict=read is not None)
+    normalized = _normalize_bundle(root, source_value, read=read)
     if (
         _receipt_from_bundle(
             normalized, str(source["path"]).replace("\\", "/"), source_digest
@@ -383,7 +438,7 @@ def _load_and_verify_receipt(
             "receipt no longer matches its source bundle",
         )
     # Re-run artifact checks against current bytes to catch a changed fixture.
-    _normalize_artifacts(root, normalized["artifacts"])
+    _normalize_artifacts(root, normalized["artifacts"], read=read)
     if (
         value.get("authority") != _AUTHORITY
         or value.get("trust") != "observed_external"
@@ -561,6 +616,90 @@ def verify_external_runtime_receipt(root: Path, receipt: Path) -> dict[str, Any]
     }
 
 
+_REDTEAM_SCOPE_FIELDS = frozenset(
+    {"project_id", "test_id", "snapshot_id", "code_version", "environment_fingerprint"}
+)
+
+
+def _verified_redteam_scope(value, relative, expected, scope):
+    if not relative.startswith(".factory/external-evidence/"):
+        _reject("EXTERNAL_EVIDENCE_RECEIPT_INVALID", "an imported receipt is required")
+    if value["receipt_sha256"] != expected:
+        _reject(
+            "EXTERNAL_EVIDENCE_RECEIPT_STALE",
+            "receipt does not match the trusted SHA-256",
+        )
+    if value.get("provider") != "red-team":
+        _reject("EXTERNAL_EVIDENCE_PROVIDER_MISMATCH", "a RED-TEAM report is required")
+    environment = value.get("environment")
+    bound = {key: value.get(key) for key in scope if key != "environment_fingerprint"}
+    bound["environment_fingerprint"] = (
+        environment.get("fingerprint") if isinstance(environment, dict) else None
+    )
+    if bound != scope:
+        _reject(
+            "EXTERNAL_EVIDENCE_SCOPE_MISMATCH",
+            "receipt scope differs from the requested scope",
+        )
+    _require_redteam_outcome(value)
+
+
+def _require_redteam_outcome(value):
+    verdict = value.get("verdict")
+    if verdict not in ("passed", "failed") or not value.get("artifacts"):
+        _reject(
+            "EXTERNAL_EVIDENCE_VERDICT_UNSUPPORTED",
+            "report needs a supported completed verdict and evidence artifacts",
+        )
+    if verdict == "passed" and (
+        value.get("failure_kind") != "none"
+        or value.get("first_failed_step") != {"index": None, "label": None}
+        or value.get("hypothesis")
+        or value.get("recommended_fix")
+    ):
+        _reject(
+            "EXTERNAL_EVIDENCE_VERDICT_UNSUPPORTED",
+            "passed report contains failure details",
+        )
+
+
+def verify_imported_redteam_report(
+    root: Path, receipt: Path, *, receipt_sha256: str, scope: dict
+) -> dict[str, Any]:
+    """Bind an imported observation to a caller-supplied digest and exact audit scope."""
+    expected = _hash(receipt_sha256, "receipt_sha256")
+    if (
+        not isinstance(scope, dict)
+        or set(scope) != _REDTEAM_SCOPE_FIELDS
+        or any(
+            not isinstance(item, str) or not _ID.fullmatch(item)
+            for item in scope.values()
+        )
+    ):
+        _reject(
+            "EXTERNAL_EVIDENCE_SCOPE_MISMATCH", "complete exact audit scope is required"
+        )
+
+    scope = dict(scope)
+    value, _ = _load_and_verify_receipt(
+        Path(root).resolve(),
+        receipt,
+        read=_redteam_workspace_read,
+        verify_scope=lambda row, path: _verified_redteam_scope(
+            row, path, expected, scope
+        ),
+    )
+    return {
+        "status": "verified",
+        "provider": "red-team",
+        "verdict": value["verdict"],
+        "receipt_sha256": expected,
+        "scope": dict(scope),
+        "trust": "observed_external",
+        "authority": dict(_AUTHORITY),
+    }
+
+
 __all__ = [
     "BUNDLE_SCHEMA",
     "RECEIPT_SCHEMA",
@@ -571,6 +710,7 @@ __all__ = [
     "import_external_runtime_bundle",
     "diff_external_runtime_receipts",
     "verify_external_runtime_receipt",
+    "verify_imported_redteam_report",
 ]
 
 

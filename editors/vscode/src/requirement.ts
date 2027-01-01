@@ -6,6 +6,7 @@ import * as path from "node:path";
 
 export const requirementPattern = /\b(?:REQ|FR|NFR)-[A-Z0-9][A-Z0-9_-]*\b/g;
 const evidenceRoots = [".factory", "receipts", "coverage", "tests", "specs"];
+const MAX_EVIDENCE_BYTES = 2_000_000;
 const evidenceExtensions = new Set([".json", ".md", ".yaml", ".yml", ".txt"]);
 const excluded = new Set([".git", "node_modules", ".pnpm", "dist", "build", ".gradle", "out"]);
 
@@ -121,8 +122,8 @@ function validateOpenedManifest(opened: BigIntStats, pathStat: BigIntStats): voi
   if (!opened.isFile() || opened.nlink > 1n || !bounded || !same) throw new Error("Proof manifest changed identity or exceeded its size bound.");
 }
 
-async function readProofBytes(handle: Awaited<ReturnType<typeof fs.open>>, signal?: AbortSignal): Promise<{ buffer: Buffer; length: number }> {
-  const buffer = Buffer.alloc(MAX_TEST_PROOF_MANIFEST_BYTES + 1);
+async function readProofBytes(handle: Awaited<ReturnType<typeof fs.open>>, signal?: AbortSignal, limit = MAX_TEST_PROOF_MANIFEST_BYTES): Promise<{ buffer: Buffer; length: number }> {
+  const buffer = Buffer.alloc(limit + 1);
   let length = 0;
   while (length < buffer.length) {
     const result = await proofRead(signal, () => handle.read(buffer, length, buffer.length - length, length));
@@ -268,23 +269,29 @@ async function evidenceFiles(root: string, depth = 6): Promise<string[]> {
   return nested.flat();
 }
 
+// Check and read one open file, so that a file swapped in between cannot pass the size limit.
+async function readEvidence(file: string): Promise<string | undefined> {
+  try {
+    const handle = await fs.open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.size > MAX_EVIDENCE_BYTES) return undefined;
+      const { buffer, length } = await readProofBytes(handle, undefined, stat.size);
+      return length > stat.size ? undefined : buffer.toString("utf8", 0, length);
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 export async function findRequirementEvidence(workspace: string, requirementId: string): Promise<RequirementEvidence[]> {
   const files = (await Promise.all(evidenceRoots.map((root) => evidenceFiles(path.join(workspace, root))))).flat();
   const matches: RequirementEvidence[] = [];
   for (const file of files.slice(0, 2_000)) {
-    let stat;
-    try {
-      stat = await fs.stat(file);
-    } catch {
-      continue;
-    }
-    if (stat.size > 2_000_000) {
-      continue;
-    }
-    let content: string;
-    try {
-      content = await fs.readFile(file, "utf8");
-    } catch {
+    const content = await readEvidence(file);
+    if (content === undefined) {
       continue;
     }
     const lines = content.split(/\r?\n/);

@@ -238,7 +238,7 @@ test('worker workflow path filters cover every Docker build input without framew
   const dockerSourceFiles = [...new Set([...copySources, ...bindSources]
     .filter(path => path.startsWith('factoryline/')))];
   assert.deepEqual(dockerSourceFiles.sort(), [
-    'factoryline/__init__.py',
+    'factoryline/__init__.py', 'factoryline/agent_contract.py',
     'factoryline/assembly_process.py',
     'factoryline/audit_taxonomy.py',
     'factoryline/data/junie_pack.json',
@@ -331,6 +331,24 @@ test('official HTTPS feed preserves raw SHA256 and rejects errors, redirects and
   await assert.rejects(downloadFeed(async () => new Response('', { status: 503 })), /HTTP 503/);
   await assert.rejects(downloadFeed(async () => new Response('[]')), /Invalid tracker/);
   await assert.rejects(downloadFeed(async () => new Response('{')), SyntaxError);
+});
+
+test('PHP controls preserve source gaps without excusing them on registered replays', async () => {
+  const { verifyPhpScope } = await import('./verify_polyglot_qualification.mjs');
+  const paths = ['main.php'], excluded = ['tests/probe.php'], unsupported = ['view.blade.php'];
+  const missing = [...excluded, ...unsupported], required = [...paths, ...missing];
+  const scope = { required_paths: required, measured_paths: paths, missing_paths: missing,
+    policy_excluded_paths: excluded, state: 'INCOMPLETE' };
+  const coverage = { source_accounting: scope, complete: false, errors: ['NATIVE_SOURCE_ACCOUNTING_REQUIRED'] };
+  verifyPhpScope(coverage, paths, excluded, unsupported);
+  assert.throws(() => verifyPhpScope(coverage, required));
+  for (const change of [{ state: 'COMPLETE' }, { missing_paths: unsupported }, { required_paths: paths },
+    { measured_paths: required }, { policy_excluded_paths: missing }]) {
+    assert.throws(() => verifyPhpScope({ ...coverage, source_accounting: { ...scope, ...change } },
+      paths, excluded, unsupported));
+  }
+  verifyPhpScope({ source_accounting: { state: 'COMPLETE', required_paths: paths,
+    measured_paths: paths, missing_paths: [] } }, paths);
 });
 
 test("compiledStructure rejects another worker or commit before reading any bundles", async () => {

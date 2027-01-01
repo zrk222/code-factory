@@ -1,4 +1,4 @@
-# TASK PACKET T12 — github-account-overview
+# TASK PACKET T12 â€” github-account-overview
 <!-- One session. Finish, verify, stop. Context resets after this. -->
 
 ## Your single task
@@ -7,7 +7,7 @@ Document connected-account search and origin-specific operational detail, includ
 ## Slice (you may only create/modify files here + tests)
 docs
 
-## Files in scope (R_f — read nothing else except context/PROGRESS.md)
+## Files in scope (R_f â€” read nothing else except context/PROGRESS.md)
 - docs/MCP.md
 
 ## Governing spec excerpt
@@ -26,4 +26,4 @@ docs
 ## CONSTITUTION DIGEST: one task only; read ONLY listed files; tests ship with code; never touch skeleton/; never add deps without ADR; never leave stubs; decision logic goes to the factory, not inline; stop and ask on ambiguity.
 
 ## Definition of done
-Run: `rtk proxy python -c "from pathlib import Path; text=Path('docs/MCP.md').read_text(encoding='utf-8'); assert 'searches open pull requests and issues across GitHub' in text and 'workspace origin' in text and 'total_count' in text"` — must pass. Then STOP and report the diff summary.
+Run: `rtk proxy python -c "from pathlib import Path; text=Path('docs/MCP.md').read_text(encoding='utf-8'); assert 'searches open pull requests and issues across GitHub' in text and 'workspace origin' in text and 'total_count' in text"` â€” must pass. Then STOP and report the diff summary.

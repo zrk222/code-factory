@@ -1,13 +1,39 @@
 """Three fail-closed senior-review controls: intent/diff, freshness, and policy ownership."""
 
 from __future__ import annotations
+from concurrent.futures import CancelledError, wait
+from multiprocessing import Pipe
+from threading import Event
+from time import monotonic
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
+from . import runtime_audit_stateful as worker_state
+from .runtime_audit_stateful import (
+    _database_utf8,
+    _PROVIDER_ROOTS,
+    _STOCK_AST_PARSE,
+    _ScanDrainTimeout,
+    _drain_scan_siblings,
+    _owned_import_roots,
+    _spawn_replica_limit,
+    _spawn_snapshots,
+    _sources_cache_digest,
+    _cacheable_replica,
+)
+
 import hashlib
 import sys
 import io
 import re
 import ast
 from contextlib import nullcontext
+from . import import_context
 from .import_context import (
+    record_sql_parameter_call,
+    replay_sql_parameter_calls,
+    sql_scope_source_sink_findings,
+    _security_observable_scopes,
+    _security_structural_oversized,
     _security_loop_block_findings as _security_loop_block_findings,
     _bound_names as _bound_names,
     _security_call_leaf as _security_call_leaf,
@@ -26,8 +52,6 @@ from .import_context import (
     decode_structural_context as decode_structural_context,
 )
 import tokenize
-import configparser
-import shlex
 from collections.abc import Mapping
 from .runtime_audit_integrity import (
     assigned_sync_function_call as assigned_sync_function_call,
@@ -47,9 +71,18 @@ from .runtime_audit_integrity import (
 from pathlib import Path
 from typing import Any
 from .runtime_audit_common import RuntimeAuditError
-from .provenance import NativeOraclePayload as NativeOraclePayload
+from .release_route_integrity import (
+    verify_intent_diff as verify_intent_diff,
+    verify_policy_pack as verify_policy_pack,
+    verify_receipt_freshness as verify_receipt_freshness,
+)
+from .source_provenance import NativeOraclePayload as NativeOraclePayload
 from . import _source_binding_helpers as _package_source_binding_helpers
-
+from . import _fresh_tree_index
+from .security_effect_audit import (
+    TLS_VERIFY_PROVIDERS as _TLS_VERIFY_PROVIDERS,
+    flow_taints,
+)
 from .primitive_observation_binding import (
     credential_context_cache_schema as credential_context_cache_schema,
     valid_source_span,
@@ -61,6 +94,7 @@ from .semantic_credential_sensor import (
 )
 
 from .finite_capture import (
+    assignment_return_reader as _assignment_return_reader,
     _security_merge_exit_states as _security_merge_exit_states,
     _security_merge_branch_states as _security_merge_branch_states,
     security_helper_return_tainted as _security_helper_return_tainted,
@@ -80,6 +114,23 @@ from .captured_security_audit import (
     _security_local_provider_identity_uncertain as _security_local_provider_identity_uncertain,
     _native_input_inventory_epoch as _captured_input_inventory_epoch,
 )
+from . import audit_action_refs
+from .audit_action_refs import _with_captured_operand_proof
+from .finite_capture import security_literal_branch_blocks
+from .primitive_observation_binding import (
+    bind_fixed_program_workspace as bind_workspace,
+)
+from .primitive_observation_binding import closed_declaration_binding
+from .primitive_observation_binding import finite_eval_binding
+from .primitive_observation_binding import fixed_primitive_binding
+from .primitive_observation_binding import fixed_program_builtin_identity
+from .primitive_observation_binding import fixed_program_witness as witness
+from .primitive_observation_binding import (
+    fixed_program_workspace_helpers as workspace_helpers,
+)
+from .source_provenance import credential_consumer_helpers as helpers
+from .source_provenance import public_symbolic_findings
+from functools import partial
 
 _valid_source_span = valid_source_span
 source_signature, bind_source_call = _package_source_binding_helpers()
@@ -101,27 +152,21 @@ def _resolve(node: ast.AST | None, aliases: dict[str, str]) -> str:
     return aliases.get(head, head) + dot + tail
 
 
-def _click_provider_escapes(module, aliases):
-    roots = {name for name, value in aliases.items() if value == "click"}
-    commands = {name for name, value in aliases.items() if value == "click.command"}
-    if not roots:
-        return True
-    nodes = tuple(ast.walk(module))
-    calls = {node.func for node in nodes if isinstance(node, ast.Call)}
-    parents = {child: node for node in nodes for child in ast.iter_child_nodes(node)}
-    from .test_callback_closure import _click_provider_node_escapes
+def _oracle_checks():
+    from . import test_oracle_misuse
 
-    return any(
-        _click_provider_node_escapes(node, roots, commands, calls, parents)
-        for node in nodes
-    )
+    return test_oracle_misuse
+
+
+def _click_provider_escapes(module, aliases):
+    return _oracle_checks()._click_provider_escapes(module, aliases)
 
 
 def _lexical_nodes(node: ast.AST):
     from .review_audits import _body_nodes
 
     yield node
-    for child in ast.iter_child_nodes(node):
+    for child in import_context._direct_ast_children(node):
         yield from _body_nodes(child)
 
 
@@ -153,569 +198,53 @@ def _direct_vacuous_assertions(node, aliases, vacuous_check, remember):
 
 def import_smoke_oracle(node: ast.AST) -> bool:
     """Recognize import-availability/export smoke tests, not semantic coverage."""
-    if not (
-        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name.startswith("test_import_")
-    ):
-        return False
-    body = _oracle_body(node)
-    return bool(body) and all(
-        isinstance(statement, ast.Import)
-        or (
-            isinstance(statement, ast.ImportFrom)
-            and all(alias.name != "*" for alias in statement.names)
-        )
-        for statement in body
-    )
-
-
-def _oracle_body(node: ast.AST) -> list[ast.stmt]:
-    body = list(node.body)
-    if body and _is_docstring(body[0]):
-        body.pop(0)
-    return body
+    return _oracle_checks().import_smoke_oracle(node)
 
 
 def _structural_oracle_context(
     tree: ast.Module, imports: dict, snapshots: dict
 ) -> dict:
-    """Summarize direct bindings and visible local module behavior for test oracles."""
-    module_imports, rebound = {}, set()
-    for stmt in tree.body:
-        if isinstance(stmt, ast.Import):
-            module_imports.update(
-                {a.asname or a.name.split(".")[0]: a.name for a in stmt.names}
-            )
-        elif isinstance(stmt, ast.ImportFrom):
-            module_imports.update(
-                {
-                    a.asname or a.name: stmt.module or ""
-                    for a in stmt.names
-                    if a.name != "*"
-                }
-            )
-        else:
-            rebound.update(_oracle_bound_names(stmt))
-    dynamic, classes = set(), {}
-    for alias, (source, symbol) in imports.items():
-        module = snapshots.get(source)
-        body = getattr(module, "body", ())
-        if any(
-            isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and n.name == "__getattr__"
-            for n in body
-        ):
-            dynamic.add(alias)
-        if symbol and any(
-            isinstance(n, ast.ClassDef) and n.name == symbol for n in body
-        ):
-            classes[alias] = symbol
-    return {
-        "module_imports": module_imports,
-        "module_rebindings": rebound,
-        "dynamic_getattr_modules": dynamic,
-        "class_imports": classes,
-        "source_classes": set(classes),
-    }
-
-
-def _attribute_chain_root(node: ast.AST) -> str | None:
-    while isinstance(node, ast.Attribute):
-        node = node.value
-    return node.id if isinstance(node, ast.Name) else None
-
-
-def _attribute_access_oracle(node: ast.AST, context: dict) -> bool:
-    """Credit only pure reads from a direct, non-mock module import."""
-    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return False
-    params = {
-        a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
-    }
-    params.update(a.arg for a in (node.args.vararg, node.args.kwarg) if a)
-    body = _oracle_body(node)
-    reads = [s for s in body if isinstance(s, ast.Expr)]
-    if not reads or not all(
-        isinstance(stmt, ast.Expr)
-        and isinstance(stmt.value, ast.Attribute)
-        and all(
-            not isinstance(part, ast.Call) or (not part.args and not part.keywords)
-            for part in ast.walk(stmt.value)
-        )
-        for stmt in reads
-    ):
-        return False
-    imports = context.get("module_imports", {})
-    bound = context.get("module_rebindings", set())
-    roots = {_attribute_chain_root(s.value) for s in reads}
-    body_bindings = set().union(*(_oracle_bound_names(stmt) for stmt in body))
-    if (
-        not roots
-        or None in roots
-        or roots & params
-        or roots & bound
-        or roots & body_bindings
-    ):
-        return False
-    for root in roots:
-        imported = imports.get(root, "")
-        if not imported or imported.startswith(("unittest.mock", "mock")):
-            return False
-        if root in context.get("dynamic_getattr_modules", set()):
-            return False
-    return all(
-        (isinstance(s, ast.Expr) and isinstance(s.value, ast.Attribute))
-        or isinstance(s, ast.Import)
-        or (isinstance(s, ast.ImportFrom) and all(a.name != "*" for a in s.names))
-        for s in body
-    )
-
-
-def _typed_stub_parts(body: list[ast.stmt]):
-    defs = [
-        s
-        for s in body
-        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-    ]
-    if not defs or body[: len(defs)] != defs:
-        return None
-    functions = [d for d in defs if not isinstance(d, ast.ClassDef)]
-    classes = [d for d in defs if isinstance(d, ast.ClassDef)]
-    return (
-        (defs, functions, classes)
-        if functions and all(_annotated_stub(fn) for fn in functions)
-        else None
-    )
-
-
-def _typed_stub_decorators_known(functions: list, context: dict) -> bool:
-    imports = context.get("module_imports", {})
-    return all(
-        isinstance(d, ast.Name)
-        and d.id == "asynccontextmanager"
-        and imports.get(d.id) == "contextlib"
-        for fn in functions
-        for d in fn.decorator_list
-    )
-
-
-def _typed_class_imports(node: ast.AST, context: dict) -> dict:
-    params = {
-        a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
-    }
-    params.update(a.arg for a in (node.args.vararg, node.args.kwarg) if a)
-    rebound = context.get("module_rebindings", set())
-    return {
-        name: symbol
-        for name, symbol in context.get("class_imports", {}).items()
-        if name not in params and name not in rebound
-    }
-
-
-def _typed_classes_safe(classes: list, imported: dict) -> bool:
-    for cls in classes:
-        if (
-            cls.decorator_list
-            or cls.keywords
-            or any(
-                not _stub_statement(s)
-                for s in cls.body
-                if not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))
-            )
-        ):
-            return False
-        if any(
-            not isinstance(base, ast.Name) or base.id not in imported
-            for base in cls.bases
-        ):
-            return False
-        if any(
-            isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) for s in cls.body
-        ):
-            return False
-    return True
-
-
-def _typed_call_passes_stub(call: ast.Call, names: set[str]) -> bool:
-    if any(
-        isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in names
-        for n in ast.walk(call)
-    ):
-        return False
-    passed = {
-        n.id
-        for part in (*call.args, *(k.value for k in call.keywords))
-        for n in ast.walk(part)
-        if isinstance(n, ast.Name)
-    }
-    return bool(passed & names)
-
-
-def _typed_call_is_source_bound(
-    call: ast.Call, classes: list, imported: dict, local: set, params: set
-) -> bool:
-    name = call.func.id if isinstance(call.func, ast.Name) else None
-    if name in params:
-        return False
-    subclasses = {
-        cls.name
-        for cls in classes
-        if cls.bases
-        and not cls.decorator_list
-        and not cls.keywords
-        and all(
-            isinstance(base, ast.Name) and base.id in imported for base in cls.bases
-        )
-    }
-    return name in subclasses or name in imported and name not in local
-
-
-def _typed_calls_trusted(
-    calls: list,
-    names: set[str],
-    classes: list,
-    imported: dict,
-    body: list,
-    node: ast.AST,
-) -> bool:
-    if not calls:
-        return False
-    params = {
-        a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
-    }
-    params.update(a.arg for a in (node.args.vararg, node.args.kwarg) if a)
-    local = set().union(*(_oracle_bound_names(stmt) for stmt in body))
-    trusted = False
-    for stmt in calls:
-        if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
-            return False
-        call = stmt.value
-        if not _typed_call_passes_stub(call, names):
-            return False
-        trusted |= _typed_call_is_source_bound(call, classes, imported, local, params)
-    return trusted
+    return _oracle_checks()._structural_oracle_context(tree, imports, snapshots)
 
 
 def annotated_callable_oracle(node: ast.AST, context: dict) -> bool:
     """Identify typed-stub construction only when the callee class is source-bound."""
-    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return False
-    body = _oracle_body(node)
-    parts = _typed_stub_parts(body)
-    if not parts:
-        return False
-    defs, functions, classes = parts
-    imported = _typed_class_imports(node, context)
-    return (
-        _typed_stub_decorators_known(functions, context)
-        and _typed_classes_safe(classes, imported)
-        and _typed_calls_trusted(
-            body[len(defs) :],
-            {fn.name for fn in functions},
-            classes,
-            imported,
-            body,
-            node,
-        )
-    )
+    return _oracle_checks().annotated_callable_oracle(node, context)
 
 
 def structural_oracle_status(node: ast.AST, context: dict) -> str | None:
     """Return the proven structural test behavior, or None when evidence is insufficient."""
-    if import_smoke_oracle(node):
-        return "import"
-    if _attribute_access_oracle(node, context):
-        return "attribute"
-    from .type_intent_hollow import negative_type_expectation
-
-    if annotated_callable_oracle(node, context):
-        return "typed"
-    if negative_type_expectation(node, context):
-        return "negative_typed"
-    return None
+    return _oracle_checks().structural_oracle_status(node, context)
 
 
 def structural_oracle_finding(
     node: ast.AST, relative: str, context: dict
 ) -> dict | bool | None:
     """Map a structural oracle to an exemption or an explicitly unverified finding."""
-    if context.get("codspeed_benchmark") and _benchmark_has_work(node, context):
-        from .review_audits import _security_finding
-
-        return _security_finding(
-            "QUALITY_BENCHMARK_NOT_VERIFIED",
-            relative,
-            node,
-            "Declared CodSpeed workload; no performance measurement or functional oracle was verified.",
-            "INFO",
-            symbol=node.name,
-            state="INCOMPLETE",
-            benchmark="NOT_VERIFIED",
-        )
-    status = structural_oracle_status(node, context)
-    if status in {"import", "attribute"}:
-        return True
-    if status in {"typed", "negative_typed"}:
-        from .review_audits import _security_finding
-
-        return _security_finding(
-            "QUALITY_TYPECHECK_NOT_VERIFIED",
-            relative,
-            node,
-            (
-                "Declared static-type expectation; no type-checker receipt was verified."
-                if status == "negative_typed"
-                else "Source-bound API construction passed; no type-checker receipt was verified."
-            ),
-            "INFO",
-            symbol=node.name,
-            state="INCOMPLETE",
-            typecheck="NOT_VERIFIED",
-        )
-    return None
-
-
-def _benchmark_has_work(node, context):
-    unsupported = (
-        ast.If,
-        ast.While,
-        ast.Try,
-        ast.With,
-        ast.AsyncWith,
-        ast.AsyncFor,
-        ast.Match,
-        ast.GeneratorExp,
-        ast.ListComp,
-        ast.SetComp,
-        ast.DictComp,
-        ast.BoolOp,
-        ast.IfExp,
-        ast.Return,
-        ast.Raise,
-        ast.Break,
-        ast.Continue,
-        ast.Yield,
-        ast.YieldFrom,
-        ast.Await,
-    )
-    lexical = list(_lexical_nodes(node))
-    if any(isinstance(n, unsupported) for n in lexical):
-        return False
-    if any(
-        isinstance(n, ast.For) and not _benchmark_loop_nonempty(n, node, context)
-        for n in lexical
-    ):
-        return False
-    nodes = list(_reachable_scope_nodes(_oracle_body(node)))
-    if any(isinstance(n, ast.Assert) for n in nodes):
-        return False
-    for statement in nodes:
-        if isinstance(statement, ast.ClassDef) and statement.decorator_list:
-            return True
-        if isinstance(statement, (ast.Call, ast.Attribute, ast.Compare, ast.BinOp)):
-            return True
-    return False
-
-
-def _benchmark_loop_nonempty(loop, test, context):
-    blocked = _benchmark_rebindings(test)
-    value = loop.iter
-    if isinstance(value, (ast.List, ast.Tuple)):
-        return bool(value.elts) and not any(
-            isinstance(item, ast.Starred) for item in value.elts
-        )
-    if not (
-        isinstance(value, ast.Call)
-        and isinstance(value.func, ast.Name)
-        and value.func.id == "range"
-        and len(value.args) == 1
-        and not value.keywords
-    ):
-        return False
-    constants = context.get("benchmark_constants", {})
-    if not constants.get("__range_builtin__") or "range" in blocked:
-        return False
-    argument = value.args[0]
-    if isinstance(argument, ast.Constant):
-        bound = argument.value
-    elif isinstance(argument, ast.Name):
-        if argument.id in blocked:
-            return False
-        bound = constants.get(argument.id)
-    else:
-        return False
-    return type(bound) is int and 0 < bound <= 10_000_000
-
-
-def _benchmark_rebindings(test):
-    names = {
-        a.arg for a in (*test.args.posonlyargs, *test.args.args, *test.args.kwonlyargs)
-    }
-    names.update(a.arg for a in (test.args.vararg, test.args.kwarg) if a)
-    names.update(name for stmt in test.body for name in _oracle_bound_names(stmt))
-    return names
-
-
-def _module_benchmark_marker(tree):
-    imports = {
-        a.asname or a.name: a.name
-        for n in tree.body
-        if isinstance(n, ast.Import)
-        for a in n.names
-    }
-    marks = [
-        n
-        for n in tree.body
-        if isinstance(n, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in n.targets)
-    ]
-    if len(marks) != 1 or len(marks[0].targets) != 1:
-        return False
-    value = marks[0].value
-    value = value.func if isinstance(value, ast.Call) else value
-    name = _name(value)
-    head = name.split(".", 1)[0]
-    if (
-        imports.get(head) != "pytest"
-        or _resolve(value, imports) != "pytest.mark.benchmark"
-    ):
-        return False
-    return not any(
-        head in _oracle_bound_names(n) or "pytestmark" in _oracle_bound_names(n)
-        for n in tree.body
-        if n is not marks[0] and not isinstance(n, ast.Import)
-    )
-
-
-def _configured_benchmark_targets(config, root, files):
-    targets = set()
-    for section in config.sections():
-        if not section.startswith("testenv"):
-            continue
-        for line in config.get(section, "commands", fallback="").splitlines():
-            if not line.strip().startswith("pytest "):
-                continue
-            argv = shlex.split(line)
-            if not argv or argv[0] != "pytest" or "--codspeed" not in argv:
-                continue
-            targets.update(p for p in files if p.relative_to(root).as_posix() in argv)
-    return targets
+    return _oracle_checks().structural_oracle_finding(node, relative, context)
 
 
 def benchmark_configuration(root, files, read_bytes, limit):
     """Bind exact CodSpeed argv targets; malformed or missing inputs grant nothing."""
-    identity = {"path": "tox.ini", "state": "missing"}
-    try:
-        data = read_bytes(root, "tox.ini")
-        if len(data) > limit:
-            return set(), [], {"path": "tox.ini", "state": "oversized"}, False
-        binding = {
-            "path": "tox.ini",
-            "sha256": hashlib.sha256(data).hexdigest(),
-            "bytes": len(data),
-        }
-        config = configparser.ConfigParser(interpolation=None)
-        config.read_string(data.decode("utf-8"))
-        targets = _configured_benchmark_targets(config, root, files)
-        return targets, [binding], binding, True
-    except FileNotFoundError:
-        return set(), [], identity, True
-    except RuntimeAuditError as exc:
-        return (
-            set(),
-            [],
-            {**identity, "state": exc.code},
-            exc.code == "E_SOURCE_MISSING",
-        )
-    except (OSError, UnicodeError, ValueError, configparser.Error) as exc:
-        return set(), [], {**identity, "state": type(exc).__name__}, False
+    return _oracle_checks().benchmark_configuration(root, files, read_bytes, limit)
 
 
 def oracle_configuration(root, files, typecheck_inputs, read_bytes, limit):
     """Combine bounded type-checker and benchmark configuration identities."""
-    types, bindings, identity, cacheable = typecheck_inputs(root, files)
-    from .context_efficiency import application_profile_configuration
-
-    application_bindings, application_identity, application_valid = (
-        application_profile_configuration(root, read_bytes, limit)
-    )
-    benchmarks, added, config, valid = benchmark_configuration(
-        root, files, read_bytes, limit
-    )
-    return (
-        types,
-        bindings + added + application_bindings,
-        {
-            "typecheck": identity,
-            "benchmark": config,
-            "application_profiles": application_identity,
-        },
-        cacheable and valid and application_valid,
-        benchmarks,
+    return _oracle_checks().oracle_configuration(
+        root, files, typecheck_inputs, read_bytes, limit
     )
 
 
 def bind_benchmark_context(contexts, snapshots, benchmark_sources):
     """Bind module markers and immutable loop bounds without running project code."""
-    for path, context in contexts.items():
-        context["codspeed_benchmark"] = (
-            path in benchmark_sources and _module_benchmark_marker(snapshots[path])
-        )
-        tree = snapshots[path]
-        names = [_oracle_bound_names(stmt) for stmt in tree.body]
-        constants = {
-            stmt.targets[0].id: stmt.value.value
-            for stmt in tree.body
-            if isinstance(stmt, ast.Assign)
-            and len(stmt.targets) == 1
-            and isinstance(stmt.targets[0], ast.Name)
-            and isinstance(stmt.value, ast.Constant)
-            and type(stmt.value.value) is int
-            and sum(stmt.targets[0].id in row for row in names) == 1
-        }
-        constants["__range_builtin__"] = not any("range" in row for row in names)
-        context["benchmark_constants"] = constants
-
-
-def _stub_statement(stmt: ast.stmt) -> bool:
-    if isinstance(stmt, ast.Pass) or _is_docstring(stmt):
-        return True
-    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
-        return stmt.value.value is Ellipsis or isinstance(stmt.value.value, str)
-    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Yield):
-        return (
-            stmt.value.value is None
-            or isinstance(stmt.value.value, ast.Constant)
-            and stmt.value.value.value is None
-        )
-    if isinstance(stmt, ast.Raise) and stmt.exc is not None:
-        exc = stmt.exc.func if isinstance(stmt.exc, ast.Call) else stmt.exc
-        return isinstance(exc, ast.Name) and exc.id == "NotImplementedError"
-    return False
-
-
-def _annotated_stub(fn: ast.AST) -> bool:
-    args = [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]
-    args += [a for a in (fn.args.vararg, fn.args.kwarg) if a]
-    return (
-        fn.returns is not None
-        and all(a.annotation is not None for a in args)
-        and all(_stub_statement(s) for s in fn.body)
+    return _oracle_checks().bind_benchmark_context(
+        contexts, snapshots, benchmark_sources
     )
 
 
 def _oracle_bound_names(statement: ast.AST) -> set[str]:
-    from .review_audits import _body_nodes, _bound_names
-
-    names = _bound_names(statement)
-    for child in _body_nodes(statement):
-        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(child.name)
-        if isinstance(child, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef)):
-            for default in [*child.args.defaults, *child.args.kw_defaults]:
-                if default is not None:
-                    names.update(_oracle_bound_names(default))
-    return names
+    return _oracle_checks()._oracle_bound_names(statement)
 
 
 def callback_argument(call: ast.Call, function: ast.AST, parameter: str) -> str | None:
@@ -1874,31 +1403,6 @@ def _awaited_virtual_bindings(invoke, bindings, invalid, methods, aliases, effec
     return resolved
 
 
-def verify_intent_diff(
-    root: Path, contract_path: Path, diff_path: Path, out: Path
-) -> dict[str, Any]:
-    """Validate intent diff against approved contract and write receipt."""
-    from .change_review import verify_intent_diff as verify
-
-    return verify(root, contract_path, diff_path, out)
-
-
-def verify_receipt_freshness(
-    root: Path, manifest_path: Path, out: Path
-) -> dict[str, Any]:
-    """Check receipt age and manifest context; write result."""
-    from .change_review import verify_receipt_freshness as verify
-
-    return verify(root, manifest_path, out)
-
-
-def verify_policy_pack(root: Path, pack_path: Path, out: Path) -> dict[str, Any]:
-    """Verify the versioned human-owned pack and write receipt."""
-    from .change_review import verify_policy_pack as verify
-
-    return verify(root, pack_path, out)
-
-
 _IMPLEMENTATION_PLACEHOLDERS = {
     "coming soon",
     "demo_only",
@@ -1951,19 +1455,13 @@ def _implementation_imports(nodes: list[ast.AST]) -> dict[str, str]:
 
 
 def _implementation_scope_nodes(scope: ast.AST) -> list[ast.AST]:
+    mod = sys.modules.get("factoryline.review_audits")
+    if mod is None:
+        from . import review_audits as mod
+    body_nodes = mod._body_nodes
     body = getattr(scope, "body", ())
-    if not isinstance(body, (list, tuple)):
-        body = [body]
-    found, pending = [], list(reversed(body))
-    while pending:
-        node = pending.pop()
-        found.append(node)
-        if isinstance(
-            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-        ):
-            continue
-        pending.extend(reversed(list(ast.iter_child_nodes(node))))
-    return found
+    stmts = body if isinstance(body, (list, tuple)) else [body]
+    return [node for stmt in stmts for node in body_nodes(stmt)]
 
 
 def _implementation_bound_names(scope: ast.AST, nodes=None) -> set[str]:
@@ -2015,10 +1513,10 @@ def _implementation_call_name(node: ast.AST, aliases: dict[str, str]) -> str:
     return ""
 
 
-def _implementation_parents(tree: ast.AST) -> dict[ast.AST, ast.AST]:
-    return {
-        child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)
-    }
+def _implementation_parents(tree: ast.AST, *, with_nodes=False):
+    nodes, by_id = _fresh_tree_index(tree)
+    parents = {n: by_id[id(n)] for n in nodes if id(n) in by_id}
+    return (parents, nodes) if with_nodes else parents
 
 
 def _implementation_scope_chain(
@@ -2044,15 +1542,22 @@ def _implementation_fixture_scope(
     module: ast.AST = scope
     while module in parents:
         module = parents[module]
-    aliases = _implementation_aliases_for(
-        module, parents, _implementation_imports(module.body), module
-    )
+    fcache = getattr(module, "_implementation_fixture_cache", None)
+    if fcache is not None and scope in fcache:
+        return fcache[scope]
+    mod_imp = getattr(module, "_implementation_module_imports", None)
+    if mod_imp is None:
+        mod_imp = _implementation_imports(module.body)
+    aliases = _implementation_aliases_for(module, parents, mod_imp, module)
     aliases.setdefault("pytest", "")
     aliases.setdefault("_pytest", "")
-    return bool(
+    result = bool(
         _implementation_decorator_names(scope, aliases)
         & {"pytest.fixture", "_pytest.fixture"}
     )
+    if fcache is not None:
+        fcache[scope] = result
+    return result
 
 
 def _implementation_aliases_for(
@@ -2173,9 +1678,12 @@ def _implementation_comment_findings(
     tree: ast.Module,
     parents: dict[ast.AST, ast.AST],
     module_aliases: dict[str, str],
+    nodes=None,
 ) -> list[dict[str, Any]]:
+    if "#" not in source or not _OMISSION_COMMENT.search(source):
+        return []
     findings, excluded_lines = [], set()
-    for node in ast.walk(tree):
+    for node in ast.walk(tree) if nodes is None else nodes:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         aliases = _implementation_aliases_for(node, parents, module_aliases, tree)
@@ -2312,9 +1820,10 @@ def _implementation_function_findings(
     tree: ast.Module,
     parents: dict[ast.AST, ast.AST],
     module_aliases: dict[str, str],
+    nodes=None,
 ) -> list[dict[str, Any]]:
     findings = []
-    for node in ast.walk(tree):
+    for node in ast.walk(tree) if nodes is None else nodes:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         if _implementation_is_test_function(node, parents):
@@ -2339,31 +1848,16 @@ def _implementation_mock_findings(
     parents: dict[ast.AST, ast.AST],
     module_aliases: dict[str, str],
 ) -> list[dict[str, Any]]:
-    findings = []
-    for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
-        if _implementation_is_test_function(call, parents):
-            continue
-        aliases = _implementation_aliases_for(call, parents, module_aliases, tree)
-        api = _implementation_call_name(call.func, aliases)
-        if api not in _MOCK_APIS:
-            continue
-        findings.append(
-            {
-                "code": "QUALITY_PRODUCTION_MOCK",
-                "severity": "MEDIUM",
-                "path": relative,
-                "line": call.lineno,
-                "column": call.col_offset,
-                "message": "Production code constructs or applies a test-mocking API; review whether this is an intentional adapter seam.",
-                "facts": {
-                    "rule": "production-mock-provenance",
-                    "api": api,
-                    "intent": "UNKNOWN_REVIEW_REQUIRED",
-                    "action": "Confirm the mocked dependency is an intentional production seam and not placeholder behavior.",
-                },
-            }
-        )
-    return findings
+    return _fast_implementation_mock_findings(
+        relative,
+        tree,
+        parents,
+        module_aliases,
+        _MOCK_APIS,
+        _implementation_scope_aliases,
+        _implementation_call_name,
+        _implementation_fixture_scope,
+    )
 
 
 def implementation_completeness_findings(
@@ -2390,24 +1884,21 @@ def implementation_completeness_findings(
         raise TypeError("source must be str or bytes")
     if test_source or _implementation_is_test_path(relative):
         return []
-    supplied = {
-        name: target
-        for name, target in (aliases or {}).items()
-        if isinstance(name, str) and isinstance(target, str)
-    }
-    module_aliases = {**_implementation_imports(tree.body), **supplied}
-    parents = _implementation_parents(tree)
+    pairs = (aliases or {}).items()
+    supplied = {k: v for k, v in pairs if isinstance(k, str) and isinstance(v, str)}
+    mod_imports = _implementation_imports(tree.body)
+    module_aliases = {**mod_imports, **supplied}
+    parents, nodes = _implementation_parents(tree, with_nodes=True)
     tree._implementation_alias_cache = {}
+    tree._implementation_fixture_cache = {}
+    tree._implementation_module_imports = mod_imports
     try:
         findings = _implementation_comment_findings(
-            relative, source, tree, parents, module_aliases
+            relative, source, tree, parents, module_aliases, nodes
         )
-        findings.extend(
-            _implementation_function_findings(relative, tree, parents, module_aliases)
-        )
-        findings.extend(
-            _implementation_mock_findings(relative, tree, parents, module_aliases)
-        )
+        args = relative, tree, parents, module_aliases
+        findings.extend(_implementation_function_findings(*args, nodes))
+        findings.extend(_implementation_mock_findings(*args))
         return sorted(
             findings,
             key=lambda item: (
@@ -2418,7 +1909,12 @@ def implementation_completeness_findings(
             ),
         )
     finally:
-        tree.__dict__.pop("_implementation_alias_cache", None)
+        for attr in (
+            "_implementation_alias_cache",
+            "_implementation_fixture_cache",
+            "_implementation_module_imports",
+        ):
+            tree.__dict__.pop(attr, None)
 
 
 def _invalidate_mutable_constants(statement, known):
@@ -2464,12 +1960,7 @@ def tls_verification_disabled(call: str, node: ast.Call) -> bool:
     """Recognize explicit verification bypasses on known TLS API boundaries."""
     if call == "ssl._create_unverified_context":
         return True
-    methods = {"get", "post", "put", "patch", "delete", "head", "options", "request"}
-    supported = {
-        f"{module}.{method}" for module in ("requests", "httpx") for method in methods
-    }
-    supported.update({"httpx.Client", "httpx.AsyncClient", "httpx.stream"})
-    if call not in supported:
+    if call not in _TLS_VERIFY_PROVIDERS:
         return False
     return any(
         keyword.arg == "verify"
@@ -2537,7 +2028,6 @@ def _session_tls_constructor_map(scope, node, aliases):
 def security_assignment_findings(relative, node, aliases):
     """Combine literal diagnostics with proven session verification changes."""
     from . import intent_quality, review_audits as audit
-    from .audit_action_refs import _with_captured_operand_proof
 
     literal_findings = intent_quality._literal_assignment_diagnostics(
         relative,
@@ -2545,7 +2035,6 @@ def security_assignment_findings(relative, node, aliases):
         aliases,
         audit._literal_assignment_diagnostics(relative, node, aliases),
     )
-    from .provenance import public_symbolic_findings
 
     literal_findings = public_symbolic_findings(
         relative, node, literal_findings, sys.modules[__name__]
@@ -3293,13 +2782,27 @@ def _security_flow_bindings(node, aliases):
     return _security_flow_scope_snapshots(scope, aliases).get(id(node), ({}, {}))
 
 
+def _mod(name: str):
+    mod = sys.modules.get(f"factoryline.{name}")
+    if mod is None:
+        import importlib
+
+        mod = importlib.import_module(f"factoryline.{name}")
+    return mod
+
+
 def _security_flow_scope_snapshots(scope, aliases):
-    key = tuple(sorted(aliases.items()))
+    fast = getattr(scope, "_security_flow_fast", None)
+    if fast is not None and fast[0] == aliases:
+        return fast[1]
+    key = frozenset(aliases.items())
     cache = getattr(scope, "_security_flow_cache", {})
     if key not in cache:
         cache[key] = _security_flow_snapshots(scope, aliases)
         scope._security_flow_cache = cache
-    return cache[key]
+    res = cache[key]
+    scope._security_flow_fast = (dict(aliases), res)
+    return res
 
 
 def _security_scope_body(scope):
@@ -3554,6 +3057,7 @@ def security_precondition_providers_confirmed(module):
 def _security_source_sink_findings_bound(relative, tree, nodes, aliases):
     """Analyze one bound tree while its private alias memo is active."""
     from .audit_log_flow import audit_log_source_findings
+    from .import_context import SQL_EXEC_METHODS, sql_alias_findings
 
     tree._security_precondition_providers_stable = None
 
@@ -3564,16 +3068,31 @@ def _security_source_sink_findings_bound(relative, tree, nodes, aliases):
         for node in nodes
         if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef))
     ]
+    observable = _security_observable_scopes(nodes, aliases)
     for scope in scopes:
+        if observable is not None and id(scope) not in observable:
+            continue
         findings.extend(
             _security_scope_source_sink_findings(relative, scope, aliases, helpers)
         )
+    findings.extend(
+        replay_sql_parameter_calls(
+            relative, aliases, helpers, _security_scope_source_sink_findings
+        )
+    )
     findings.extend(audit_log_source_findings(relative, tree, nodes, aliases))
+    if any(isinstance(n, ast.Attribute) and n.attr in SQL_EXEC_METHODS for n in nodes):
+        eligible = (s for s in scopes if observable is None or id(s) in observable)
+        make_finding = _mod("review_audits")._security_finding
+        findings.extend(sql_alias_findings(tree, eligible, relative, make_finding))
     unique = {}
     for finding in findings:
         key = tuple(finding.get(field) for field in ("code", "path", "line", "column"))
         if key not in unique or finding.get("facts", {}).get("security_precondition"):
             unique[key] = finding
+            # Retain the original key so proven caller facts take precedence.
+            if finding.get("facts", {}).get("receiver_kind") == "generic_db":
+                finding["code"] = "SECURITY_SQL_RECEIVER_UNRESOLVED"
     return list(unique.values())
 
 
@@ -3613,9 +3132,7 @@ def _security_function_connector_return_kind(function, aliases, helpers):
 
 
 def _security_return_kind(statement, aliases, helpers, connections, cursors):
-    from .intent_quality import sql_return_kind
-
-    return sql_return_kind(
+    return _mod("intent_quality").sql_return_kind(
         statement,
         aliases,
         helpers,
@@ -3630,9 +3147,7 @@ def _security_return_kind(statement, aliases, helpers, connections, cursors):
 def _security_track_connector_assignment(
     statement, aliases, helpers, connections, cursors
 ):
-    from .intent_quality import track_sql_assignment
-
-    track_sql_assignment(
+    _mod("intent_quality").track_sql_assignment(
         statement,
         aliases,
         helpers,
@@ -3647,17 +3162,13 @@ def _security_track_connector_assignment(
 
 
 def _security_sql_connection_driver(node, aliases, connections):
-    from .intent_quality import scoped_sql_connection_driver
-
-    return scoped_sql_connection_driver(
+    return _mod("intent_quality").scoped_sql_connection_driver(
         node, aliases, connections, _security_scope_request_aliases, security_call_name
     )
 
 
 def _security_sql_cursor_driver(node, aliases, connections, cursors, helpers):
-    from .intent_quality import scoped_sql_driver
-
-    return scoped_sql_driver(
+    return _mod("intent_quality").scoped_sql_driver(
         node,
         aliases,
         connections,
@@ -3678,45 +3189,35 @@ def _security_helper_call(node, kind, aliases, helpers):
     return driver if role == kind and _security_call_unshadowed(node, name) else None
 
 
-def _security_scope_source_sink_findings(relative, scope, aliases, helpers):
-    from .audit_action_refs import sqlite_parameter_bindings
-
-    connections, cursors = sqlite_parameter_bindings(
-        scope, _security_module_scope(scope), aliases, _security_scope_request_aliases
-    )
-    states = (
-        _SecurityFlowState(bound=getattr(scope, "_security_parameter_names", ())),
-        set(),
-        set(getattr(scope, "_security_parameter_names", ())),
-        connections,
-        cursors,
-    )
-    return _security_analyze_source_sink_block(
-        relative, scope.body, scope, aliases, *states, helpers
+def _security_scope_source_sink_findings(
+    relative, scope, aliases, helpers, injected=()
+):
+    return sql_scope_source_sink_findings(
+        sys.modules[__name__], relative, scope, aliases, helpers, injected
     )
 
 
 def _security_bind_flow_targets(expr, names, state, aliases):
-    supported = (
-        state[0].supported_view()
-        if isinstance(state[0], _SecurityFlowState)
-        else state[0]
+    requests = state[0]
+    flow = isinstance(requests, _SecurityFlowState)
+    view = requests.supported_view() if flow else requests
+    structural = _security_structural_expression(expr, requests, aliases)
+    tainted, via_params = flow_taints(
+        _security_expr_tainted, expr, requests, state[2], aliases, structural, None
     )
-    confirmed = supported is not None and _security_expr_tainted(
-        expr, supported, set(), aliases
-    )
-    flags = [
-        _security_expr_tainted(expr, state[0], values, aliases)
-        for values in (set(), state[2])
-    ]
+    confirmed = tainted
+    if view is not requests:
+        confirmed = view is not None and _security_expr_tainted(
+            expr, view, set(), aliases
+        )
     for values in state:
         values.difference_update(names)
     _security_clear_upload_tags(state[0], names, state[1])
-    for index, flag in zip((0, 2), flags):
+    for index, flag in zip((0, 2), (tainted, via_params)):
         state[index].update(names if flag else ())
-    if isinstance(state[0], _SecurityFlowState):
-        state[0].bound.update(names)
-        state[0].proven.update(names if confirmed else ())
+    if flow:
+        requests.bound.update(names)
+        requests.proven.update(names if confirmed else ())
 
 
 def _security_clear_flow_names(flow, bound):
@@ -3757,18 +3258,29 @@ def _security_analyze_source_sink_block(
             relative, expr, scope, aliases, state[0], *state[2:], helpers
         )
 
-    from functools import partial
-
     bind_targets = partial(_security_bind_flow_targets, aliases=aliases)
-
-    from .credential_role_identity_effects import invalidate_structural_statement
-
+    invalidate_structural_statement = _mod(
+        "credential_role_identity_effects"
+    ).invalidate_structural_statement
+    sqlalchemy_with_findings = _mod("intent_quality").sqlalchemy_with_findings
+    try_star = getattr(ast, "TryStar", ast.Try)
+    handlers = {
+        ast.If: _security_if_block_findings,
+        ast.For: _security_loop_block_findings,
+        ast.AsyncFor: _security_loop_block_findings,
+        ast.While: _security_loop_block_findings,
+        ast.Try: _security_try_block_flow,
+        try_star: _security_try_block_flow,
+        ast.With: _security_with_block_findings,
+        ast.AsyncWith: _security_with_block_findings,
+        ast.Match: _security_match_block_findings,
+    }
     for statement in body:
-        # Implicit exceptions are separate predecessors, never normal successors.
+        stmt_type = type(statement)
         inert = (
-            isinstance(statement, (ast.Pass, ast.Break, ast.Continue))
+            stmt_type in (ast.Pass, ast.Break, ast.Continue)
             or (
-                isinstance(statement, (ast.Assign, ast.AnnAssign))
+                stmt_type in (ast.Assign, ast.AnnAssign)
                 and isinstance(getattr(statement, "value", None), ast.Constant)
                 and all(
                     isinstance(target, ast.Name)
@@ -3777,7 +3289,7 @@ def _security_analyze_source_sink_block(
                     )
                 )
             )
-            or isinstance(statement, ast.Return)
+            or stmt_type is ast.Return
             and (
                 statement.value is None
                 or isinstance(statement.value, ast.Constant)
@@ -3785,41 +3297,33 @@ def _security_analyze_source_sink_block(
                 and statement.value.id in getattr(requests, "bound", set())
             )
         )
-        if not inert and not isinstance(
-            statement, (ast.Try, getattr(ast, "TryStar", ast.Try))
-        ):
+        if not inert and stmt_type not in (ast.Try, try_star):
             _security_merge_exit_states(
                 exits, {"raise": [requests.unresolved(), *flow[1:]]}
             )
         incoming_flow = _security_statement_operand_flow(statement, scope, flow)
         invalidate_structural_statement(statement, getattr(requests, "values", {}))
         value = getattr(statement, "test", getattr(statement, "value", None))
-        password_finding = _security_password_comparison_finding(
-            relative, value, password_fields, aliases, scope, statement
+        if value is not None:
+            password_finding = _security_password_comparison_finding(
+                relative, value, password_fields, aliases, scope, statement
+            )
+            if password_finding is not None:
+                findings.append(password_finding)
+        with_findings = (
+            sqlalchemy_with_findings(
+                statement,
+                aliases,
+                scope,
+                connection_names,
+                cursor_names,
+                security_call_name,
+                lambda statements: walk(statements, flow),
+            )
+            if stmt_type in (ast.With, ast.AsyncWith)
+            else None
         )
-        if password_finding is not None:
-            findings.append(password_finding)
-        from .intent_quality import sqlalchemy_with_findings
-
-        with_findings = sqlalchemy_with_findings(
-            statement,
-            aliases,
-            scope,
-            connection_names,
-            cursor_names,
-            security_call_name,
-            lambda statements: walk(statements, flow),
-        )
-        handlers = (
-            (ast.If, _security_if_block_findings),
-            ((ast.For, ast.AsyncFor, ast.While), _security_loop_block_findings),
-            ((ast.Try, getattr(ast, "TryStar", ast.Try)), _security_try_block_flow),
-            ((ast.With, ast.AsyncWith), _security_with_block_findings),
-            (ast.Match, _security_match_block_findings),
-        )
-        handler = next(
-            (handler for kind, handler in handlers if isinstance(statement, kind)), None
-        )
+        handler = handlers.get(stmt_type)
         emitted, outgoing = (
             with_findings
             if with_findings is not None
@@ -3842,11 +3346,21 @@ def _security_analyze_source_sink_block(
     return (findings, exits) if _with_exits else findings
 
 
+_TERMINAL_KINDS = {
+    ast.Return: "return",
+    ast.Raise: "raise",
+    ast.Break: "break",
+    ast.Continue: "continue",
+}
+
+
 def _security_leaf_block_findings(
     statement, flow, incoming_flow, inspect, aliases, helpers
 ):
     """Give ordinary statements the same outcome contract as structured blocks."""
-    from . import review_audits as audit
+    audit = sys.modules.get("factoryline.review_audits")
+    if audit is None:
+        from . import review_audits as audit
 
     findings, requests = [], flow[0]
     if isinstance(statement, ast.Assert):
@@ -3868,13 +3382,7 @@ def _security_leaf_block_findings(
         _security_clear_flow_names(flow, bound)
         if isinstance(statement, ast.Delete):
             requests.bound.difference_update(bound)
-    terminal = {
-        ast.Return: "return",
-        ast.Raise: "raise",
-        ast.Break: "break",
-        ast.Continue: "continue",
-    }.get(type(statement), "normal")
-    return findings, {terminal: flow}
+    return findings, {_TERMINAL_KINDS.get(type(statement), "normal"): flow}
 
 
 def _security_alternative_blocks(blocks, states, walk, prepare=None):
@@ -3944,8 +3452,6 @@ _security_try_block_flow = _security_try_findings
 
 
 def _security_if_block_findings(statement, flow, walk, inspect, bind_targets):
-    from .finite_capture import security_literal_branch_blocks
-
     findings = inspect(statement.test, flow)
     emitted, exits = _security_alternative_blocks(
         security_literal_branch_blocks(statement, flow[0].values), flow, walk
@@ -3974,8 +3480,6 @@ def _security_with_block_findings(statement, flow, walk, inspect, bind_targets):
 
 
 def _security_match_block_findings(statement, flow, walk, inspect, bind_targets):
-    from .finite_capture import security_literal_branch_blocks
-
     findings, exits = inspect(statement.subject, flow), {}
     remaining = True
     for case in statement.cases:
@@ -4028,6 +3532,23 @@ def _security_match_block_findings(statement, flow, walk, inspect, bind_targets)
     return findings, exits
 
 
+def _scoped_statement_calls(statement, scope):
+    calls_map = getattr(scope, "_security_calls_by_statement", None)
+    if (
+        calls_map is not None
+        and isinstance(statement, ast.stmt)
+        and getattr(statement, "_security_parent", None) is scope
+        and isinstance(scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef))
+    ):
+        return calls_map.get(id(statement), ())
+    return [
+        node
+        for node in _lexical_nodes(statement)
+        if isinstance(node, ast.Call)
+        and getattr(node, "_security_lexical_scope", None) is scope
+    ]
+
+
 def _security_statement_call_findings(
     relative,
     statement,
@@ -4039,30 +3560,32 @@ def _security_statement_call_findings(
     cursors,
     helpers,
 ):
+    scoped_calls = _scoped_statement_calls(statement, scope)
+    if not scoped_calls:
+        return []
+    audit = _mod("review_audits")
+    bind_staged_command_activation_precondition = _mod(
+        "credential_role_paths"
+    ).bind_staged_command_activation_precondition
+    security_forward_helper_sources = _mod(
+        "finite_capture"
+    ).security_forward_helper_sources
+    sensor = _mod("semantic_credential_sensor")
+    bind_native_input_precondition = sensor.bind_native_input_precondition
+    bind_request_sink_precondition = sensor.bind_request_sink_precondition
+
+    structural_values = dict(getattr(requests, "values", {}))
+    for call in scoped_calls:
+        call._security_structural_values = structural_values
     findings = []
-    calls = list(_lexical_nodes(statement))
-    for node in calls:
-        if (
-            isinstance(node, ast.Call)
-            and getattr(node, "_security_lexical_scope", None) is scope
-        ):
-            node._security_structural_values = dict(getattr(requests, "values", {}))
-    for call in calls:
-        if (
-            not isinstance(call, ast.Call)
-            or getattr(call, "_security_lexical_scope", None) is not scope
-        ):
-            continue
-        from .semantic_credential_sensor import bind_native_input_precondition
-
+    supported = requests.supported_view()
+    for call in scoped_calls:
         canonical = security_call_name(call, aliases)
-        from . import review_audits as audit
-        from .finite_capture import security_forward_helper_sources
-
-        supported = requests.supported_view()
+        record_sql_parameter_call(
+            sys.modules[__name__], call, aliases, connections, cursors, helpers
+        )
         if supported is not None:
             security_forward_helper_sources(relative, call, aliases, supported, helpers)
-
         primitive = audit._security_call_finding(canonical, relative, call)
         bind_native_input_precondition(
             call, canonical, primitive, scope, requests, aliases
@@ -4084,17 +3607,11 @@ def _security_statement_call_findings(
                 primitive.get("code") == "SECURITY_OS_COMMAND"
                 and getattr(call, "_security_supported_precondition", None) is None
             ):
-                from .credential_role_paths import (
-                    bind_staged_command_activation_precondition,
-                )
-
                 bind_staged_command_activation_precondition(primitive, call, aliases)
         finding = _security_source_sink_call(
             relative, call, aliases, requests, parameters, connections, cursors, helpers
         )
         if finding is not None:
-            from .semantic_credential_sensor import bind_request_sink_precondition
-
             bind_request_sink_precondition(
                 finding, call, aliases, requests, connections, cursors, helpers
             )
@@ -4298,9 +3815,7 @@ def _security_parsed_host_allowlist(call, aliases):
 def _security_password_comparison_finding(
     relative, test, password_fields, aliases, scope=None, flow_statement=None
 ):
-    from .intent_quality import password_comparison_finding
-
-    return password_comparison_finding(
+    return _mod("intent_quality").password_comparison_finding(
         relative,
         test,
         password_fields,
@@ -4329,9 +3844,7 @@ def _security_password_source(
         ) or _security_password_source(
             node.right, password_fields, aliases, scope, flow_statement
         )
-    from .intent_quality import credential_password_request_value
-
-    return credential_password_request_value(
+    return _mod("intent_quality").credential_password_request_value(
         node,
         password_fields,
         aliases,
@@ -4343,22 +3856,26 @@ def _security_password_source(
 
 
 def _security_django_request_parameter(node, aliases, scope=None, flow_statement=None):
-    from .intent_quality import django_request_parameter
-
-    return django_request_parameter(
+    return _mod("intent_quality").django_request_parameter(
         node, aliases, scope, flow_statement, _security_scope_request_aliases
     )
 
 
-def _security_expr_tainted(node, requests, parameters, aliases, structural=None):
+def _security_expr_tainted(
+    node, requests, parameters, aliases, structural=None, helper_reader=None
+):
     if structural is None:
         structural = _security_structural_expression(node, requests, aliases)
     if structural is not None and not structural.unknown:
         return bool(structural.roots)
+    if structural is not None and _security_structural_oversized(structural):
+        return True
     if isinstance(node, ast.Name):
         return node.id in requests or node.id in parameters
     if isinstance(node, ast.Call):
-        return _security_call_source_tainted(node, requests, parameters, aliases)
+        return _security_call_source_tainted(
+            node, requests, parameters, aliases, helper_reader
+        )
     if isinstance(node, (ast.Attribute, ast.Subscript)):
         from .semantic_credential_sensor import http_request_payload
 
@@ -4384,7 +3901,9 @@ def _security_expr_tainted(node, requests, parameters, aliases, structural=None)
     return False
 
 
-def _security_call_source_tainted(node, requests, parameters, aliases):
+def _security_call_source_tainted(
+    node, requests, parameters, aliases, helper_reader=None
+):
     from .review_audits import _name
     from .semantic_credential_sensor import (
         http_request_payload,
@@ -4425,18 +3944,13 @@ def _security_call_source_tainted(node, requests, parameters, aliases):
         )
     definition = _security_local_helper_definition(node)
     return definition is not None and _security_helper_return_tainted(
-        node, definition, requests, parameters, aliases
+        node, definition, requests, parameters, aliases, helper_reader
     )
 
 
 def _security_local_helper_definition(call):
     if not isinstance(call.func, ast.Name):
         return None
-    from .audit_action_refs import (
-        _security_prefix_helper_binding,
-        _security_scope_helper_table,
-    )
-
     name = call.func.id
     scope = current = getattr(call, "_security_lexical_scope", None)
     flow_stmt = getattr(call, "_security_flow_statement", None)
@@ -4479,17 +3993,21 @@ def _security_flow_source_assignment(
     cursor_names,
     helpers,
 ):
-    from . import review_audits as audit
-
+    audit = sys.modules.get("factoryline.review_audits")
+    intent_quality = sys.modules.get("factoryline.intent_quality")
+    sensor = sys.modules.get("factoryline.semantic_credential_sensor")
+    if audit is None or intent_quality is None or sensor is None:
+        from . import intent_quality, review_audits as audit
+        from . import semantic_credential_sensor as sensor
+    request_payload_value_kind = sensor.request_payload_value_kind
     value = getattr(statement, "value", None)
     if isinstance(statement, ast.AugAssign):
         value = ast.BinOp(left=statement.target, op=statement.op, right=value)
     bindings = audit._bound_names(statement)
     scope = getattr(statement, "_security_lexical_scope", None)
-    from . import intent_quality
-    from .semantic_credential_sensor import request_payload_value_kind
 
     structural = _security_structural_expression(value, requests, aliases)
+    helper_reader = _assignment_return_reader(value, requests, aliases)
     value_kind = request_payload_value_kind(
         value,
         requests,
@@ -4498,6 +4016,7 @@ def _security_flow_source_assignment(
         scope,
         statement,
         fact=structural,
+        helper_reader=helper_reader,
     )
     binary_decode = _security_request_binary_decode_kind(
         value, requests, aliases, scope, statement, audit=sys.modules[__name__]
@@ -4507,16 +4026,14 @@ def _security_flow_source_assignment(
     request_collection = intent_quality._credential_request_collection(
         value, password_fields, _security_request_args, aliases, scope, statement
     )
-    flags = (
-        isinstance(value, ast.AST)
-        and _security_expr_tainted(value, requests, set(), aliases, structural),
-        isinstance(value, ast.AST)
-        and _security_password_source(
-            value, password_fields, aliases, scope, statement
-        ),
-        isinstance(value, ast.AST)
-        and _security_expr_tainted(value, requests, parameters, aliases, structural),
+    taint = _security_expr_tainted
+    source, parameter = flow_taints(
+        taint, value, requests, parameters, aliases, structural, helper_reader
     )
+    password = isinstance(value, ast.AST) and _security_password_source(
+        value, password_fields, aliases, scope, statement
+    )
+    flags = source, password, parameter
     if binary_decode == "bytes":
         flags = (True, flags[1], True)
     upload_object = isinstance(value, ast.AST) and (
@@ -4599,17 +4116,10 @@ def runtime_finding_coverage(workspace, finding, row, schema, config_sources):
     tree, node = loaded
     cases = row["baseline"]["case_ids"]
     parameterized = _runtime_test_is_parameterized(cases, node)
-    from .runtime_attestation import (
-        TEST_ORACLE_VERIFICATION_SCHEMA,
-        TEST_ORACLE_VERIFICATION_SCHEMA_V2,
-    )
+    from .runtime_audit_integrity import _runtime_completion_only_eligible
 
     if not unknown and _runtime_completion_only_eligible(
-        schema,
-        finding.get("facts", {}).get("runtime_oracle_eligible"),
-        parameterized,
-        TEST_ORACLE_VERIFICATION_SCHEMA,
-        TEST_ORACLE_VERIFICATION_SCHEMA_V2,
+        schema, finding.get("facts", {}).get("runtime_oracle_eligible"), parameterized
     ):
         return True
     qualname = cases[0].split("[", 1)[0].split("::", 1)[1].replace("::", ".")
@@ -4658,14 +4168,6 @@ def _runtime_test_is_parameterized(cases, node):
     return any("[" in case for case in cases) or any(
         "parametrize" in ast.unparse(decorator) for decorator in node.decorator_list
     )
-
-
-def _runtime_completion_only_eligible(
-    schema, eligible, parameterized, schema_v1, schema_v2
-):
-    if schema in {schema_v1, schema_v2} and eligible and not parameterized:
-        return True
-    return False
 
 
 def weak_assertion_call_reason(node, aliases):
@@ -4840,7 +4342,6 @@ def _discarded_builtin_assertion_error(statement):
 
 def fixed_program_witness(relative, node, call_name):
     """Build a fixed-program witness through the shared primitive-observation validator."""
-    from .primitive_observation_binding import fixed_program_witness as witness
 
     return witness(sys.modules[__name__], relative, node, call_name)
 
@@ -4849,9 +4350,6 @@ def bind_fixed_program_workspace(
     root, contexts, snapshots, files, source_bytes=None, imports=None
 ):
     """Populate fixed-program workspace evidence through the shared source and consumer binders."""
-    from .primitive_observation_binding import (
-        bind_fixed_program_workspace as bind_workspace,
-    )
 
     return bind_workspace(
         sys.modules[__name__], root, contexts, snapshots, files, source_bytes, imports
@@ -4860,16 +4358,11 @@ def bind_fixed_program_workspace(
 
 def fixed_program_workspace_helpers():
     """Expose the helper functions used to build fixed-program and credential-consumer workspace evidence."""
-    from .primitive_observation_binding import (
-        fixed_program_workspace_helpers as workspace_helpers,
-    )
 
     return workspace_helpers(sys.modules[__name__])
 
 
 def _fixed_program_builtin_identity(node, module, call_name):
-    from .primitive_observation_binding import fixed_program_builtin_identity
-
     return fixed_program_builtin_identity(
         sys.modules[__name__], node, module, call_name
     )
@@ -4885,8 +4378,6 @@ def partition_proven_primitive_observations(core, _verifier_native_rows=None):
 
 
 def _fixed_primitive_binding(finding, sources, bindings, source_bytes=None):
-    from .primitive_observation_binding import fixed_primitive_binding
-
     return fixed_primitive_binding(
         finding, sources, bindings, sys.modules[__name__], source_bytes
     )
@@ -4896,7 +4387,7 @@ def bind_credential_consumers(
     root, snapshots, imports, contexts, source_bytes, *, inventory
 ):
     """Bind credential-consumer evidence through the shared provenance analyzer using this module as its audit context."""
-    from .provenance import bind_credential_consumers as bind
+    from .source_provenance import bind_credential_consumers as bind
 
     return bind(
         sys.modules[__name__],
@@ -4911,20 +4402,15 @@ def bind_credential_consumers(
 
 def credential_consumer_helpers():
     """Expose the source-binding and evidence helpers required by credential-consumer analysis."""
-    from .provenance import credential_consumer_helpers as helpers
 
     return helpers(sys.modules[__name__])
 
 
 def _closed_declaration_binding(finding):
-    from .primitive_observation_binding import closed_declaration_binding
-
     return closed_declaration_binding(finding, sys.modules[__name__])
 
 
 def _finite_eval_binding(finding):
-    from .primitive_observation_binding import finite_eval_binding
-
     return finite_eval_binding(finding, sys.modules[__name__])
 
 
@@ -4986,3 +4472,525 @@ def _trusted_database_configuration(binding, captured):
         CapturedRoot(), lambda _root, _name: raw, gaps
     )
     return not gaps and parsed_binding == binding
+
+
+def _provider_mod():
+    from . import credential_role_constructor_provider as mod
+
+    return mod
+
+
+def _worker_gc_budget(size):
+    from .review_audits import _scan_gc_budget
+
+    return _scan_gc_budget(size)
+
+
+def _warm_paths(paths, stop, deadline):
+    # EOF on this task's private pipe cancels only its own speculative work.
+    for path in paths:
+        if monotonic() >= deadline or stop.poll():
+            raise CancelledError
+        yield path
+    if monotonic() >= deadline or stop.poll():
+        raise CancelledError
+
+
+def _warm_worker_model(
+    workspace, raw_retained, model_paths, wire_bytes, stop=None, deadline=None
+):
+    """Apply the same bounded GC policy as a normal scan on worker startup."""
+    if not isinstance(model_paths, tuple):
+        return False
+    paths = model_paths if stop is None else _warm_paths(model_paths, stop, deadline)
+    with _worker_gc_budget(len(model_paths)):
+        try:
+            return worker_state.budget.run_scan_child(
+                _preparse_worker_model, workspace, raw_retained, paths, wire_bytes
+            )
+        except (CancelledError, OSError, EOFError):
+            return False
+
+
+def _preparse_worker_model(workspace, raw_retained, model_paths, wire_bytes):
+    if ast.parse is not _STOCK_AST_PARSE or not isinstance(workspace, Path):
+        return False
+    src_dig = _sources_cache_digest(raw_retained)
+    if src_dig is None:
+        return False
+    key = (workspace, src_dig)
+    if key in worker_state._WORKER_PARSE_CACHE:
+        return True
+    # Evict any resident model before expanding a new snapshot (1 replica max).
+    worker_state._WORKER_MODEL_CACHE.clear()
+    worker_state._WORKER_PARSE_CACHE.clear()
+    retained = _provider_mod()._restore_scan_sources(raw_retained)
+    if retained is None or not _cacheable_replica(raw_retained, retained, wire_bytes):
+        return False
+    from . import review_audits as audit
+
+    snapshots, actual = _spawn_snapshots(audit, retained, model_paths)
+    worker_state._WORKER_PARSE_CACHE[key] = (retained, snapshots, actual)
+    return True
+
+
+_MODEL_TASKS = ContextVar("model_warmup", default=None)
+
+
+@contextmanager
+def model_warmup_scope():
+    """Own speculative work even when the parent leaves before file dispatch."""
+    with ExitStack() as tasks:
+        token = _MODEL_TASKS.set(tasks)
+        try:
+            yield
+        finally:
+            _MODEL_TASKS.reset(token)
+
+
+def _finish_model_warmup(sender, future, stats):
+    sender.close()
+    if not future.done() and not future.cancel():
+        # A shared executor can be serving unrelated scans. Only wait for our task.
+        wait(
+            [future], timeout=min(1.0, max(0.0, stats["_scan_deadline"] - monotonic()))
+        )
+
+
+def _submit_warmup(pool, stats, *args):
+    tasks = _MODEL_TASKS.get()
+    if tasks is None:
+        return pool.submit(_warm_worker_model, *args)
+    receiver, sender = Pipe(duplex=False)
+    try:
+        future = pool.submit(
+            _warm_worker_model, *args, receiver, stats["_scan_deadline"]
+        )
+    except BaseException:
+        receiver.close()
+        sender.close()
+        raise
+    # The feeder thread still needs the handle after submit() returns.
+    future.add_done_callback(lambda _: receiver.close())
+    tasks.callback(_finish_model_warmup, sender, future, stats)
+    return future
+
+
+def _model_prefetch_slot(busy, retained, workers, work, provider):
+    if busy:
+        # A single-replica executor runs the warmup behind the writer. Use
+        # the same wire image and keep the parent free to continue parsing.
+        if not isinstance(busy, tuple) or len(busy) != 4:
+            return None
+        pool, _, packed, replicas = busy
+        limit = provider._SPAWN_WIRE_BYTES
+        if replicas > _spawn_replica_limit(retained, workers, limit):
+            return None
+    else:
+        replicas, packed = provider._spawn_sources(retained, workers, parent=True)
+        if packed is None or replicas < 1:
+            return None
+        pool = worker_state.budget.persistent_spawn_pool(replicas, replica_bytes=work)
+    if getattr(pool, "_max_workers", replicas) > replicas:
+        return None
+    return pool, packed
+
+
+def _pressure_chunk_limit(budget):
+    deadline = (budget._SCAN_STATS.get() or {}).get("_scan_deadline")
+    if budget._SCAN_PROGRESS.get() is None and deadline is None:
+        return None
+    available, _ = budget._pressure()
+    if available is not None and available > 2048:
+        return None
+    return 512 * 1024 if available is None or available <= 1024 else 1024 * 1024
+
+
+def pressure_scan_rows(jobs, retained, scan):
+    """Bound ephemeral AST indexes without partitioning cross-file authority."""
+    budget = worker_state.budget
+    if len(jobs) < 2 or not (limit := _pressure_chunk_limit(budget)):
+        return None
+    sizes = [len(retained.get(job[0]) or b"") for job in jobs]
+    if len(jobs) < 16 and sum(sizes) <= limit:
+        return None
+    audit_action_refs.note_scan_dispatch(mode="serial", workers=1)
+    emit = budget.scan_progress
+    emit(jobs=len(jobs), slots=1, retained_bytes=sum(map(len, retained.values())))
+    return _scan_chunks(jobs, scan, sizes, limit, budget)
+
+
+def _scan_chunks(
+    jobs, scan, sizes, limit, budget, *, phase="Python low-memory analysis"
+):
+    epoch = import_context._FINGERPRINT_EPOCH.get()
+    rows = [None] * len(jobs)
+    used = count = 0
+    for done, index in enumerate(sorted(range(len(jobs)), key=sizes.__getitem__)):
+        if count and (used + sizes[index] > limit or count == 32):
+            budget._release_scan_chunk(epoch)
+            used = count = 0
+        if not count:
+            budget.scan_progress(phase=f"{phase} ({done}/{len(jobs)} files)")
+        job = jobs[index]
+        rows[index] = job[0], budget.scan_file_progress(job[0], scan(*job))
+        used += sizes[index]
+        count += 1
+    budget._release_scan_chunk(epoch)
+    return rows
+
+
+def _prefetch_allowed(stats, count, retained):
+    deadline = (stats or {}).get("_scan_deadline")
+    return (
+        deadline
+        and count >= 64
+        and worker_state.budget.spawn_pool_failure() is None
+        and audit_action_refs.scan_workers(count) <= 1
+        and deadline - worker_state.budget.monotonic() >= 25
+        and not worker_state.model_in_flight(stats, retained)
+    )
+
+
+def prefetch_worker_model(root, files, retained, stats, *, busy=False, admitted=None):
+    """Warm one spawn worker's ASTs in parallel with parent prep within replica limits."""
+    if not _prefetch_allowed(stats, len(files), retained):
+        return None
+    try:
+        work = sum(map(len, retained.values()))
+        workers = admitted or audit_action_refs.spawn_scan_workers(len(files), work)
+        if workers < 2:
+            return None
+        provider = _provider_mod()
+        slot = _model_prefetch_slot(busy, retained, workers, work, provider)
+        if slot is None:
+            return None
+        pool, packed = slot
+        try:
+            future = _submit_warmup(
+                pool, stats, root, packed, tuple(files), provider._SPAWN_WIRE_BYTES
+            )
+        except (OSError, RuntimeError) as exc:
+            worker_state.budget.retire_spawn_pool(
+                f"{type(exc).__name__}: {exc}", expected=pool
+            )
+            return None
+
+        ready = Event()
+        stats.update(worker_prefetch="pending", _resident_scan=None)
+        if getattr(pool, "_max_workers", 0) == 1 and isinstance(packed, tuple):
+            digest = _sources_cache_digest
+            stats["_resident_scan"] = id(pool), digest(retained), digest(packed)
+            pool._resident_ready = ready
+        future.add_done_callback(lambda task: _observe_prefetch(stats, task, ready))
+        return future
+    except (OSError, ValueError, RuntimeError, TypeError):
+        return None
+
+
+def _observe_prefetch(stats, task, ready):
+    try:
+        stats["worker_prefetch"] = "ready" if task.result() else "miss"
+    except Exception:  # noqa: BLE001 - never credit a failed speculative task
+        stats["worker_prefetch"] = "failed"
+    ready.set()
+
+
+_DB_PREFETCH_MIN_BYTES = 8 * 1024 * 1024
+
+
+def _prepare_python_database(root, payload, dialect):
+    """Warm only the authenticated projection. No worker report is accepted here."""
+    from .intent_quality import database_structure
+
+    captured = _provider_mod()._restore_scan_sources(payload)
+    if captured:
+        sources = {p.relative_to(root).as_posix(): v for p, v in captured.items()}
+        with _worker_gc_budget(len(sources)):
+            database_structure(sources, dialect)
+
+
+def _prefetch_database_inputs(root, files, retained):
+    from . import intent_quality as iq
+    from .context_efficiency import _database_sql_paths
+
+    if (
+        len(files) != len(retained)
+        or len(files) > 1024
+        or any(type(retained.get(p)) is not bytes for p in files)
+        or sum(map(len, retained.values())) < _DB_PREFETCH_MIN_BYTES
+        or not iq._database_prefetch_available()
+        or not all(map(_database_utf8, retained.values()))
+        or (root / "factory.database.json").exists()
+        or (root / "factory.database.json").is_symlink()
+        or any(_database_sql_paths(root))
+    ):
+        return None
+    sources = {p.relative_to(root).as_posix(): v for p, v in retained.items()}
+    if not any(sig in data for data in sources.values() for sig in iq._DB_SIGNALS):
+        return None
+    dialect = "sqlite" if iq._sqlite_only_sources(sources) else "postgres"
+    probe = iq._database_structure(sources, dialect, None, cache_only=True)
+    return dialect if probe.get("_deferred_cache_miss") else None
+
+
+def prefetch_python_database(root, files, retained, stats):
+    """Overlap large cold projections with syntax work in an existing scan pool."""
+    deadline = (stats or {}).get("_scan_deadline")
+    if (
+        not deadline
+        or deadline - worker_state.budget.monotonic() < 20
+        or not worker_state.budget.spawn_pool_running()
+    ):
+        return None
+    try:
+        if worker_state.model_in_flight(stats, retained):
+            return audit_action_refs.queue_resident_database(root, retained, stats)
+        dialect = _prefetch_database_inputs(root, files, retained)
+        if not dialect:
+            return None
+        workers = worker_state.budget.optimal_worker_count(
+            "process_pool", items=len(files), env_var="FACTORY_SCAN_WORKERS", cap=8
+        )
+        if workers < 2:
+            return None
+        provider = _provider_mod()
+        replicas, packed = provider._spawn_sources(retained, workers, parent=True)
+        if packed is not None:
+            pool = worker_state.budget.persistent_spawn_pool(replicas)
+            writer = pool.submit(_prepare_python_database, root, packed, dialect)
+            return pool, writer, packed, replicas
+    except (OSError, ValueError, RuntimeError, TypeError):
+        return None
+    return None
+
+
+def finish_database_prefetch(task, stats):
+    """Join before foreground analysis. The parent always verifies the cache entry."""
+    if task is None:
+        return
+    pool, future = task[:2]
+    if future.done():
+        return
+    deadline = stats["_scan_deadline"]
+    # Never overlap a running writer with local fallback, including on parse failure.
+    if wait([future], timeout=max(0, deadline - monotonic() - 1)).not_done:
+        try:
+            _drain_scan_siblings([future], deadline)
+        except _ScanDrainTimeout as exc:
+            exc.stop_workers(pool)
+            worker_state.budget.retire_spawn_pool(str(exc), expected=pool)
+            raise RuntimeAuditError("E_SCAN_DRAIN", str(exc)) from exc
+
+
+def _original_readers(reader, resolver):
+    from . import review_audits as audit
+
+    helpers = reader, resolver, audit._name, audit.provider_imports, ast.parse
+    return not any(
+        fn is not stock or getattr(fn, "__code__", None) is not code
+        for fn, (stock, code) in zip(helpers, audit._PROVIDER_READERS, strict=True)
+    )
+
+
+def _provider_lookup(module):
+    epoch = import_context._FINGERPRINT_EPOCH.get()
+    owned = epoch if epoch and epoch.active and module in epoch.owned else None
+    return owned, import_context._foreign_source_silent
+
+
+def foreign_import_absent(module, sources, root, reader, resolver):
+    """Foreign provider paths start at a canonical import in the stock resolver."""
+    epoch, _ = _provider_lookup(module)
+    if epoch is None or type(sources) is not dict:
+        return False
+    if not _original_readers(reader, resolver):
+        return False
+    roots = _owned_import_roots(epoch, sources)
+    return roots is not None and root not in roots
+
+
+def _silent_import(module, path, data, digest, root):
+    """Even if a sibling mentions this name, only imports can bind a provider."""
+    if type(root) is not str or not root or "." in root:
+        return False
+    epoch, silent = _provider_lookup(module)
+    if silent(module, path, data, digest, root):
+        return True
+    if epoch is None:
+        return False
+    index = epoch.index
+    tree = index.snapshots.get(path)
+    recorded, names = _PROVIDER_ROOTS.get(tree, (None, None)) if tree else (None, None)
+    return (
+        bool(recorded)
+        and index.bounded
+        and index.source_bytes.get(path) is data
+        and recorded == digest == index.inventory.get(path)
+        and epoch.provider_digests.get(data) == digest
+        and getattr(tree, "_oracle_source_sha256", None) == digest
+        and root not in names
+    )
+
+
+def _seed_fresh_worker_epoch(
+    audit, model, snapshots, fingerprints, verified_paths=None
+):
+    """Reuse worker-computed digests only after validation in this batch."""
+    epoch = import_context._FINGERPRINT_EPOCH.get()
+    if (
+        epoch
+        and epoch.active
+        and epoch.index is model
+        and import_context._stock_fingerprint_helpers(
+            audit, _provider_mod()._STOCK_ORACLE_TREE_FP_CODE
+        )
+    ):
+        paths = snapshots if verified_paths is None else verified_paths
+        epoch.verified_seeds = {
+            snapshots[p]: fingerprints[p] for p in paths if p in snapshots
+        }
+
+
+def _security_scope_helper_table(scope, scope_body):
+    cached = getattr(scope, "_security_helper_table", None)
+    if cached is not None:
+        return cached
+    from . import review_audits as audit
+
+    body = scope_body(scope)
+    if not any(isinstance(i, (ast.FunctionDef, ast.AsyncFunctionDef)) for i in body):
+        table = (False, {}, ())
+        scope._security_helper_table = table
+        return table
+    bindings, steps = {}, []
+    for item in body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            bindings[item.name] = item
+            steps.append((item, True, item.name, item))
+            continue
+        bound = audit._bound_names(item)
+        value = getattr(item, "value", None)
+        targets = getattr(item, "targets", [getattr(item, "target", None)])
+        alias_target = (
+            targets[0].id
+            if len(targets) == 1 and isinstance(targets[0], ast.Name)
+            else None
+        )
+        alias_src = value.id if alias_target and isinstance(value, ast.Name) else None
+        alias = bindings.get(alias_src) if alias_src is not None else None
+        for bound_name in bound:
+            bindings[bound_name] = alias if bound_name == alias_target else None
+        steps.append((item, False, bound, (alias_src, alias_target)))
+    table = (True, bindings, tuple(steps))
+    scope._security_helper_table = table
+    return table
+
+
+def _security_prefix_helper_binding(steps, stop_statement, name):
+    bindings = {}
+    for item, is_func, info, payload in steps:
+        if item is stop_statement:
+            break
+        if is_func:
+            bindings[info] = payload
+            continue
+        alias_src, alias_target = payload
+        alias = bindings.get(alias_src) if alias_src is not None else None
+        for bound_name in info:
+            bindings[bound_name] = alias if bound_name == alias_target else None
+    return bindings.get(name)
+
+
+def _fast_implementation_mock_findings(
+    relative: str,
+    tree: ast.Module,
+    parents: dict[ast.AST, ast.AST],
+    module_aliases: dict[str, str],
+    mock_apis: Any,
+    scope_aliases_fn: Any,
+    call_name_fn: Any,
+    fixture_scope_fn: Any,
+) -> list[dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    fn_types = (ast.FunctionDef, ast.AsyncFunctionDef)
+    scope_types = (*fn_types, ast.ClassDef, ast.Lambda)
+    stack: list[tuple[ast.AST, bool, dict[str, str]]] = [
+        (tree, False, scope_aliases_fn(tree, module_aliases))
+    ]
+    while stack:
+        node, in_test, aliases = stack.pop()
+        if isinstance(node, ast.Call) and not in_test:
+            api = call_name_fn(node.func, aliases)
+            if api in mock_apis:
+                findings.append(
+                    {
+                        "code": "QUALITY_PRODUCTION_MOCK",
+                        "severity": "MEDIUM",
+                        "path": relative,
+                        "line": node.lineno,
+                        "column": node.col_offset,
+                        "message": "Production code constructs or applies a test-mocking API; review whether this is an intentional adapter seam.",
+                        "facts": {
+                            "rule": "production-mock-provenance",
+                            "api": api,
+                            "intent": "UNKNOWN_REVIEW_REQUIRED",
+                            "action": "Confirm the mocked dependency is an intentional production seam and not placeholder behavior.",
+                        },
+                    }
+                )
+        if isinstance(node, scope_types):
+            in_test = in_test or (
+                isinstance(node, fn_types)
+                and (node.name.startswith("test_") or fixture_scope_fn(node, parents))
+            )
+            aliases = scope_aliases_fn(node, aliases)
+        for child in ast.iter_child_nodes(node):
+            stack.append((child, in_test, aliases))
+    return findings
+
+
+def _prepare_test_oracle_scan(
+    audit: Any,
+    relative: str,
+    tree: ast.AST,
+    context: dict[str, Any],
+    test_file_patterns: Any,
+):
+    oracle_aliases = audit._scope_security_aliases(
+        audit._module_security_aliases(tree), tree
+    )
+    unittest_methods = audit._unittest_test_methods(tree, oracle_aliases)
+    for cls in tree.body:
+        if isinstance(cls, ast.ClassDef) and cls.name in context.get("mixins", ()):
+            unittest_methods.update(id(method) for method in cls.body)
+    inherited = audit._pytest_inherited_method_ids(
+        tree, context.get("pytest_inherited", set())
+    )
+    pytest_file = audit._pytest_file_matches(
+        relative, audit._pytest_collection_settings(test_file_patterns)["python_files"]
+    )
+    if not (unittest_methods or inherited or pytest_file):
+        tree.__dict__.pop("_oracle_async_runner_fixtures", None)
+        tree.__dict__.pop("_oracle_mock_fixture_provenance", None)
+        return False, oracle_aliases, set(), set(), unittest_methods, {}, inherited
+    tree._oracle_async_runner_fixtures = context.get("async_runner_fixtures", {})
+    tree._oracle_mock_fixture_provenance = context.get("mock_fixture_provenance", {})
+    helper_memo: dict = {}
+    local_helpers = audit._local_assertion_helpers(
+        tree, oracle_aliases, memo=helper_memo
+    )
+    helpers = local_helpers | set(context.get("helpers", ()))
+    weak = audit._local_weak_assertion_helpers(
+        tree, oracle_aliases, strong_helpers=local_helpers, memo=helper_memo
+    ) | set(context.get("weak_helpers", ()))
+    class_helpers = audit._class_oracle_helpers(tree, oracle_aliases, unittest_methods)
+    return (
+        True,
+        oracle_aliases,
+        helpers,
+        weak,
+        unittest_methods,
+        class_helpers,
+        inherited,
+    )

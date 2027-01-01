@@ -6,7 +6,7 @@ modules:
     functions:
       - name: recall_engineering_memory
         # Forge checks positional args; keyword-only queries/limit are exercised
-        # by tests/test_engineering_memory.py and specified in the linked spec.
+        # by tests/test_evidence_supply_line.py and specified in the linked spec.
         args: [root, principal, tenant_id, purpose_ref, scope_ref]
         returns: dict
       - name: create_knowledge_handoff

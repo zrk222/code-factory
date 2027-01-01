@@ -8,13 +8,34 @@ import hashlib
 import re
 from pathlib import Path
 
-
-_ASSERTION_METHODS = frozenset(
-    "assert_called_with assert_called_once_with assert_called assert_called_once "
-    "assert_any_call assert_has_calls assert_not_called assert_awaited_with "
-    "assert_awaited_once_with assert_any_await assert_has_awaits "
-    "assert_not_awaited assert_awaited assert_awaited_once".split()
+from .fixture_scope_value_audit import (
+    MOCK_VALUE_HELPERS,
+    _closed_method_signature as _closed_method_signature,
+    _class_is_unmutated as _class_is_unmutated,
+    _has_wildcard_import as _has_wildcard_import,
+    _source_closed_class_spec as _source_closed_class_spec,
+    direct_mock_return as direct_mock_return,
+    _direct_mock_call_is_supported as _direct_mock_call_is_supported,
+    inert_assertion_methods as inert_assertion_methods,
+    _inert_assertion_class as _inert_assertion_class,
+    _inert_method_body as _inert_method_body,
+    fixture_registration as fixture_registration,
 )
+import json
+import string
+from . import _fresh_tree_index
+from . import credential_role_identity_effects as effects
+from . import review_audits
+from . import review_audits as audit
+from .credential_role_constructor_provider import _scope_scope_bindings
+from .credential_role_constructor_provider import application_snapshot_index
+from .credential_role_constructor_provider import effective_method
+from .credential_role_identity_effects import module_fixture_helper_epoch as epoch
+from .credential_role_identity_effects import own_function_nodes
+from .credential_role_identity_effects import summarize_identity_effect
+from .intent_quality import _looks_like_known_credential
+from .intent_quality import _looks_like_known_credential as looks
+from .pytest_collection_audit import captured_pytest_helpers as helpers
 
 _DJANGO_CANONICAL_PROVIDER_ROOTS = frozenset({"django", "urllib"})
 
@@ -24,185 +45,14 @@ _JWT_TEST_FIXTURE_TYPES = {
 }
 
 
-def _closed_method_signature(method):
-    if method.decorator_list:
-        return False
-    arguments = method.args
-    defaults = [
-        *arguments.defaults,
-        *(item for item in arguments.kw_defaults if item is not None),
-    ]
-    if any(not isinstance(item, ast.Constant) for item in defaults):
-        return False
-    annotated = [
-        item.annotation
-        for item in [
-            *arguments.posonlyargs,
-            *arguments.args,
-            *arguments.kwonlyargs,
-        ]
-        if item.annotation is not None
-    ]
-    if arguments.vararg and arguments.vararg.annotation is not None:
-        annotated.append(arguments.vararg.annotation)
-    if arguments.kwarg and arguments.kwarg.annotation is not None:
-        annotated.append(arguments.kwarg.annotation)
-    if method.returns is not None:
-        annotated.append(method.returns)
-    return all(isinstance(item, ast.Constant) for item in annotated)
-
-
-def _class_is_unmutated(module, spec, name):
-    for node in ast.walk(module):
-        if isinstance(node, ast.Name) and node.id == name and node is not spec:
-            return False
-    return True
-
-
-def _has_wildcard_import(module):
-    return any(
-        isinstance(node, ast.ImportFrom)
-        and any(alias.name == "*" for alias in node.names)
-        for node in ast.walk(module)
-    )
-
-
-def _source_closed_class_spec(module, fixture, spec, audit):
-    if (
-        not isinstance(spec, ast.Name)
-        or spec.id in audit._scope_parameters(fixture)
-        or any(
-            isinstance(node, ast.Name)
-            and node.id == spec.id
-            and isinstance(node.ctx, (ast.Store, ast.Del))
-            for node in ast.walk(fixture)
-        )
-    ):
-        return False
-    classes = [
-        node
-        for node in module.body
-        if isinstance(node, ast.ClassDef) and node.name == spec.id
-    ]
-    if len(classes) != 1:
-        return False
-    cls = classes[0]
-    if (
-        cls.bases
-        or cls.keywords
-        or cls.decorator_list
-        or _has_wildcard_import(module)
-        or not _class_is_unmutated(module, spec, spec.id)
-        or any(
-            statement is not cls and spec.id in audit._bound_names(statement)
-            for statement in module.body
-        )
-    ):
-        return False
-    for statement in cls.body:
-        if isinstance(statement, ast.Pass):
-            continue
-        if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            return False
-        if not _closed_method_signature(statement):
-            return False
-    return True
-
-
-def direct_mock_return(module, fixture, aliases, audit):
-    """Confirm a fixture directly returns a supported mock constructor with a closed autospec class when required."""
-    body = fixture.body
-    if len(body) != 1 or not isinstance(body[0], ast.Return):
-        return False
-    value = body[0].value
-    local_aliases = audit._scope_security_aliases(aliases, fixture)
-    if not isinstance(value, ast.Call):
-        return False
-    return _direct_mock_call_is_supported(module, fixture, value, local_aliases, audit)
-
-
-def _direct_mock_call_is_supported(module, fixture, value, local_aliases, audit):
-    constructor = audit._normalized_call_name(value, local_aliases)
-    if constructor not in audit._UNITTEST_MOCK_CONSTRUCTORS:
-        return False
-    if constructor == "unittest.mock.create_autospec":
-        return (
-            isinstance(fixture, ast.FunctionDef)
-            and not audit._scope_parameters(fixture)
-            and len(value.args) == 1
-            and not value.keywords
-            and _source_closed_class_spec(module, fixture, value.args[0], audit)
-        )
-    return not value.args and not value.keywords
-
-
-def inert_assertion_methods(module, fixture, audit):
-    """Return assertion method names only for a source-closed local class whose methods do nothing."""
-    body = fixture.body
-    value = (
-        body[0].value if len(body) == 1 and isinstance(body[0], ast.Return) else None
-    )
-    cls = _inert_assertion_class(module, value, audit)
-    if cls is None:
-        return []
-    return [n.name for n in cls.body if n.name in _ASSERTION_METHODS]
-
-
-def _inert_assertion_class(module, value, audit):
-    if not isinstance(value, ast.Call) or not isinstance(value.func, ast.Name):
-        return None
-    classes = [
-        n
-        for n in module.body
-        if isinstance(n, ast.ClassDef) and n.name == value.func.id
-    ]
-    if len(classes) != 1 or classes[0].bases or classes[0].keywords:
-        return None
-    cls = classes[0]
-    if cls.decorator_list or any(
-        s is not cls and cls.name in audit._bound_names(s) for s in module.body
-    ):
-        return None
-    if not all(
-        isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) for n in cls.body
-    ):
-        return None
-    return cls if all(_inert_method_body(method) for method in cls.body) else None
-
-
-def _inert_method_body(method):
-    return (
-        not method.decorator_list
-        and len(method.body) == 1
-        and isinstance(method.body[0], (ast.Pass, ast.Return))
-        and not (
-            isinstance(method.body[0], ast.Return) and method.body[0].value is not None
-        )
-    )
-
-
-def fixture_registration(decorator, function_name, aliases, audit):
-    """Resolve a pytest.fixture decorator to its literal name, marking dynamic or unsupported names as unproven."""
-    target = decorator.func if isinstance(decorator, ast.Call) else decorator
-    if audit._resolved_ast_name(target, aliases) != "pytest.fixture":
-        return None, False
-    names = (
-        [keyword.value for keyword in decorator.keywords if keyword.arg == "name"]
-        if isinstance(decorator, ast.Call)
-        else []
-    )
-    if not names:
-        return function_name, True
-    value = names[0]
-    if isinstance(value, ast.Constant) and isinstance(value.value, str):
-        return value.value, False
-    return None, False
-
-
 def fixture_bindings_for_source(tree):
     """Index source fixtures and record closed mock-provider and inert-assertion evidence for each fixture name."""
-    from . import review_audits as audit
-
+    if not any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.decorator_list
+        for node in tree.body
+    ):
+        return {}
     aliases = audit._scope_security_aliases(audit._module_security_aliases(tree), tree)
     fixtures = _source_fixture_declarations(tree, aliases, audit)
     if not fixtures:
@@ -251,19 +101,11 @@ def _source_fixture_binding(tree, name, items, aliases, audit, mock_safe, pytest
     }
 
 
-def fixtures_for_file(path: Path, sources: dict[Path, dict[str, dict]]):
-    """Combine applicable ancestor conftest fixtures with the file's own fixtures, letting the nearer file entries override."""
-    parents = sorted(
-        (
-            p
-            for p in sources
-            if p.name == "conftest.py" and path.parent.is_relative_to(p.parent)
-        ),
-        key=lambda p: len(p.parts),
-    )
+def fixtures_for_file(path: Path, sources: dict[Path, dict[str, dict]], parents):
+    """Apply outer-to-inner fixture scopes and finally the file's own fixtures."""
     result = {}
     for parent in parents:
-        result.update(sources[parent])
+        result.update(sources.get(parent, {}))
     result.update(sources.get(path, {}))
     return result
 
@@ -286,7 +128,6 @@ def inert_fixture_assertion_reason(call, aliases):
     scope = getattr(call, "_oracle_scope", None)
     module = getattr(scope, "_oracle_module", None)
     profiles = getattr(module, "_oracle_mock_fixture_provenance", {})
-    from . import review_audits as audit
 
     receiver = audit._mock_root_name(call.func.value, scope, aliases)
     profile = profiles.get(receiver, {}) if isinstance(profiles, dict) else {}
@@ -374,8 +215,10 @@ def _pytest_fixture_provider_safe(module, audit):
         for n, target in audit._security_aliases(imports).items()
         if target == "pytest"
     }
-    parents = {id(c): p for p in ast.walk(module) for c in ast.iter_child_nodes(p)}
-    for node in ast.walk(module):
+    if not roots:
+        return True
+    nodes, parents = _fresh_tree_index(module)
+    for node in nodes:
         if (
             isinstance(node, ast.Name)
             and node.id in roots
@@ -1069,7 +912,6 @@ def _django_provider_object(index, path, provider):
         or _class_has_binding(provider_class, "__setattr__")
     ):
         return False
-    from .credential_role_constructor_provider import effective_method
 
     chain = [(path, provider_class.name, provider_class)]
     getter = effective_method(chain, "__getattr__")
@@ -1276,7 +1118,6 @@ def _django_model_field(index, path, model_chain, manager):
         field_chain, _FIELD_AUTHORITY_HOOKS
     ):
         return None
-    from .credential_role_constructor_provider import effective_method
 
     method = effective_method(field_chain, "pre_save")
     if (
@@ -1972,8 +1813,6 @@ def _django_evidence_record(index, path, value, literal, witness):
 
 
 def _review_audit():
-    from . import review_audits
-
     return review_audits
 
 
@@ -3847,8 +3686,6 @@ def _closed_jwt_test_context(relative, node, target):
 def _closed_jwt_test_evidence(
     relative, node, target, owner, module, fixture, operation
 ):
-    import json
-
     source_context = module._security_source_context
     root, sources = source_context
     source_sha = getattr(module, "_oracle_source_sha256", None)
@@ -3903,7 +3740,6 @@ def application_test_index(
     source_index=None,
 ):
     """Reuse the captured snapshot graph for application credential role slices."""
-    from .credential_role_constructor_provider import application_snapshot_index
 
     source = application_snapshot_index(
         root, modules, source_bytes, inventory, source_index
@@ -4280,7 +4116,6 @@ def _app_dynamic_callable(index, path, function, expression, dynamic_calls, seen
 
 def _app_known_credential_format(value):
     from .context_efficiency import _SECRET_BYTES
-    from .intent_quality import _looks_like_known_credential
 
     if value.startswith("sk_") and _looks_like_known_credential(value):
         return True
@@ -4481,15 +4316,12 @@ def _app_captured_call_preserves(index, path, function, call, tracked):
     }
     if len(roots) != len(tracked):
         return False
-    from .credential_role_identity_effects import summarize_identity_effect
 
     effect = summarize_identity_effect(callee, callee_path, index["source"], roots)
     return effect.preserves_class_identity and not effect.field_writes
 
 
 def _app_direct_returns(index, path, function):
-    from .credential_role_identity_effects import own_function_nodes
-
     if not index["source"].validate(path):
         return []
     rows = [
@@ -4519,7 +4351,6 @@ def _app_exact_formatted_member(node, member):
         and not node.keywords
     ):
         return False
-    import string
 
     try:
         fields = [
@@ -4935,8 +4766,6 @@ def _app_source_symbol(
 
 
 def _app_effective_method(chain, name, decorators=()):
-    from .credential_role_constructor_provider import effective_method
-
     return effective_method(chain, name, allowed_decorators=decorators)
 
 
@@ -5154,8 +4983,6 @@ def _app_factory_call_user(index, profile, expression):
 
 
 def _app_wrapper_data_projection(index, path, method):
-    from .credential_role_identity_effects import own_function_nodes
-
     parents = index["source"].parents[path]
     for node in own_function_nodes(method, path, index["source"]):
         if isinstance(node, ast.Name) and node.id == "data":
@@ -5808,7 +5635,6 @@ def application_test_secret_evidence(index, path, line, value):
     if candidate is None:
         return _django_unknown(reason)
     literal, assignment, secret = candidate
-    from . import credential_role_identity_effects as effects
 
     plain = effects.application_value_role_evidence
     fixture = effects.module_fixture_evidence_for_binding
@@ -5834,8 +5660,6 @@ def _application_test_secret_from_local_binding(
         or function.decorator_list
     ):
         return _django_unknown("literal is not a direct test-function declaration")
-    if not _app_test_function_external_uses_clear(index, path, function):
-        return _django_unknown("test-account creator has a captured non-test caller")
     if _app_local_assignment(function, secret) is not assignment:
         return _django_unknown("credential is rebound or not a unique local binding")
     owner = parents.get(id(function))
@@ -5853,14 +5677,16 @@ def _application_test_secret_from_local_binding(
         return _django_unknown(
             "captured framework authority creation and same-client exercise are unresolved"
         )
+    # Prove local eligibility before the whole-project caller walk. Every
+    # candidate still needs a complete, current external-use check.
+    if not _app_test_function_external_uses_clear(index, path, function):
+        return _django_unknown("test-account creator has a captured non-test caller")
     return _application_test_secret_witness(
         index, path, literal, assignment, function, secret, witness
     )
 
 
 def _app_test_function_external_uses_clear(index, selected_path, selected_function):
-    from .credential_role_constructor_provider import _scope_scope_bindings
-
     source = index["source"]
     target = _django_name(index, selected_path)
     if not all(source.validate(path) for path in index["modules"]):
@@ -5886,9 +5712,10 @@ def _app_test_function_external_uses_clear(index, selected_path, selected_functi
             if path == selected_path and owner is selected_function:
                 continue
             selected = _app_source_symbol(index, path, node, owner)
-            if selected == (selected_path, selected_function) or _app_expression_name(
-                index, path, node, owner
-            ) == _django_name(index, selected_path):
+            if (
+                selected == (selected_path, selected_function)
+                or _app_expression_name(index, path, node, owner) == target
+            ):
                 return False
     return True
 
@@ -5964,10 +5791,6 @@ def _app_witness_sources(index, witness):
 
 
 def _app_known_credential_cache_dependencies():
-    from .intent_quality import _looks_like_known_credential as looks
-    from .credential_role_identity_effects import module_fixture_helper_epoch as epoch
-    from .pytest_collection_audit import captured_pytest_helpers as helpers
-
     return looks, _APP_SECRET_INVENTORY_CACHE_TOKEN, *epoch(), *helpers()
 
 
@@ -5995,5 +5818,6 @@ CACHE_HELPERS = (
         for name, value in sorted(globals().items())
         if callable(value) and getattr(value, "__module__", None) == __name__
     )
+    + MOCK_VALUE_HELPERS
     + _app_known_credential_cache_dependencies()
 )

@@ -1367,6 +1367,50 @@ def test_ci_runtime_coverage_keeps_default_data_file_in_ignored_reports_dir() ->
     )
 
 
+def test_ci_junit_validation(tmp_path, monkeypatch):
+    import sys
+
+    writer = runpy.run_path(str(_WRITER_PATH))
+    path = tmp_path / "pytest-results.xml"
+    monkeypatch.setattr(sys, "argv", ["writer", "validate-junit", str(path)])
+    valid = (
+        '<testsuite tests="1" failures="0" errors="0" skipped="0">'
+        '<testcase classname="demo" name="test_1"/></testsuite>'
+    )
+    path.write_text(valid, encoding="utf-8")
+    monkeypatch.delenv("FACTORY_SHARD_COLLECTED", raising=False)
+    assert writer["main"]() == 1
+    monkeypatch.setenv("FACTORY_SHARD_COLLECTED", "2")
+    assert writer["main"]() == 1  # Self-consistent but incomplete.
+    mixed = valid.replace('tests="1"', 'tests="2"').replace(
+        'skipped="0"', 'skipped="1"'
+    )
+    path.write_text(
+        mixed.replace(
+            "</testsuite>",
+            '<testcase classname="demo" name="test_2"><skipped/></testcase></testsuite>',
+        ),
+        encoding="utf-8",
+    )
+    assert writer["main"]() == 0
+    monkeypatch.setenv("FACTORY_SHARD_COLLECTED", "1")
+    path.write_text(valid, encoding="utf-8")
+    assert writer["main"]() == 0
+    for invalid in (
+        valid.replace('tests="1"', 'tests="2"'),
+        valid.replace("/>", "><failure/></testcase>"),
+        valid.replace("/>", "><skipped/></testcase>").replace(
+            'skipped="0"', 'skipped="1"'
+        ),
+        f"<testsuites>{valid}{valid}</testsuites>",
+        "<!DOCTYPE testsuite>" + valid,
+        valid[:-1],
+        valid + " " * writer["_JUNIT_MAX_REPORT_BYTES"],
+    ):
+        path.write_text(invalid, encoding="utf-8")
+        assert writer["main"]() == 1
+
+
 def test_ci_coverage_combines_all_sealed_shards(tmp_path: Path, monkeypatch) -> None:
     import shutil
     from xml.etree import ElementTree
@@ -1375,12 +1419,15 @@ def test_ci_coverage_combines_all_sealed_shards(tmp_path: Path, monkeypatch) -> 
     from factoryline.runtime_coverage import (
         CI_SHARDED_COVERAGE_COMMAND,
         _validate_runner_command,
+        read_runtime_coverage_report,
     )
 
     commit = _git_fixture(tmp_path)
     writer = _writer(tmp_path, monkeypatch, commit, "success")
     reports = tmp_path / ".factory/test-reports"
+    monkeypatch.setenv("FACTORY_SHARD_COLLECTED", "1")
     for shard in writer["SHARDS"]:
+        monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2" if shard == 4 else "1")
         assert writer["_start"](tmp_path) == 0
         data = CoverageData(basename=str(reports / ".coverage"))
         data.add_arcs({str(tmp_path / "factoryline/demo.py"): [(-1, 1), (1, -1)]})
@@ -1396,6 +1443,24 @@ def test_ci_coverage_combines_all_sealed_shards(tmp_path: Path, monkeypatch) -> 
         for artifact in (".coverage", "pytest.xml", "coverage.shard.json"):
             shutil.copyfile(reports / artifact, directory / artifact)
 
+    seal = directory / "coverage.shard.json"
+    manifest = json.loads(seal.read_bytes())
+    seal.write_text(json.dumps({**manifest, "collected": 2}), encoding="utf-8")
+    with pytest.raises(ValueError, match="shard collection"):
+        writer["_read_shard"](directory, 4, manifest["binding"], set())
+    for change in ({"commit": "stale"}, {"run_id": "other"}, {"run_attempt": "3"}):
+        altered = {**manifest, "start": {**manifest["start"], **change}}
+        if "run_attempt" in change:
+            altered.update(change)
+        seal.write_text(json.dumps(altered), encoding="utf-8")
+        with pytest.raises(ValueError, match="coverage shard start"):
+            writer["_read_shard"](directory, 4, manifest["binding"], set())
+    seal.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate JUnit"):
+        writer["_read_shard"](
+            directory, 4, manifest["binding"], {("tests.test_demo", "test_4")}
+        )
+
     last_report = directory / "pytest.xml"
     original = last_report.read_bytes()
     last_report.write_bytes(original + b"\n")
@@ -1410,6 +1475,7 @@ def test_ci_coverage_combines_all_sealed_shards(tmp_path: Path, monkeypatch) -> 
     database.write_bytes(measured)
     assert writer["_combine"](tmp_path) == 0
     receipt = json.loads((reports / "coverage.run.json").read_text(encoding="utf-8"))
+    assert receipt["github_actions"]["shard_attempts"] == ["1", "1", "1", "2"]
     assert receipt["command"] == CI_SHARDED_COVERAGE_COMMAND
     assert receipt["exit_code"] == 0
     _validate_runner_command(receipt, "github-actions", commit)
@@ -1417,6 +1483,38 @@ def test_ci_coverage_combines_all_sealed_shards(tmp_path: Path, monkeypatch) -> 
     summary = json.loads((reports / "coverage.json").read_text(encoding="utf-8"))
     assert summary["meta"]["branch_coverage"] is True
     assert summary["totals"]["covered_lines"] == 1
+    assert datetime.fromisoformat(summary["meta"]["timestamp"]).tzinfo is not None
+    check = read_runtime_coverage_report(tmp_path)
+    assert check["state"] == "OBSERVED"
+    assert check["candidate_binding"] == "CI_SOURCE_HASH_MATCH"
+    assert check["receipt_status"] == "MATCHED_UNAUTHENTICATED"
+    with (reports / "coverage.json").open("ab") as stream:
+        stream.write(b"\n")
+    assert read_runtime_coverage_report(tmp_path)["receipt_status"] == "MISMATCHED"
+
+
+def test_ci_coverage_compacts_before_sealing_without_losing_data(tmp_path, monkeypatch):
+    writer = runpy.run_path(str(_WRITER_PATH))
+    prepare = writer["_prepare_coverage_json"]
+    report = tmp_path / "coverage.json"
+    data = {
+        "meta": {"timestamp": "2026-12-27T07:00:00-05:00"},
+        "files": {"with spaces.py": {"executed_branches": [[1, 3], [1, -1]]}},
+    }
+    report.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    data["meta"]["timestamp"] = "2026-12-27T12:00:00+00:00"
+    compact = json.dumps(data, separators=(",", ":")).encode()
+    assert report.stat().st_size > len(compact)
+    monkeypatch.setitem(prepare.__globals__, "MAX_REPORT_BYTES", len(compact))
+    prepare(report)
+    assert report.read_bytes() == compact
+    monkeypatch.setitem(prepare.__globals__, "MAX_REPORT_BYTES", len(compact) - 1)
+    with pytest.raises(ValueError, match="coverage report exceeds"):
+        prepare(report)
+    assert report.read_bytes() == compact
+    report.write_bytes(b'{"meta": {}, "meta": {}}')
+    with pytest.raises(ValueError, match="duplicate JSON object key"):
+        prepare(report)
 
 
 def test_ci_receipt_binds_clean_commit_exact_command_and_required_artifacts(
@@ -1963,8 +2061,13 @@ def test_matching_local_receipt_reports_source_hash_match_but_not_authenticity(
     for name, relative in artifacts.items():
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        if name != "coverage_json":
-            target.write_text("<testsuites/>\n", encoding="utf-8")
+        if name == "junit_xml":
+            target.write_text(
+                '<testsuite tests="1"><testcase name="test_demo"/></testsuite>\n',
+                encoding="utf-8",
+            )
+        elif name == "coverage_xml":
+            target.write_text("<coverage/>\n", encoding="utf-8")
         hashed_artifacts[name] = {
             "path": relative,
             "sha256": sha256(target.read_bytes()).hexdigest(),
@@ -2002,6 +2105,24 @@ def test_matching_local_receipt_reports_source_hash_match_but_not_authenticity(
     assert observed["candidate_binding"] == "LOCAL_SOURCE_HASH_MATCH"
     assert observed["receipt_status"] == "MATCHED_UNAUTHENTICATED"
     assert "unsigned" in observed["receipt_reason"]
+    from factoryline.repo_scan_lanes import _requirement_runtime_lanes
+
+    lane = _requirement_runtime_lanes(tmp_path, 1)[1]
+    assert lane["result"]["state"] == "OBSERVED"
+    assert lane["state"] == "REVIEW_REQUIRED"
+    assert lane["measurement_state"] == "REVIEW_REQUIRED"
+    assert lane["denominator_state"] == "MEASURED"
+    junit = tmp_path / artifacts["junit_xml"]
+    junit.write_text(
+        '<testsuite tests="1"><testcase name="test_demo"><failure/></testcase></testsuite>',
+        encoding="utf-8",
+    )
+    receipt["artifacts"]["junit_xml"]["sha256"] = sha256(junit.read_bytes()).hexdigest()
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+    failed = _requirement_runtime_lanes(tmp_path, 1)[1]
+    assert failed["state"] == "INCOMPLETE"
+    assert failed["result"]["receipt_status"] == "MISMATCHED"
+    assert "JUnit" in failed["result"]["receipt_reason"]
     receipt_data = json.loads(receipt_path.read_text(encoding="utf-8"))
     receipt_data["finished_at"] = (
         datetime.now(timezone.utc) - timedelta(hours=25)
@@ -2128,6 +2249,48 @@ def _trace_regression_bound():
             },
         },
     }
+
+
+def test_trace_regression_reuses_metrics_and_preserves_cost_boundaries(
+    tmp_path, monkeypatch
+):
+    from factoryline import runtime_audit_performance as perf
+
+    bound = _trace_regression_bound()
+    artifacts = bound["artifacts"]
+    rows = artifacts["baseline"]["body"]["rows"]
+    rows[:] = [dict(rows[0], case_id=str(i)) for i in range(200)]
+    rows.append(dict(rows[0], case_id="extra", category="review", latency_ms=11))
+    candidate = artifacts["candidate_cohort"]["body"]
+    candidate["rows"] = list(reversed(rows))
+    policy = artifacts["regression_policy"]["body"]
+    limits = policy["thresholds"]
+    limits[2]["limit"] = 0.01
+    limits.extend([dict(item, category="review") for item in limits])
+    monkeypatch.setattr(
+        "factoryline.analysis_evidence.validate_evaluation_bindings",
+        lambda root, request: bound,
+    )
+    calls = []
+    metrics = perf._trace_cohort_metrics
+
+    def record(group):
+        calls.append(len(group))
+        return metrics(group)
+
+    monkeypatch.setattr(perf, "_trace_cohort_metrics", record)
+    result = perf.evaluate_trace_regression(tmp_path, {})
+    assert result["state"] == "PASS"
+    assert sorted(calls) == [1, 1, 200, 200]
+    assert [row["paired_cases"] for row in result["observations"]] == [200] * 4 + [
+        1
+    ] * 4
+    assert result["observations"][2]["candidate"] == 0.01
+    assert result["observations"][-1]["candidate"] == 11
+    limits[2]["limit"] = 0.009999
+    assert perf.evaluate_trace_regression(tmp_path, {})["state"] == "FAIL"
+    rows[0]["cost_usd"] = 10**400
+    assert perf.evaluate_trace_regression(tmp_path, {})["state"] == "INCOMPLETE"
 
 
 def test_trace_regression_exact_pairs_and_all_category_metrics(tmp_path, monkeypatch):
@@ -2543,4 +2706,25 @@ def test_public_shell_command_operand_preserves_typed_request_origin(
     assert (
         rows[0]["source_identity"]["source_sha256"]
         == __import__("hashlib").sha256((tmp_path / "app.py").read_bytes()).hexdigest()
+    )
+
+
+def test_runtime_receipts_load_without_scanner_and_keep_public_aliases():
+    import sys
+    from factoryline import runtime_audit_integrity as legacy, runtime_audit_policy
+
+    for name in ("index_executions", "repair_guidance", "validate_receipt_decision"):
+        assert getattr(legacy, name) is getattr(runtime_audit_policy, name)
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "from factoryline.runtime_audit import validate_receipt_decision; "
+            "assert 'factoryline.runtime_audit_integrity' not in sys.modules",
+            str(Path(__file__).resolve().parents[1]),
+        ],
+        check=True,
     )

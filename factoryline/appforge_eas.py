@@ -1,6 +1,6 @@
-"""Credential-free EAS handoff preflight for an AppForge iOS candidate.
+"""Credential-free mobile CI preflight and completed-artifact continuity.
 
-This module checks only a local ``eas.json`` profile and binds the resulting
+This module checks local build inputs and binds the resulting
 handoff packet to one release candidate.  It never reads Expo, Apple, or CI
 credentials; builds, TestFlight upload, App Store Connect submission, and
 Apple approval remain separate user-authorized actions.
@@ -8,16 +8,25 @@ Apple approval remain separate user-authorized actions.
 
 from __future__ import annotations
 
+from . import read_yaml
+from .contract import bounded_text
 from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
-from .contract import write_atomic_json as _atomic_json
+from .contract import AtomicOutputExistsError, write_atomic_json as _atomic_json
 
 import hashlib
 import json
 from pathlib import Path
+import re
+import sys
+import shutil
 from typing import Any
 
-from .appforge_evidence_kit import _read_candidate
+from .appforge_evidence_kit import (
+    _read_candidate,
+    _candidate_snapshot,
+    resolve_source_commit,
+)
 from .revenueforge import _artifact_local, _artifact_json
 from .revenueforge import AUTHORITY, RevenueForgeError
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
@@ -27,6 +36,27 @@ from . import compat_sha as _sha
 PREFLIGHT_SCHEMA = "factory.appforge.eas-preflight.v1"
 RECEIPT_SCHEMA = "factory.appforge.eas-preflight-receipt.v1"
 MAX_BYTES = 1_048_576
+PROVIDER_RETURN_SCHEMA = "factory.appforge.provider-return.v1"
+PROVIDER_EXPORT_PLAN_SCHEMA = "factory.appforge.provider-export-plan.v1"
+CODEMAGIC_PREFLIGHT_SCHEMA = "factory.appforge.codemagic-preflight.v1"
+PROVIDER_PREFLIGHTS = {
+    "eas:ios": RECEIPT_SCHEMA,
+    "codemagic:ios": CODEMAGIC_PREFLIGHT_SCHEMA,
+    "codemagic:android": CODEMAGIC_PREFLIGHT_SCHEMA,
+    "fastlane:ios": "factory.appforge.fastlane-capture-receipt.v1",
+}
+_ARTIFACT_ROLES = {
+    "build_report",
+    "test_report",
+    "update_manifest",
+    "submission_report",
+}
+_MEDIA_ROLES = {"media_contract", "media_evidence"}
+_PROVIDER_IDENTITY_FIELDS = {
+    "eas": {"build", "submit", "asc_app_id"},
+    "codemagic": {"workflow"},
+    "fastlane": {"capture_mode"},
+}
 SENSITIVE_KEYS = {
     "token",
     "password",
@@ -44,13 +74,13 @@ def _local(root: Path, path: Path, *, exists: bool = True) -> Path:
 
 
 def _text(value: object, field: str, *, limit: int = 120) -> str:
-    result = str(value or "").strip()
-    if not result or len(result) > limit:
-        raise RevenueForgeError(
-            "APPFORGE_EAS_PROFILE_INVALID",
-            f"{field} must be a non-empty bounded string",
-        )
-    return result
+    return bounded_text(
+        value,
+        field,
+        limit=limit,
+        error_type=RevenueForgeError,
+        code="APPFORGE_EAS_PROFILE_INVALID",
+    )
 
 
 def _read_eas_config(root: Path, path: Path) -> tuple[dict[str, Any], Path]:
@@ -189,6 +219,465 @@ def verify_eas_preflight(
         _atomic_json(target, receipt)
         return {**receipt, "path": target.relative_to(workspace).as_posix()}
     return receipt
+
+
+def _cloud_packet(commit, digest, platform, framework):
+    """Only fixed vocabulary and hashes can cross the Codex task boundary."""
+    if not (
+        isinstance(commit, str)
+        and re.fullmatch("[0-9a-f]{40}", commit)
+        and isinstance(digest, str)
+        and re.fullmatch("[0-9a-f]{64}", digest)
+        and platform in ("ios", "android", "both")
+        and framework in ("native", "expo", "flutter", "kmp")
+    ):
+        raise RevenueForgeError(
+            "APPFORGE_CLOUD_INVALID", "Invalid mobile build identity"
+        )
+    targets = ("android", "ios") if platform == "both" else (platform,)
+    return {
+        "schema": "factory.appforge.codex-cloud.v1",
+        "source_commit": commit,
+        "candidate_sha256": digest,
+        "framework": framework,
+        "platform": platform,
+        "tasks": {
+            target: (
+                "Use the reviewed Android debug build and unit tests. Return the APK digest and test report."
+                if target == "android"
+                else "Use an unsigned simulator build and tests on macOS with Xcode. Return the build and test reports."
+            )
+            for target in targets
+        },
+    }
+
+
+def _cloud_checkout(root, commit, local_input):
+    try:
+        head, _ = resolve_source_commit(root, None, local_input=local_input)
+    except RevenueForgeError:
+        raise RevenueForgeError(
+            "APPFORGE_CLOUD_DIRTY",
+            "Use a clean checkout with local evidence outside Git inventory.",
+        ) from None
+    if head != commit:
+        raise RevenueForgeError(
+            "APPFORGE_CLOUD_DRIFT",
+            "Check out the exact candidate commit before continuing.",
+        )
+
+
+def _cloud_requirements(packet):
+    common = {"flutter": ["flutter"], "expo": ["node"], "kmp": ["java"]}.get(
+        packet["framework"], []
+    )
+    missing = {}
+    for target in packet["tasks"]:
+        tools = ["java", "adb"] if target == "android" else ["xcodebuild", "xcrun"]
+        absent = [
+            tool for tool in dict.fromkeys(common + tools) if not shutil.which(tool)
+        ]
+        if target == "ios" and sys.platform != "darwin":
+            absent.append("macOS")
+        if absent:
+            missing[target] = absent
+    return missing
+
+
+def _cloud_preflight(root, path, expected):
+    """Reconstruct the whole task before trusting any field from the handoff."""
+    source = _local(root, path)
+    data = _artifact_json(source, "APPFORGE_CLOUD", MAX_BYTES)
+    if not isinstance(data, dict) or not expected or _sha(data) != expected:
+        raise RevenueForgeError(
+            "APPFORGE_CLOUD_DRIFT", "Check the original handoff digest"
+        )
+    packet = _cloud_packet(
+        data.get("source_commit"),
+        data.get("candidate_sha256"),
+        data.get("platform"),
+        data.get("framework"),
+    )
+    if packet != data:
+        raise RevenueForgeError(
+            "APPFORGE_CLOUD_INVALID", "Unexpected cloud task content"
+        )
+    _cloud_checkout(root, packet["source_commit"], source)
+    missing = _cloud_requirements(packet)
+    return {
+        "ok": not missing,
+        "marker": "APPFORGE_CLOUD_TOOLS_MISSING"
+        if missing
+        else "APPFORGE_CLOUD_PREFLIGHT_OK",
+        "handoff_sha256": expected,
+        "missing": missing,
+        "ready": [target for target in packet["tasks"] if target not in missing],
+        "authority": {**AUTHORITY, "native_build": False, "cloud_dispatch": False},
+        "next_action": "Route missing targets to a compatible runner."
+        if missing
+        else "Run the reviewed build and tests. Preflight alone supplies no build evidence.",
+    }
+
+
+def codex_cloud_handoff(root, args):
+    """Create a portable task locally or check it in a selected cloud checkout."""
+    if args.verify:
+        if args.out or not args.sha256:
+            raise RevenueForgeError(
+                "APPFORGE_CLOUD_INVALID", "Verification needs --sha256 and no --out"
+            )
+        return _cloud_preflight(root, Path(args.verify), args.sha256)
+    if not args.out or args.sha256:
+        raise RevenueForgeError(
+            "APPFORGE_CLOUD_INVALID", "Preparation needs --out and no --sha256"
+        )
+    data, source, digest = _candidate_snapshot(root, Path(args.candidate))
+    workflow = data.get("mobile_workflow")
+    if not isinstance(workflow, dict):
+        raise RevenueForgeError(
+            "APPFORGE_CLOUD_INVALID",
+            "Run appforge init with --platform and --framework",
+        )
+    packet = _cloud_packet(
+        data["candidate"]["source_commit"],
+        digest,
+        workflow.get("platform"),
+        workflow.get("framework"),
+    )
+    _cloud_checkout(root, packet["source_commit"], source)
+    target = _local(root, Path(args.out), exists=False)
+    _atomic_json(target, packet, exclusive=True)
+    identity = _sha(packet)
+    return {
+        "marker": "APPFORGE_CLOUD_HANDOFF_PREPARED",
+        "handoff_sha256": identity,
+        "path": target.relative_to(root).as_posix(),
+        "authority": {**AUTHORITY, "native_build": False, "cloud_dispatch": False},
+        "next_action": (
+            f"Select the repository in Codex Cloud at {packet['source_commit']}. "
+            "Copy only the handoff JSON to .factory/appforge/cloud.json in the clean checkout. "
+            "Run factory appforge cloud --verify .factory/appforge/cloud.json "
+            f"--sha256 {identity} --json before building. "
+            "Use the repository's reviewed commands for ready targets. Report missing tools, "
+            "test results and artifact hashes. Do not sign, submit, deploy or access credentials."
+        ),
+    }
+
+
+def _return_error(message: str) -> RevenueForgeError:
+    return RevenueForgeError("APPFORGE_PROVIDER_RESULT_BLOCKED", message)
+
+
+def _provider_ref(root: Path, ref: object, schema: str) -> dict:
+    from .appforge_mobile_evidence import _read_pinned_report
+
+    if not isinstance(ref, dict) or set(ref) != {"path", "sha256"}:
+        raise _return_error("provide an artifact path and reviewed SHA-256")
+    if not isinstance(ref["path"], str):
+        raise _return_error("provide a workspace-relative artifact path")
+    return _read_pinned_report(root, ref["path"], ref["sha256"], schema)
+
+
+def _native_preflight(value: dict, marker: str) -> None:
+    core = {key: item for key, item in value.items() if key != "receipt_sha256"}
+    if (
+        value.get("ok") is not True
+        or value.get("marker") != marker
+        or value.get("receipt_sha256") != _sha(core)
+    ):
+        raise _return_error("the pinned preflight did not pass integrity and readiness")
+
+
+def _eas_return_identity(root: Path, preflight: dict) -> dict:
+    _native_preflight(preflight, "APPFORGE_EAS_PREFLIGHT_READY")
+    config = preflight["eas_config"]
+    profiles = preflight["profiles"]
+    current = verify_eas_preflight(
+        root,
+        Path(preflight["candidate_source"]),
+        Path(config["path"]),
+        profiles["build"],
+        profiles["submit"],
+    )
+    if current["receipt_sha256"] != preflight["receipt_sha256"]:
+        raise _return_error("EAS configuration, profile or candidate changed")
+    return profiles
+
+
+def _codemagic_return_identity(root: Path, preflight: dict, verified: dict) -> dict:
+    import yaml
+
+    from .appforge_mobile_evidence import _tool_artifact
+
+    if set(preflight) != {"schema", "candidate", "config", "workflow"}:
+        raise _return_error("Codemagic preflight must name its config and workflow")
+    workflow = _text(preflight["workflow"], "Codemagic workflow")
+    config = _tool_artifact(root, preflight["config"], MAX_BYTES, verified)
+    if config.name != "codemagic.yaml":
+        raise _return_error("Codemagic preflight must bind codemagic.yaml")
+    # This file is already pinned by byte digest. Parse those same bounded bytes
+    # before using its workflow names, and keep provider config out of the result.
+    with config.open("rb") as handle:
+        raw = handle.read(MAX_BYTES + 1)
+    if hashlib.sha256(raw).hexdigest() != preflight["config"]["sha256"]:
+        raise _return_error("Codemagic configuration changed during verification")
+    try:
+        document = read_yaml(raw)
+    except (yaml.YAMLError, RecursionError) as exc:
+        raise _return_error("Codemagic configuration is invalid YAML") from exc
+    workflows = document.get("workflows") if isinstance(document, dict) else None
+    if not isinstance(workflows, dict) or not isinstance(workflows.get(workflow), dict):
+        raise _return_error(
+            "reviewed Codemagic workflow is absent from the configuration"
+        )
+    return {"workflow": workflow}
+
+
+def _validate_return_wrapper(
+    result: dict, candidate: dict, key: str, anchor: dict
+) -> None:
+    required = {
+        "schema",
+        "candidate",
+        "provider",
+        "platform",
+        "status",
+        "run_id",
+        "preflight_sha256",
+        "identity",
+        "binary",
+        "artifacts",
+    }
+    provider, platform = key.split(":")
+    if (
+        set(result) != required
+        or result["candidate"] != candidate
+        or result["provider"] != provider
+        or result["platform"] != platform
+        or result["status"] != "completed"
+        or result["preflight_sha256"] != anchor["sha256"]
+    ):
+        raise _return_error(
+            "completed result must match the exact preflight and candidate"
+        )
+    run_id = result["run_id"]
+    if (
+        not isinstance(run_id, str)
+        or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}", run_id) is None
+    ):
+        raise _return_error("provider run id must be a plain identifier")
+
+
+def _build_artifact_digests(root: Path, items: object, verified: dict) -> dict:
+    from .appforge_mobile_evidence import _MAX_TOOL_BYTES, _tool_artifact
+
+    if not isinstance(items, dict) or not 1 <= len(items) <= len(_ARTIFACT_ROLES):
+        raise _return_error("artifact roles must include a completed build report")
+    if "build_report" not in items or set(items) - _ARTIFACT_ROLES:
+        raise _return_error("use the fixed mobile CI artifact roles")
+    for ref in items.values():
+        _tool_artifact(root, ref, _MAX_TOOL_BYTES, verified)
+    return {role: ref["sha256"] for role, ref in sorted(items.items())}
+
+
+def _fastlane_media_receipt(root: Path, preflight: dict, result: dict) -> dict:
+    from .appforge_fastlane_capture import create_fastlane_capture_contract
+    from .appforge_store_media import (
+        CONTRACT_SCHEMA,
+        EVIDENCE_SCHEMA,
+        verify_store_media,
+    )
+
+    _native_preflight(preflight, "APPFORGE_FASTLANE_CAPTURE_READY")
+    if result["identity"] != {"capture_mode": preflight["capture_mode"]}:
+        raise _return_error("Fastlane result uses another capture mode")
+    sources = preflight["sources"]
+    args = ("candidate", "surface_matrix", "storefront_story", "capture_contract")
+    current = create_fastlane_capture_contract(
+        root, *(Path(sources[key]["path"]) for key in args), None
+    )
+    if current["receipt_sha256"] != preflight["receipt_sha256"]:
+        raise _return_error(
+            "Fastlane capture inputs differ from the reviewed preflight"
+        )
+    artifacts = result["artifacts"]
+    if not isinstance(artifacts, dict) or set(artifacts) != {
+        "media_contract",
+        "media_evidence",
+    }:
+        raise _return_error("provide the Store Media contract and reviewed evidence")
+    contract, evidence = artifacts["media_contract"], artifacts["media_evidence"]
+    _provider_ref(root, contract, CONTRACT_SCHEMA)
+    _provider_ref(root, evidence, EVIDENCE_SCHEMA)
+    media = verify_store_media(
+        root, Path(contract["path"]), Path(evidence["path"]), None
+    )
+    expected = {(row["set_id"], row["capture_id"]) for row in preflight["captures"]}
+    actual = {
+        (set_id, row["id"])
+        for set_id, media_set in media["media_sets"].items()
+        for row in media_set["captures"]
+    }
+    if (
+        not media["ok"]
+        or media["candidate"] != result["candidate"]
+        or media["contract_sha256"] != contract["sha256"]
+        or media["evidence_sha256"] != evidence["sha256"]
+        or not expected
+        or expected != actual
+    ):
+        raise _return_error("Store Media must verify the exact Fastlane scene set")
+    return {"store_media_receipt": media["receipt_sha256"]}
+
+
+def _return_artifacts(
+    root: Path, key: str, preflight: dict, result: dict, verified: dict
+) -> dict:
+    if key.startswith("fastlane:"):
+        return _fastlane_media_receipt(root, preflight, result)
+    identity = (
+        _eas_return_identity(root, preflight)
+        if key.startswith("eas:")
+        else _codemagic_return_identity(root, preflight, verified)
+    )
+    if result["identity"] != identity:
+        raise _return_error(
+            "completed build used a different reviewed profile or workflow"
+        )
+    return _build_artifact_digests(root, result["artifacts"], verified)
+
+
+def verify_provider_return(
+    root: Path,
+    candidate: dict,
+    key: str,
+    anchor: dict,
+    returned: dict,
+    *,
+    verified: dict,
+    binaries: dict,
+) -> dict:
+    """Replay a completed export against a separately pinned preflight and binary."""
+    from .appforge_mobile_evidence import _MAX_BINARY_BYTES, _tool_artifact
+
+    preflight = _provider_ref(root, anchor, PROVIDER_PREFLIGHTS[key])
+    result = _provider_ref(root, returned, PROVIDER_RETURN_SCHEMA)
+    _validate_return_wrapper(result, candidate, key, anchor)
+    if preflight.get("candidate") != candidate:
+        raise _return_error("preflight references a different release candidate")
+    platform = result["platform"]
+    binary = result["binary"]
+    if not isinstance(binary, dict) or binary.get("sha256") != binaries.get(platform):
+        raise _return_error("exported binary differs from the mobile evidence binary")
+    _tool_artifact(root, binary, _MAX_BINARY_BYTES, verified)
+    artifacts = _return_artifacts(root, key, preflight, result, verified)
+    return {
+        "provider": key,
+        "state": "BOUND",
+        "preflight_sha256": anchor["sha256"],
+        "result_sha256": returned["sha256"],
+        "binary_sha256": binary["sha256"],
+        "run_sha256": _sha(result["run_id"]),
+        "artifacts": artifacts,
+    }
+
+
+def _export_inputs(value: dict, candidate: dict) -> dict:
+    from .appforge_mobile_evidence import _digest
+
+    key = f"{value.get('provider')}:{value.get('platform')}"
+    if key not in PROVIDER_PREFLIGHTS:
+        raise _return_error("select a supported export provider and platform")
+    digest = _digest(value.get("preflight_sha256"), "reviewed preflight SHA-256")
+    _validate_return_wrapper(value, candidate, key, {"sha256": digest})
+    identity = value["identity"]
+    if (
+        not isinstance(identity, dict)
+        or identity.keys() != _PROVIDER_IDENTITY_FIELDS[value["provider"]]
+    ):
+        raise _return_error("include the observed build profile or capture identity")
+    if any(
+        not isinstance(item, str)
+        or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_. -]{0,119}", item)
+        for item in identity.values()
+    ):
+        raise _return_error("export identity values must be plain identifiers")
+    return {**value, "schema": PROVIDER_RETURN_SCHEMA}
+
+
+def _export_paths(root: Path, value: dict) -> dict:
+    from .appforge_mobile_evidence import (
+        _MAX_BINARY_BYTES,
+        _MAX_TOOL_BYTES,
+        _artifact_digest,
+    )
+
+    def bind(raw: object, byte_limit: int) -> dict:
+        if not isinstance(raw, str):
+            raise _return_error(
+                "export artifact inputs must be workspace-relative file paths"
+            )
+        path = _local(root, Path(_text(raw, "export artifact path", limit=512)))
+        digest, size = _artifact_digest(path, byte_limit)
+        if size == 0:
+            raise _return_error("export artifact is empty")
+        return {"path": path.relative_to(root).as_posix(), "sha256": digest}
+
+    artifacts = value["artifacts"]
+    if not isinstance(artifacts, dict):
+        raise _return_error("name the exported evidence by artifact role")
+    roles = artifacts.keys()
+    if value["provider"] == "fastlane":
+        if roles != _MEDIA_ROLES:
+            raise _return_error("include both the Store Media contract and evidence")
+    elif "build_report" not in roles or roles - _ARTIFACT_ROLES:
+        raise _return_error("include a build report and supported evidence roles")
+    return {
+        **value,
+        "binary": bind(value["binary"], _MAX_BINARY_BYTES),
+        "artifacts": {
+            role: bind(file, _MAX_TOOL_BYTES)
+            for role, file in sorted(artifacts.items())
+        },
+    }
+
+
+def pack_provider_return(
+    root: Path, plan_path: Path, candidate_path: Path, out: Path
+) -> dict:
+    """Hash completed CI artifacts and write the export referenced by Mobile Evidence."""
+    from .appforge_mobile_evidence import _artifact_digest
+
+    workspace = root.resolve()
+    candidate, _ = _read_candidate(workspace, candidate_path)
+    source = _local(workspace, plan_path)
+    value = _artifact_json(
+        source,
+        "APPFORGE_PROVIDER_EXPORT",
+        MAX_BYTES,
+        schema=PROVIDER_EXPORT_PLAN_SCHEMA,
+    )
+    exported = _export_paths(workspace, _export_inputs(value, candidate))
+    destination = _local(workspace, out, exists=False)
+    try:
+        _atomic_json(
+            destination, exported, ensure_ascii=True, durable=True, exclusive=True
+        )
+    except AtomicOutputExistsError as exc:
+        raise RevenueForgeError(
+            "APPFORGE_ASSURANCE_OUTPUT_EXISTS",
+            f"{destination.name} is immutable or is being published; choose a new path",
+        ) from exc
+    digest, _ = _artifact_digest(destination, MAX_BYTES)
+    relative = destination.relative_to(workspace).as_posix()
+    return {
+        "marker": "APPFORGE_PROVIDER_EXPORT_WRITTEN",
+        "ok": True,
+        "path": relative,
+        "provider": f"{exported['provider']}:{exported['platform']}",
+        "reference": {"path": relative, "sha256": digest},
+        "next_action": "Add the reference to provider_results, then run Mobile Evidence.",
+    }
 
 
 def appforge_eas_projection(

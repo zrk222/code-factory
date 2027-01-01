@@ -15,6 +15,7 @@ from typing import Any, Iterable
 
 from .control_plane import canonical_json, sha256
 from . import CodedRuntimeError
+import json
 
 
 OPERATIONS_SCHEMA = "factory.operations.v1"
@@ -675,7 +676,7 @@ def _calibration_category_bucket(
     predictions: dict[str, dict[str, Any]],
     references: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
-    from .benchmark_lab import _public_metrics
+    from .run_metrics import classification_metrics
 
     counts = {key: 0 for key in ("tp", "fp", "fn", "tn")}
     eligible = judged = abstentions = positive_abstentions = negative_abstentions = (
@@ -704,7 +705,7 @@ def _calibration_category_bucket(
             }[(actual, predicted)]
         ] += 1
     return {
-        **_public_metrics(counts),
+        **classification_metrics(counts),
         "eligible": eligible,
         "judged": judged,
         "abstentions": abstentions,
@@ -1032,7 +1033,6 @@ class TelemetryRecorder:
         }
         span["span_sha256"] = sha256(canonical_json(span))
         # Copy through canonical bytes so later attribute mutations cannot alter evidence.
-        import json
 
         self.spans.append(json.loads(canonical_json(span)))
         return span

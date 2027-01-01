@@ -14,7 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from .protocol import normalize_agent_identity
 from .enterprise_receipts import (
     EnterpriseReceiptError,
@@ -33,18 +33,27 @@ from .enterprise_ops import (
 )
 from .enterprise_receipts import (
     PRODUCT,
+    SOLO_PRODUCT,
     CommercialEntitlementError,
     covering_entitlement,
     expired_entitlement_for,
+    import_entitlement,
     load_activation_binding,
     load_entitlements,
     mismatched_entitlement_for,
+    require_commercial_issuer,
+    resolve_commercial_subject as resolve_commercial_subject,
+    resolve_commercial_subject_info,
+    save_activation_binding,
     verify_entitlement_envelope,
 )
 from .enterprise_ops import RERUN_BINDING_FIELDS
 from . import utc_now as _now
 from . import PrefixedCodedError
 from . import PrefixedCodedRuntimeError
+from uuid import uuid4
+import tempfile
+import secrets
 
 WORKLOAD_IDENTITY_SCHEMA = "factory.workload-identity.v1"
 WORKLOAD_IDENTITY_PAYLOAD_TYPE = "application/vnd.factory.workload-identity.v1+json"
@@ -444,21 +453,20 @@ def verify_enforcement_policy(path: Path, *, trust_root_path: Path) -> dict[str,
     }
 
 
-def sign_workload_identity(
-    payload: object,
+def _sign_and_write_envelope(
+    value: dict[str, Any],
     *,
+    payload_type: str,
     private_key_path: Path,
     keyid: str,
     identity: str,
     issuer: str,
     out: Path,
 ) -> dict[str, Any]:
-    """Create a development or integration DSSE workload-identity envelope locally."""
-    value = validate_workload_identity(payload)
     try:
         envelope = sign_payload(
             value,
-            payload_type=WORKLOAD_IDENTITY_PAYLOAD_TYPE,
+            payload_type=payload_type,
             private_key_path=private_key_path,
             keyid=keyid,
             identity=identity,
@@ -469,6 +477,27 @@ def sign_workload_identity(
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     Path(out).write_bytes(canonical_json(envelope) + b"\n")
     return envelope
+
+
+def sign_workload_identity(
+    payload: object,
+    *,
+    private_key_path: Path,
+    keyid: str,
+    identity: str,
+    issuer: str,
+    out: Path,
+) -> dict[str, Any]:
+    """Create a reviewed DSSE workload-identity envelope without granting runtime authority."""
+    return _sign_and_write_envelope(
+        validate_workload_identity(payload),
+        payload_type=WORKLOAD_IDENTITY_PAYLOAD_TYPE,
+        private_key_path=private_key_path,
+        keyid=keyid,
+        identity=identity,
+        issuer=issuer,
+        out=out,
+    )
 
 
 def sign_enforcement_policy(
@@ -481,21 +510,15 @@ def sign_enforcement_policy(
     out: Path,
 ) -> dict[str, Any]:
     """Create a reviewed DSSE tenant-policy envelope without granting runtime authority."""
-    value = validate_enforcement_policy(payload)
-    try:
-        envelope = sign_payload(
-            value,
-            payload_type=ENFORCEMENT_POLICY_PAYLOAD_TYPE,
-            private_key_path=private_key_path,
-            keyid=keyid,
-            identity=identity,
-            issuer=issuer,
-        )
-    except EnterpriseReceiptError as exc:
-        raise EnterpriseEnforcementError(exc.code, exc.message) from exc
-    Path(out).parent.mkdir(parents=True, exist_ok=True)
-    Path(out).write_bytes(canonical_json(envelope) + b"\n")
-    return envelope
+    return _sign_and_write_envelope(
+        validate_enforcement_policy(payload),
+        payload_type=ENFORCEMENT_POLICY_PAYLOAD_TYPE,
+        private_key_path=private_key_path,
+        keyid=keyid,
+        identity=identity,
+        issuer=issuer,
+        out=out,
+    )
 
 
 def sign_workload_revocations(
@@ -930,10 +953,10 @@ This module records the commercial model approved by the project owner on
 2026-11-21 and the Stripe launch decided on 2026-12-08, and turns it into
 deterministic admission decisions:
 
-- Basic (free): 5 complete proof workflows plus 2 full security scans per
+- Basic (free): 15 complete proof workflows plus 15 full security scans per
   person per calendar month (UTC).
 - Full suite (paid): 100 proof workflows and 100 full security scans per
-  named human seat per month at USD 12.95 per seat, starting 2027-01-02.
+  named human seat per month at USD 12.95 per seat, starting 2027-02-02.
   Everything before that date is PRELAUNCH_FREE.
 - Each workflow includes 2 repair reruns for the same change within 7 days.
   Scans have no reruns: each scan run counts.
@@ -947,7 +970,7 @@ deterministic admission decisions:
   tier is a local ledger and is soft enforcement.
 
 The bundled DEFAULT_POLICY is the launch policy (activation=True), so the
-gate enforces from the launch date. Before 2027-01-02 every run is
+gate enforces from the launch date. Before 2027-02-02 every run is
 PRELAUNCH_FREE. The CLI entry point defaults FACTORY_COMMERCIAL_MODE to
 enforce from the launch date (see factoryline.cli_bootstrap); library
 callers that construct CommercialGate directly keep the old default (off
@@ -1028,10 +1051,42 @@ class Policy:
     repair_rerun_window_days: int
     free_monthly_scans: int = 2
     paid_monthly_scans: int = 100
+    seat_annual_price: float | None = None
+    promotion_end: date | None = None
 
-    def monthly_limit(self, paid: bool) -> int:
+    solo_monthly_workflows: int = 25
+    solo_monthly_scans: int = 25
+    solo_monthly_price: float = 6.95
+    solo_annual_price: float = 49.95
+
+    def monthly_limit(self, paid: bool | Literal["solo"]) -> int:
         """Return the configured monthly limit for the selected tier."""
-        return self.paid_monthly_workflows if paid else self.free_monthly_workflows
+        if paid == "solo":
+            return self.solo_monthly_workflows
+        return (
+            self.paid_monthly_workflows if paid is True else self.free_monthly_workflows
+        )
+
+
+def commercial_policy_revision(value: dict[str, Any]) -> str:
+    """Bind all declared terms, including future fields, to a portable identifier."""
+    try:
+        body = canonical_json({k: v for k, v in value.items() if k != "revision"})
+    except EnterpriseReceiptError as exc:
+        raise CommercialPolicyError(
+            "E_POLICY_FIELD", "policy must contain finite JSON values"
+        ) from exc
+    return "sha256:" + hashlib.sha256(body).hexdigest()
+
+
+def _solo_price(pricing, key, default):
+    amount = pricing.get(key, default)
+    _commercial_require(
+        type(amount) in (int, float) and 0 < amount < float("inf"),
+        "E_POLICY_FIELD",
+        f"pricing.{key} must be a positive finite price",
+    )
+    return float(amount)
 
 
 def parse_policy(value: Any) -> Policy:
@@ -1069,18 +1124,38 @@ def parse_policy(value: Any) -> Policy:
         "E_POLICY_FIELD",
         "pricing.seat_monthly must be a non-negative number",
     )
+    annual = pricing.get("seat_annual")
+    _commercial_require(
+        annual is None or (type(annual) in (int, float) and 0 < annual < float("inf")),
+        "E_POLICY_FIELD",
+        "pricing.seat_annual must be a positive finite price",
+    )
     allowances = value.get("allowances")
     _commercial_require(
         isinstance(allowances, dict), "E_POLICY_FIELD", "allowances block is required"
     )
+    revision = commercial_policy_revision(value)
+    supplied = value["revision"].strip()
+    # Legacy labels remain readable but cannot identify the effective terms.
+    _commercial_require(
+        not supplied.lower().startswith("sha256:") or supplied == revision,
+        "E_POLICY_REVISION",
+        "Policy terms changed. Review the terms and regenerate the revision digest.",
+    )
     return Policy(
-        revision=value["revision"].strip(),
+        revision=revision,
         activation=value["activation"],
         prelaunch_free_until=_parse_date(
             value.get("prelaunch_free_until"), "prelaunch_free_until"
         ),
         currency=pricing["currency"].upper(),
         seat_monthly_price=float(price),
+        seat_annual_price=float(annual) if annual is not None else None,
+        promotion_end=(
+            _parse_date(pricing["promotion_end"], "pricing.promotion_end")
+            if pricing.get("promotion_end") is not None
+            else None
+        ),
         price_effective_from=_parse_date(
             pricing.get("effective_from"), "pricing.effective_from"
         ),
@@ -1101,6 +1176,14 @@ def parse_policy(value: Any) -> Policy:
         free_monthly_scans=_require_int(
             allowances.get("free_monthly_scans", 2), "free_monthly_scans", 0
         ),
+        solo_monthly_workflows=_require_int(
+            allowances.get("solo_monthly_workflows", 25), "solo_monthly_workflows", 1
+        ),
+        solo_monthly_scans=_require_int(
+            allowances.get("solo_monthly_scans", 25), "solo_monthly_scans", 1
+        ),
+        solo_monthly_price=_solo_price(pricing, "solo_monthly", 6.95),
+        solo_annual_price=_solo_price(pricing, "solo_annual", 49.95),
         paid_monthly_scans=_require_int(
             allowances.get("paid_monthly_scans", 100), "paid_monthly_scans", 1
         ),
@@ -1120,21 +1203,26 @@ def load_policy(path: str | Path) -> Policy:
 
 DEFAULT_POLICY: dict[str, Any] = {
     "schema": COMMERCIAL_POLICY_SCHEMA,
-    "revision": "2026-12-08-stripe-launch",
+    "revision": "sha256:93567f89deb4cb22863098a2cf180c47e898267697f5c4cda0e15f1193a48632",
     "activation": True,
-    "prelaunch_free_until": "2027-01-02",
+    "prelaunch_free_until": "2027-02-02",
     "pricing": {
         "currency": "USD",
         "seat_monthly": 12.95,
-        "effective_from": "2027-01-02",
+        "seat_annual": 139.95,
+        "solo_monthly": 6.95,
+        "solo_annual": 49.95,
+        "effective_from": "2027-02-02",
         "payment_provider": "stripe",
-        "promotion_end": None,
+        "promotion_end": "2027-04-30",
     },
     "allowances": {
-        "free_monthly_workflows": 5,
+        "free_monthly_workflows": 15,
         "paid_monthly_workflows": 100,
-        "free_monthly_scans": 2,
+        "free_monthly_scans": 15,
         "paid_monthly_scans": 100,
+        "solo_monthly_workflows": 25,
+        "solo_monthly_scans": 25,
         "repair_reruns_per_workflow": 2,
         "repair_rerun_window_days": 7,
     },
@@ -1146,12 +1234,33 @@ DEFAULT_POLICY: dict[str, Any] = {
         "internal_tool_errors",
     ],
     "overage": "none_hard_stop",
+    "notes": [
+        "Code Factory core is free through February 1, 2027 UTC. Metering starts February 2, 2027 UTC. Full Suite subscriptions bill immediately. Full Suite costs USD 12.95 per seat per month through April 30, 2027. Monthly pricing may change afterward. USD 139.95 paid annually locks the price for the prepaid year.",
+        "Basic stays free: 15 proof workflows plus 15 full security scans per person per UTC calendar month.",
+        "Optional Solo seat: 25 workflows and 25 scans per month for one named user at USD 6.95 monthly or USD 49.95 annually. No billing before February 2, 2027 UTC. RED-TEAM is separate.",
+        "Full Suite seat: 100 proof workflows and 100 full security scans per seat per month.",
+        "Paid access is a signed DSSE Ed25519 entitlement issued by the entitlement service from a Stripe subscription; the free tier is a local ledger and is soft enforcement (factory commercial reset --yes clears it).",
+        "first-proof is unmetered (top-of-funnel check, one mutation against one test). Reading and exporting results is free.",
+        "No retroactive license change is made or implied.",
+    ],
 }
 
 
 def default_policy() -> Policy:
-    """Parse the bundled launch commercial policy without side effects."""
-    return parse_policy(DEFAULT_POLICY)
+    """Require the bundled terms to carry their exact revision, even on upgrades."""
+    policy = parse_policy(DEFAULT_POLICY)
+    _commercial_require(
+        policy.revision == DEFAULT_POLICY["revision"],
+        "E_POLICY_REVISION",
+        "Bundled allowances require a matching policy digest.",
+    )
+    return policy
+
+
+def allowance_reset(period: str) -> str:
+    """Return UTC midnight at the start of the next billing month."""
+    first = date.fromisoformat(period + "-01")
+    return ((first + timedelta(days=32)).replace(day=1)).isoformat() + "T00:00:00Z"
 
 
 def period_for(now: datetime) -> str:
@@ -1205,7 +1314,7 @@ def decide(
     *,
     now: datetime,
     used: int,
-    entitlement_valid: bool,
+    entitlement_valid: bool | Literal["solo"],
     entitlement_invalid_reason: str | None = None,
     rerun: RerunView | None = None,
 ) -> Decision:
@@ -1219,7 +1328,10 @@ def decide(
     period = period_for(now)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
-    if not policy.activation or now.date() < policy.prelaunch_free_until:
+    if (
+        not policy.activation
+        or now.astimezone(timezone.utc).date() < policy.prelaunch_free_until
+    ):
         return Decision(
             PRELAUNCH_FREE,
             period,
@@ -1268,7 +1380,7 @@ def decide(
         used,
         0,
         reason_prefix
-        + f"monthly allowance of {limit} workflows used; no overage charges apply",
+        + f"monthly allowance of {limit} workflows used ({used}/{limit}); resets {allowance_reset(period)}; no overage charges apply",
         False,
     )
 
@@ -1292,7 +1404,7 @@ Modes (FACTORY_COMMERCIAL_MODE):
 
 The `factory` CLI entry point derives the effective mode from the bundled
 policy when FACTORY_COMMERCIAL_MODE is unset: enforce from the launch date
-(2027-01-02), off before it (see factoryline.cli_bootstrap). An explicit
+(2027-02-02), off before it (see factoryline.cli_bootstrap). An explicit
 FACTORY_COMMERCIAL_MODE always wins.
 
 Invariants enforced here and by the wiring in runtime_audit:
@@ -1306,9 +1418,135 @@ Invariants enforced here and by the wiring in runtime_audit:
 """
 
 
+DEFAULT_ENTITLEMENT_SERVICE_URL = os.environ.get(
+    "FACTORY_ENTITLEMENT_SERVICE_URL", "http://127.0.0.1:8765"
+)
+
+
 MODE_ENV = "FACTORY_COMMERCIAL_MODE"
 POLICY_ENV = "FACTORY_COMMERCIAL_POLICY"
 MODES = frozenset({"off", "shadow", "enforce"})
+
+
+def activate_with_license_key(
+    *, service_url: str, license_key: str, timeout: float = 10.0
+) -> dict[str, Any]:
+    """Fetch an envelope + trust root from the service (client side)."""
+    import httpx
+
+    url = service_url.rstrip("/") + "/activate"
+    response = httpx.post(url, json={"license_key": license_key}, timeout=timeout)
+    response.raise_for_status()
+    payload = response.json()
+    if (
+        not isinstance(payload, dict)
+        or "envelope" not in payload
+        or "trust_root" not in payload
+    ):
+        raise ValueError(
+            "entitlement service returned an unexpected activation payload"
+        )
+    return payload
+
+
+def _import_service_activation_payload(
+    payload: dict[str, Any],
+    *,
+    service_url: str,
+    license_key: str,
+    home: str | Path | None = None,
+    save_binding: bool = True,
+) -> tuple[Any, bool]:
+    with tempfile.TemporaryDirectory() as tmp:
+        envelope_path = Path(tmp) / "entitlement.json"
+        trust_root_path = Path(tmp) / "trust-root.json"
+        envelope_path.write_text(json.dumps(payload["envelope"]), encoding="utf-8")
+        trust_root_path.write_text(json.dumps(payload["trust_root"]), encoding="utf-8")
+        entitlement = import_entitlement(
+            envelope_path, trust_root_path=trust_root_path, home=home
+        )
+    saved = False
+    if save_binding:
+        save_activation_binding(
+            service_url=service_url,
+            license_key=license_key,
+            subject=entitlement.subject,
+            entitlement_id=entitlement.entitlement_id,
+            not_after=entitlement.not_after.isoformat(),
+            home=home,
+        )
+        saved = True
+    return entitlement, saved
+
+
+def _latest_entitlement_not_after(home: str | Path | None = None) -> str | None:
+    items = load_entitlements(home)
+    if not items:
+        return None
+    return max(items, key=lambda item: item.not_after).not_after.isoformat()
+
+
+def _resolve_refresh_credentials(
+    service_url: str | None,
+    license_key: str | None,
+    home: str | Path | None,
+) -> tuple[str, str]:
+    """Resolve activation service URL and license key from args, env, or saved binding."""
+    binding = load_activation_binding(home) or {}
+    url_candidates = (
+        (service_url or "").strip(),
+        os.environ.get("FACTORY_ENTITLEMENT_SERVICE_URL", "").strip(),
+        str(binding.get("service_url") or "").strip(),
+        DEFAULT_ENTITLEMENT_SERVICE_URL,
+    )
+    key_candidates = (
+        (license_key or "").strip(),
+        os.environ.get("FACTORY_LICENSE_KEY", "").strip(),
+        str(binding.get("license_key") or "").strip(),
+    )
+    resolved_url = next(
+        (v for v in url_candidates if v), DEFAULT_ENTITLEMENT_SERVICE_URL
+    )
+    resolved_key = next((v for v in key_candidates if v), "")
+    if not resolved_key:
+        raise ValueError(
+            "no license key configured for refresh; run `factory commercial "
+            "activate --license-key <key> --service-url <url>` first"
+        )
+    return resolved_url, resolved_key
+
+
+def refresh_entitlement_from_service(
+    *,
+    service_url: str | None = None,
+    license_key: str | None = None,
+    home: str | Path | None = None,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """Redeem the saved or supplied license key to import any renewed entitlement."""
+    resolved_url, resolved_key = _resolve_refresh_credentials(
+        service_url, license_key, home
+    )
+    previous_not_after = _latest_entitlement_not_after(home)
+    payload = activate_with_license_key(
+        service_url=resolved_url, license_key=resolved_key, timeout=timeout
+    )
+    entitlement, _ = _import_service_activation_payload(
+        payload,
+        service_url=resolved_url,
+        license_key=resolved_key,
+        home=home,
+        save_binding=True,
+    )
+    new_not_after = entitlement.not_after.isoformat()
+    alignment = resolve_commercial_subject_info(home=home)
+    return {
+        "refreshed": True,
+        "changed": previous_not_after != new_not_after,
+        "previous_not_after": previous_not_after,
+        "entitlement": entitlement.as_dict(),
+        "subject_alignment": alignment,
+    }
 
 
 class CommercialAdmissionError(RuntimeError):
@@ -1347,6 +1585,35 @@ def commercial_mode(env: dict[str, str] | None = None) -> str:
     selected_env = os.environ if env is None else env
     mode = (selected_env.get(MODE_ENV) or "off").strip().lower()
     return mode if mode in MODES else "off"
+
+
+def effective_commercial_mode(
+    *,
+    policy: Policy | None = None,
+    now: datetime | None = None,
+    env: dict[str, str] | None = None,
+) -> str:
+    """Resolve the commercial mode for this run.
+
+    An explicitly set ``FACTORY_COMMERCIAL_MODE`` wins (normalized; an
+    unknown value falls back to ``off``, matching ``commercial_mode``).
+    Otherwise the mode follows the bundled policy: ``enforce`` once the
+    policy is active and the launch date has passed, ``off`` before that.
+    """
+    selected = os.environ if env is None else env
+    if (selected.get(MODE_ENV) or "").strip():
+        return commercial_mode(selected)
+    if policy is None:
+        policy = load_configured_policy()
+    moment = now if now is not None else datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    if (
+        policy.activation
+        and moment.astimezone(timezone.utc).date() >= policy.prelaunch_free_until
+    ):
+        return "enforce"
+    return "off"
 
 
 def load_configured_policy(env: dict[str, str] | None = None) -> Policy:
@@ -1434,8 +1701,6 @@ class CommercialGate:
         if load_activation_binding(self.home) is None:
             return False
         try:
-            from .cli_enterprise import refresh_entitlement_from_service
-
             refresh_entitlement_from_service(home=self.home, timeout=3.0)
             return True
         except Exception:  # noqa: BLE001 - offline/network errors never crash gated runs
@@ -1465,60 +1730,72 @@ class CommercialGate:
         presented_envelope: dict[str, Any],
         presented_trust_root: dict[str, Any] | None,
         effective_now: datetime,
-    ) -> tuple[bool, str | None]:
+    ) -> tuple[bool | Literal["solo"], str | None]:
         try:
             if presented_trust_root is None:
                 raise CommercialEntitlementError(
                     "E_TRUST_ROOT_REQUIRED",
                     "a presented entitlement needs its commercial trust root",
                 )
+            require_commercial_issuer(presented_trust_root)
             presented = verify_entitlement_envelope(
                 presented_envelope, trust_root=presented_trust_root
             )
-            valid = presented.covers(
-                subject=subject, product=PRODUCT, version=version, now=effective_now
+            valid = presented.product in (PRODUCT, SOLO_PRODUCT) and presented.covers(
+                subject=subject,
+                product=presented.product,
+                version=version,
+                now=effective_now,
             )
             reason = (
                 None
                 if valid
                 else "entitlement does not cover this subject, product, version or date"
             )
-            return valid, reason
+            return (
+                "solo" if valid and presented.product == SOLO_PRODUCT else valid
+            ), reason
         except CommercialEntitlementError as exc:
             return False, f"{exc.code}: {exc.message}"
 
     def _resolve_imported_entitlement(
-        self, *, subject: str, version: str, effective_now: datetime
-    ) -> tuple[bool, str | None]:
+        self,
+        *,
+        subject: str,
+        version: str,
+        effective_now: datetime,
+        refresh: bool = True,
+    ) -> tuple[bool | Literal["solo"], str | None]:
+        def resolve(entries):
+            for product in (PRODUCT, SOLO_PRODUCT):
+                if covering_entitlement(
+                    entries,
+                    subject=subject,
+                    product=product,
+                    version=version,
+                    now=effective_now,
+                ):
+                    return True if product == PRODUCT else "solo"
+            return False
+
         entitlements = load_entitlements(self.home)
-        covering = covering_entitlement(
-            entitlements,
-            subject=subject,
-            product=PRODUCT,
-            version=version,
-            now=effective_now,
-        )
-        if covering is not None:
-            return True, None
+        tier = resolve(entitlements)
+        if tier:
+            return tier, None
         try:
             expired = expired_entitlement_for(
                 entitlements, subject=subject, product=PRODUCT, version=version
+            ) or expired_entitlement_for(
+                entitlements, subject=subject, product=SOLO_PRODUCT, version=version
             )
         except CommercialEntitlementError:
             expired = None
         if expired is None:
-            # Never-paid keeps reason None: callers must surface UPGRADE_REQUIRED.
             return False, None
-        if self._try_auto_refresh_entitlement():
-            covering = covering_entitlement(
-                load_entitlements(self.home),
-                subject=subject,
-                product=PRODUCT,
-                version=version,
-                now=effective_now,
-            )
-            if covering is not None:
-                return True, None
+        if refresh and self._try_auto_refresh_entitlement():
+            tier = resolve(load_entitlements(self.home))
+            if tier:
+                return tier, None
         return False, self._expired_entitlement_message(expired.not_after.isoformat())
 
     def _entitlement_status(
@@ -1530,7 +1807,7 @@ class CommercialGate:
         presented_trust_root: dict[str, Any] | None,
         state,
         now: datetime,
-    ) -> tuple[bool, str | None]:
+    ) -> tuple[bool | Literal["solo"], str | None]:
         """Resolve offline entitlement coverage without changing admission state."""
         effective_now = state.effective_now(now)
         if presented_envelope is not None:
@@ -1550,11 +1827,13 @@ class CommercialGate:
         *,
         subject: str,
         version: str,
-        limit: int | None,
+        limit: int,
+        used: int,
         effective_now: datetime,
     ) -> str:
         reason = (
-            f"monthly allowance of {limit} workflows used; no overage charges apply"
+            f"monthly allowance of {limit} workflows used ({used}/{limit}); "
+            f"resets {allowance_reset(period_for(effective_now))}; no overage charges apply"
         )
         mismatched = mismatched_entitlement_for(
             load_entitlements(self.home),
@@ -1672,13 +1951,14 @@ class CommercialGate:
                 subject=subject,
                 version=version,
                 limit=limit,
+                used=max(used, limit),
                 effective_now=state.effective_now(now),
             )
             refused = Decision(
                 UPGRADE_REQUIRED,
                 period,
                 limit,
-                limit,
+                max(used, limit),
                 0,
                 reason,
                 False,
@@ -1734,6 +2014,7 @@ def scan_policy(policy: Policy | None = None) -> Policy:
         base,
         free_monthly_workflows=base.free_monthly_scans,
         paid_monthly_workflows=base.paid_monthly_scans,
+        solo_monthly_workflows=base.solo_monthly_scans,
         repair_reruns_per_workflow=0,
     )
 
@@ -1751,6 +2032,47 @@ def _scan_gate(*, mode: str) -> CommercialGate:
         home=default_home(),
         mode=mode,
     )
+
+
+def commercial_status(*, now: datetime, version: str) -> dict:
+    """Show only current-subject seat and counters; never refresh or reserve."""
+    policy = load_configured_policy()
+    subject = resolve_commercial_subject()
+    gate = CommercialGate(policy=policy)
+    mode = effective_commercial_mode(now=now, policy=policy)
+    view = {"mode": mode, "usage": {}}
+    for lane, ledger, limits in (
+        ("workflows", gate.ledger, policy),
+        ("scans", UsageLedger(scan_home()), scan_policy(policy)),
+    ):
+        state = ledger.snapshot(now)
+        moment = state.effective_now(now)
+        tier, invalid = gate._resolve_imported_entitlement(
+            subject=subject, version=version, effective_now=moment, refresh=False
+        )
+        period = period_for(moment)
+        used = state.used(subject, period)
+        decision = decide(
+            limits,
+            now=moment,
+            used=used,
+            entitlement_valid=tier,
+            entitlement_invalid_reason=invalid,
+        )
+        view["usage"][lane] = {
+            "used": used,
+            "limit": None if mode == "off" else decision.limit,
+            "remaining": None if mode == "off" else decision.remaining,
+            "reset_at": allowance_reset(period),
+            "outcome": DISABLED if mode == "off" else decision.outcome,
+        }
+        if lane == "workflows":
+            view["seat"] = (
+                "expired"
+                if invalid
+                else ("solo" if tier == "solo" else "full_suite" if tier else "basic")
+            )
+    return view
 
 
 def _scan_message(reason: str) -> str:
@@ -1782,9 +2104,6 @@ def admit_scan(
     ``UPGRADE_REQUIRED`` / ``ENTITLEMENT_INVALID``; the refusal message is
     worded for scans. Callers refuse the start before any analysis runs.
     """
-    from .cli_bootstrap import effective_commercial_mode
-
-    from uuid import uuid4
 
     if staged:
         return None
@@ -1842,3 +2161,115 @@ def settle_scan(admission: Any | None, *, outcome: str) -> None:
             outcome,
             exc_info=True,
         )
+
+
+def _founding_body(policy, claimed, identifier):
+    try:
+        expiry = claimed.replace(year=claimed.year + 1)
+    except ValueError:  # February 29
+        expiry = claimed.replace(year=claimed.year + 1, day=28)
+    body = {
+        "schema": "factory.founding-seat.v1",
+        "seat_id": identifier,
+        "claimed_at": claimed.isoformat(),
+        "claim_deadline": policy.prelaunch_free_until.isoformat(),
+        "expires_at": expiry.isoformat(),
+        "policy_revision": commercial_policy_revision(DEFAULT_POLICY),
+        "authority": "none",
+    }
+    body["claim_sha256"] = hashlib.sha256(canonical_json(body)).hexdigest()
+    return body
+
+
+def _publish_founding(path, body):
+    # Publish a complete record only if no other writer won the same path.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        source = Path(directory) / "record.json"
+        source.write_bytes(canonical_json(body))
+        try:
+            publish = os.rename if os.name == "nt" else os.link
+            publish(source, path)
+        except FileExistsError:
+            return False
+    return True
+
+
+def _read_founding(path, policy, moment):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Expected a regular registration file")
+    with path.open("rb") as stream:
+        raw = stream.read(4097)
+    if len(raw) > 4096:
+        raise ValueError("Oversized registration")
+    record = json.loads(raw)
+    identifier = record["seat_id"]
+    claimed = datetime.fromisoformat(record["claimed_at"])
+    if (
+        not isinstance(identifier, str)
+        or len(identifier) != 36
+        or not identifier.startswith("fnd-")
+    ):
+        raise ValueError("Invalid registration identifier")
+    if bytes.fromhex(identifier[4:]).hex() != identifier[4:]:
+        raise ValueError("Invalid registration identifier")
+    if (
+        claimed.tzinfo != timezone.utc
+        or claimed > moment
+        or claimed.date() >= policy.prelaunch_free_until
+    ):
+        raise ValueError("Invalid registration date")
+    expected = _founding_body(policy, claimed, identifier)
+    if canonical_json(expected) != raw:
+        raise ValueError("Changed or incompatible registration")
+    return expected
+
+
+def _founding_result(command, path, moment):
+    policy = parse_policy(DEFAULT_POLICY)
+    created = False
+    if command == "claim" and moment.date() < policy.prelaunch_free_until:
+        created = _publish_founding(
+            path, _founding_body(policy, moment, "fnd-" + secrets.token_hex(16))
+        )
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return ("CLOSED" if command == "claim" else "MISSING"), None
+    record = _read_founding(path, policy, moment)
+    if moment >= datetime.fromisoformat(record["expires_at"]):
+        return "EXPIRED", record
+    return ("RECORDED" if created else "CURRENT"), record
+
+
+def founding_record(command, filename, now):
+    """Inspect local registration only. No commercial gate consumes this file."""
+    try:
+        override = filename or os.environ.get("FACTORY_FOUNDING_SEAT")
+        path = (
+            Path(override).expanduser()
+            if override
+            else Path.home() / ".factoryline" / "founding-seat.json"
+        )
+        state, record = _founding_result(command, path, _commercial_gate_utc(now))
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        OverflowError,
+        RecursionError,
+        RuntimeError,
+    ):
+        state, record = "INVALID", None
+    ok = state in ("RECORDED", "CURRENT") or (
+        command == "status" and state in ("EXPIRED", "MISSING")
+    )
+    detail = f" Expires {record['expires_at']}." if record else ""
+    message = f"Local founding registration {state}.{detail} No paid access granted."
+    return {
+        "state": state,
+        "receipt": record,
+        "authority": "none",
+        "message": message,
+    }, 0 if ok else 2

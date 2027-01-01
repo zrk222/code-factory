@@ -127,3 +127,90 @@ unredacted screenshots in these JSON receipts. Store those separately under an
 access-controlled release process and include only content hashes here.
 For a novice-friendly, candidate-bound setup workspace before collecting real
 evidence, start with [AppForge Evidence Kit](APPFORGE_EVIDENCE_KIT.md).
+
+
+## Check the first useful action
+
+Use `factory appforge quality-audit` with a local test journey to check that a
+new user can try the core feature before signup or payment. No analytics SDK
+or network connection is needed. Use elapsed times from a test run and leave
+out names, account IDs, transaction IDs and advertising data.
+
+Add an `onboarding` field to your existing quality contract. For example, this
+policy allows three interactions from first open to a successful result.
+
+```json
+{
+  "onboarding": {
+    "max_interactions": 3,
+    "steps": ["install", "OB1_hook_viewed", "OB2_problem_selected", "OB3_solution_experienced", "first_true_action"]
+  }
+}
+```
+
+Add the corresponding observations to the quality evidence for the same
+candidate and design. These example values describe a synthetic test.
+
+```json
+{
+  "onboarding": [
+    {"event": "install", "at_ms": 0},
+    {"event": "OB1_hook_viewed", "at_ms": 120},
+    {"event": "OB2_problem_selected", "at_ms": 1600},
+    {"event": "OB3_solution_experienced", "at_ms": 3250, "completed_success": true},
+    {"event": "first_true_action", "at_ms": 3300, "interaction_count": 3}
+  ]
+}
+```
+
+The receipt reports 3,300 ms to first value, three interactions and a digest
+of the observed steps. Use one clock starting at first open. Each timestamp
+must advance. Count all interactions through first value. If your contract
+includes this journey, missing steps, duplicates or extra fields block it.
+
+You can append `signup_completed`, `OB4_socialproof_viewed`,
+`OB5_paywall_presented`, `free_trial_start`, `purchase` and
+`OB6_referral_prompted` in that order, omitting stages your app does not use.
+For a paid journey require purchase and restore evidence. Specify the same
+`offer` in the contract's onboarding object and on every paywall, trial and
+purchase event. An example is
+`{"sku":"monthly","currency":"USD","price_minor":899,"period":"month","trial_days":5}`.
+Use week, month, quarter, year or lifetime for the billing period. A trial
+requires a recorded start. A paid conversion cannot precede its scheduled
+end. For a direct purchase use zero trial days and omit the trial event.
+
+A passing journey describes one supplied test run. Accessibility, device,
+checkout and entitlement evidence remain separate requirements. Omitting
+both onboarding fields keeps the existing audit unchanged.
+
+## Verify a portable mobile release dossier
+
+Use an explicit mobile kit to generate the input templates. The [producer schemas](schemas/factory.appforge.evidence.schema.json) document the tool-report, privacy, dossier and outcome envelopes.
+
+1. Approve the mobile SpecLine packet. Fill in the imported tool outputs and digest references for each platform. Keep the producer identity, binary digest, and normalized claims together.
+2. Compare the declared privacy inventory with the observed SDKs, network hosts, and consent purposes. Export those inputs from the tools you use to inspect the app. The candidate, platform and binary hash must agree on both sides.
+3. Import the device mutation proof for each platform. A release profile requires an approved screenshot and accessibility tree. Both are checked by exact bytes against the restored run.
+4. Run Mobile Evidence and bind its current receipt into the release contract. Fill in the dossier's typed proof lanes and the previous dossier reference.
+
+```sh
+factory appforge mobile-evidence --candidate release-candidate.json \
+  --contract mobile-contract.json --evidence mobile-evidence-input.json \
+  --out .factory/appforge/mobile-evidence.json --json
+factory appforge dossier dossier-input.json --out dossier.json --json
+factory appforge dossier dossier.json --expected-root "$APPFORGE_TRUSTED_ROOT" --json
+```
+
+A dossier commits the exact candidate, per-platform binary digests, typed lane references, and the prior root. A previously ready lane that is now missing, stale or blocked appears in `regressions`. Copy the dossier and all referenced files at the same relative paths to verify on another machine. Supply the trusted root through an independent channel. A self-reported root alone provides no issuer identity.
+
+For an identity-backed bundle, the publisher can sign `dossier.json` with the existing `factory receipt sign` workflow. The recipient uses `factory appforge dossier dossier.json --cert-identity "$PUBLISHER_IDENTITY" --cert-oidc-issuer "$EXPECTED_ISSUER" --json`. Missing or failed signature verification blocks this mode. The signer attests the supplied evidence packet. Device identity, provider decisions, and store submission are each separate observations.
+
+## Calibrate store-outcome predictions
+
+Freeze the prediction file SHA-256 before release outcomes are known. The file maps dossier roots to predicted rejection booleans. Add only opt-in approve/reject labels to the separate outcome file, with short guideline IDs for rejected releases. No reviewer names, free-form review notes or store account data are needed.
+
+```sh
+factory appforge outcomes outcome-plan.json outcome-labels.json \
+  --plan-sha256 "$REGISTERED_PLAN_SHA256" --json
+```
+
+The result gives the frozen cohort count, decided and unobserved counts, precision and recall numerators and denominators, and the dossier roots for missed rejections. Treat precision and recall as conditional on decided labels and publish the unobserved count with them. Treat results from a synthetic cohort as a workflow test.

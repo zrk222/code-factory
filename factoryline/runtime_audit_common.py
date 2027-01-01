@@ -11,9 +11,18 @@ import re
 import shutil
 import stat
 from functools import wraps
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import unquote
 from typing import Any, Callable
-from . import PrefixedCodedError
+from . import (
+    PrefixedCodedError,
+    ascii_compat_sha,
+    canonical_ascii_json_compat_bytes,
+    canonical_json_bytes as canonical_bytes,
+    read_bounded,
+    sha256_hex as sha256_bytes,
+    windows_reserved_segment,
+)
 
 MAX_ARTIFACT_BYTES = 1_048_576
 MAX_SECURITY_SOURCE_FILES = 2000
@@ -21,29 +30,21 @@ MAX_CHALLENGE_FILES = 64
 MAX_CHALLENGE_SOURCE_BYTES = 8 * 1_048_576
 MAX_NATIVE_ARTIFACTS = 16
 MAX_NATIVE_ARTIFACT_BYTES = 8 * 1_048_576
-NATIVE_ARTIFACT_ROLES = {
-    "codeql": {"sarif_report", "query_inventory"},
-    "semgrep": {"sarif_report", "rule_inventory"},
-    "trivy": {"sarif_report", "policy_inventory"},
-    "osv": {"osv_json_report", "advisory_db_identity"},
-    "gitleaks": {"sarif_report", "gitleaks_rule_ledger"},
-    "runtime": {"junit_xml", "coverage_json"},
-    "atheris": {"fuzz_result", "corpus_manifest"},
-    "jazzer": {"fuzz_result", "corpus_manifest"},
-    "zap": {"zap_report"},
-    "syft": {"sbom_json"},
+# The first artifact is the report, except for the inventory-only Syft lane.
+_NATIVE_ARTIFACTS = {
+    "codeql": ("sarif_report", "query_inventory"),
+    "semgrep": ("sarif_report", "rule_inventory"),
+    "trivy": ("sarif_report", "policy_inventory"),
+    "osv": ("osv_json_report", "advisory_db_identity"),
+    "gitleaks": ("sarif_report", "gitleaks_rule_ledger"),
+    "runtime": ("junit_xml", "coverage_json"),
+    "atheris": ("fuzz_result", "corpus_manifest"),
+    "jazzer": ("fuzz_result", "corpus_manifest"),
+    "zap": ("zap_report",),
 }
-NATIVE_REPORT_ROLE = {
-    "codeql": "sarif_report",
-    "semgrep": "sarif_report",
-    "trivy": "sarif_report",
-    "osv": "osv_json_report",
-    "gitleaks": "sarif_report",
-    "runtime": "junit_xml",
-    "atheris": "fuzz_result",
-    "jazzer": "fuzz_result",
-    "zap": "zap_report",
-}
+NATIVE_REPORT_ROLE = {lane: roles[0] for lane, roles in _NATIVE_ARTIFACTS.items()}
+NATIVE_ARTIFACT_ROLES = {lane: set(roles) for lane, roles in _NATIVE_ARTIFACTS.items()}
+NATIVE_ARTIFACT_ROLES["syft"] = {"sbom_json"}
 IGNORED_VERDICT_FIELDS = {"passed", "ok", "verdict", "decision"}
 FORBIDDEN_SECRET_FIELDS = {"body", "headers", "token", "password", "secret"}
 
@@ -214,10 +215,7 @@ def _candidate_manifest(capture):
     rows = capture.get("source_manifest")
     if not isinstance(rows, list) or not rows or len(rows) > 4096:
         raise ValueError("source manifest missing")
-    if (
-        len(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode())
-        > MAX_TEST_ORACLE_BYTES
-    ):
+    if len(canonical_ascii_json_compat_bytes(rows)) > MAX_TEST_ORACLE_BYTES:
         raise ValueError("source manifest exceeds size limit")
     entries = [_candidate_manifest_entry(row) for row in rows]
     manifest = dict(entries)
@@ -225,11 +223,7 @@ def _candidate_manifest(capture):
         rows, key=lambda item: item["path"]
     ):
         raise ValueError("source manifest is not canonical")
-    digest = hashlib.sha256(
-        json.dumps(
-            [[p, v] for p, v in manifest.items()], separators=(",", ":")
-        ).encode()
-    ).hexdigest()
+    digest = ascii_compat_sha(entries)
     if digest != capture.get("source_manifest_sha256"):
         raise ValueError("source manifest digest differs")
     return manifest
@@ -310,9 +304,7 @@ def _candidate_configuration_manifest(capture, test_path, source_manifest):
         if (p := "/".join(paths[:i] + ["conftest.py"])) in source_manifest
     ]
     expected.sort(key=lambda row: row["path"])
-    digest = hashlib.sha256(
-        json.dumps(configs, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+    digest = ascii_compat_sha(configs)
     if configs != expected or record.get("identity_sha256") != digest:
         raise ValueError(
             "pytest configuration manifest is incomplete, changed, or unbound"
@@ -519,20 +511,43 @@ def validate_production_mutation_origins(observation, root, manifest, production
     return all(found.values())
 
 
-def canonical_bytes(value: object) -> bytes:
-    """Serialize a JSON-compatible value into the single canonical byte representation used for digests."""
-    return json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    ).encode("utf-8")
+def local_file(root: Path, value: object) -> Path:
+    """Resolve one regular workspace file while rejecting symlinks and Windows reparse points throughout."""
+    cur = os.path.realpath(os.fspath(root))
+    info = None
+    for part in relative_path(value).split("/"):
+        cur = os.path.join(cur, part)
+        try:
+            info = os.lstat(cur)
+        except OSError as exc:
+            raise RuntimeAuditError(
+                "E_SOURCE_MISSING", "regular file required"
+            ) from exc
+        if _linked_entry(info):
+            raise RuntimeAuditError("E_PATH_ESCAPE", "linked evidence is not supported")
+    if info is None or not stat.S_ISREG(info.st_mode):
+        raise RuntimeAuditError("E_SOURCE_MISSING", "regular file required")
+    return Path(cur)
 
 
-def sha256_bytes(value: bytes) -> str:
-    """Return a lowercase SHA-256 digest for already bounded bytes without assigning any trust authority."""
-    return hashlib.sha256(value).hexdigest()
+def relative_path(value: object) -> str:
+    """Require a canonical workspace path, rejecting ambiguous URI, Windows and traversal spellings."""
+    text = require_str(value, "path", maximum=512)
+    parts = text.split("/")
+    forbidden = ("\\", ":", "?", "#", '"', "*", "<", ">", "|")
+    if any(char in text for char in forbidden) or unquote(text) != text:
+        raise RuntimeAuditError("E_PATH_ESCAPE", "noncanonical path")
+    if re.search(
+        r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200b-\u200d\ufeff]", text
+    ):
+        raise RuntimeAuditError("E_PATH_ESCAPE", "control characters in path")
+    if PureWindowsPath(text).drive or any(part in {"", ".", ".."} for part in parts):
+        raise RuntimeAuditError("E_PATH_ESCAPE", "path must be workspace-relative")
+    if any(
+        part.endswith((" ", ".")) or windows_reserved_segment(part) for part in parts
+    ):
+        raise RuntimeAuditError("E_PATH_ESCAPE", "ambiguous Windows path")
+    return text
 
 
 def exact_keys(
@@ -802,7 +817,7 @@ def _stable_read_identity(before, opened, after, current, *, windows: bool) -> b
 
 def _linked_entry(info: os.stat_result) -> bool:
     """Reject symlinks and Windows reparse points."""
-    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
     return stat.S_ISLNK(info.st_mode) or bool(
         getattr(info, "st_file_attributes", 0) & reparse
     )
@@ -810,34 +825,24 @@ def _linked_entry(info: os.stat_result) -> bool:
 
 def _bounded_target(path: Path, root: Path | None) -> Path:
     """Bound a lexical path and reject linked ancestors."""
-    target = path
-    if root is not None:
+    if root is None:
+        target = path.absolute()
+        base = Path(target.anchor)
+        parts = target.parts[1:-1]
+        message = "linked input parent forbidden"
+    else:
         base = root.resolve(strict=True)
         target = path if path.is_absolute() else base / path
-        try:
-            relative = target.relative_to(base)
-        except ValueError as exc:
-            raise RuntimeAuditError(
-                "E_CHALLENGE_PATH", "path outside bound root"
-            ) from exc
-        if ".." in relative.parts:
+        if not target.is_relative_to(base):
+            raise RuntimeAuditError("E_CHALLENGE_PATH", "path outside bound root")
+        parts = target.relative_to(base).parts
+        if ".." in parts:
             raise RuntimeAuditError("E_CHALLENGE_PATH", "parent traversal forbidden")
-        for part in relative.parts:
-            base = base / part
-            if _linked_entry(base.lstat()):
-                raise RuntimeAuditError(
-                    "E_CHALLENGE_PATH", "symlink component forbidden"
-                )
-        target = base
-    else:
-        target = path.absolute()
-        cursor = Path(target.anchor)
-        for part in target.parts[1:-1]:
-            cursor = cursor / part
-            if _linked_entry(cursor.lstat()):
-                raise RuntimeAuditError(
-                    "E_CHALLENGE_PATH", "linked input parent forbidden"
-                )
+        message = "symlink component forbidden"
+    for part in parts:
+        base = base / part
+        if _linked_entry(base.lstat()):
+            raise RuntimeAuditError("E_CHALLENGE_PATH", message)
     return target
 
 
@@ -857,7 +862,7 @@ def _bounded_file(path: Path, *, root: Path | None = None) -> bytes:
         descriptor = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(descriptor, "rb") as stream:
             opened = os.fstat(stream.fileno())
-            raw = stream.read(MAX_ARTIFACT_BYTES + 1)
+            raw = read_bounded(stream, MAX_ARTIFACT_BYTES)
             after = os.fstat(stream.fileno())
         current = target.lstat()
     except OSError as exc:

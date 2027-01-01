@@ -1,34 +1,39 @@
+"""Regression coverage for senior assurance, senior integration."""
+
 import hashlib
 import json
 import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
 import pytest
+
+from factoryline.benchmark_lab import SCHEMA as BENCHMARK_SCHEMA
+from factoryline.benchmark_lab import evaluate_benchmark, load_benchmark_json
+from factoryline.cli import main
+from factoryline.graph_ops import graph_ops_snapshot
+from factoryline.incremental_scheduler import SCHEMA as SCHEDULE_SCHEMA
+from factoryline.incremental_scheduler import load_schedule_json, plan_incremental
+from factoryline.independent_execution import validate_execution_attestation
+from factoryline.runtime_attestation import capture_supervised_attestation
 from factoryline.senior_assurance import (
-    ActivationHookRegistry,
+    ACTIVATION_EXPERIMENT_SCHEMA,
     INCIDENT_REGRESSION_INTAKE_SCHEMA,
     INCIDENT_TRIAGE_SCHEMA,
-    ACTIVATION_EXPERIMENT_SCHEMA,
     REPAIR_SCHEMA,
     REUSE_REQUEST_SCHEMA,
+    ActivationHookRegistry,
     SeniorAssuranceError,
     build_incident_regression_packet,
     compare_repair,
     explain_evidence_reuse,
     failure_brief,
     load_assurance_json,
-    run_replay,
     run_activation_experiment,
+    run_replay,
     triage_incident_events,
     validate_replay_manifest,
 )
-from factoryline.benchmark_lab import SCHEMA as BENCHMARK_SCHEMA
-from factoryline.cli import main
-from factoryline.incremental_scheduler import SCHEMA as SCHEDULE_SCHEMA
-from factoryline.benchmark_lab import load_benchmark_json
-from factoryline.incremental_scheduler import load_schedule_json
-from pathlib import Path
-from factoryline.graph_ops import graph_ops_snapshot
-from factoryline.incremental_scheduler import plan_incremental
-from factoryline.runtime_attestation import capture_supervised_attestation
 from factoryline.senior_engineering import senior_engineering_projection
 
 
@@ -65,6 +70,7 @@ def test_validate_capture_outputs_existing_sixteen_file_cap():
 )
 def test_pre_pr_report_export_validates_whole_batch_before_writes(tmp_path, mode):
     import base64
+
     from factoryline.incremental_scheduler import _pre_pr_export_reports
 
     paths = [".factory/reports/a.json", ".factory/reports/b.json"]
@@ -1259,3 +1265,321 @@ def test_projection_surfaces_runtime_boundary_attestation_and_detects_tamper(
     failed = senior_engineering_projection(tmp_path)
     assert failed["invalid_count"] == 1
     assert failed["errors"][0]["code"] == "SELF_HASH_MISMATCH"
+
+
+def _queue_fixture(root, *, broken):
+    import subprocess
+
+    def git(*args):
+        return (
+            subprocess.check_output(
+                [
+                    "git",
+                    "-c",
+                    "core.autocrlf=false",
+                    "-c",
+                    "user.name=CF",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    *args,
+                ],
+                cwd=root,
+            )
+            .decode()
+            .strip()
+        )
+
+    def save():
+        git("add", ".")
+        git("commit", "-qm", "fixture")
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    source = root / "total.py"
+    test = root / "tests/test_total.py"
+    test.parent.mkdir()
+    source.write_bytes(b"def total(a, b=1):\n    return a + b\n")
+    test.write_bytes(
+        b"from total import total\n\ndef test_total():\n    assert total(1, 2) == 3\n"
+    )
+    base = save()
+    source.write_bytes(b"def total(a, b=2):\n    return a + b\n")
+    left = save()
+    git("checkout", "--detach", "-q", base)
+    test.write_bytes(
+        b"from total import total\n\ndef test_total():\n    assert total(1) == 2\n"
+        if broken
+        else b"from total import total\n\ndef test_total():\n    assert total(3, 2) == 5\n"
+    )
+    right = save()
+    args = [
+        "assurance",
+        "integration-window",
+        "--root",
+        str(root),
+        "--base",
+        base,
+        "--head",
+        left,
+        "--head",
+        right,
+        "--probe",
+        "tests/test_total.py::test_total=total.py:total",
+    ]
+    return args, git
+
+
+def test_integration_window_proves_pinned_combination(tmp_path, capsys):
+    from factoryline import canonical_or_bytes_sha
+
+    args, git = _queue_fixture(tmp_path, broken=False)
+    assert main(args) == 1
+    assert "trusted" in capsys.readouterr().out
+    code = main(args + ["--trust-tests"])
+    result = json.loads(capsys.readouterr().out)
+    assert code == 0, result
+    assert result.pop("bundle_sha256") == canonical_or_bytes_sha(result)
+    receipt = result["receipt"]
+    assert receipt["state"] == "CAUGHT" and receipt["merge"] is False
+    assert result["review"]["recommendation"] == "human_review"
+    assert (
+        git("status", "--porcelain") == ""
+        and git("rev-parse", "HEAD") == receipt["heads"][1]
+    )
+    manifest = tmp_path / "portfolio.json"
+    manifest.write_text(json.dumps({"receipts": [receipt, receipt]}))
+    assert main(["assurance", "portfolio", str(manifest)]) == 0
+    groups = json.loads(capsys.readouterr().out)["groups"]
+    assert len(groups) == 1 and len(groups[0]["sources"]) == 2
+    receipt["tree"] = "a" * 40
+    manifest.write_text(json.dumps({"receipts": [receipt]}))
+    assert main(["assurance", "portfolio", str(manifest)]) == 1
+
+
+def test_integration_window_isolates_combined_failure(tmp_path, capsys):
+    args, git = _queue_fixture(tmp_path, broken=True)
+    code = main(args + ["--trust-tests"])
+    result = json.loads(capsys.readouterr().out)
+    assert code == 2, result
+    assert result["receipt"]["state"] == "INCOMPLETE"
+    isolation = result["observations"][0]["diagnosis"]
+    assert isolation["state"] == "COMBINED_ASSERTION_FAILURE", isolation
+    assert isolation["repeat"]["outcome"] == "assertion_failed"
+    assert all(isolation["runs"][h]["outcome"] == "passed" for h in isolation["heads"])
+    assert git("status", "--porcelain") == ""
+
+
+def test_differential_cli_reports_counterexample(tmp_path, capsys):
+    manifest = tmp_path / "diff.json"
+    manifest.write_text(
+        json.dumps(
+            {"vectors": [True, False], "external": {"recorded": ["true", "true"]}}
+        )
+    )
+    assert main(["assurance", "differential", str(manifest)]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert (
+        result["decision"] == "DISAGREEMENT"
+        and result["smallest_supplied_counterexample_index"] == 1
+    )
+
+
+def test_integration_window_rejects_unpinned_and_conflicted_inputs(tmp_path):
+    from factoryline.cli_assurance import integration_window
+    from factoryline.pr_assurance import (
+        ControlPlaneError,
+        integration_provenance,
+        integration_receipt_facts,
+    )
+
+    args, git = _queue_fixture(tmp_path, broken=False)
+
+    def unused(*a):
+        pytest.fail("must reject inputs before executing tests")
+
+    def check(heads):
+        return integration_window(
+            tmp_path, args[5], heads, [args[-1]], trust_tests=True, run=unused
+        )
+
+    with pytest.raises(ValueError, match="Pin every"):
+        check(["main", args[7]])
+    with pytest.raises(ValueError, match="Duplicate"):
+        check([args[7], args[7]])
+    git("checkout", "--detach", "-q", args[5])
+    (tmp_path / "total.py").write_bytes(b"def total(a,b=9): return a+b")
+    git("commit", "-qam", "conflict")
+    with pytest.raises(ValueError, match="merge-tree"):
+        check([args[7], git("rev-parse", "HEAD")])
+    with pytest.raises(ControlPlaneError):
+        integration_receipt_facts({"approval": True})
+    with pytest.raises(ControlPlaneError):
+        integration_provenance(
+            {"receipt_sha256": "a" * 64, "checks": []},
+            {"policy_version": "v1"},
+            {"provider_attested": True},
+        )
+
+
+def test_save_fleet_snapshot_is_counts_only_and_expires(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live.time, "time", lambda: 1234567)
+    assert live.save_fleet_snapshot(
+        tmp_path,
+        [
+            {
+                "status": "completed",
+                "result": {"verdict": "BLOCK", "secret": "sensitive"},
+            },
+            {"status": "retryable"},
+        ],
+    )
+    summary = live.live_view_snapshot(tmp_path)["fleet_snapshot"]
+    assert summary["blocked"] == summary["retryable"] == 1 and "sensitive" not in str(
+        summary
+    )
+    path = live.live_directory(tmp_path) / "fleet-counts.json"
+    live.write_live_record(path, dict(summary, queued=-1))
+    assert live.live_view_snapshot(tmp_path)["fleet_snapshot"] is None
+    live.write_live_record(path, dict(summary, observed=1))
+    assert live.live_view_snapshot(tmp_path)["fleet_snapshot"] is None
+
+
+def test_fleet_live_lease_never_stays_running_after_worker_death(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    now = [1234567]
+    monkeypatch.setattr(live.time, "time", lambda: now[0])
+    job = {
+        "status": "running",
+        "lease": {"expires_at": now[0] + 60, "token": "private"},
+    }
+    assert live.save_fleet_snapshot(tmp_path, [job])
+    row = live.live_view_snapshot(tmp_path)["fleet_snapshot"]
+    assert row["running"] == 1 and row["expired"] == 0
+    assert (
+        "private"
+        not in (live.live_directory(tmp_path) / "fleet-counts.json").read_text()
+    )
+    now[0] += 60
+    row = live.live_view_snapshot(tmp_path)["fleet_snapshot"]
+    assert row["running"] == 0 and row["expired"] == 1
+    job["lease"]["expires_at"] += 1000
+    assert live.save_fleet_snapshot(tmp_path, [job])
+    assert live.live_view_snapshot(tmp_path)["fleet_snapshot"] is None
+
+
+def _digest(seed: str) -> str:
+    return hashlib.sha256(seed.encode()).hexdigest()
+
+
+@pytest.mark.parametrize("path", ["web/app.tsx", "server/app.go", "core/app.rs"])
+def test_polyglot_sarif_handoff_and_existing_graph_chain_preserve_source(
+    tmp_path, path
+):
+    """Synthetic SARIF conversion, not native detector or signer qualification."""
+    from test_change_review import ANALYZER, report
+
+    from factoryline.audit_action_refs import audit_remediation_packet
+    from factoryline.deep_audit import _agent_actions
+    from factoryline.deep_audit_io import canonical_bytes, sha256_bytes
+    from factoryline.deep_audit_loop import _chain
+    from factoryline.deep_audit_sarif import normalize_sarif
+
+    payload = report()
+    raw = canonical_bytes(payload).replace(b"app.py", path.encode())
+    (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / path).write_bytes(b"source\nsink\n")
+    (tmp_path / "report.json").write_bytes(raw)
+    source_sha = sha256_bytes((tmp_path / path).read_bytes())
+    finding = normalize_sarif(
+        tmp_path,
+        {"path": "report.json", "sha256": sha256_bytes(raw)},
+        ANALYZER,
+        {path: source_sha},
+    )["findings"][0]
+    action = _agent_actions("a" * 64, [finding])[0]
+    assert action["finding_id"] == finding["finding_id"]
+    assert action["affected_paths"] == [path]
+    assert action["repair_packet"] == audit_remediation_packet("a" * 64, finding)
+    assert action["repair_packet"]["automatic_execution"] is False
+    chain = _chain(finding, {"decision": "REVIEW_REQUIRED"}, "report.json")
+    assert (chain["finding_id"], chain["source"], chain["source_sha256"]) == (
+        finding["finding_id"],
+        path,
+        source_sha,
+    )
+    assert chain["handoff"] == "human_review_required"
+
+
+def test_receipts_are_bounded_and_cross_module_authority_stays_disabled(tmp_path):
+    now = datetime.now(timezone.utc)
+    attestation = {
+        "schema": "factory.execution-attestation.v1",
+        "attestation_id": "integration",
+        "candidate_sha256": _digest("a"),
+        "plan_sha256": _digest("b"),
+        "run_nonce": "n",
+        "issued_at": now.isoformat(),
+        "expires_at": (now + timedelta(hours=1)).isoformat(),
+        "assurance_level": "hardened_vm",
+        "runner": {
+            "id": "runner",
+            "version": "1",
+            "platform": "windows",
+            "backend": "hardened_vm",
+            "executable_sha256": _digest("c"),
+        },
+        "observations": {
+            "target_artifact_sha256": _digest("d"),
+            "known_bad_artifact_sha256": _digest("e"),
+            "target_stdout_sha256": None,
+            "target_stderr_sha256": None,
+            "cleanup_confirmed": True,
+            "memory_peak_bytes": None,
+            "latency_ms": 0,
+        },
+        "authority": "none",
+    }
+    assert validate_execution_attestation(attestation)["authority"] == "none"
+    benchmark = {
+        "schema": "factory.defect-benchmark.v1",
+        "benchmark_id": "integration",
+        "version": "1",
+        "cases": [
+            {
+                "id": "case",
+                "category": "performance_regression",
+                "source": "fixtures/case",
+                "source_sha256": _digest("f"),
+                "expected_finding": "slow",
+                "replay_argv": ["pytest", "tests/case.py"],
+                "buggy_sha256": _digest("g"),
+                "fixed_sha256": _digest("h"),
+            }
+        ],
+    }
+    receipt = evaluate_benchmark(
+        benchmark,
+        {
+            "case": {
+                "buggy": {"state": "FAIL", "finding": "slow"},
+                "fixed": {"state": "PASS", "finding": ""},
+            }
+        },
+    )
+    assert receipt["authority"] == "none"
+    schedule = {
+        "schema": "factory.incremental-plan.v1",
+        "plan_id": "integration",
+        "assurance_level": "hardened_vm",
+        "changed_paths": ["src/app.py"],
+        "dependency_closure": {"check": ["src/app.py"]},
+        "gates": [
+            {"id": "check", "depends_on": [], "side_effects": False, "proof": None}
+        ],
+    }
+    plan = plan_incremental(tmp_path, schedule)
+    assert plan["release_approval"] is False
+    assert all("authority" not in row for row in plan["items"])

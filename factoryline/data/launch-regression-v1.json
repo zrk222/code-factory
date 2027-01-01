@@ -1,0 +1,488 @@
+[
+  {
+    "id": "01",
+    "path": "src/config.ts",
+    "text": "sk_live_XXXXXXXXXXXXXXXXXXXX",
+    "expected": [
+      "client_secret_stripe_secret_key"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "02",
+    "path": "src/config.ts",
+    "text": "pk_live_XXXXXXXXXXXXXXXXXXXX",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "03",
+    "path": "src/config.ts",
+    "text": "sk-proj-XXXXXXXXXXXXXXXXXXXXXXXX",
+    "expected": [
+      "client_secret_openai_or_anthropic_key"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "04",
+    "path": "src/config.ts",
+    "text": "model-XXXXXXXXXXXXXXXXXXXXXXXX",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "05",
+    "path": "src/config.ts",
+    "text": "AKIAXXXXXXXXXXXXXXXX",
+    "expected": [
+      "client_secret_aws_access_key"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "06",
+    "path": "src/config.ts",
+    "text": "REGIONXXXXXXXXXXXXXXXX",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "07",
+    "path": "src/build.js",
+    "text": "NEXT_PUBLIC_PRIVATE_KEY",
+    "expected": [
+      "public_secret_env_prefix"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "08",
+    "path": "src/build.js",
+    "text": "NEXT_PUBLIC_DISPLAY_NAME",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "09",
+    "path": "src/build.js",
+    "text": "VITE_PRIVATE_KEY",
+    "expected": [
+      "public_secret_env_prefix"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "10",
+    "path": "src/build.js",
+    "text": "VITE_DISPLAY_NAME",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "11",
+    "path": "src/build.js",
+    "text": "REACT_APP_PRIVATE_KEY",
+    "expected": [
+      "public_secret_env_prefix"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "12",
+    "path": "src/build.js",
+    "text": "REACT_APP_DISPLAY_NAME",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "13",
+    "path": "src/session.ts",
+    "text": "eyJhbGciOiJub25lIn0.eyJyb2xlIjogInNlcnZpY2Vfcm9sZSJ9.INVALIDFIXTURE",
+    "expected": [
+      "client_supabase_service_role"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "14",
+    "path": "src/session.ts",
+    "text": "eyJhbGciOiJub25lIn0.eyJyb2xlIjogImFub24ifQ.INVALIDFIXTURE",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "15",
+    "path": "src/session.tsx",
+    "text": "eyJhbGciOiJub25lIn0.eyJyb2xlIjogInNlcnZpY2Vfcm9sZSJ9.INVALIDFIXTURE",
+    "expected": [
+      "client_supabase_service_role"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "16",
+    "path": "src/session.tsx",
+    "text": "eyJhbGciOiJub25lIn0.eyJyb2xlIjogImFub24ifQ.INVALIDFIXTURE",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "17",
+    "path": "src/session.js",
+    "text": "eyJhbGciOiJub25lIn0.eyJyb2xlIjogInNlcnZpY2Vfcm9sZSJ9.INVALIDFIXTURE",
+    "expected": [
+      "client_supabase_service_role"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "18",
+    "path": "src/session.js",
+    "text": "eyJhbGciOiJub25lIn0.eyJyb2xlIjogImFub24ifQ.INVALIDFIXTURE",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "19",
+    "path": "supabase/migrations/init.sql",
+    "text": "CREATE TABLE public.item (id int);",
+    "expected": [
+      "supabase_rls_missing_item"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "20",
+    "path": "supabase/migrations/init.sql",
+    "text": "CREATE TABLE public.item (id int);\nALTER TABLE public.item ENABLE ROW LEVEL SECURITY;",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "21",
+    "path": "supabase/migrations/init.sql",
+    "text": "CREATE TABLE IF NOT EXISTS event (id int);",
+    "expected": [
+      "supabase_rls_missing_event"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "22",
+    "path": "supabase/migrations/init.sql",
+    "text": "CREATE TABLE IF NOT EXISTS event (id int);\nALTER TABLE ONLY event ENABLE ROW LEVEL SECURITY;",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "23",
+    "path": "supabase/migrations/init.sql",
+    "text": "CREATE TABLE \"public\".\"note\" (id int);",
+    "expected": [
+      "supabase_rls_missing_note"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "24",
+    "path": "supabase/migrations/init.sql",
+    "text": "CREATE TABLE \"public\".\"note\" (id int);\nALTER TABLE \"public\".\"note\" ENABLE ROW LEVEL SECURITY;",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "25",
+    "path": "supabase/migrations/policy.sql",
+    "text": "CREATE POLICY fixture ON public.item FOR ALL USING (true);",
+    "expected": [
+      "supabase_permissive_policy_item"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "26",
+    "path": "supabase/migrations/policy.sql",
+    "text": "CREATE POLICY fixture ON public.item FOR ALL USING (auth.uid() = owner_id);",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "27",
+    "path": "supabase/migrations/policy.sql",
+    "text": "CREATE POLICY fixture ON public.item FOR INSERT WITH CHECK (true);",
+    "expected": [
+      "supabase_permissive_policy_item"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "28",
+    "path": "supabase/migrations/policy.sql",
+    "text": "CREATE POLICY fixture ON public.item FOR INSERT WITH CHECK (auth.uid() = owner_id);",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "29",
+    "path": "supabase/migrations/policy.sql",
+    "text": "CREATE POLICY fixture ON public.item FOR DELETE USING (true);",
+    "expected": [
+      "supabase_permissive_policy_item"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "30",
+    "path": "supabase/migrations/policy.sql",
+    "text": "CREATE POLICY fixture ON public.item FOR DELETE USING (auth.uid() = owner_id);",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "31",
+    "path": "firestore.rules",
+    "text": "allow read: if true;",
+    "expected": [
+      "firebase_rules_open_firestore_rules"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "32",
+    "path": "firestore.rules",
+    "text": "allow read: if request.auth.uid == owner;",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "33",
+    "path": "storage.rules",
+    "text": "allow write: if true;",
+    "expected": [
+      "firebase_rules_open_storage_rules"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "34",
+    "path": "storage.rules",
+    "text": "allow write: if request.auth.uid == owner;",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "35",
+    "path": "firestore.rules",
+    "text": "allow delete: if true;",
+    "expected": [
+      "firebase_rules_open_firestore_rules"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "36",
+    "path": "firestore.rules",
+    "text": "allow delete: if request.auth.uid == owner;",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "37",
+    "path": "src/view.jsx",
+    "text": "<div dangerouslySetInnerHTML={{ __html: text }} />",
+    "expected": [
+      "react_dangerous_html"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "38",
+    "path": "src/view.jsx",
+    "text": "<div>{text}</div>",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "39",
+    "path": "src/view.tsx",
+    "text": "<div dangerouslySetInnerHTML={{ __html: data.html }} />",
+    "expected": [
+      "react_dangerous_html"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "40",
+    "path": "src/view.tsx",
+    "text": "<div>{data.html}</div>",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "41",
+    "path": "src/view.jsx",
+    "text": "<div dangerouslySetInnerHTML={{ __html: props.body }} />",
+    "expected": [
+      "react_dangerous_html"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "42",
+    "path": "src/view.jsx",
+    "text": "<div>{props.body}</div>",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "43",
+    "path": "app/api/sample/route.ts",
+    "text": "export async function POST() { /* fixture */ }",
+    "expected": [
+      "next_api_unauth_post"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "44",
+    "path": "app/api/sample/route.ts",
+    "text": "export async function POST() { await requireAuth(); }",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "45",
+    "path": "app/api/sample/route.ts",
+    "text": "export async function PATCH() { /* fixture */ }",
+    "expected": [
+      "next_api_unauth_patch"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "46",
+    "path": "app/api/sample/route.ts",
+    "text": "export async function PATCH() { await getServerSession(); }",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "47",
+    "path": "app/api/sample/route.ts",
+    "text": "export async function DELETE() { /* fixture */ }",
+    "expected": [
+      "next_api_unauth_delete"
+    ],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "48",
+    "path": "app/api/sample/route.ts",
+    "text": "export async function DELETE() { await verifyIdToken(); }",
+    "expected": [],
+    "gitignore": "",
+    "sensor": "file"
+  },
+  {
+    "id": "49",
+    "path": ".env",
+    "text": "SERVER_PASSWORD=fixture",
+    "expected": [
+      "LAUNCH-ENV-003"
+    ],
+    "gitignore": "",
+    "sensor": "env"
+  },
+  {
+    "id": "50",
+    "path": ".env",
+    "text": "SERVER_PASSWORD=fixture",
+    "expected": [],
+    "gitignore": ".env",
+    "sensor": "env"
+  },
+  {
+    "id": "51",
+    "path": ".env.local",
+    "text": "SERVER_TOKEN=fixture",
+    "expected": [
+      "LAUNCH-ENV-003"
+    ],
+    "gitignore": "",
+    "sensor": "env"
+  },
+  {
+    "id": "52",
+    "path": ".env.local",
+    "text": "SERVER_TOKEN=fixture",
+    "expected": [],
+    "gitignore": ".env.local",
+    "sensor": "env"
+  },
+  {
+    "id": "53",
+    "path": ".env.production",
+    "text": "PRIVATE_KEY=fixture",
+    "expected": [
+      "LAUNCH-ENV-003"
+    ],
+    "gitignore": "",
+    "sensor": "env"
+  },
+  {
+    "id": "54",
+    "path": ".env.production",
+    "text": "PRIVATE_KEY=fixture",
+    "expected": [],
+    "gitignore": ".env.production",
+    "sensor": "env"
+  }
+]

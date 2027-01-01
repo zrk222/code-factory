@@ -1,4 +1,4 @@
-# TASK PACKET T1 — h1-phase-telemetry
+# TASK PACKET T1 â€” h1-phase-telemetry
 <!-- One session. Finish, verify, stop. Context resets after this. -->
 
 ## Your single task
@@ -7,7 +7,7 @@ add one bounded invocation-local collector and capture entrypoint startup throug
 ## Slice (you may only create/modify files here + tests)
 factoryline
 
-## Files in scope (R_f — read nothing else except context/PROGRESS.md)
+## Files in scope (R_f â€” read nothing else except context/PROGRESS.md)
 - factoryline/ops_telemetry.py
 - factoryline/provenance.py
 - tests/test_ops_telemetry.py
@@ -70,4 +70,4 @@ No independent factory candidate rules; receipt phases are descriptive measureme
 ## CONSTITUTION DIGEST: one task only; read ONLY listed files; tests ship with code; never touch skeleton/; never add deps without ADR; never leave stubs; decision logic goes to the factory, not inline; stop and ask on ambiguity.
 
 ## Definition of done
-Run: `python -m pytest tests/test_ops_telemetry.py -q` — must pass. Then STOP and report the diff summary.
+Run: `python -m pytest tests/test_ops_telemetry.py -q` â€” must pass. Then STOP and report the diff summary.

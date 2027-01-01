@@ -2,7 +2,9 @@ import pytest
 from factoryline.runtime_audit_stateful import evaluate_stateful
 from factoryline.runtime_audit_recovery import evaluate_recovery
 from factoryline.runtime_audit_common import canonical_bytes, sha256_bytes
-from hypothesis import settings
+import string
+from factoryline.enterprise_receipts import canonical_json
+from hypothesis import HealthCheck, given, settings, strategies as st
 from hypothesis.stateful import (
     RuleBasedStateMachine,
     invariant,
@@ -1380,7 +1382,7 @@ def test_collection_transaction_cli_rejects_aba_configuration(
 def test_collection_transaction_cli_final_guard_fails_closed(
     tmp_path, monkeypatch, capsys, failure
 ):
-    from factoryline import review_audits as audit, mission_control_status as status
+    from factoryline import review_audits as audit, audit_action_refs as contract
     from factoryline.cli import main
 
     config = tmp_path / "pytest.ini"
@@ -1399,7 +1401,7 @@ def test_collection_transaction_cli_final_guard_fails_closed(
 
         monkeypatch.setattr(audit, "_seal_security_scan", mutate_after_seal)
     else:
-        snapshot = status.security_scan_pytest_collection_snapshot
+        snapshot = contract.security_scan_pytest_collection_snapshot
         captures = []
 
         def fail_final(*args, **kwargs):
@@ -1409,7 +1411,7 @@ def test_collection_transaction_cli_final_guard_fails_closed(
             return snapshot(*args, **kwargs)
 
         monkeypatch.setattr(
-            status, "security_scan_pytest_collection_snapshot", fail_final
+            contract, "security_scan_pytest_collection_snapshot", fail_final
         )
     code = main(
         [
@@ -4667,13 +4669,13 @@ def test_default_runner_environment_remains_native_context_free(tmp_path, monkey
 
     monkeypatch.setenv("PATH", "original-path")
     monkeypatch.setenv("LOCALAPPDATA", "untrusted-user-cache")
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     result = _environment(tmp_path)
     home = str(tmp_path.resolve() / "runtime-home")
+    allowed = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LANG", "LC_ALL"}
+    allowed.add("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
     expected = {
-        key: value
-        for key, value in os.environ.items()
-        if key.upper()
-        in {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LANG", "LC_ALL"}
+        key: value for key, value in os.environ.items() if key.upper() in allowed
     }
     expected.update(
         HOME=home,
@@ -4685,7 +4687,37 @@ def test_default_runner_environment_remains_native_context_free(tmp_path, monkey
         PYTHONHASHSEED="0",
     )
     assert result == expected
+    assert result["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
     assert "LOCALAPPDATA" not in result
+
+
+def test_swift_runner_forwards_only_absolute_toolchain_library_paths(
+    tmp_path, monkeypatch
+):
+    import os
+
+    from factoryline.runtime_audit_process import _environment
+
+    sdk = tmp_path / "Windows.sdk"
+    sdk.mkdir()
+    libraries = [tmp_path / "MSVC libs", tmp_path / "Windows SDK libs"]
+    for path in libraries:
+        path.mkdir()
+    expected_lib = os.pathsep.join(str(path) for path in libraries)
+    monkeypatch.setenv(
+        "LIB", os.pathsep.join((expected_lib, "relative", str(tmp_path / "missing")))
+    )
+    monkeypatch.setenv("INCLUDE", str(tmp_path))
+    monkeypatch.setenv("FACTORY_PRIVATE_TOKEN", "fake-test-value")
+
+    regular = _environment(tmp_path / "regular")
+    swift = _environment(tmp_path / "swift", swift_sdk=sdk)
+
+    assert "LIB" not in regular
+    assert "INCLUDE" not in swift
+    assert "FACTORY_PRIVATE_TOKEN" not in swift
+    assert swift["SDKROOT"] == str(sdk)
+    assert swift.get("LIB") == (expected_lib if os.name == "nt" else None)
 
 
 def test_native_context_environment_reaches_existing_bounded_runner(tmp_path):
@@ -5215,3 +5247,47 @@ def test_polyglot_input_walk_rejects_special_files_before_read(
     )
     with pytest.raises(ValueError, match="regular file or directory"):
         process._polyglot_entry_size(tmp_path / "special")
+
+
+UNICODE_TEXT = st.text(
+    alphabet=string.ascii_letters + string.digits + " -_./", max_size=24
+)
+JSON_SCALARS = st.one_of(
+    st.none(),
+    st.booleans(),
+    st.integers(min_value=-(10**12), max_value=10**12),
+    st.floats(
+        min_value=-1_000_000.0,
+        max_value=1_000_000.0,
+        allow_nan=False,
+        allow_infinity=False,
+        width=32,
+    ),
+    UNICODE_TEXT,
+)
+JSON_VALUES = st.recursive(
+    JSON_SCALARS,
+    lambda children: st.one_of(
+        st.lists(children, max_size=3),
+        st.dictionaries(UNICODE_TEXT, children, max_size=3),
+    ),
+    max_leaves=4,
+)
+
+
+@given(JSON_VALUES)
+@settings(suppress_health_check=[HealthCheck.too_slow])
+def test_canonical_json_round_trip_is_byte_identical(value: object) -> None:
+    first = canonical_json(value)
+    parsed = json.loads(first)
+
+    assert canonical_json(parsed) == first
+
+
+@given(st.dictionaries(UNICODE_TEXT, JSON_VALUES, max_size=12))
+def test_canonical_json_ignores_dictionary_insertion_order(
+    value: dict[str, object],
+) -> None:
+    reversed_value = dict(reversed(list(value.items())))
+
+    assert canonical_json(value) == canonical_json(reversed_value)

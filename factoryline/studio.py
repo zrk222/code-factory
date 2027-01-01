@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import hashlib
 import os
 import re
 import secrets
 import socket
-import stat
 import threading
 import webbrowser
+from functools import lru_cache, partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from typing import Any, Callable
 
 from . import canonical_json_compat_bytes as _guided_canonical
@@ -22,25 +23,39 @@ from .continuation import ContinuationError, continue_assembly, discover_feature
 from .deep_audit import pause_deep_run
 from .deep_audit_loop import deep_scan_projection
 from .developer_memory import developer_memory_brief
-from .failure_guidance import explain_failure
-from .graph_authorization import (
-    GraphAuthorizationError,
-    create_graph_authorization,
-    run_authorized_reality_check,
+from . import live_activity as live
+from .live_activity import (
+    _LiveTransport,
+    activity_identity,
+    activity_snapshot,
+    live_app,
+    live_pulse,
+    live_view_snapshot,
+    publish_viewer,
+    request_stop,
+    viewer_template,
 )
-from .graph_ops import graph_ops_html, graph_ops_snapshot
-from .live_activity import activity_snapshot, live_view_snapshot, request_stop
 from .meter import MeterLog, live_snapshot
+from .worker_budget import _pressure, shared_resource_budget
+from .policy_compiler import live_cpu_optimize_response as _live_cpu
 from .product_missions import (
     ProductMissionError,
+    explain_failure,
     _candidate_approval,
+    _prioritized_slices,
     compile_product_text,
     create_mission,
     decide_mission,
     plan_value_slices,
     verify_product_graph,
 )
-from .prd_grill import grill_prd, verify_prd_grill
+from .prd_grill import (
+    _has_acceptance_steps,
+    analyze_product_text,
+    grill_prd,
+    spec_requirement,
+    verify_prd_grill,
+)
 from .run_metrics import public_metrics
 from .repair_sandbox import (
     RepairSandboxError,
@@ -49,8 +64,41 @@ from .repair_sandbox import (
 )
 from .runtime_coverage import read_junit_report, read_runtime_coverage_report
 from .savings import SavingsError, public_savings_report, record_savings_pair
+from .continuous_proof import _decision_in_force
+from .app_builder import (
+    _prestige_browser_binding_matches,
+    _prestige_misses as _prestige_misses,
+    _studio_evidence_dir as _studio_evidence_dir,
+    _studio_retained_attempts as _studio_retained_attempts,
+    serve_studio_preview_asset as serve_studio_preview_asset,
+    studio_journey_status as studio_journey_status,
+    studio_journey_plan as studio_journey_plan,
+    _studio_read_plan as _studio_read_plan,
+    _studio_bind_plan as _studio_bind_plan,
+)
+from .studio_evidence import (
+    _changed_workspace_paths,
+    brick_router_snapshot as route_change,
+    StudioRequestError as StudioRequestError,
+    _decision_inputs as _decision_inputs,
+    _decision_status as _decision_status,
+    _guided_path,
+    _guided_read,
+    _guided_rel,
+    _guided_relative as _guided_relative,
+    _guided_write,
+    verify_hsf_decision as verify_hsf_decision,
+)
 from .target_compiler import TARGETS, TargetCompileError, create_target_from_prompt
 from . import sha256_hex as _guided_digest
+from .prd_grill import _parse_prd
+from .repo_coordination import _review_marker, _staged_review_pin
+from .revenueforge import RevenueForgeError
+from collections import Counter
+from contextlib import nullcontext
+from inspect import signature
+from itertools import islice
+import tempfile
 
 STUDIO_SCHEMA = "factory.studio.v1"
 MAX_BODY_BYTES = 64 * 1024
@@ -62,6 +110,7 @@ GUIDED_SESSION_SCHEMA = "factory.studio.guided-prd-session.v1"
 GUIDED_CONFIRMATION_SCHEMA = "factory.studio.guided-prd-confirmation.v1"
 UNAUTHORIZED_DRAIN_TIMEOUT_SECONDS = 0.25
 LOOPBACK_HOST = "127.0.0.1"
+_LINEAR_CONSENT_LOCK = threading.Lock()
 NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}")
 FORBIDDEN_ACTIONS = {
     "deploy",
@@ -77,34 +126,28 @@ _developer_memory_cache_lock = threading.Lock()
 _developer_memory_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
-class StudioRequestError(ValueError):
-    def __init__(self, code: str, message: str, status: int = 400):
-        super().__init__(f"{code}: {message}")
-        self.code = code
-        self.message = message
-        self.status = status
-        self.guidance = explain_failure(code, message)
-
-
 def developer_memory_snapshot(root: Path) -> dict[str, Any]:
     """Return a cache-bounded local next-proof projection for Studio surfaces."""
     workspace = Path(root).resolve()
     key = str(workspace)
-    now = monotonic()
     with _developer_memory_cache_lock:
+        now = monotonic()
         cached = _developer_memory_cache.get(key)
         if (
             cached is not None
             and (now - cached[0]) * 1000 < DEVELOPER_MEMORY_REFRESH_INTERVAL_MS
         ):
-            brief = cached[1]
-            cache_state = "reused"
-            age_ms = int((now - cached[0]) * 1000)
+            brief, cache_state = cached[1], "reused"
+            age_ms = max(0, int((now - cached[0]) * 1000))
         else:
-            brief = developer_memory_brief(workspace)
-            _developer_memory_cache[key] = (now, brief)
-            cache_state = "fresh"
-            age_ms = 0
+            brief = None
+    if brief is None:
+        brief = developer_memory_brief(workspace)
+        with _developer_memory_cache_lock:
+            _developer_memory_cache[key] = (monotonic(), brief)
+            while len(_developer_memory_cache) > 64:
+                _developer_memory_cache.pop(next(iter(_developer_memory_cache)))
+        cache_state, age_ms = "fresh", 0
     return {
         "schema": "factory.studio.developer-memory.v1",
         "marker": "DEVELOPER_MEMORY_STUDIO_CACHED",
@@ -147,6 +190,7 @@ def studio_status(root: Path, port: int) -> dict[str, Any]:
             "can_send_external_messages": False,
             "can_inject_credentials": False,
             "can_grant_connectors": False,
+            "can_open_linear_consent": True,
         },
     }
 
@@ -380,21 +424,8 @@ def _context_engine_value(root: Path) -> dict[str, Any]:
     from .context_efficiency import context_efficiency_status
 
     status = context_efficiency_status(root)
-    fields = (
-        "packet_count",
-        "invalid_count",
-        "cache_hits",
-        "estimated_tokens",
-        "reusable_packet_count",
-        "stale_packet_count",
-        "missing_evidence_count",
-        "paired_sample_count",
-        "observed_latency_reduction",
-        "observed_cost_delta",
-        "observed_token_delta",
-        "deep_evidence_file_count",
-        "evidence_role_count",
-        "missing_evidence_role_count",
+    fields = tuple(
+        "packet_count invalid_count cache_hits estimated_tokens reusable_packet_count stale_packet_count missing_evidence_count paired_sample_count observed_latency_reduction observed_cost_delta observed_token_delta deep_evidence_file_count evidence_role_count missing_evidence_role_count".split()
     )
     result = {key: _context_number(status.get(key)) for key in fields}
     for key in (
@@ -424,91 +455,6 @@ def _context_engine_value(root: Path) -> dict[str, Any]:
 
 def _context_number(value: Any) -> int | float | None:
     return value if type(value) in (int, float) and -1e15 <= value <= 1e15 else None
-
-
-def _decision_in_force(root: Path, path: Path) -> dict:
-    from .cli_studio import _decision_coverage, _decision_proof, _decision_rows
-
-    path = _guided_path(root, _guided_rel(root, path), required=True)
-    proof_bytes = _guided_read(path)
-    record = json.loads(proof_bytes)
-    if record.get("schema") not in {
-        "factory.hsf-decision-proof.v1",
-        "factory.hsf-decision-proof.v2",
-    }:
-        raise StudioRequestError("DECISION_RECEIPT_INVALID", "invalid decision receipt")
-    row = {
-        "workflow": record["workflow"],
-        "compiled_at": record["compiled_at"],
-        "receipt": _guided_rel(root, path),
-        "source": record["source"]["path"],
-        "input_sha256": {
-            record[key]["path"]: record[key]["sha256"] for key in ("source", "goldens")
-        },
-        "receipt_sha256": _guided_digest(proof_bytes),
-        "golden_cases": record["golden_cases"],
-        "state": "blocked",
-        "changed": [],
-    }
-    if record["schema"] == "factory.hsf-decision-proof.v1":
-        return {**row, "changed": ["challenge"]}
-    changed, bound = _decision_inputs(root, record)
-    if changed:
-        return {**row, "state": "drifted", "changed": changed}
-    return {
-        **row,
-        **_decision_status(
-            record, bound, _decision_coverage, _decision_proof, _decision_rows
-        ),
-    }
-
-
-def _decision_inputs(root: Path, record: dict) -> tuple[list[str], dict]:
-    """Read each bound receipt input from the workspace and flag stale bytes."""
-    changed = []
-    bound = {}
-    for label in ("source", "goldens", "artifact", "native_receipt", "challenge"):
-        pin = record[label]
-        try:
-            current = _guided_read(
-                _guided_path(root, pin["path"], required=True), 1_048_576
-            )
-        except StudioRequestError:
-            changed.append(label)
-            continue
-        if _guided_digest(current) != pin["sha256"]:
-            changed.append(label)
-        else:
-            bound[label] = current
-    return changed, bound
-
-
-def _decision_status(record, bound, coverage, prove, declared_rows):
-    """Recompute verification fields from exact inputs for Studio readback."""
-    native = json.loads(bound["native_receipt"])
-    checks = prove(
-        native, record["workflow"], record["source"]["sha256"], bound["artifact"]
-    )
-    rows = declared_rows(Path(record["source"]["path"]).name, bound["source"])
-    challenge = json.loads(bound["challenge"])
-    uncovered = coverage(challenge, record["workflow"], rows)
-    expected = {key: record[key]["sha256"] for key in ("source", "goldens", "artifact")}
-    if (
-        checks != record["golden_cases"]
-        or native.get("goldens_sha256") != record["goldens"]["sha256"]
-        or len(rows) != record["decision_rows"]
-        or uncovered != record["uncovered_rows"]
-        or challenge["bindings"] != {**expected, "compiler": record["compiler"]}
-    ):
-        raise StudioRequestError(
-            "DECISION_RECEIPT_INVALID", "decision evidence differs"
-        )
-    return {
-        "state": "blocked" if uncovered else "active",
-        "compiler": record["compiler"],
-        "decision_rows": len(rows),
-        "uncovered_rows": uncovered,
-    }
 
 
 def _decisions_in_force(root: Path) -> list[dict]:
@@ -541,7 +487,6 @@ def _decisions_in_force(root: Path) -> list[dict]:
 
 def _latest_reviewed_proof(root: Path) -> dict:
     """Recheck the newest default-path reviewed receipt without executing project code."""
-    from itertools import islice
 
     try:
         folder = _guided_path(root, ".factory/first-proof")
@@ -646,6 +591,8 @@ def studio_dashboard(root: Path) -> dict[str, Any]:
         "developer_memory": developer_memory,
         "context_engine": _context_engine_value(Path(root)),
         "trace_evaluation": trace_evaluation_status(Path(root)),
+        "prestige": _prestige_brick_summary(Path(root)),
+        "appforge": _appforge_brick_summary(Path(root)),
         "approvals": {
             "awaiting_owner": sum(
                 item["decision"] == "awaiting_owner" for item in missions
@@ -675,6 +622,25 @@ def studio_dashboard(root: Path) -> dict[str, Any]:
             "STUDIO_PRIOR_RUNS_VISIBLE",
             "STUDIO_DEVELOPER_MEMORY_VISIBLE",
         ],
+    }
+
+
+def studio_delivery_evidence(root: Path) -> dict:
+    """Inspect release evidence only when requested by the local operator."""
+    from .appforge_design import appforge_next
+
+    try:
+        step = appforge_next(root, include_delivery=True)
+    except (RevenueForgeError, OSError, ValueError):
+        return {"state": "blocked", "why": "Review the local AppForge evidence files."}
+    return {
+        "state": step["delivery_state"],
+        "stage": step.get("stage"),
+        "why": step.get("why"),
+        "next_argv": step.get("argv"),
+        "inputs_missing": step.get("inputs_missing", []),
+        "human_required": bool(step.get("human_required")),
+        "delivery_evidence": step.get("selected_delivery_evidence"),
     }
 
 
@@ -819,98 +785,6 @@ def _guided_is_digest(value: Any) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
-def _guided_relative(relative: Any) -> Path:
-    if (
-        not isinstance(relative, str)
-        or not relative
-        or "\\" in relative
-        or "\x00" in relative
-    ):
-        raise StudioRequestError("PATH_REJECTED", "artifact path must be relative")
-    rel = Path(relative)
-    if rel.is_absolute() or rel.drive or any(part in {".", ".."} for part in rel.parts):
-        raise StudioRequestError(
-            "PATH_REJECTED", "artifact path must stay in Studio root"
-        )
-    return rel
-
-
-def _guided_path(root: Path, relative: Any, *, required: bool = False) -> Path:
-    rel = _guided_relative(relative)
-    base = Path(root).resolve()
-    path = base
-    for part in rel.parts:
-        path /= part
-        try:
-            info = path.lstat()
-        except FileNotFoundError:
-            continue
-        if path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
-            raise StudioRequestError("PATH_REJECTED", "artifact path contains a link")
-    if not path.is_relative_to(base) or (required and not path.is_file()):
-        raise StudioRequestError(
-            "ARTIFACT_NOT_FOUND",
-            "guided artifact is missing or outside Studio root",
-            409,
-        )
-    return path
-
-
-def _guided_read(path: Path, limit: int = 32 * 1024) -> bytes:
-    try:
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(descriptor, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-                raise StudioRequestError(
-                    "ARTIFACT_SIZE_INVALID",
-                    "guided artifact exceeds its regular-file bound",
-                    409,
-                )
-            data = stream.read(limit + 1)
-    except OSError as exc:
-        raise StudioRequestError(
-            "ARTIFACT_INVALID", "guided artifact cannot be read", 409
-        ) from exc
-    if len(data) > limit:
-        raise StudioRequestError(
-            "ARTIFACT_SIZE_INVALID", "guided artifact exceeds its byte bound", 409
-        )
-    return data
-
-
-def _guided_write(root: Path, relative: str, data: bytes) -> Path:
-    path = _guided_path(root, relative)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _guided_path(root, relative)
-    if path.exists():
-        if _guided_read(path, max(len(data), 64 * 1024)) == data:
-            return path
-        raise StudioRequestError(
-            "ARTIFACT_EXISTS", "refusing to replace immutable guided artifact", 409
-        )
-    try:
-        descriptor = os.open(
-            path,
-            os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0),
-            0o600,
-        )
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-    except FileExistsError as exc:
-        raise StudioRequestError(
-            "ARTIFACT_EXISTS", "guided artifact already exists", 409
-        ) from exc
-    _guided_path(root, relative, required=True)
-    return path
-
-
-def _guided_rel(root: Path, path: Path) -> str:
-    return path.resolve().relative_to(Path(root).resolve()).as_posix()
-
-
 def _guided_record(
     root: Path,
     relative: Any,
@@ -1037,18 +911,9 @@ def _guided_session(
     )
     _guided_shape(
         session,
-        {
-            "schema",
-            "project",
-            "mode",
-            "source_path",
-            "source_sha256",
-            "grill_path",
-            "grill_sha256",
-            "answers",
-            "previous",
-            "session_sha256",
-        },
+        set(
+            "schema project mode source_path source_sha256 grill_path grill_sha256 answers previous session_sha256".split()
+        ),
     )
     _guided_session_identity(session)
     _guided_saved_answers(session["answers"])
@@ -1163,10 +1028,62 @@ def _guided_response(
         "confirmation_required": True,
         "implementation_authorized": False,
     }
-    handoff = _guided_approved_handoff(root, core)
-    if handoff is not None:
+    if any(q.get("return_to") for q in grill["questions"]):
+        if ready := _independent_slice(response["source_text"]):
+            response["ready_slice"] = ready
+    if (handoff := _guided_approved_handoff(root, core)) is not None:
         response["agent_handoff"] = handoff
     return response
+
+
+def _independent_slice(text):
+    graph = analyze_product_text(text, "review.md")
+    blockers = [g for g in graph["gaps"] if g["severity"] == "blocking"]
+    if not blockers or any(g.get("return_to") != "intake_grill" for g in blockers):
+        return None
+    pending, slices = _prioritized_slices(graph)
+    for item in slices:
+        if not item["depends_on"] and not item.get("blocked_by"):
+            return dict(
+                id=item["id"],
+                requirements=item["requirement_ids"],
+                pending=sorted(pending),
+            )
+    return None
+
+
+def _guided_plan_slice(root, payload):
+    fields = {"action", "session_path", "session_sha256", "slice_id", "confirmed"}
+    if set(payload) != fields or payload.get("confirmed") is not True:
+        raise StudioRequestError(
+            "CONFIRMATION_REQUIRED", "Confirm planning for one independent slice."
+        )
+    session, source, _ = _guided_session(
+        root, payload["session_path"], payload["session_sha256"]
+    )
+    text = _guided_source_text(source, session["source_sha256"])
+    ready = _independent_slice(text)
+    if not ready or payload["slice_id"] != ready["id"]:
+        raise StudioRequestError(
+            "SLICE_UNAVAILABLE",
+            "Reopen the current PRD and review its unanswered questions.",
+            409,
+        )
+    graph = compile_product_text(
+        text,
+        root=root,
+        source_name=source.name,
+        source_file=source,
+        project=f"slice-{payload['session_sha256'][:16]}",
+        bindings={
+            "planning_session_sha256": payload["session_sha256"],
+            "planning_slice_id": ready["id"],
+        },
+    )
+    slices, mission = _first_product_mission(root, graph, "local-studio-user", "manual")
+    result = _planned_product_mission_response(graph, slices, mission, "human_approval")
+    result.update(remaining_intent=ready["pending"], implementation_authorized=False)
+    return result
 
 
 def _guided_approved_handoff(
@@ -1375,11 +1292,96 @@ def _guided_section_answer_lines(section: str, answer: str) -> list[str]:
     return ["- " + lines[0], *("  " + line if line else "" for line in lines[1:])]
 
 
+def _guided_steps(answer):
+    steps = [s.strip() for s in answer.splitlines() if s.strip()]
+    if not _has_acceptance_steps(steps) or not all(
+        re.fullmatch(r"(Given|When|Then|And|But)\s+\S.*", step, re.I) for step in steps
+    ):
+        raise StudioRequestError(
+            "ANSWER_INVALID", "Use separate Given, When and Then lines in that order."
+        )
+    return steps
+
+
+def _guided_replace_steps(lines, number, steps):
+    source = _parse_prd("\n".join(lines))
+    for idx, line in enumerate(source.scenarios[number + 1 :], number + 1):
+        if line is None or re.match(r"^\s*Scenario(?: Outline)?:", line, re.I):
+            break
+        if re.match(r"^\s*(?:Given|When|Then|And|But)\s+\S", line, re.I):
+            lines[idx] = ""
+    lines[number] += "\n" + "\n".join(steps)
+
+
+def _guided_spec_answer(lines, question, answer, ids):
+    """Resolve a single source location without overwriting an approved draft."""
+    key = question["target"]
+    number = question["source_line"] - 1
+    if question["gap_code"] == "SPEC_LINK":
+        selected = [item.strip().upper() for item in answer.split(",")]
+        if not set(selected) <= ids or len(selected) != len(set(selected)):
+            raise StudioRequestError(
+                "ANSWER_INVALID", "Choose the requirement IDs shown for this scenario."
+            )
+        prefix = re.match(
+            r"^(\s*Scenario(?: Outline)?:\s*)(?:\[[^\]]*\]\s*)?(.*)$",
+            lines[number],
+            re.I,
+        )
+        if not prefix or not prefix[2]:
+            raise StudioRequestError(
+                "ANSWER_INVALID", "Give the scenario a title before assigning it."
+            )
+        lines[number] = f"{prefix[1]}[{', '.join(selected)}] {prefix[2]}"
+    elif question["gap_code"] == "SPEC_INTENT":
+        body = re.sub(rf"^{re.escape(key)}\s*:\s*", "", answer, flags=re.I)
+        if not body or len(body.splitlines()) != 1:
+            raise StudioRequestError(
+                "ANSWER_INVALID", "Supply one complete replacement requirement."
+            )
+        lines[number] = f"- {key}: {body}"
+    elif question["gap_code"] == "SPEC_SCENARIO":
+        _guided_replace_steps(lines, number, _guided_steps(answer))
+    else:
+        lines.extend(
+            [
+                "",
+                "## Acceptance",
+                f"Scenario: [{key}] Verify {key}",
+                *_guided_steps(answer),
+            ]
+        )
+
+
+def _guided_spec_revision(text, answers, questions):
+    graph = analyze_product_text(text, "review.md")
+    current = {(g["code"], g.get("target")): g for g in graph["gaps"]}
+    ids = {r["id"] for r in graph["requirements"]}
+    lines = text.splitlines()
+    for answer in sorted(
+        answers, key=lambda a: questions[a["question_id"]]["source_line"], reverse=True
+    ):
+        q = questions[answer["question_id"]]
+        gap = current.get((q["gap_code"], q.get("target")))
+        if not gap or q.get("source_line") != gap.get("source_line"):
+            raise StudioRequestError(
+                "SOURCE_BINDING_INVALID", "Review the current SpecLine question.", 409
+            )
+        _guided_spec_answer(lines, q, answer["answer"], ids)
+    return "\n".join(lines) + "\n"
+
+
 def _guided_apply_answers(
     text: str, answers: list[dict[str, str]], questions: list[dict[str, Any]]
 ) -> str:
     targets = {item["id"]: item["section"] for item in questions}
+    returned = {q["id"]: q for q in questions if q.get("return_to") == "intake_grill"}
+    revisions = [a for a in answers if a["question_id"] in returned]
+    if revisions:
+        text = _guided_spec_revision(text, revisions, returned)
     for answer in answers:
+        if answer["question_id"] in returned:
+            continue
         question_id = answer["question_id"]
         if question_id not in targets:
             raise StudioRequestError("QUESTION_ID_INVALID", "unknown question id")
@@ -1516,20 +1518,9 @@ def _guided_confirmation(
     )
     _guided_shape(
         confirmation,
-        {
-            "schema",
-            "confirmed",
-            "session_path",
-            "session_sha256",
-            "source_path",
-            "source_sha256",
-            "grill_path",
-            "grill_sha256",
-            "confirmed_grill_path",
-            "confirmed_grill_sha256",
-            "confirmed_grill_id",
-            "confirmation_sha256",
-        },
+        set(
+            "schema confirmed session_path session_sha256 source_path source_sha256 grill_path grill_sha256 confirmed_grill_path confirmed_grill_sha256 confirmed_grill_id confirmation_sha256".split()
+        ),
     )
     if confirmation.get("confirmed") is not True:
         raise StudioRequestError(
@@ -1618,6 +1609,7 @@ def _guided_compile_graph(
         source_bytes.decode("utf-8"),
         root=Path(root),
         source_name=source.name,
+        source_file=source,
         project=session["project"],
     )
     if graph["status"] != "ready":
@@ -1666,7 +1658,6 @@ def _guided_compile(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _guided_spec_draft(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
-    from inspect import signature
     from tempfile import TemporaryDirectory
 
     if set(payload) != {"action", "name", "prompt"}:
@@ -1734,7 +1725,6 @@ def _prestige_intake_for_studio(root: Path, feature: str) -> dict:
 
 def scaffold_prestige(root: Path, feature: str) -> dict:
     """Generate one local Prestige draft only after the project's intake passes."""
-    import tempfile
     from .assembly_process import run_cli_detailed
 
     intake = _prestige_intake_for_studio(root, feature)
@@ -1828,12 +1818,15 @@ def verify_prestige_design(
             "path": _guided_rel(root, Path(browser["path"])),
             "sha256": browser["receipt_sha256"],
         }
+    misses = _prestige_misses(design, challenge)
+    scorecard = _prestige_scorecard(design, challenge, misses)
     data = {
         "schema": "factory.prestige-workflow.v1",
         "intake": intake,
         "design": design,
         "source_challenge": challenge,
-        "ranked_misses": _prestige_misses(design, challenge),
+        "ranked_misses": misses,
+        "scorecard": scorecard,
         "browser": browser,
         "passed": not findings,
         "findings": findings,
@@ -1844,30 +1837,144 @@ def verify_prestige_design(
     return {**data, "path": path}
 
 
-def _prestige_browser_binding_matches(expected: dict, observed: dict) -> bool:
-    return observed.get("css") == expected["css"] and all(
-        (observed.get(label) or {}).get(field) == expected[label][field]
-        for label in ("html", "contract")
-        for field in ("path", "sha256")
+def _prestige_scorecard(
+    design: dict, challenge: dict, misses: list[dict]
+) -> dict[str, Any]:
+    tokens = design.get("tokens") or {}
+    checked = int(tokens.get("n_checked") or 0)
+    passed_tok = int(tokens.get("n_passed") or 0)
+    token_rate = round((passed_tok / checked) * 100) if checked else 100
+    src_total = int(challenge.get("mutants_total") or 0)
+    src_killed = int(challenge.get("mutants_killed") or 0)
+    mut = design.get("mutations") or {}
+    tok_total = int(mut.get("mutants_total") or len(mut.get("mutations") or []))
+    tok_killed = int(
+        mut.get("mutants_killed")
+        or sum(1 for row in (mut.get("mutations") or []) if row.get("killed"))
     )
+    src_rate = round((src_killed / src_total) * 100) if src_total else 100
+    tok_mut_rate = round((tok_killed / tok_total) * 100) if tok_total else 100
+    overall = round((token_rate + src_rate + tok_mut_rate) / 3)
+    grade = (
+        "A"
+        if overall >= 88
+        else "B"
+        if overall >= 75
+        else "C"
+        if overall >= 60
+        else "D"
+        if overall >= 45
+        else "F"
+    )
+    return {
+        "overall_score": overall,
+        "grade": grade,
+        "token_pass_rate": token_rate,
+        "source_mutants_killed": src_killed,
+        "source_mutants_total": src_total,
+        "token_mutants_killed": tok_killed,
+        "token_mutants_total": tok_total,
+        "top_fixes": [m.get("remediation") or m.get("check") for m in misses[:5]],
+    }
 
 
-def _prestige_misses(design: dict, challenge: dict) -> list[dict]:
-    misses = [
-        {"priority": 1, "check": mutant["unit"], "evidence": mutant["evidence"]}
-        for mutant in challenge["mutations"]
-        if not mutant["killed"]
-    ]
-    misses.extend(
-        {
-            "priority": 2,
-            "check": f"{mutant['group']}:{mutant['token']}",
-            "evidence": mutant["failure_class"],
+def _appforge_brick_summary(root: Path) -> dict[str, Any]:
+    af_dir = Path(root) / ".factory" / "appforge"
+    if not af_dir.is_dir():
+        return {
+            "present": False,
+            "dossier_done": 0,
+            "dossier_total": 8,
+            "completion_pct": 0,
+            "candidate": None,
+            "top_blockers": [],
+            "next_command": "factory appforge init --help",
         }
-        for mutant in design["mutations"]["mutations"]
-        if not mutant["killed"]
-    )
-    return sorted(misses, key=lambda row: (row["priority"], row["check"]))
+    try:
+        from .appforge_design import appforge_readiness_summary
+
+        summary = appforge_readiness_summary(Path(root))
+        dossier = summary.get("dossier") or {}
+        next_step = summary.get("next") or {}
+        argv = next_step.get("argv")
+        next_cmd = (
+            " ".join(argv)
+            if isinstance(argv, list) and argv
+            else "factory appforge status"
+        )
+        return {
+            "present": True,
+            "dossier_done": int(dossier.get("done", 0)),
+            "dossier_total": int(dossier.get("total", 8)),
+            "completion_pct": int(dossier.get("completion_pct", 0)),
+            "supporting": summary.get("supporting"),
+            "candidate": summary.get("candidate"),
+            "top_blockers": summary.get("top_blockers") or [],
+            "next_command": next_cmd,
+        }
+    except Exception:
+        return {
+            "present": True,
+            "dossier_done": 0,
+            "dossier_total": 8,
+            "completion_pct": 0,
+            "candidate": None,
+            "top_blockers": [],
+            "next_command": "factory appforge status",
+        }
+
+
+def _prestige_brick_summary(root: Path) -> dict[str, Any]:
+    candidates: list[Path] = []
+    for folder in (Path(root) / ".factory" / "prestige", Path(root) / ".prestige"):
+        if folder.is_dir():
+            candidates.extend(folder.glob("*.json"))
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for path in candidates[:20]:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("schema") == "factory.prestige-workflow.v1":
+            sc = data.get("scorecard") or _prestige_scorecard(
+                data.get("design") or {},
+                data.get("source_challenge") or {},
+                data.get("ranked_misses") or [],
+            )
+            return {
+                "present": True,
+                "latest_feature": path.stem.rsplit("-", 1)[0],
+                "passed": bool(data.get("passed")),
+                "next_command": f"prestige review design/{path.stem.rsplit('-', 1)[0]}.html",
+                **sc,
+            }
+        if data.get("schema") == "prestige.critique.v1":
+            return {
+                "present": True,
+                "latest_feature": path.stem,
+                "passed": bool(data.get("passed")),
+                "overall_score": int(data.get("overall_score") or 0),
+                "grade": data.get("grade") or "-",
+                "token_pass_rate": None,
+                "source_mutants_killed": None,
+                "source_mutants_total": None,
+                "top_fixes": [f.get("fix") for f in (data.get("findings") or [])[:5]],
+                "next_command": "prestige review --strict <html-file>",
+            }
+    return {
+        "present": False,
+        "latest_feature": None,
+        "passed": None,
+        "overall_score": None,
+        "grade": None,
+        "token_pass_rate": None,
+        "source_mutants_killed": None,
+        "source_mutants_total": None,
+        "top_fixes": [],
+        "next_command": "prestige review --help",
+    }
 
 
 def _guided_prestige_scaffold(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1882,6 +1989,7 @@ def product_grill_from_studio(root: Path, payload: dict[str, Any]) -> dict[str, 
     handlers = {
         "product-grill-start": _guided_start,
         "product-grill-answer": _guided_answer,
+        "product-grill-plan-slice": _guided_plan_slice,
         "product-grill-resume": _guided_resume,
         "product-grill-confirm": _guided_confirm,
         "product-guided-compile": _guided_compile,
@@ -1964,7 +2072,11 @@ def _first_product_mission(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Plan the product graph and return its first dependency-ready mission."""
     slices = plan_value_slices(Path(graph["path"]), root)
-    ready = [item for item in slices["slices"] if not item["depends_on"]]
+    ready = [
+        item
+        for item in slices["slices"]
+        if not item["depends_on"] and not item.get("blocked_by")
+    ]
     if not ready:
         raise ProductMissionError(
             "MISSION_DEPENDENCY_CYCLE", "no dependency-ready value slice is available"
@@ -1979,8 +2091,7 @@ def _first_product_mission(
 def _product_spec_draft(root: Path, graph: dict, mission: dict) -> dict[str, Any]:
     """Project the existing mission intent packet into editable SpecLine Markdown."""
     feature = mission["id"]
-    packet = mission.get("task_packet")
-    if packet is None:
+    if (packet := mission.get("task_packet")) is None:
         context = mission["context_packet"]
         packet = {
             "packet_sha256": mission["mission_sha256"],
@@ -2013,10 +2124,7 @@ def _product_spec_draft(root: Path, graph: dict, mission: dict) -> dict[str, Any
             "### Requirements (EARS)",
             "",
         ]
-        lines.extend(
-            f"- When `{item['id']}` applies, the system shall return the declared outcome: {item['statement']}"
-            for item in packet["requirements"]
-        )
+        lines.extend(map(spec_requirement, packet["requirements"]))
         lines.extend(("", "### Acceptance criteria (Gherkin)", "", "```gherkin"))
         for example in packet["acceptance_examples"]:
             lines.append(f"Scenario: {example['id']} {example['title']}")
@@ -2219,20 +2327,24 @@ def authorize_graph_ops_from_studio(
     root: Path, payload: dict[str, Any]
 ) -> dict[str, Any]:
     """Record a named human authorization that stays bounded to one graph node."""
+    from .graph_authorization import GraphAuthorizationError, create_graph_authorization
+
     try:
         return create_graph_authorization(root, payload)
     except GraphAuthorizationError as exc:
-        raise StudioRequestError(
-            exc.code,
-            str(exc),
-            409 if exc.code.endswith(("REPLAY", "STALE", "EXPIRED")) else 400,
-        ) from exc
+        code = 409 if exc.code.endswith(("REPLAY", "STALE", "EXPIRED")) else 400
+        raise StudioRequestError(exc.code, str(exc), code) from exc
 
 
 def run_graph_ops_reality_check_from_studio(
     root: Path, payload: dict[str, Any]
 ) -> dict[str, Any]:
     """Consume one local authorization to re-run one sealed Reality Check."""
+    from .graph_authorization import (
+        GraphAuthorizationError,
+        run_authorized_reality_check,
+    )
+
     if set(payload) != {"authorization"} or not isinstance(
         payload.get("authorization"), str
     ):
@@ -2243,15 +2355,9 @@ def run_graph_ops_reality_check_from_studio(
     try:
         return run_authorized_reality_check(root, Path(payload["authorization"]))
     except GraphAuthorizationError as exc:
-        raise StudioRequestError(
-            exc.code,
-            str(exc),
-            409
-            if exc.code.endswith(
-                ("REPLAY", "STALE", "EXPIRED", "EXECUTABLE", "IN_PROGRESS")
-            )
-            else 400,
-        ) from exc
+        conflict = ("REPLAY", "STALE", "EXPIRED", "EXECUTABLE", "IN_PROGRESS")
+        code = 409 if exc.code.endswith(conflict) else 400
+        raise StudioRequestError(exc.code, str(exc), code) from exc
 
 
 def journey_from_studio(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
@@ -2296,14 +2402,14 @@ h1,h2,h3 {{ letter-spacing:-.02em; }}
 a {{ color:var(--accent); }}
 .topbar {{ min-height:64px; display:flex; align-items:center; justify-content:space-between; gap:16px; padding:0 5vw; color:#ffffff; background:var(--accent-dark); }}
 .topbar strong {{ font-size:17px; }}
-.topbar span {{ color:#b9d8c9; font-size:15px; }}
+.topbar span {{ color:#b9d8c9; font-size:16px; }}
 .topbar a {{ color:#eaf5ee; font-weight:700; text-decoration:none; padding:8px 16px; border:1px solid rgba(255,255,255,.28); border-radius:999px; }}
 .topbar a:hover {{ background:rgba(255,255,255,.1); }}
 main {{ width:min(1180px,90vw); margin:0 auto; padding:44px 0 72px; }}
 .intro {{ display:grid; grid-template-columns:1fr auto; gap:28px; align-items:end; padding-bottom:32px; border-bottom:1px solid var(--line); }}
 .eyebrow {{ margin:0; color:var(--muted); font-size:.78rem; font-weight:750; letter-spacing:.14em; text-transform:uppercase; }}
-h1 {{ margin:10px 0 0; font-size:clamp(1.9rem,3.6vw,2.6rem); line-height:1.15; letter-spacing:-.03em; max-width:24ch; }}
-.boundary {{ padding:14px 18px; border:1px solid var(--line); border-left:4px solid var(--accent); border-radius:12px; background:var(--wash); font-size:15px; max-width:46ch; }}
+h1 {{ margin:10px 0 0; font-size:clamp(1.9rem,3.6vw,2.6rem); line-height:1.5; letter-spacing:-.03em; max-width:24ch; }}
+.boundary {{ padding:14px 18px; border:1px solid var(--line); border-left:4px solid var(--accent); border-radius:12px; background:var(--wash); font-size:16px; max-width:46ch; }}
 form {{ margin-top:32px; display:grid; gap:24px; }}
 fieldset {{ border:0; padding:0; margin:0; }}
 legend,label {{ font-weight:700; }}
@@ -2329,16 +2435,16 @@ button:disabled {{ opacity:.55; cursor:wait; }}
 .mode {{ box-shadow:none; transition:none; }}
 .mode:hover:not(:disabled) {{ transform:none; box-shadow:none; }}
 .mode.active:hover:not(:disabled) {{ background:var(--accent); }}
-#result {{ min-height:48px; padding:16px 18px; border:1px solid var(--line); border-radius:12px; background:#ffffff; white-space:pre-wrap; font:15px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace; }}
+#result {{ min-height:48px; padding:16px 18px; border:1px solid var(--line); border-radius:12px; background:#ffffff; white-space:pre-wrap; font:16px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace; }}
 .error {{ color:#991b1b; border-color:#fecaca!important; background:#fff1f2!important; }}
 .decision-bar {{ display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }}
 .decision-bar button {{ padding:9px 12px; }}
 .decision-bar .defer {{ color:#78350f; background:#fef3c7; }}
 .decision-bar .reject {{ color:#991b1b; background:#fee2e2; }}
 .result-title {{ margin:0 0 8px; font:700 16px/1.4 Inter,ui-sans-serif,system-ui,sans-serif; }}
-.result-row {{ margin:6px 0; color:var(--muted); font:15px/1.6 Inter,ui-sans-serif,system-ui,sans-serif; }}
+.result-row {{ margin:6px 0; color:var(--muted); font:16px/1.6 Inter,ui-sans-serif,system-ui,sans-serif; }}
 .resolution-list {{ display:grid; gap:8px; margin-top:12px; }}
-.resolution-item {{ padding:10px 12px; border-left:3px solid var(--orange); border-radius:0 8px 8px 0; background:#fff7ed; font:15px/1.6 Inter,ui-sans-serif,system-ui,sans-serif; }}
+.resolution-item {{ padding:10px 12px; border-left:3px solid var(--orange); border-radius:0 8px 8px 0; background:#fff7ed; font:16px/1.6 Inter,ui-sans-serif,system-ui,sans-serif; }}
 .dashboard {{ margin-top:28px; }}
 .stats {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; }}
 .stat {{ min-height:104px; padding:18px 20px; border:1px solid var(--line); border-radius:var(--radius); background:#ffffff; box-shadow:0 1px 2px rgba(24,61,52,.05); }}
@@ -2346,26 +2452,33 @@ button:disabled {{ opacity:.55; cursor:wait; }}
 .stat strong {{ display:block; margin-top:10px; font-size:1.65rem; letter-spacing:-.02em; }}
 .dash-group {{ margin-top:40px; }}
 .dash-group-title {{ margin:0 0 4px; font-size:.8rem; font-weight:750; letter-spacing:.14em; text-transform:uppercase; color:var(--muted); }}
-.dash-group-hint {{ margin:0 0 6px; color:var(--muted); font-size:15px; max-width:75ch; }}
+.dash-group-hint {{ margin:0 0 6px; color:var(--muted); font-size:16px; max-width:75ch; }}
 .dash-grid {{ display:grid; grid-template-columns:1.2fr 1fr; gap:16px; margin-top:16px; }}
 .panel {{ padding:22px 24px; border:1px solid var(--line); border-radius:var(--radius); background:#ffffff; box-shadow:0 1px 2px rgba(24,61,52,.05); }}
 .panel h2 {{ margin:0 0 12px; font-size:1.15rem; }}
 .panel h3 {{ margin:0 0 10px; font-size:1.05rem; }}
 .data-list {{ display:grid; gap:8px; }}
-.data-list:empty::after {{ content:"Loading local records…"; color:var(--muted); font-size:15px; }}
-details.fold summary {{ cursor:pointer; color:var(--muted); font-size:13px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; list-style:none; padding:4px 0; }}
+.data-list:empty::after {{ content:"Loading local records…"; color:var(--muted); font-size:16px; }}
+details.fold summary {{ cursor:pointer; color:var(--muted); font-size:16px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; list-style:none; padding:4px 0; }}
 details.fold summary::-webkit-details-marker {{ display:none; }}
 details.fold summary::before {{ content:"▸ "; color:var(--accent); }}
 details.fold[open] summary::before {{ content:"▾ "; }}
 details.fold summary:hover {{ color:var(--ink); }}
-.data-row {{ display:flex; justify-content:space-between; gap:16px; padding:9px 0; border-bottom:1px solid #e7ede4; color:var(--muted); font-size:15px; }}
+.data-row {{ display:flex; justify-content:space-between; gap:16px; padding:9px 0; border-bottom:1px solid #e7ede4; color:var(--muted); font-size:16px; }}
 .data-row strong {{ color:var(--ink); text-align:right; }}
 .data-row-actions {{ align-items:center; }}
 .mini-actions {{ display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; }}
-.mini-actions button {{ padding:7px 10px; font-size:14px; border-radius:8px; }}
-.empty-data {{ color:var(--muted); font-size:15px; }}
-.muted {{ color:var(--muted); font-size:15px; }}
+.mini-actions button {{ padding:7px 10px; font-size:16px; border-radius:8px; }}
+.empty-data {{ color:var(--muted); font-size:16px; }}
+.muted {{ color:var(--muted); font-size:16px; }}
 .wide-panel {{ grid-column:1/-1; }}
+.delivery-step {{ display:grid; gap:8px; margin-top:14px; padding:14px; border:1px solid #dce8df; border-radius:10px; background:#f5f8f4; }}
+.delivery-step[hidden] {{ display:none; }}
+.delivery-step .mini-actions {{ justify-content:flex-start; }}
+.delivery-step code {{ overflow-wrap:anywhere; }}
+.delivery-step p {{ margin:0; }}
+.delivery-state[data-state="verified"] {{ color:#12604b; font-weight:650; }}
+.delivery-state[data-state="blocked"],.delivery-state[data-state="drifted"] {{ color:#852b22; font-weight:650; }}
 .live-dot {{ display:inline-block; width:8px; height:8px; margin-right:7px; border-radius:50%; background:#22c55e; }}
 .memory-studio-flow {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-top:14px; }}
 .memory-studio-step {{ min-height:104px; padding:14px; border:1px solid #b9cbe0; border-radius:12px; background:linear-gradient(145deg,#f8fbff,#eef5ff); }}
@@ -2373,15 +2486,15 @@ details.fold summary:hover {{ color:var(--ink); }}
 .memory-studio-step[data-state="required"],.memory-studio-step[data-state="review"] {{ border-color:#f5c46a; background:#fffbeb; }}
 .memory-studio-step[data-state="ready"] {{ border-color:#86d2a5; background:#ecfdf5; }}
 .memory-studio-step strong,.memory-studio-step span {{ display:block; }}
-.memory-studio-step span {{ margin-top:6px; color:var(--muted); font-size:14px; line-height:1.6; }}
+.memory-studio-step span {{ margin-top:6px; color:var(--muted); font-size:16px; line-height:1.6; }}
 .memory-studio-actions {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top:12px; }}
 .memory-studio-action {{ padding:14px; border:1px solid #bfdbfe; border-left:4px solid #3b82f6; border-radius:12px; background:#f8fbff; }}
 .memory-studio-action[data-severity="blocking"] {{ border-color:#fca5a5; border-left-color:#dc2626; background:#fff1f2; }}
 .memory-studio-action[data-severity="required"],.memory-studio-action[data-severity="review"] {{ border-color:#f5c46a; border-left-color:#d97706; background:#fffbeb; }}
 .memory-studio-action[data-severity="ready"] {{ border-color:#86d2a5; border-left-color:#15803d; background:#ecfdf5; }}
 .memory-studio-action strong,.memory-studio-action span {{ display:block; }}
-.memory-studio-action span {{ margin-top:5px; color:var(--muted); font-size:14px; line-height:1.6; }}
-.memory-studio-team {{ margin-top:12px; padding:12px 14px; border-radius:12px; background:#f2f0e4; color:var(--muted); font-size:14px; }}
+.memory-studio-action span {{ margin-top:5px; color:var(--muted); font-size:16px; line-height:1.6; }}
+.memory-studio-team {{ margin-top:12px; padding:12px 14px; border-radius:12px; background:#f2f0e4; color:var(--muted); font-size:16px; }}
 .dashboard-decision-form {{ display:grid; gap:8px; margin-top:8px; }}
 @media(max-width:900px) {{ .targets {{ grid-template-columns:1fr 1fr; }} .inputs {{ grid-template-columns:1fr; }} .intro {{ grid-template-columns:1fr; }} }}
 @media(max-width:900px) {{ .stats {{ grid-template-columns:1fr 1fr; }} .dash-grid {{ grid-template-columns:1fr; }} .memory-studio-flow,.memory-studio-actions {{ grid-template-columns:1fr 1fr; }} }}
@@ -2393,10 +2506,10 @@ details.fold summary:hover {{ color:var(--ink); }}
 :focus-visible {{ outline:3px solid var(--accent); outline-offset:3px; }}
 .empty-data {{ max-width:75ch; }}
 </style></head><body>
-<style>.janitor-entry{{padding:4px 10px;border:1px solid #508677;border-radius:8px;box-shadow:inset 0 1px 0 #ffffff25,0 3px 10px #0004}}</style><header class="topbar"><strong>Factory Studio</strong><span id="surface-label">Local target compiler</span><a href="/graph-ops">Graph Ops</a><a class="janitor-entry" href="/janitor">The Janitor</a></header>
-<main data-marker="FACTORY_DUAL_TRACK_START GRAPH_OPS_UNIFIED_READ_ONLY"><section class="intro"><div><p class="eyebrow" id="workflow-label">INSTANT MVP TO PROFESSIONAL PROOF</p><h1 id="workflow-title">Describe the outcome. Get a local MVP.</h1></div><div class="boundary">Loopback only. No publish, deploy, signing, credentials, connectors, or external messages.</div></section>
+<style>.janitor-entry{{padding:4px 10px;border:1px solid #508677;border-radius:8px;box-shadow:inset 0 1px 0 #ffffff25,0 3px 10px #0004}}</style><header class="topbar"><strong>Factory Studio</strong><span id="surface-label">Local target compiler</span><a href="/graph-ops">Graph Ops</a><a href="/integrations">Integrations</a><a class="janitor-entry" href="/janitor">The Janitor</a></header>
+<main data-marker="FACTORY_DUAL_TRACK_START GRAPH_OPS_UNIFIED_READ_ONLY"><section class="intro"><div><p class="eyebrow" id="workflow-label">INSTANT MVP TO PROFESSIONAL PROOF</p><h1 id="workflow-title">Describe the outcome. Get a local MVP.</h1></div><div class="boundary">Local workspace. Release and external writes require separate approval.</div></section>
 <div class="modes" role="tablist"><button class="mode" id="starter-mode" type="button">Instant MVP</button><button class="mode active" id="dashboard-mode" type="button">Professional workflow</button><button class="mode" id="assembly-mode" type="button">Assembly</button><button class="mode" id="savings-mode" type="button">Savings</button><button class="mode" id="mission-mode" type="button">Product mission</button></div>
-<section id="dashboard" class="dashboard"><div class="stats"><div class="stat"><small>Stages measured</small><strong id="stat-stages">not available</strong></div><div class="stat"><small>First-pass gates</small><strong id="stat-first-pass">not available</strong></div><div class="stat"><small>Runs observed</small><strong id="stat-runs">not available</strong></div><div class="stat"><small>Flow efficiency</small><strong id="stat-flow">not available</strong></div></div><div class="dash-group"><h2 class="dash-group-title">Review and decide</h2><p class="dash-group-hint">Items that need a person: approvals, audit findings and proof guidance. Missing evidence stays visible.</p><div class="dash-grid"><div class="panel"><h2>Human approval inbox</h2><div id="approval-list" class="data-list"></div></div></div></div><div class="dash-group"><h2 class="dash-group-title">Start here</h2><div class="dash-grid"><div class="panel wide-panel"><h2>Professional workflow</h2><button type="button" id="open-bound-journey">Open bound app workspace</button><p class="empty-data">Inspect the <a href="/graph-ops">read-only Graph Ops map</a>, compile Product Missions, reuse verified proofs, apply policy and assurance controls, then keep release decisions human-owned. The same artifacts can graduate from a first MVP into team and enterprise workflows.</p></div></div></div><div class="dash-group"><h2 class="dash-group-title">Work in progress</h2><div class="dash-grid"><div class="panel"><h2><span class="live-dot"></span>Live factory activity</h2><div id="activity-list" class="data-list"></div></div><div class="panel"><h2>Mission board</h2><div id="mission-list" class="data-list" data-empty="No missions recorded in this workspace yet."></div></div><div class="panel"><h2>Dependency-aware slice queue</h2><div id="slice-list" class="data-list" data-empty="No queued slices recorded in this workspace yet."></div></div><div class="panel wide-panel"><h2>Product Graph and journey map</h2><div id="product-list" class="data-list" data-empty="No product graphs recorded in this workspace yet."></div></div></div></div><div class="dash-group"><h2 class="dash-group-title">Evidence and measured value</h2><div class="dash-grid"><div class="panel wide-panel"><h2>Proof timeline: requirement to receipt</h2><div id="proof-list" class="data-list" data-empty="No proof timeline entries recorded in this workspace yet."></div></div><div class="panel"><h2>Latest reviewed First Proof</h2><div id="reviewed-proof" class="data-list" aria-live="polite"></div></div><div class="panel"><h2>Current vs previous run</h2><div id="comparison-list" class="data-list"></div></div><div class="panel"><h2>Paired savings</h2><div id="savings-list" class="data-list"></div></div><div class="panel wide-panel" aria-labelledby="context-value-title"><h2 id="context-value-title">Context engine: measured user value</h2><p class="empty-data">Target: 50% less total elapsed time with acceptance checks preserved. Preparation and repair count toward the result. Operator-recorded comparisons are unverified until independently validated.</p><div id="context-value-list" class="data-list" aria-live="polite"></div><p id="context-value-next" class="empty-data"></p></div></div></div><div class="dash-group"><h2 class="dash-group-title">Trust and delivery</h2><div class="dash-grid"><div class="panel"><h2>Capability Pack trust</h2><details class="fold"><summary>Loading local records…</summary><div id="pack-list" class="data-list" data-empty="No capability packs recorded in this workspace yet." data-fold-label="packs"></div></details></div><div class="panel"><h2>Deployment routes</h2><details class="fold"><summary>Loading local records…</summary><div id="deployment-list" class="data-list" data-empty="No deployment routes recorded in this workspace yet." data-fold-label="routes"></div></details></div><div class="panel"><h2>Authority boundary</h2><div id="authority-list" class="data-list"></div></div></div></div></section>
+<section id="dashboard" class="dashboard"><div class="stats"><div class="stat"><small>Stages measured</small><strong id="stat-stages">not available</strong></div><div class="stat"><small>First-pass gates</small><strong id="stat-first-pass">not available</strong></div><div class="stat"><small>Runs observed</small><strong id="stat-runs">not available</strong></div><div class="stat"><small>Flow efficiency</small><strong id="stat-flow">not available</strong></div></div><div class="dash-group"><h2 class="dash-group-title">Review and decide</h2><p class="dash-group-hint">Items that need a person: approvals, audit findings and proof guidance. Missing evidence stays visible.</p><div class="dash-grid"><div class="panel"><h2>Human approval inbox</h2><div id="approval-list" class="data-list"></div></div></div></div><div class="dash-group"><h2 class="dash-group-title">Start here</h2><div class="dash-grid"><div class="panel wide-panel"><h2>Professional workflow</h2><button type="button" id="open-bound-journey">Open bound app workspace</button><p class="empty-data">Inspect the <a href="/graph-ops">read-only Graph Ops map</a>, compile Product Missions, reuse verified proofs, apply policy and assurance controls, then keep release decisions human-owned. The same artifacts can graduate from a first MVP into team and enterprise workflows.</p></div></div></div><div class="dash-group"><h2 class="dash-group-title">Work in progress</h2><div class="dash-grid"><div class="panel"><h2><span class="live-dot"></span>Live factory activity</h2><div id="activity-list" class="data-list"></div></div><div class="panel"><h2>Mission board</h2><div id="mission-list" class="data-list" data-empty="No missions recorded in this workspace yet."></div></div><div class="panel"><h2>Dependency-aware slice queue</h2><div id="slice-list" class="data-list" data-empty="No queued slices recorded in this workspace yet."></div></div><div class="panel wide-panel"><h2>Product Graph and journey map</h2><div id="product-list" class="data-list" data-empty="No product graphs recorded in this workspace yet."></div></div></div></div><div class="dash-group"><h2 class="dash-group-title">Evidence and measured value</h2><div class="dash-grid"><div class="panel wide-panel"><h2>Proof timeline: requirement to receipt</h2><div id="proof-list" class="data-list" data-empty="No proof timeline entries recorded in this workspace yet."></div></div><div class="panel"><h2>Latest reviewed First Proof</h2><div id="reviewed-proof" class="data-list" aria-live="polite"></div></div><div class="panel"><h2>Current vs previous run</h2><div id="comparison-list" class="data-list"></div></div><div class="panel"><h2>Paired savings</h2><div id="savings-list" class="data-list"></div></div><div class="panel wide-panel" aria-labelledby="context-value-title"><h2 id="context-value-title">Context engine: measured user value</h2><p class="empty-data">Target: 50% less total elapsed time with acceptance checks preserved. Preparation and repair count toward the result. Operator-recorded comparisons are unverified until independently validated.</p><div id="context-value-list" class="data-list" aria-live="polite"></div><p id="context-value-next" class="empty-data"></p></div></div></div><div class="dash-group"><h2 class="dash-group-title">Trust and delivery</h2><div class="dash-grid"><div class="panel"><h2>Prestige design quality</h2><div id="prestige-brick-list" class="data-list" data-empty="No Prestige critique or design verification receipts recorded yet."></div></div><div class="panel"><h2>AppForge iOS delivery readiness</h2><div id="appforge-brick-list" class="data-list" data-empty="No AppForge candidate initialized in this workspace yet."></div></div><div class="panel"><h2>Capability Pack trust</h2><details class="fold"><summary>Loading local records…</summary><div id="pack-list" class="data-list" data-empty="No capability packs recorded in this workspace yet." data-fold-label="packs"></div></details></div><div class="panel"><h2>Deployment routes</h2><details class="fold"><summary>Loading local records…</summary><div id="deployment-list" class="data-list" data-empty="No deployment routes recorded in this workspace yet." data-fold-label="routes"></div></details></div><div class="panel"><h2>Authority boundary</h2><div id="authority-list" class="data-list"></div></div></div></div></section>
 <section id="assembly" class="dashboard hidden"><div class="panel"><h2>Continue an assembly</h2><p class="empty-data">Runs safe local stages, then stops with one explicit human action. Leave feature blank only when exactly one is discoverable.</p><label class="field">Feature<input id="assembly-feature" type="text" maxlength="80" placeholder="feature-name (optional)"></label><button id="assembly-continue" type="button">Continue to next boundary</button><div id="assembly-result" role="status">No continuation started.</div></div></section>
 <section id="savings" class="dashboard hidden"><div class="panel"><h2>Record paired savings</h2><p class="empty-data">Compare exact baseline and Factory observations. Productivity stays unavailable unless you explicitly assert equivalent outcomes and provide a validation receipt beneath this workspace.</p><div class="inputs"><label class="field">Pair ID<input id="savings-pair" type="text" maxlength="80" placeholder="checkout-2026-07-25"></label><label class="field">Baseline ms<input id="baseline-ms" type="number" min="1"></label><label class="field">Factory ms<input id="factory-ms" type="number" min="1"></label><label class="field">Evidence path<input id="savings-evidence" type="text" placeholder=".factory/receipts/validation.json"></label></div><div class="inputs"><label class="field">Baseline tokens<input id="baseline-tokens" type="number" min="0"></label><label class="field">Factory tokens<input id="factory-tokens" type="number" min="0"></label><label class="field">Baseline cost USD<input id="baseline-cost" type="number" min="0" step="0.0001"></label><label class="field">Factory cost USD<input id="factory-cost" type="number" min="0" step="0.0001"></label></div><label class="field"><span><input id="equivalent-outcome" type="checkbox"> Outcomes are equivalent and the evidence file proves it</span></label><button id="savings-record" type="button">Record exact pair</button><div id="savings-result" role="status">No pair recorded.</div></div></section>
 <form id="builder" class="hidden"><fieldset id="target-fieldset"><legend>Target</legend><div class="targets">{target_buttons}</div></fieldset>
@@ -2437,6 +2550,68 @@ function syncDashboardDecisionControls(){{document.querySelectorAll("#approval-l
 function approvalRows(missions,refreshId){{const host=document.getElementById('approval-list');dashboardMissionSnapshot=missions;if(dashboardDecisionDraft&&host.querySelector('.dashboard-decision-form')){{if(!dashboardDecisionDraft.uncertain)return;if(refreshId===undefined||refreshId<=dashboardDecisionDraft.uncertainAfter)return;const current=missions.find(item=>item.path===dashboardDecisionDraft.item.path);if(!current)return;if(current.decision!=='awaiting_owner')dashboardDecisionDraft=null;else{{dashboardDecisionDraft.uncertain=false;dashboardDecisionDraft.error='Refresh confirms no decision was recorded. Review the rationale before confirming again.';const error=host.querySelector('.dashboard-decision-form [role="alert"]');if(error){{error.textContent=dashboardDecisionDraft.error;error.hidden=false;}}const confirm=host.querySelector('.dashboard-decision-form button');if(confirm)confirm.disabled=false;return;}}}}host.textContent='';const pending=missions.filter(item=>item.decision==='awaiting_owner');if(!pending.length){{const empty=document.createElement('div');empty.className='empty-data';empty.textContent='No mission is waiting for an owner decision.';host.appendChild(empty);return;}}pending.forEach(item=>{{const row=document.createElement('div');row.className='data-row data-row-actions';const label=document.createElement('span');label.textContent=`${{item.id}} | ${{item.risk}} risk | ${{item.criteria}} criteria`;row.appendChild(label);if(dashboardDecisionDraft&&dashboardDecisionDraft.item.path===item.path){{row.appendChild(dashboardDecisionForm());host.appendChild(row);return;}}const actions=document.createElement('div');actions.className='mini-actions';[['approved_execution','Approve'],['deferred','Defer'],['rejected','Reject']].forEach(([decision,title])=>{{const action=document.createElement('button');action.type='button';action.textContent=title;action.onclick=()=>decideDashboardMission(item,decision);actions.appendChild(action);}});row.appendChild(actions);host.appendChild(row);}});}}
 function dashboardDecisionReasons(decision){{return {{approved_execution:['I reviewed the bounded scope and budget and approve this execution.','The acceptance criteria are clear and appropriate for this mission.'],deferred:['I need more information before deciding.','Review is deferred until a dependency or prerequisite is resolved.'],rejected:['This mission does not fit the current product direction.','The scope or risk is not acceptable as written.']}}[decision]||[];}}
 function dashboardDecisionForm(){{const draft=dashboardDecisionDraft;const panel=document.createElement('section');panel.className='dashboard-decision-form';panel.setAttribute('aria-label',`Rationale for ${{draft.decision.replace('_',' ')}}`);const reasonLabel=document.createElement('label');reasonLabel.className='field';reasonLabel.textContent='Suggested reason or custom answer';const select=document.createElement('select');select.setAttribute('aria-label','Choose a suggested reason or custom answer');const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Choose a starting point';placeholder.selected=true;select.appendChild(placeholder);dashboardDecisionReasons(draft.decision).forEach(reason=>{{const option=document.createElement('option');option.value=reason;option.textContent=reason;select.appendChild(option);}});const custom=document.createElement('option');custom.value='custom';custom.textContent='Write a custom reason';select.appendChild(custom);reasonLabel.appendChild(select);const rationaleLabel=document.createElement('label');rationaleLabel.className='field';rationaleLabel.textContent='Decision rationale';const rationale=document.createElement('textarea');rationale.rows=3;rationale.maxLength=4000;rationale.value=draft.rationale;rationale.setAttribute('aria-label','Decision rationale');rationaleLabel.appendChild(rationale);const error=document.createElement('div');error.className='result-row error';error.setAttribute('role','alert');error.setAttribute('aria-live','assertive');error.textContent=draft.error;error.hidden=!draft.error;select.onchange=()=>{{rationale.value=select.value==='custom'?'':select.value;draft.rationale=rationale.value;rationale.focus();}};rationale.oninput=()=>{{draft.rationale=rationale.value;draft.error='';error.textContent='';error.hidden=true;}};const confirm=document.createElement('button');confirm.type='button';confirm.textContent='Confirm decision';confirm.disabled=dashboardDecisionBusy||draft.uncertain;confirm.onclick=submitDashboardMissionDecision;const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Cancel';cancel.disabled=dashboardDecisionBusy;cancel.onclick=cancelDashboardMissionDecision;const actions=document.createElement('div');actions.className='mini-actions';actions.append(confirm,cancel);panel.append(reasonLabel,rationaleLabel,error,actions);return panel;}}
+function copyEvidenceText(label,value,notice){{
+  const button=document.createElement('button');
+  button.type='button';button.textContent=label;
+  button.onclick=async()=>{{
+    try{{await navigator.clipboard.writeText(value);notice.textContent='Copied.';}}
+    catch{{notice.textContent='Select the text to copy it manually.';}}
+  }};
+  return button;
+}}
+function evidenceCommand(argv){{
+  return Array.isArray(argv)&&argv.length&&argv.every(part=>typeof part==='string'&&/^[A-Za-z0-9_./:=+-]+$/.test(part))
+    ? argv.join(' ') : '';
+}}
+function renderDeliveryEvidence(details,payload,notice){{
+  const proof=payload.delivery_evidence;
+  const labels={{verified:'Mobile evidence verified',blocked:'Mobile evidence needs review',drifted:'Mobile evidence belongs to another candidate',awaiting_evidence:'Waiting for mobile evidence'}};
+  notice.dataset.state=payload.state;
+  notice.textContent=labels[payload.state]||'Evidence status unavailable';
+  const stages={{init:'Start the release workspace','evidence-kit':'Prepare the evidence kit','mobile-evidence':'Verify the mobile evidence',dossier:'Verify the release dossier'}};
+  const heading=document.createElement('strong');heading.textContent=stages[payload.stage]||'Next AppForge step';
+  const summary=document.createElement('p');summary.textContent=payload.why||'Review the local AppForge step.';
+  const command=document.createElement('code');
+  command.textContent=evidenceCommand(payload.next_argv)||'factory appforge next --root .';
+  const copyNotice=document.createElement('p');copyNotice.setAttribute('role','status');copyNotice.className='empty-data';
+  const actions=document.createElement('div');actions.className='mini-actions';
+  actions.append(copyEvidenceText(payload.inputs_missing?.length?'Copy command template':'Copy next command',command.textContent,copyNotice));
+  details.hidden=false;details.replaceChildren(heading,summary,command,actions,copyNotice);
+  if(payload.inputs_missing?.length){{
+    const extra=document.createElement('details'),label=document.createElement('summary'),missing=document.createElement('p');
+    label.textContent='Inputs needed ('+payload.inputs_missing.length+')';
+    missing.textContent=payload.inputs_missing.join(', ');extra.append(label,missing);details.appendChild(extra);
+  }}
+  if(proof){{
+    const references=document.createElement('details'),heading=document.createElement('summary');
+    heading.textContent='Receipt and provider exports';
+    const lines=document.createElement('p');lines.textContent=[proof.path,...(proof.provider_returns||[]).map(item=>item.provider)].filter(Boolean).join(' · ');
+    references.append(heading,lines,copyEvidenceText('Copy receipt path',proof.path,copyNotice));
+    details.appendChild(references);
+  }}
+}}
+function addDeliveryEvidencePanel(){{
+  const grid=document.querySelector('#dashboard .dash-grid');
+  const panel=document.createElement('section');panel.className='panel wide-panel';
+  panel.id='delivery-evidence-panel';
+  const title=document.createElement('h2');title.textContent='AppForge release evidence';
+  const check=document.createElement('button');check.type='button';check.textContent='Check release evidence';
+  const status=document.createElement('p');status.setAttribute('role','status');status.className='delivery-state';
+  status.textContent='Check the mobile candidate and see the next step.';
+  const details=document.createElement('div');details.className='delivery-step';details.hidden=true;
+  check.onclick=async()=>{{
+    check.disabled=true;details.setAttribute('aria-busy','true');
+    details.hidden=true;details.replaceChildren();delete status.dataset.state;status.textContent='Checking local evidence…';
+    try{{
+      const response=await fetch('/api/delivery-evidence',{{headers:{{'X-Factory-Studio-Token':token}}}});
+      if(!response.ok)throw new Error('Evidence is unavailable');
+      renderDeliveryEvidence(details,await response.json(),status);
+    }}catch{{status.textContent='Evidence could not be checked. Try again.';}}
+    finally{{check.disabled=false;details.removeAttribute('aria-busy');}}
+  }};
+  panel.append(title,status,check,details);grid.prepend(panel);
+}}
+let lastDecisionRows='';
 function renderDecisions(values){{
 const grid=document.querySelector('#dashboard .dash-grid');if(!grid)return;
 let list=document.getElementById('decision-proof-list');
@@ -2446,13 +2621,18 @@ if(!list){{
   list=document.createElement('div');list.id='decision-proof-list';list.className='data-list';
   panel.append(heading,list);grid.appendChild(panel);
 }}
+const revision=JSON.stringify(values||[]);
+if(revision===lastDecisionRows)return;
+lastDecisionRows=revision;
 if(!values?.length){{rows('decision-proof-list',[['No decisions found','Run factory studio --compile-decisions to compile the examples.']]);return;}}
 list.replaceChildren(...values.map(item=>{{
   const card=document.createElement('div');card.className='data-row';
   const title=document.createElement('strong');title.textContent=item.workflow+' · '+item.state;
   const detail=document.createElement('p');detail.className='empty-data';
   const coverage=item.decision_rows ? (item.decision_rows-item.uncovered_rows.length)+'/'+item.decision_rows+' rows tested' : '';
-  detail.textContent=[coverage,item.compiler,item.compiled_at].filter(Boolean).join(' · ');
+  const oracle=item.oracle_replay;
+  const oracleLabel=oracle?.state==='verified'?'Oracle replay verified':oracle?.next_action;
+  detail.textContent=[coverage,oracleLabel,item.compiler,item.compiled_at].filter(Boolean).join(' · ');
   card.append(title,detail);
   if(item.uncovered_rows?.length || item.changed?.length){{
     const gap=document.createElement('p');gap.textContent=item.uncovered_rows?.length
@@ -2460,19 +2640,30 @@ list.replaceChildren(...values.map(item=>{{
       : 'Check: '+item.changed.join(', ');
     card.append(gap);
   }}
+  const notice=document.createElement('p');notice.setAttribute('role','status');notice.className='empty-data';
   if(item.state!=='active' && /^[A-Za-z0-9_./-]+[.]ya?ml$/.test(item.source || '')){{
     const next=document.createElement('code');
     next.textContent='factory studio --compile-decisions --decision-source '+JSON.stringify(item.source);
-    card.append(next);
+    card.append(next,copyEvidenceText('Copy recheck command',next.textContent,notice));
   }}
   if(item.receipt){{
     const receipt=document.createElement('p');receipt.className='empty-data';receipt.textContent=item.receipt;
-    const copy=document.createElement('button');copy.type='button';copy.textContent='Copy proof path';
-    copy.onclick=async()=>{{try{{await navigator.clipboard.writeText(item.receipt);copy.textContent='Path copied';}}catch{{copy.textContent='Select the path above to copy';}}}};
-    card.append(receipt,copy);
+    card.append(receipt,copyEvidenceText('Copy proof path',item.receipt,notice));
   }}
+  if(item.shadow_review?.state==='recorded'){{
+    const review=document.createElement('p');review.className='empty-data';
+    review.textContent='Shadow review · '+item.shadow_review.cases+' cases · '+item.shadow_review.changed_cases+' changes · owner review required';
+    card.append(review,copyEvidenceText('Copy shadow receipt path',item.shadow_review.receipt_path,notice));
+  }}
+  card.append(notice);
   return card;
 }}));
+}}
+function renderBrickDepth(prestige,appforge){{
+const pr=prestige||{{}};
+rows('prestige-brick-list',pr.present?[['Feature / verdict',`${{pr.latest_feature||'design'}} · ${{pr.passed?'PASS':'NEEDS REVIEW'}}`],['Score / grade',pr.overall_score!==null&&pr.overall_score!==undefined?`${{pr.overall_score}}/100 (Grade ${{pr.grade||'-'}})` :'not available'],['Mutants killed',pr.source_mutants_total?`${{pr.source_mutants_killed}}/${{pr.source_mutants_total}}`:'not measured'],['Token contract',pr.token_pass_rate!==null&&pr.token_pass_rate!==undefined?`${{pr.token_pass_rate}}% on-token`:'not checked'],['Top fixes',(pr.top_fixes||[]).slice(0,2).join(' ; ')||'none'],['Next command',pr.next_command||'prestige review --help']]:[['Status','No Prestige receipts yet'],['Next command',pr.next_command||'prestige review --help']]);
+const af=appforge||{{}};const cand=af.candidate||{{}};const done=af.dossier_done||0,total=af.dossier_total||8;
+rows('appforge-brick-list',af.present?[['Candidate',cand.app_name?`${{cand.app_name}} (${{cand.bundle_identifier||''}} v${{cand.version||''}} #${{cand.build_number||''}})`:'uninitialized'],['Dossier readiness',`${{done}}/${{total}} stages (${{af.completion_pct||0}}%)`],['Top blockers',(af.top_blockers||[]).slice(0,2).map(b=>`${{b.stage}}: ${{b.detail}}`).join(' ; ')||'none'],['Next command',af.next_command||'factory appforge status']]:[['Status','0/8 dossier stages (not initialized)'],['Next command',af.next_command||'factory appforge init --help']]);
 }}
 function renderTraceEvaluation(value){{
 const grid=document.querySelector('#dashboard .dash-grid');if(!grid)return;
@@ -2488,7 +2679,7 @@ const reduction=typeof c.observed_latency_reduction==='number'&&Number.isFinite(
 rows('context-value-list',[["Stored packet integrity",c.state||'MISSING'],["Selection",c.source_selection_status||'not assessed'],["Structural evidence",c.structural_evidence_status||'not assessed'],["Evidence files / roles",`${{measured(c.deep_evidence_file_count)}} / ${{measured(c.evidence_role_count)}}`],["Missing required evidence roles",measured(c.missing_evidence_role_count)],["Reusable candidates / stale packets",`${{measured(c.reusable_packet_count)}} / ${{measured(c.stale_packet_count)}}`],["Recorded cache reuses",measured(c.cache_hits)],["Estimated context tokens",measured(c.estimated_tokens)],["Paired evaluation",c.experiment_status||'not measured'],["Paired samples",measured(c.paired_sample_count)],["Evidence level",c.experiment_evidence_level||'unverified'],["Quality / freshness",`${{c.experiment_quality_status||'UNKNOWN'}} / ${{c.experiment_freshness||'UNVERIFIED'}}`],["Operator-recorded elapsed-time reduction",reduction],["Cost delta (context minus baseline)",measured(c.observed_cost_delta,' USD')],["Token delta (context minus baseline)",measured(c.observed_token_delta,' tokens')],["Missing evidence",measured(c.missing_evidence_count)]]);
 document.getElementById('context-value-next').textContent=c.next_action||'Build and verify context, then record paired runs. No measured gain is available.';
 }}
-function refreshDashboard(){{ensureLiveControls();if(dashboardRefreshInFlight)return dashboardRefreshInFlight;const refreshId=++dashboardRefreshSequence;dashboardRefreshInFlight=(async()=>{{try{{const response=await fetch('/api/dashboard',{{headers:{{'X-Factory-Studio-Token':token}}}});const payload=await response.json();if(!response.ok)throw new Error('dashboard unavailable');const summary=payload.meter.summary||{{}};const activity=payload.meter.activity||{{}};const flow=summary.flow||{{}};const firstPass=flow.first_pass_gate_rate?.value;document.getElementById('stat-stages').textContent=textValue(summary.stages_measured);document.getElementById('stat-first-pass').textContent=firstPass===null||firstPass===undefined?'not available':`${{(firstPass*100).toFixed(1)}}%`;document.getElementById('stat-runs').textContent=textValue(activity.runs_observed);document.getElementById('stat-flow').textContent=flow.flow_efficiency===null||flow.flow_efficiency===undefined?'not available':`${{(flow.flow_efficiency*100).toFixed(1)}}%`;const paired=payload.savings||{{}};rows('savings-list',[["Exact pairs",textValue(paired.pairs)],["Time saved",textValue(paired.time?.saved_total,' ms')],["Tokens saved",textValue(paired.tokens?.saved_total)],["Productivity",paired.productivity?.gain_rate===null||paired.productivity?.gain_rate===undefined?(paired.productivity?.reason||'withheld'):`${{(paired.productivity.gain_rate*100).toFixed(1)}}%`]]);renderContextValue(payload.context_engine);renderTraceEvaluation(payload.trace_evaluation);renderDecisions(payload.decisions_in_force);approvalRows(payload.missions,refreshId);rows('product-list',payload.products.map(item=>[`${{item.project}} | ${{item.requirements}} requirements | ${{item.slice_count}} slices`,`${{item.status}} | journey: ${{item.journeys[0]||'missing'}} | gaps: ${{item.blocking_gaps}} blocking, ${{item.advisory_gaps}} advisory`]));rows('slice-list',payload.slice_queue.map(item=>[`${{item.id}} | priority ${{textValue(item.priority)}}`,`${{item.theme}} | ${{item.risk}} risk | dependencies ${{item.depends_on.length}}`]));rows('mission-list',payload.missions.map(item=>[`${{item.id}} | ${{item.decision}}`,`${{item.branch||'branch unavailable'}} | ${{item.completion}}`]));rows('proof-list',payload.proof_timeline.map(item=>[`${{item.requirement_id}} -> ${{item.slice_id}} -> ${{item.mission_id}}`,item.receipt?`receipt: ${{item.receipt}}`:`${{item.test_state}}; receipt pending`]));const reviewed=payload.latest_reviewed_proof||{{}};rows('reviewed-proof',reviewed.receipt?[['Recorded outcome',reviewed.status],['Source',reviewed.source],['Receipt',reviewed.receipt],['SHA-256',reviewed.receipt_sha256]]:[['Status',reviewed.status==='NO_RECEIPT'?'No reviewed proof recorded.':'Unavailable']]);const compare=payload.receipt_comparison;rows('comparison-list',compare.status==='compared'?[["Run",`${{compare.previous.run_id}} -> ${{compare.current.run_id}}`],["Wall delta",`${{compare.delta.wall_ms}} ms`],["Token delta",String(compare.delta.tokens)],["Failed-stage delta",String(compare.delta.failed_stages)]]:[["Status","Two run IDs are required before comparison."]]);rows('pack-list',payload.packs.map(pack=>[`${{pack.target_kind}} ${{pack.version}}`,pack.valid&&pack.signature_verified?`verified; ${{pack.mutations_rejected}}/${{pack.mutations_attempted}} mutations rejected`:'invalid']));rows('deployment-list',payload.packs.flatMap(pack=>pack.deployment_profiles.map(profile=>[`${{pack.target_kind}}: ${{profile.label}}`,`${{profile.verify}} | approval: ${{profile.approval}}`])));rows('authority-list',[["Create starters",payload.authority.can_create_starters?'allowed':'denied'],["Record exact savings",payload.authority.can_record_exact_savings_pairs?'allowed':'denied'],["Approve bounded mission",payload.authority.can_record_mission_execution_decision?'allowed':'denied'],["Deploy / publish / sign",'denied until a route is selected and separately approved'],["Credentials / connectors / messages",'denied']]);syncDashboardLivePanels(payload);dashboardTelemetryAvailable=true;syncDashboardDecisionControls();return payload;}}catch(error){{dashboardTelemetryAvailable=false;const message=String(error);for(const id of ['stat-stages','stat-first-pass','stat-runs','stat-flow'])document.getElementById(id).textContent='unavailable';ensurePriorRunPanel();for(const id of 'activity-list savings-list product-list slice-list mission-list proof-list reviewed-proof comparison-list pack-list deployment-list authority-list previous-run-list'.split(' '))rows(id,[['Status',message]]);renderTraceEvaluation({{state:'UNAVAILABLE',metrics:{{}},next_actions:['Refresh.']}});renderContextValue({{state:'UNAVAILABLE'}});if(studioMemoryAutoRefresh)renderStudioMemory({{}});document.getElementById('dashboard-stop').disabled=true;document.getElementById('dashboard-live-result').textContent=message;syncDashboardDecisionControls();}}finally{{dashboardRefreshInFlight=null;}}}})();return dashboardRefreshInFlight;}}
+function refreshDashboard(){{ensureLiveControls();if(dashboardRefreshInFlight)return dashboardRefreshInFlight;const refreshId=++dashboardRefreshSequence;dashboardRefreshInFlight=(async()=>{{try{{const response=await fetch('/api/dashboard',{{headers:{{'X-Factory-Studio-Token':token}}}});const payload=await response.json();if(!response.ok)throw new Error('dashboard unavailable');const summary=payload.meter.summary||{{}};const activity=payload.meter.activity||{{}};const flow=summary.flow||{{}};const firstPass=flow.first_pass_gate_rate?.value;document.getElementById('stat-stages').textContent=textValue(summary.stages_measured);document.getElementById('stat-first-pass').textContent=firstPass===null||firstPass===undefined?'not available':`${{(firstPass*100).toFixed(1)}}%`;document.getElementById('stat-runs').textContent=textValue(activity.runs_observed);document.getElementById('stat-flow').textContent=flow.flow_efficiency===null||flow.flow_efficiency===undefined?'not available':`${{(flow.flow_efficiency*100).toFixed(1)}}%`;const paired=payload.savings||{{}};rows('savings-list',[["Exact pairs",textValue(paired.pairs)],["Time saved",textValue(paired.time?.saved_total,' ms')],["Tokens saved",textValue(paired.tokens?.saved_total)],["Productivity",paired.productivity?.gain_rate===null||paired.productivity?.gain_rate===undefined?(paired.productivity?.reason||'withheld'):`${{(paired.productivity.gain_rate*100).toFixed(1)}}%`]]);renderContextValue(payload.context_engine);renderTraceEvaluation(payload.trace_evaluation);renderDecisions(payload.decisions_in_force);renderBrickDepth(payload.prestige,payload.appforge);approvalRows(payload.missions,refreshId);rows('product-list',payload.products.map(item=>[`${{item.project}} | ${{item.requirements}} requirements | ${{item.slice_count}} slices`,`${{item.status}} | journey: ${{item.journeys[0]||'missing'}} | gaps: ${{item.blocking_gaps}} blocking, ${{item.advisory_gaps}} advisory`]));rows('slice-list',payload.slice_queue.map(item=>[`${{item.id}} | priority ${{textValue(item.priority)}}`,`${{item.theme}} | ${{item.risk}} risk | dependencies ${{item.depends_on.length}}`]));rows('mission-list',payload.missions.map(item=>[`${{item.id}} | ${{item.decision}}`,`${{item.branch||'branch unavailable'}} | ${{item.completion}}`]));rows('proof-list',payload.proof_timeline.map(item=>[`${{item.requirement_id}} -> ${{item.slice_id}} -> ${{item.mission_id}}`,item.receipt?`receipt: ${{item.receipt}}`:`${{item.test_state}}; receipt pending`]));const reviewed=payload.latest_reviewed_proof||{{}};rows('reviewed-proof',reviewed.receipt?[['Recorded outcome',reviewed.status],['Source',reviewed.source],['Receipt',reviewed.receipt],['SHA-256',reviewed.receipt_sha256]]:[['Status',reviewed.status==='NO_RECEIPT'?'No reviewed proof recorded.':'Unavailable']]);const compare=payload.receipt_comparison;rows('comparison-list',compare.status==='compared'?[["Run",`${{compare.previous.run_id}} -> ${{compare.current.run_id}}`],["Wall delta",`${{compare.delta.wall_ms}} ms`],["Token delta",String(compare.delta.tokens)],["Failed-stage delta",String(compare.delta.failed_stages)]]:[["Status","Two run IDs are required before comparison."]]);rows('pack-list',payload.packs.map(pack=>[`${{pack.target_kind}} ${{pack.version}}`,pack.valid&&pack.signature_verified?`verified; ${{pack.mutations_rejected}}/${{pack.mutations_attempted}} mutations rejected`:'invalid']));rows('deployment-list',payload.packs.flatMap(pack=>pack.deployment_profiles.map(profile=>[`${{pack.target_kind}}: ${{profile.label}}`,`${{profile.verify}} | approval: ${{profile.approval}}`])));rows('authority-list',[["Create starters",payload.authority.can_create_starters?'allowed':'denied'],["Record exact savings",payload.authority.can_record_exact_savings_pairs?'allowed':'denied'],["Approve bounded mission",payload.authority.can_record_mission_execution_decision?'allowed':'denied'],["Deploy / publish / sign",'denied until a route is selected and separately approved'],["Credentials / connectors / messages",'denied']]);syncDashboardLivePanels(payload);dashboardTelemetryAvailable=true;syncDashboardDecisionControls();return payload;}}catch(error){{dashboardTelemetryAvailable=false;const message=String(error);for(const id of ['stat-stages','stat-first-pass','stat-runs','stat-flow'])document.getElementById(id).textContent='unavailable';ensurePriorRunPanel();for(const id of 'activity-list savings-list product-list slice-list mission-list proof-list reviewed-proof comparison-list pack-list deployment-list authority-list previous-run-list'.split(' '))rows(id,[['Status',message]]);renderTraceEvaluation({{state:'UNAVAILABLE',metrics:{{}},next_actions:['Refresh.']}});renderContextValue({{state:'UNAVAILABLE'}});if(studioMemoryAutoRefresh)renderStudioMemory({{}});document.getElementById('dashboard-stop').disabled=true;document.getElementById('dashboard-live-result').textContent=message;syncDashboardDecisionControls();}}finally{{dashboardRefreshInFlight=null;}}}})();return dashboardRefreshInFlight;}}
 let dashboardAutoRefresh=true;
 function ensureLiveControls(){{if(document.getElementById('dashboard-refresh'))return;const panel=document.getElementById('activity-list').parentElement;const controls=document.createElement('div');controls.className='mini-actions';controls.setAttribute('aria-label','Live activity controls');const refresh=document.createElement('button');refresh.id='dashboard-refresh';refresh.type='button';refresh.textContent='Refresh now';const auto=document.createElement('button');auto.id='dashboard-auto-refresh';auto.type='button';auto.setAttribute('aria-pressed','true');auto.textContent='Auto-refresh on';const stop=document.createElement('button');stop.id='dashboard-stop';stop.type='button';stop.disabled=true;stop.textContent='Request safe stop';const result=document.createElement('div');result.id='dashboard-live-result';result.setAttribute('role','status');result.textContent='Polling local telemetry every second.';refresh.onclick=()=>refreshDashboard();auto.onclick=event=>{{dashboardAutoRefresh=!dashboardAutoRefresh;event.currentTarget.setAttribute('aria-pressed',String(dashboardAutoRefresh));event.currentTarget.textContent=dashboardAutoRefresh?'Auto-refresh on':'Auto-refresh off';}};stop.onclick=async()=>{{if(!window.confirm('Request a cooperative stop for the active local assembly? It cannot publish, deploy, sign, or contact external services.'))return;const response=await fetch('/api/activity/stop',{{method:'POST',headers:{{'Content-Type':'application/json','X-Factory-Studio-Token':token}},body:JSON.stringify({{action:'request-stop'}})}});const payload=await response.json();result.textContent=response.ok?'Stop requested. The current stage will stop at its next local heartbeat.':`${{payload.code||'STOP_FAILED'}}: ${{payload.message||'request rejected'}}`;await refreshDashboard();}};controls.append(refresh,auto,stop);panel.append(controls,result);}}
 function ensurePriorRunPanel(){{if(document.getElementById('previous-run-list'))return;const grid=document.querySelector('#dashboard .dash-grid');if(!grid)return;const panel=document.createElement('section');panel.className='panel';const heading=document.createElement('h3');heading.textContent='Prior measured runs';const note=document.createElement('p');note.className='muted';note.textContent='Append-only meter receipts. A recorded stage is not inferred to be a successful release.';const list=document.createElement('div');list.id='previous-run-list';list.className='data-list';panel.append(heading,note,list);grid.appendChild(panel);}}
@@ -2500,6 +2691,7 @@ async function loadStudioMemory(){{ensureStudioMemoryPanel();try{{const response
 function syncDashboardLivePanels(payload){{const live=payload.live_activity||{{}};const activeStage=live.current_stage?`${{live.current_stage.module}}:${{live.current_stage.stage}}`:'none';rows('activity-list',[['Operation',live.available?`${{live.status||'unknown'}} · ${{live.feature||'local workspace'}}`:'idle - no active local assembly'],['Current stage',activeStage],['Elapsed',live.elapsed_ms===null||live.elapsed_ms===undefined?'not available':`${{live.elapsed_ms}} ms`],['Completed / failed / skipped',live.available?`${{live.completed_stages||0}} / ${{live.failed_stages||0}} / ${{live.skipped_stages||0}}`:'not available'],['Latest heartbeat',live.heartbeat_at||'not available']]);const stop=document.getElementById('dashboard-stop');if(stop)stop.disabled=live.status!=='active';const result=document.getElementById('dashboard-live-result');if(result)result.textContent=`Updated ${{new Date().toLocaleTimeString()}} · local telemetry only`;ensurePriorRunPanel();const runs=Array.isArray(payload.recent_runs)?payload.recent_runs:[];rows('previous-run-list',runs.length?runs.map(run=>[`${{run.feature||'feature unavailable'}} · ${{run.outcome}}`,`${{run.stages_recorded}} stages · ${{run.wall_ms}} ms · tokens ${{run.tokens}} (${{(run.token_quality||[]).join(', ')||'unknown'}}) · failed stages ${{run.failed_stages}}`]):[['Status','No measured run IDs have been recorded yet.']]);if(studioMemoryAutoRefresh)renderStudioMemory(payload.developer_memory);}}
 setInterval(()=>{{if(mode==='dashboard'&&dashboardAutoRefresh)refreshDashboard();}},1000);refreshDashboard();
 function addText(className,text){{const el=document.createElement('div');el.className=className;el.textContent=text;result.appendChild(el);return el;}}
+addDeliveryEvidencePanel();
 function renderFailure(payload){{result.className='error';result.textContent='';addText('result-title',`${{payload.code||'FAILED'}} at ${{payload.failure?.point_of_failure||'workflow'}}`);addText('result-row',payload.failure?.why||payload.message||'The workflow failed.');addText('result-row',`Next: ${{payload.failure?.next_action||'Inspect the failure evidence and retry.'}}`);}}
 function decideDashboardMission(item,decision){{if(dashboardDecisionBusy||dashboardDecisionDraft)return;dashboardDecisionDraft={{item,decision,rationale:'',error:''}};approvalRows(dashboardMissionSnapshot);}}
 function cancelDashboardMissionDecision(){{if(dashboardDecisionBusy)return;dashboardDecisionDraft=null;approvalRows(dashboardMissionSnapshot);refreshDashboard();}}
@@ -2564,7 +2756,9 @@ async function resumeGuided(){{const saved=readGuidedBookmark();if(!saved)return
 function guidedButton(label,action){{const control=document.createElement('button');control.type='button';control.textContent=label;control.onclick=action;result.appendChild(control);return control;}}
 function validateGuidedAnswer(input){{if(input.value.trim())return true;input.setCustomValidity('Choose an answer or write your own before continuing.');input.focus();input.reportValidity();return false;}}
 function guidedStepper(answers,save){{let active=0;const progress=document.createElement('p');progress.className='result-row';progress.setAttribute('aria-live','polite');result.insertBefore(progress,answers[0].field);const back=guidedButton('Back',()=>show(active-1));const next=guidedButton('Next question',()=>{{if(validateGuidedAnswer(answers[active].input))show(active+1);}});function show(index){{active=index;answers.forEach((row,i)=>row.field.hidden=i!==active);progress.textContent=`Question ${{active+1}} of ${{answers.length}} in this step`;back.hidden=active===0;next.hidden=active===answers.length-1;save.hidden=active!==answers.length-1;}}show(0);}}
-function guidedAnswerOptions(question){{const choices={{
+function guidedAnswerOptions(question){{
+if(question.return_to==='intake_grill')return question.options||[];
+const choices={{
 'Q-REQUIREMENTS':['REQ-CORE: The user must create, view, edit, and delete their own records.','REQ-CORE: The user must submit an input and receive a reviewable result.','REQ-CORE: The operator must review a prioritized list and export a selected report.'],
 'Q-ACTORS':['User: performs the main task. Owner: approves irreversible actions.','Operator: reviews results. Reviewer: independently checks evidence. Owner: approves release.','Workspace member: manages their own records. Administrator: manages access.'],
 'Q-OUTCOMES':['The primary user completes the main task within five minutes; validate this target with users.','At least 9 of 10 trial users complete the primary task without assistance; measure before claiming success.','Record task completion and errors first; the target remains undecided until a baseline is measured.'],
@@ -2577,7 +2771,14 @@ function guidedAnswerOptions(question){{const choices={{
 }};if(question.id.startsWith('Q-UX-')){{const state=question.id.slice(5).toLowerCase();const states={{loading:['Show progress and keep the layout stable.','Show the current step and offer cancellation where safe.'],empty:['Explain how to add the first item.','Show a clearly labelled example and a button to create a real item.'],error:['Preserve the draft, explain the problem, and offer retry.','Keep the last safe result and provide a safe recovery action.'],success:['Confirm what completed and show the next useful action.','Show the saved result and how to review or undo it where possible.'],permission:['Explain the required role and how to request access.','Hide private data and provide a safe route back.'],offline:['Preserve read-only cached data and explain how to reconnect.','Preserve the draft locally and require reconnection before submission.'],recovery:['Resume the interrupted action without duplication.','Restore the last safe draft and require confirmation before retry.'],accessibility:['Expose control names, roles, keyboard focus order, and status announcements.','Support keyboard operation, visible focus, readable contrast, and associated form errors.']}};return (states[state]||['Explain the current state and the next safe action.']).map(answer=>`${{state}}: ${{answer}}`);}}return choices[question.id]||['This decision needs clarification from the product owner before implementation.'];}}
 function guidedAnswerFormat(question){{if(question.id==='Q-ACTORS')return ' Use Role: responsibility, for example Operator: reviews signals.';if(question.id.startsWith('Q-UX-'))return ` Begin with ${{question.id.slice(5).toLowerCase()}}: followed by the visible state and next safe action.`;return '';}}
 async function sendGuided(body){{if(guidedBusy)return null;guidedBusy=true;const generation=guidedGeneration,requestedMode=mode;button.disabled=true;const controls=[...result.querySelectorAll('button')];controls.forEach(control=>control.disabled=true);try{{const response=await fetch('/api/product-grill',{{method:'POST',headers:{{'Content-Type':'application/json','X-Factory-Studio-Token':token}},body:JSON.stringify(body)}});const payload=await response.json();if(generation!==guidedGeneration||mode!==requestedMode)return null;if(!response.ok){{renderFailure(payload);return null;}}return payload;}}catch(error){{if(generation===guidedGeneration&&mode===requestedMode)renderFailure({{code:'NETWORK_ERROR',message:String(error)}});return null;}}finally{{guidedBusy=false;button.disabled=false;controls.forEach(control=>control.disabled=false);}}}}
-function renderGuided(payload){{saveGuidedBookmark(payload);guidedSession=payload.session;guidedConfirmation=null;guidedDraft=payload;currentMission=null;result.className='';result.textContent='';addText('result-title',payload.status==='ready_for_confirmation'?'Review your PRD before confirming':'Clarify your product, one decision at a time');addText('result-row','Choose a starting point, then edit it to fit your app. Choices are examples, not verified facts. Your answers become the PRD; confirmation does not approve execution or release.');const preview=document.createElement('details');preview.open=payload.status==='ready_for_confirmation';const summary=document.createElement('summary');summary.textContent='Review the exact current PRD';const source=document.createElement('pre');source.style.whiteSpace='pre-wrap';source.style.overflowWrap='anywhere';source.textContent=payload.source_text;preview.append(summary,source);result.appendChild(preview);addText('result-row',`PRD SHA-256: ${{payload.source_sha256}}`);const answers=[];payload.questions.forEach((question,index)=>{{const field=document.createElement('div');field.className='field';const label=document.createElement('label');const input=document.createElement('textarea');input.id=`guided-answer-${{index}}`;input.maxLength=2000;label.htmlFor=input.id;label.textContent=question.title;const explanation=document.createElement('p');explanation.className='result-row';explanation.textContent=question.prompt;const hint=document.createElement('p');hint.className='result-row';hint.textContent=`Suggested starting point: ${{question.recommendation}}${{guidedAnswerFormat(question)}}`;input.setAttribute('aria-describedby',`guided-hint-${{index}}`);hint.id=`guided-hint-${{index}}`;const choiceLabel=document.createElement('label');const choice=document.createElement('select');choice.id=`guided-choice-${{index}}`;choiceLabel.htmlFor=choice.id;choiceLabel.textContent='Choose a starting point or write your own';const custom=document.createElement('option');custom.value='';custom.textContent='Custom answer / edit a choice';choice.appendChild(custom);guidedAnswerOptions(question).forEach((answer,optionIndex)=>{{const option=document.createElement('option');option.value=String(optionIndex);option.textContent=answer;choice.appendChild(option);}});choice.setAttribute('aria-describedby',hint.id);choice.onchange=()=>{{if(choice.value!=='')input.value=guidedAnswerOptions(question)[Number(choice.value)];input.setCustomValidity('');input.focus();}};input.addEventListener('input',()=>{{choice.value='';input.setCustomValidity('');}});field.append(label,explanation,hint,choiceLabel,choice,input);result.appendChild(field);answers.push({{question,input,field}});}});if(payload.deferred_questions.length)addText('result-row',`${{payload.deferred_questions.length}} dependent questions will follow after these decisions.`);if(answers.length){{const save=guidedButton('Save my answers',async()=>{{const invalid=answers.find(row=>!row.input.value.trim());if(invalid){{invalid.field.hidden=false;validateGuidedAnswer(invalid.input);return;}}const rows=answers.filter(row=>row.input.value.trim()).map(row=>({{question_id:row.question.id,answer:row.input.value}}));if(!rows.length){{answers[0].input.focus();answers[0].input.setCustomValidity('Write at least one answer.');answers[0].input.reportValidity();answers[0].input.oninput=()=>answers[0].input.setCustomValidity('');return;}}const next=await sendGuided({{action:'product-grill-answer',session_path:guidedSession.path,session_sha256:guidedSession.session_sha256,answers:rows}});if(next)renderGuided(next);}});guidedStepper(answers,save);}}else if(payload.status==='ready_for_confirmation')guidedButton('Confirm this PRD',confirmGuided);else if(payload.status==='deep_review_required')guidedButton('Continue with deeper questions',async()=>{{const next=await sendGuided({{action:'product-grill-start',prompt:payload.source_text,name:document.getElementById('name').value,mode:'deep'}});if(next)renderGuided(next);}});renderAgentHandoff(payload.agent_handoff);result.scrollIntoView({{block:'start'}});}}
+function renderGuided(payload){{saveGuidedBookmark(payload);guidedSession=payload.session;guidedConfirmation=null;guidedDraft=payload;currentMission=null;result.className='';result.textContent='';addText('result-title',payload.status==='ready_for_confirmation'?'Review your PRD before confirming':'Clarify your product, one decision at a time');addText('result-row','Choose a starting point, then edit it to fit your app. Choices are examples, not verified facts. Your answers become the PRD; confirmation does not approve execution or release.');const preview=document.createElement('details');preview.open=payload.status==='ready_for_confirmation';const summary=document.createElement('summary');summary.textContent='Review the exact current PRD';const source=document.createElement('pre');source.style.whiteSpace='pre-wrap';source.style.overflowWrap='anywhere';source.textContent=payload.source_text;preview.append(summary,source);result.appendChild(preview);addText('result-row',`PRD SHA-256: ${{payload.source_sha256}}`);const answers=[];payload.questions.forEach((question,index)=>{{const field=document.createElement('div');field.className='field';const label=document.createElement('label');const input=document.createElement('textarea');input.id=`guided-answer-${{index}}`;input.maxLength=2000;if(question.gap_code==='SPEC_EXAMPLE')input.placeholder='Given …\\nWhen …\\nThen …';label.htmlFor=input.id;label.textContent=question.return_to==='intake_grill'?'SpecLine · '+question.title:question.title;const explanation=document.createElement('p');explanation.className='result-row';explanation.textContent=question.prompt;const hint=document.createElement('p');hint.className='result-row';hint.textContent=`Suggested starting point: ${{question.recommendation}}${{guidedAnswerFormat(question)}}`;input.setAttribute('aria-describedby',`guided-hint-${{index}}`);hint.id=`guided-hint-${{index}}`;const choiceLabel=document.createElement('label');const choice=document.createElement('select');choice.id=`guided-choice-${{index}}`;choiceLabel.htmlFor=choice.id;choiceLabel.textContent='Choose a starting point or write your own';const custom=document.createElement('option');custom.value='';custom.textContent='Custom answer / edit a choice';choice.appendChild(custom);guidedAnswerOptions(question).forEach((answer,optionIndex)=>{{const option=document.createElement('option');option.value=String(optionIndex);option.textContent=answer;choice.appendChild(option);}});choice.setAttribute('aria-describedby',hint.id);choice.onchange=()=>{{if(choice.value!=='')input.value=guidedAnswerOptions(question)[Number(choice.value)];input.setCustomValidity('');input.focus();}};input.addEventListener('input',()=>{{choice.value='';input.setCustomValidity('');}});field.append(label,explanation,hint);if(choice.options.length>1)field.append(choiceLabel,choice);field.append(input);result.appendChild(field);answers.push({{question,input,field}});}});if(payload.deferred_questions.length)addText('result-row',`${{payload.deferred_questions.length}} dependent questions will follow after these decisions.`);if(answers.length){{const save=guidedButton('Save my answers',async()=>{{const invalid=answers.find(row=>!row.input.value.trim());if(invalid){{invalid.field.hidden=false;validateGuidedAnswer(invalid.input);return;}}const rows=answers.filter(row=>row.input.value.trim()).map(row=>({{question_id:row.question.id,answer:row.input.value}}));if(!rows.length){{answers[0].input.focus();answers[0].input.setCustomValidity('Write at least one answer.');answers[0].input.reportValidity();answers[0].input.oninput=()=>answers[0].input.setCustomValidity('');return;}}const next=await sendGuided({{action:'product-grill-answer',session_path:guidedSession.path,session_sha256:guidedSession.session_sha256,answers:rows}});if(next)renderGuided(next);}});guidedStepper(answers,save);if(payload.ready_slice)showIndependentSlice(payload.ready_slice);}}else if(payload.status==='ready_for_confirmation')guidedButton('Confirm this PRD',confirmGuided);else if(payload.status==='deep_review_required')guidedButton('Continue with deeper questions',async()=>{{const next=await sendGuided({{action:'product-grill-start',prompt:payload.source_text,name:document.getElementById('name').value,mode:'deep'}});if(next)renderGuided(next);}});renderAgentHandoff(payload.agent_handoff);result.scrollIntoView({{block:'start'}});}}
+function showIndependentSlice(slice){{
+  addText('result-row','Independent work can be planned now. Unanswered questions stay open. Resume the interview to continue.');
+  guidedButton('Plan only '+slice.requirements.join(', '),async()=>{{
+    const next=await sendGuided({{action:'product-grill-plan-slice',session_path:guidedSession.path,session_sha256:guidedSession.session_sha256,slice_id:slice.id,confirmed:true}});
+    if(next){{renderMission(next);addText('result-row','Only this slice is planned. The full PRD still needs your review.');}}
+  }});
+}}
 async function confirmGuided(){{const payload=await sendGuided({{action:'product-grill-confirm',session_path:guidedSession.path,session_sha256:guidedSession.session_sha256,confirmed:true}});if(!payload)return;guidedConfirmation=payload.confirmation;result.textContent='';addText('result-title','PRD confirmed. Prepare the first mission.');addText('result-row',`Confirmed PRD: ${{payload.source_sha256}}`);addText('result-row','The next step prepares a bounded mission for separate execution approval.');guidedButton('Compile reviewed PRD',compileGuided);}}
 async function compileGuided(){{const payload=await sendGuided({{action:'product-guided-compile',confirmation_path:guidedConfirmation.path,confirmation_sha256:guidedConfirmation.sha256,owner:document.getElementById('owner').value,executor:document.getElementById('executor').value,resolution_mode:document.getElementById('resolution-mode').value}});if(payload)renderMission(payload);}}
 document.getElementById('resume-guided').onclick=resumeGuided;
@@ -2650,33 +2851,324 @@ def _janitor_html(token: str) -> str:
     return source.replace("__JANITOR_TOKEN__", json.dumps(token))
 
 
+def _linear_integration_html(token: str) -> str:
+    source = (
+        Path(__file__).with_name("studio_integrations.html").read_text(encoding="utf-8")
+    )
+    return source.replace("__FACTORY_STUDIO_TOKEN__", json.dumps(token))
+
+
+_TRACKER_WORK = threading.Lock()
+
+
+def _studio_tracker_target(provider, payload):
+    """Use the operator's pinned site. The browser never supplies an origin or a secret."""
+    from . import integrations as api
+
+    if provider == "linear":
+        alias = api._linear_alias(payload["connection"])
+        state = api.linear_connection_status(alias)
+        if state.get("state") not in ("CONNECTED", "EXPIRED"):
+            raise StudioRequestError(
+                "CONNECTION_REQUIRED", "Connect Linear or check the saved name.", 409
+            )
+        return {"connection": alias}
+    site = os.environ.get("FACTORY_JIRA_SITE", "").strip().rstrip("/")
+    try:
+        api._issue_target("jira", "CF-1", site)
+        api._issue_credentials("jira")
+    except api.IssueIntegrationError as exc:
+        raise StudioRequestError(
+            "JIRA_SETUP_REQUIRED",
+            "Set FACTORY_JIRA_SITE, FACTORY_JIRA_EMAIL and FACTORY_JIRA_TOKEN on the Studio host and restart Studio.",
+            409,
+        ) from exc
+    return {"site": site}
+
+
+def _tracker_import(root, provider, target, issue, criteria):
+    from . import integrations as api
+
+    site = target.get("site", "")
+    api._issue_target(provider, issue, site)
+    grant = (
+        api.use_linear_connection(target["connection"])
+        if provider == "linear"
+        else nullcontext()
+    )
+    with grant:
+        saved = api.import_issue(
+            root,
+            provider,
+            issue,
+            site=site,
+            criteria=criteria,
+            web=target.get("web", False),
+        )
+    result = {"state": "IMPORTED", "receipt": saved["path"], "issue": issue}
+    if criteria:
+        result["command"] = (
+            f"factory issues draft --imported .factory/issues/import-{saved['sha256']}.json"
+            " --contract checks.json --observations observations.json --json"
+        )
+    return result
+
+
+def _tracker_preview(root, provider, target, payload):
+    from .integrations import sync_proof_issues
+
+    fields = ("team",) if provider == "linear" else ("project", "issue_type")
+    options = {key: payload[key] for key in (*fields, "completed_state")}
+    saved = sync_proof_issues(root, provider=provider, apply=False, **target, **options)
+    counts = Counter(row["action"] for row in saved["actions"])
+    # Only copy the validated, non-mutating preview. User input is never executed.
+    argv = (
+        ["--connection", target["connection"], "--team", options["team"]]
+        if provider == "linear"
+        else [
+            "--provider",
+            "jira",
+            "--expert-token",
+            "--site",
+            target["site"],
+            "--project",
+            options["project"],
+            "--issue-type",
+            options["issue_type"],
+        ]
+    )
+    return {
+        "command": " ".join(
+            [
+                "factory",
+                "issues",
+                "sync",
+                *argv,
+                "--completed-state",
+                options["completed_state"],
+                "--json",
+            ]
+        ),
+        "state": saved["state"],
+        "receipt": saved["path"],
+        "head": saved["head"][:12],
+        "track": counts["PROPOSE_TRACK"],
+        "verify": counts["PROPOSE_VERIFY_CLOSE"],
+        "review": saved["review_required"],
+        "gate": saved["proof_outcome"],
+    }
+
+
+def _tracker_inputs(payload):
+    fields = payload.copy()
+    criteria = (
+        fields.pop("criteria", [])
+        if fields.get("action") in ("import", "web-import")
+        else []
+    )
+    if (
+        not isinstance(criteria, list)
+        or len(criteria) > 64
+        or not all(isinstance(c, str) and 0 < len(c.strip()) <= 2048 for c in criteria)
+        or not all(
+            isinstance(v, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", v)
+            for v in fields.values()
+        )
+    ):
+        raise StudioRequestError(
+            "TRACKER_REQUEST_INVALID",
+            "Check the fields and enter one criterion per line.",
+        )
+    return fields, criteria
+
+
+def _tracker_read(root, provider, action, payload, criteria):
+    from . import integrations as api
+
+    if action == "destinations":
+        return {
+            "state": "DESTINATIONS",
+            "choices": api.linear_issue_destinations(payload["connection"]),
+        }
+    if action == "connect":
+        return api.jira_web_connect(root)
+    if action == "web-import":
+        site = "https://" + payload["tenant"] + ".atlassian.net"
+        return _tracker_import(
+            root, provider, {"site": site, "web": True}, payload["issue"], criteria
+        )
+    target = _studio_tracker_target(provider, payload)
+    if action == "status":
+        return {"state": "CONFIGURED", **target}
+    if action == "import":
+        return _tracker_import(root, provider, target, payload["issue"], criteria)
+    return _tracker_preview(root, provider, target, payload)
+
+
+def _studio_tracker_request(root, payload):
+    payload, criteria = _tracker_inputs(payload)
+    provider = payload.get("provider")
+    action = payload.get("action")
+    fields = {"action", "provider"}
+    if provider == "linear":
+        fields.add("connection")
+    if action == "web-import":
+        fields.update({"issue", "tenant"})
+    elif action == "import":
+        fields.add("issue")
+    elif action == "preview":
+        fields.add("completed_state")
+        fields.update({"team"} if provider == "linear" else {"project", "issue_type"})
+    common = ("status", "preview", "import")
+    valid = (provider == "linear" and action in (*common, "destinations")) or (
+        provider == "jira" and action in (*common, "connect", "web-import")
+    )
+    if not valid or set(payload) != fields:
+        raise StudioRequestError(
+            "TRACKER_REQUEST_INVALID", "Check the provider and required fields."
+        )
+    if not _TRACKER_WORK.acquire(blocking=False):
+        raise StudioRequestError(
+            "TRACKER_BUSY",
+            "A tracker request is already running. Wait for its receipt.",
+            409,
+        )
+    try:
+        return _tracker_read(root, provider, action, payload, criteria)
+    except StudioRequestError:
+        raise
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        message = {
+            "ISSUE_SYNC_REQUIRES_CLEAN_WORKTREE": "Commit or stash changes, then preview again.",
+            "ISSUE_SYNC_CHECKOUT_CHANGED": "The branch changed. Run a fresh preview.",
+            "LINEAR_SYNC_UUID_INVALID": "Enter the team and completed state UUIDs.",
+            "JIRA_CLI_REQUIRED": "Install Atlassian CLI outside this project, restart Studio and choose Connect Jira.",
+            "JIRA_CLI_INCOMPLETE": "Jira did not complete the request. Check the Atlassian CLI sign-in, site and ticket permissions.",
+            "JIRA_SITE_MISMATCH": "The returned ticket did not match the Jira site. Select the correct site in Atlassian CLI.",
+            "LINEAR_DESTINATIONS_INCOMPLETE": "The team list is incomplete. Enter the team and state IDs directly.",
+            "ISSUE_IDENTIFIER_INVALID": "Use the issue key, for example APP-123.",
+            "ISSUE_SYNC_REQUIRES_REPO_ROOT": "Start Studio at the Git repository root.",
+        }.get(
+            str(exc).split(":")[0],
+            "Check the tracker permissions, project and identifiers, then retry.",
+        )
+        raise StudioRequestError("TRACKER_UNAVAILABLE", message, 422) from exc
+    finally:
+        _TRACKER_WORK.release()
+
+
+def _linear_connection_from_studio(payload: dict[str, Any]) -> dict[str, Any]:
+    from .integrations import (
+        IssueIntegrationError,
+        connect_linear_connection,
+        linear_connection_status,
+    )
+
+    action, alias = payload.get("action"), payload.get("connection")
+    enable_sync = payload.get("enable_sync", False)
+    if action not in ("status", "connect") or type(enable_sync) is not bool:
+        raise StudioRequestError(
+            "LINEAR_REQUEST_INVALID", "Choose a Linear connection action."
+        )
+    try:
+        current = linear_connection_status(alias)
+        if action == "connect":
+            if current["state"] != "NOT_CONNECTED":
+                raise StudioRequestError(
+                    "LINEAR_CONNECTION_EXISTS",
+                    "Use a new connection name or disconnect the saved grant with Factory CLI.",
+                    409,
+                )
+            if not _LINEAR_CONSENT_LOCK.acquire(blocking=False):
+                raise StudioRequestError(
+                    "LINEAR_CONSENT_BUSY",
+                    "Complete the open Linear consent before retrying.",
+                    409,
+                )
+            try:
+                connect_linear_connection(
+                    alias, enable_sync=enable_sync, announce=False
+                )
+                current = linear_connection_status(alias)
+            finally:
+                _LINEAR_CONSENT_LOCK.release()
+    except IssueIntegrationError as exc:
+        errors = {
+            "LINEAR_CONNECTION_INVALID": "Enter a connection name using letters, numbers, dots, underscores or hyphens.",
+            "LINEAR_SECURE_VAULT_UNAVAILABLE": "Install the Factory issues extra and unlock your operating system’s secure vault.",
+        }
+        message = errors.get(
+            str(exc),
+            "Linear connection could not be completed. Check the connection before retrying.",
+        )
+        raise StudioRequestError("LINEAR_CONNECTION_FAILED", message, 422) from exc
+    except StudioRequestError:
+        raise
+    except (ValueError, OSError) as exc:
+        raise StudioRequestError(
+            "LINEAR_CONNECTION_FAILED",
+            "Linear consent did not complete. Check the connection before retrying.",
+            422,
+        ) from exc
+    return {
+        "connection": current["connection"],
+        "state": current["state"],
+        "sync_enabled": current.get("sync_enabled") is True,
+    }
+
+
 class _StudioHandler(BaseHTTPRequestHandler):
     server_version = "FactoryStudio/1"
     studio_root = Path(".")
     studio_token = ""
     activity_entrypoint = False
     status_payload: dict[str, Any] = {}
+    frame_ancestors = "'none'"
+    image_sources = "'self'"
 
-    def _headers(self, status: int, content_type: str, content_length: int = 0) -> None:
+    def _headers(
+        self,
+        status: int,
+        content_type: str,
+        content_length: int = 0,
+        *,
+        etag: str | None = None,
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(content_length))
+        if etag is not None:
+            self.send_header("ETag", etag)
         self.send_header("Cache-Control", "no-store")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; "
+            f"img-src {self.image_sources}; frame-ancestors {self.frame_ancestors}",
         )
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
+        if self.frame_ancestors == "'none'":
+            self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         if self.close_connection:
             self.send_header("Connection", "close")
         self.end_headers()
 
     def _json(self, status: int, value: dict[str, Any]) -> None:
-        body = json.dumps(value, sort_keys=True).encode("utf-8")
-        self._headers(status, "application/json; charset=utf-8", len(body))
-        self.wfile.write(body)
+        self._json_body(status, json.dumps(value, sort_keys=True).encode("utf-8"))
+
+    def _json_body(self, status: int, body: bytes, tag: str | None = None) -> None:
+        unchanged = tag is not None and self.headers.get("If-None-Match") == tag
+        self._headers(
+            304 if unchanged else status,
+            "application/json; charset=utf-8",
+            len(body),
+            etag=tag,
+        )
+        if not unchanged:
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                self.close_connection = True  # Client closed a pending status read.
 
     def _error(self, status: int, code: str, message: str) -> None:
         self._json(
@@ -2694,6 +3186,14 @@ class _StudioHandler(BaseHTTPRequestHandler):
             self.headers.get("X-Factory-Studio-Token", ""), self.studio_token
         )
 
+    def _has_local_host(self) -> bool:
+        hosts = self.headers.get_all("Host") or []
+        port = self.server.server_port
+        return len(hosts) == 1 and hosts[0] in {
+            f"{LOOPBACK_HOST}:{port}",
+            f"localhost:{port}",
+        }
+
     def _serve_favicon(self) -> None:
         self._headers(204, "image/x-icon")
 
@@ -2703,6 +3203,9 @@ class _StudioHandler(BaseHTTPRequestHandler):
         return janitor_workspace_summary(root)
 
     def _serve_html(self, renderer: Callable[[str], str]) -> None:
+        if not self._has_local_host():
+            self._error(403, "ORIGIN_REJECTED", "Use the local Studio URL")
+            return
         body = renderer(self.studio_token).encode("utf-8")
         self._headers(200, "text/html; charset=utf-8", len(body))
         self.wfile.write(body)
@@ -2717,13 +3220,21 @@ class _StudioHandler(BaseHTTPRequestHandler):
         payload["listener"] = {**payload["listener"], "port": self.server.server_port}
         self._json(200, payload)
 
-    def _serve_token_json(self, operation: Callable[[Path], dict[str, Any]]) -> None:
+    def _serve_token_json(
+        self, operation: Callable[[Path], dict[str, Any] | tuple[bytes, str]]
+    ) -> None:
         if not self._has_valid_token():
             self._error(403, "TOKEN_REQUIRED", "valid Studio session token required")
             return
-        self._json(200, operation(self.studio_root))
+        value = operation(self.studio_root)
+        if isinstance(value, tuple):
+            self._json_body(200, *value)
+        else:
+            self._json(200, value)
 
     def _graph_ops_payload(self, root: Path) -> dict[str, Any]:
+        from .graph_ops import graph_ops_snapshot
+
         payload = graph_ops_snapshot(root)
         stages = MeterLog(root).stages()
         payload["live_telemetry"] = {
@@ -2748,6 +3259,12 @@ class _StudioHandler(BaseHTTPRequestHandler):
             )
         )
 
+    @staticmethod
+    def _graph_ops_html(token: str) -> str:
+        from .graph_ops import graph_ops_html
+
+        return graph_ops_html(token)
+
     def _get_route_handler(self) -> Callable[[], None] | None:
         if self.path == "/activity" or (self.path == "/" and self.activity_entrypoint):
             return self._serve_activity
@@ -2757,8 +3274,9 @@ class _StudioHandler(BaseHTTPRequestHandler):
             return self._serve_audit_asset
         page_routes = {
             "/": _studio_html,
-            "/graph-ops": graph_ops_html,
+            "/graph-ops": self._graph_ops_html,
             "/janitor": _janitor_html,
+            "/integrations": _linear_integration_html,
         }
         renderer = page_routes.get(self.path.split("?", 1)[0])
         if renderer is not None:
@@ -2766,6 +3284,9 @@ class _StudioHandler(BaseHTTPRequestHandler):
         api_routes: dict[str, Callable[[], None]] = {
             "/api/status": self._serve_status,
             "/api/dashboard": lambda: self._serve_token_json(studio_dashboard),
+            "/api/delivery-evidence": lambda: self._serve_token_json(
+                studio_delivery_evidence
+            ),
             "/api/activity": lambda: self._serve_token_json(activity_snapshot),
             "/api/savings": lambda: self._serve_token_json(public_savings_report),
             "/api/developer-memory": lambda: self._serve_token_json(
@@ -2774,17 +3295,20 @@ class _StudioHandler(BaseHTTPRequestHandler):
             "/api/graph-ops": lambda: self._serve_token_json(self._graph_ops_payload),
             "/api/janitor": lambda: self._serve_token_json(self._janitor_payload),
             "/api/studio-audit": lambda: self._serve_token_json(
-                lambda root: deep_scan_projection(root)[0]
+                lambda r: deep_scan_projection(r)[0]
             ),
             "/api/test-report": lambda: self._serve_token_json(read_junit_report),
             "/api/coverage-report": lambda: self._serve_token_json(
-                lambda root: read_runtime_coverage_report(root, include_files=True)
+                lambda r: read_runtime_coverage_report(r, include_files=True)
             ),
         }
         return api_routes.get(self.path)
 
     def do_GET(self) -> None:
         """Serve only the Studio shell and its public boundary status."""
+        if not self._has_local_host():
+            self._error(403, "ORIGIN_REJECTED", "Use the local Studio URL")
+            return
         handler = self._get_route_handler()
         if handler is None:
             self._error(404, "NOT_FOUND", "route not found")
@@ -2812,24 +3336,25 @@ class _StudioHandler(BaseHTTPRequestHandler):
             "/api/activity/stop",
             "/api/studio-audit/prepare",
             "/api/studio-audit/pause",
+            "/api/integrations/linear",
+            "/api/integrations/issues",
         }
 
     def _drain_rejected_body(self, content_length: int) -> None:
-        if 0 < content_length <= MAX_BODY_BYTES:
+        if content_length > 0:
             self.connection.settimeout(UNAUTHORIZED_DRAIN_TIMEOUT_SECONDS)
             try:
-                self.rfile.read(content_length)
+                self.rfile.read(min(content_length, MAX_BODY_BYTES))
             except (TimeoutError, socket.timeout, OSError):
                 pass
 
-    def _reject_unauthorized_post(self) -> None:
-        rejected_length = self._content_length()
-        if rejected_length is None:
-            self.close_connection = True
-            return
-        self._drain_rejected_body(rejected_length)
+    def _reject_post(self, status: int, code: str, message: str) -> None:
+        # Closing with unread request bytes can reset the socket on Windows.
         self.close_connection = True
-        self._error(403, "TOKEN_REQUIRED", "valid Studio session token required")
+        rejected_length = self._content_length()
+        if rejected_length is not None:
+            self._drain_rejected_body(rejected_length)
+            self._error(status, code, message)
 
     def _read_post_payload(self) -> dict[str, Any] | None:
         length = self._content_length()
@@ -2837,6 +3362,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
             return None
         if length <= 0 or length > MAX_BODY_BYTES:
             self.close_connection = True
+            self._drain_rejected_body(length)
             self._error(413, "BODY_LIMIT", f"body must be 1-{MAX_BODY_BYTES} bytes")
             return None
         payload = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -2857,6 +3383,10 @@ class _StudioHandler(BaseHTTPRequestHandler):
             raise StudioRequestError("NO_ACTIVE_ASSEMBLY", str(exc), 409) from exc
 
     def _dispatch_post_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.path == "/api/integrations/issues":
+            return _studio_tracker_request(self.studio_root, payload)
+        if self.path == "/api/integrations/linear":
+            return _linear_connection_from_studio(payload)
         if self.path == "/api/activity/stop":
             return self._stop_activity_from_studio(payload)
         if self.path == "/api/studio-audit/prepare":
@@ -2879,15 +3409,21 @@ class _StudioHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         """Accept one token-bound target creation request within the size limit."""
         if not self._is_post_route():
-            self.close_connection = True
-            self._error(404, "NOT_FOUND", "route not found")
+            self._reject_post(404, "NOT_FOUND", "route not found")
+            return
+        if not self._has_local_host():
+            self._reject_post(403, "ORIGIN_REJECTED", "Use the local Studio URL")
             return
         if not self._has_valid_token():
-            # Consume only a bounded, well-framed request body before closing.
-            # Otherwise Windows may reset a socket that still has unread data,
-            # hiding the deterministic 403 response from the client.
-            self._reject_unauthorized_post()
+            self._reject_post(
+                403, "TOKEN_REQUIRED", "valid Studio session token required"
+            )
             return
+        if self.path in {"/api/integrations/linear", "/api/integrations/issues"}:
+            origins = self.headers.get_all("Origin")
+            if origins and origins != [f"http://{self.headers['Host']}"]:
+                self._reject_post(403, "ORIGIN_REJECTED", "Use the local Studio URL")
+                return
         try:
             payload = self._read_post_payload()
             if payload is None:
@@ -2921,76 +3457,501 @@ class _StudioHandler(BaseHTTPRequestHandler):
         return
 
 
-def _activity_html(token: str) -> str:
-    asset = Path(__file__).with_name("studio_live.html").read_text(encoding="utf-8")
-    return asset.replace("__FACTORY_TOKEN__", json.dumps(token))
+def _appforge_gallery_html(token: str) -> str:
+    return viewer_template("appforge_gallery.html", token)
 
 
-class _ActivityHandler(_StudioHandler):
+_MEDIA_ID = re.compile(r"[A-Za-z0-9._-]{1,120}")
+
+
+@lru_cache(maxsize=1)
+def _disk_viewer_digest(stamps):
+    """Rehash only when the installed files change."""
+    return live._viewer_bundle.__wrapped__()[0]
+
+
+def _disk_build():
+    try:
+        files = (Path(live.__file__).parent / name for name in live._VIEWER_INPUTS)
+        stamps = tuple(
+            (p, s.st_mtime_ns, s.st_size, s.st_ino) for p in files if (s := p.stat())
+        )
+        return _disk_viewer_digest(stamps)
+    except (OSError, ValueError):
+        return None
+
+
+def _viewer_outdated() -> bool:
+    return _disk_build() != live.viewer_fingerprint()
+
+
+def _activity_html(token: str, binding: str = "", scope: str = "") -> str:
+    html = viewer_template("studio_live.html", token)
+    return html.replace("__LIVE_BINDING__", binding).replace("__LIVE_SCOPE__", scope)
+
+
+ACTIVITY_FRAME_ANCESTORS = (
+    "'self' http://127.0.0.1:* http://localhost:* http://[::1]:* "
+    "vscode-webview: vscode-file: tauri: http://tauri.localhost"
+)
+
+
+_FRAME_LOCK = threading.Lock()
+
+
+class _ActivityHandler(_LiveTransport, _StudioHandler):
+    _forbidden_actions = FORBIDDEN_ACTIONS
+
+    def _ops_metrics(self):
+        from .audit_action_refs import static_scan_cache_stats
+        from .ops_telemetry import active_workspace_leases
+
+        return {
+            "scan_cache": static_scan_cache_stats(),
+            "agent_leases": active_workspace_leases(self.studio_root),
+        }
+
+    frame_ancestors = ACTIVITY_FRAME_ANCESTORS
+    image_sources = "'self' blob:"
+
+    def handle(self):
+        with live.app_scope(getattr(self.server, "workflow_scope", None)):
+            super().handle()
+
+    def _scope_pulse(self):
+        """A local invalidation hint. Only a fresh Git comparison can confirm scope."""
+        with _FRAME_LOCK:
+            paths = getattr(self.server, "review_paths", ())
+        if not paths:
+            return None
+        stamps = tuple(map(_review_marker, paths))
+        return hashlib.sha256(str(stamps).encode()).hexdigest()[:16]
+
+    def _staged_pin(self, root, daily):
+        if daily.get("scope", "staged") != "staged":
+            return None
+        with _FRAME_LOCK:
+            paths = getattr(self.server, "review_paths", ())
+        pin = _staged_review_pin(root, paths)
+        return (pin, self._scope_pulse(), daily) if pin else None
+
+    def _conditional_scope(self, root):
+        with _FRAME_LOCK:
+            saved = getattr(self.server, "staged_view", None)
+        if not saved or monotonic() >= saved[0]:
+            return None
+        _, pin, response = saved
+        if self.headers.get("If-None-Match") != response[1]:
+            return None
+        _, daily = live._workspace_operations(root)
+        if pin == self._staged_pin(root, daily or {}):
+            with _FRAME_LOCK:
+                if saved is getattr(self.server, "staged_view", None):
+                    return response
+        return None
+
+    def _context(self, root):
+        from .repo_coordination import _review_git_state
+
+        self._verified_pin = None
+        with _FRAME_LOCK:
+            self.server.staged_view = None
+        try:
+            paths, initial_head = _review_git_state(root, monotonic() + 0.8)
+        except (OSError, ValueError):
+            paths, initial_head = (), None
+        with _FRAME_LOCK:
+            self.server.review_paths = paths
+        _, daily = live._workspace_operations(root)
+        start = self._scope_pulse()
+        pin = self._staged_pin(root, daily or {})
+        view = live._review_context(root, daily or {}, initial_head=initial_head)
+        if start != self._scope_pulse() or (
+            pin and pin != self._staged_pin(root, daily or {})
+        ):
+            view["state"] = "changed"
+        elif start is None and view["state"] == "match":
+            view["state"] = "unavailable"
+        elif view.get("snapshot"):
+            self._verified_pin = pin
+        view["index_pulse"] = start
+        return view
+
+    def _snapshot(self, root):
+        data = live_view_snapshot(root)
+        data["review_context"] = True
+        data["project"] = Path(root).name[:96]
+        data["index_pulse"] = self._scope_pulse()
+        active = len(data["active_by_brick"])
+        if active:
+            limit = os.environ.get("FACTORY_MODEL_TOKEN_BUDGET", "")
+            tokens = int(limit) if re.fullmatch("[0-9]{1,12}", limit) else None
+            data["resources"] = shared_resource_budget(active, model_tokens=tokens)
+        return data
+
+    def _shared_snapshot(self, root, *, context=False):
+        """Join simultaneous frame reads. Only validate explicitly tagged, unchanged staged views."""
+        from concurrent.futures import Future
+
+        if context and (unchanged := self._conditional_scope(root)):
+            return unchanged
+        slot = "review_frame" if context else "live_frame"
+        with _FRAME_LOCK:
+            pending = getattr(self.server, slot, None)
+            if pending is None:
+                frame = Future()
+                setattr(self.server, slot, frame)
+        if pending is not None:
+            return pending.result(timeout=2.5)
+        try:
+            data = self._context(root) if context else self._snapshot(root)
+            body = json.dumps(data, sort_keys=True).encode("utf-8")
+            result = body, f'"{hashlib.sha256(body).hexdigest()}"'
+            if context and self._verified_pin:
+                with _FRAME_LOCK:
+                    self.server.staged_view = (
+                        monotonic() + 60,
+                        self._verified_pin,
+                        result,
+                    )
+        except BaseException as exc:
+            frame.set_exception(exc)
+            raise
+        else:
+            frame.set_result(result)
+            return result
+        finally:
+            with _FRAME_LOCK:
+                setattr(self.server, slot, None)
+
+    def _serve_appforge_media(self, capture_id: str) -> None:
+        from .appforge_design import appforge_gallery_media
+
+        if not self._has_valid_token():
+            self._error(403, "TOKEN_REQUIRED", "valid Studio session token required")
+            return
+        found = (
+            appforge_gallery_media(self.studio_root, capture_id)
+            if _MEDIA_ID.fullmatch(capture_id)
+            else None
+        )
+        if found is None:
+            self._error(404, "NOT_FOUND", "No verified screenshot with that id")
+            return
+        body, content_type = found
+        self._headers(200, content_type, len(body))
+        self.wfile.write(body)
+
+    def _serve_live_get(self) -> bool:
+        route = self.path.partition("?")[0]
+        resume = route.startswith("/activity/resume/")
+        page = resume or route in ("/", "/activity")
+        protected = page or route == "/api/live/health"
+        protected = protected or getattr(self, "assistant", None)
+        if protected and _viewer_outdated():
+            message = "Viewer out of date. Reopen Code Factory from your project."
+            if not page:
+                self._error(409, "VIEWER_OUTDATED", message)
+            else:
+                self._serve_html(
+                    lambda _: "<title>Code Factory updated</title><p>" + message
+                )
+            return True
+        if self.path in ("/api/live/health", "/api/live/pulse"):
+            fn = activity_identity if self.path.endswith("health") else live_pulse
+            data = fn(self.studio_root)
+            if fn is live_pulse:
+                seen = getattr(self.server, "last_page", None)
+                data["page_seconds"] = seen and round(monotonic() - seen)
+            if getattr(self, "assistant", None) is not None:
+                data["schema"] = "factory.live-assisted.v1"
+            self._json(200, data)
+            return True
+        if page:
+            identity = activity_identity(self.studio_root)
+            identity["assisted"] = getattr(self, "assistant", None) is not None
+            identity["app"] = live_app()
+            binding = _guided_digest(_guided_canonical(identity))
+            del identity["viewer_sha256"]
+            scope = _guided_digest(_guided_canonical(identity))
+            if resume and route != "/activity/resume/" + scope:
+                self._error(409, "VIEWER_CHANGED", "Reopen Live from your project.")
+                return True
+            self.server.idle_seconds = 12 * 60 * 60  # A hidden tab stops polling.
+            self._serve_html(lambda token: _activity_html(token, binding, scope))
+            return True
+        handler = {
+            "/api/live/reporting": self._serve_reporting,
+            "/api/live/reporting/summary": self._serve_reporting,
+            "/api/live/stream": self._serve_live_stream,
+            "/api/live/ops-health": self._serve_ops_health,
+            "/api/live/brick-router": self._serve_router_or_fixes,
+            "/api/live/cpu": self._serve_router_or_fixes,
+            "/api/live/fixes": self._serve_router_or_fixes,
+            "/api/live/launch-check": self._serve_router_or_fixes,
+            "/api/live/optimize-cpu": partial(_live_cpu, self, apply=False),
+        }.get(self.path)
+        if handler is None:
+            return False
+        handler()
+        return True
+
+    def _serve_router_or_fixes(self) -> None:
+        same = self.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
+        if not (self._has_local_host() and self._has_valid_token() and same):
+            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+            return
+        root = self.studio_root
+        if self.path == "/api/live/cpu":
+            self._json(
+                200,
+                {"cpu_percent": _pressure()[1], "ram_percent": live.live_ram_percent()},
+            )
+            return
+        if self.path == "/api/live/brick-router":
+            view = live_view_snapshot(root)
+            self._json(
+                200,
+                route_change(root, view, live._review_context, live._dependency_input),
+            )
+            return
+        from .fix_workflow import live_launch_check_bundle, live_verified_fixes
+
+        if self.path == "/api/live/launch-check":
+            self._json(200, live_launch_check_bundle(root))
+            return
+        self._json(200, live_verified_fixes(root, *_changed_workspace_paths(root)))
+
     def do_GET(self) -> None:
-        from .live_activity import activity_identity
-
-        port = self.server.server_port
-        if self.headers.get("Host") not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
+        if not self._has_local_host():
             self._error(403, "ORIGIN_REJECTED", "Use the local activity URL")
             return
         self.server.last_view = monotonic()
-        if self.path == "/api/live/health":
-            self._json(200, activity_identity(self.studio_root))
-        elif self.path in {"/", "/activity"}:
-            self._serve_html(_activity_html)
-        elif self.path == "/api/live":
-            self._serve_token_json(live_view_snapshot)
+        if self._has_valid_token():  # only a loaded page holds the token
+            self.server.last_page = self.server.last_view
+        if self._serve_live_get():
+            return
+        if self.path in ("/api/live", "/api/live/context"):
+            try:
+                self._serve_token_json(
+                    lambda root: self._shared_snapshot(
+                        root, context=self.path == "/api/live/context"
+                    )
+                )
+            except TimeoutError:
+                self._error(503, "BUSY", "Activity refresh is busy. Retry shortly.")
+        elif self.path in (
+            "/api/live/studio",
+            "/api/live/receipt",
+            "/api/live/package",
+        ):
+            self._serve_token_json(self._read_evidence)
         elif self.path == "/favicon.ico":
             self._serve_favicon()
+        else:
+            self._activity_gallery()
+
+    def _read_evidence(self, root):
+        if self.path == "/api/live/receipt":
+            return live.check_live_stage(root, self.headers.get("X-Factory-Stage"))
+        if self.path == "/api/live/studio":
+            return {"status": _latest_reviewed_proof(self.studio_root)["status"]}
+        return self._package_status(root)
+
+    def _package_status(self, root):
+        from .continuation import persisted_intent_view
+
+        return live._package_view(root, persisted_intent_view)
+
+    def _activity_gallery(self):
+        if self.path.partition("?")[0] == "/appforge":
+            self._serve_html(_appforge_gallery_html)
+        elif self.path == "/api/appforge/gallery":
+            from .appforge_design import appforge_gallery_snapshot
+
+            self._serve_token_json(appforge_gallery_snapshot)
+        elif self.path.startswith("/api/appforge/media/"):
+            self._serve_appforge_media(self.path.removeprefix("/api/appforge/media/"))
         else:
             self._error(404, "NOT_FOUND", "Activity route not found")
 
     def do_POST(self) -> None:
-        self._error(405, "READ_ONLY", "The activity viewer cannot run commands")
+        self._reject_post(405, "READ_ONLY", "The activity viewer cannot run commands")
 
 
-def serve_activity(root: Path, directory: Path, port: int, *, background: bool) -> None:
-    """Serve read-only activity on loopback, expiring idle background viewers."""
-    from .live_activity import write_live_record
+class _AssistedActivityHandler(_ActivityHandler):
+    """An explicitly started standalone viewer can request one fixed local check."""
 
-    handler = type(
-        "LocalActivity",
-        (_ActivityHandler,),
-        {"studio_root": root, "studio_token": secrets.token_urlsafe(32)},
+    frame_ancestors = "'none'"
+
+    def _snapshot(self, root):
+        frame = super()._snapshot(root)
+        busy = frame["active_by_brick"].get("factory", {}).get("action") in (
+            "scan",
+            "check",
+        )
+        frame["assistant"] = self.assistant.status(foreground=busy)
+        if callable(ops_fn := getattr(self.assistant, "ops_status", None)):
+            frame["ops"] = ops_fn()
+        return frame
+
+    def do_POST(self) -> None:
+        self.close_connection = True
+        if _viewer_outdated():
+            return self._reject_post(409, "VIEWER_OUTDATED", "Reopen Live.")
+        if self.path == "/api/live/ops":
+            return self._post_ops()
+        if self.path == "/api/live/optimize-cpu":
+            return _live_cpu(self, apply=True)
+        if self.path != "/api/live/recheck":
+            return super().do_POST()
+        if not (
+            self._has_local_host()
+            and self.headers.get_all("Origin") == ["http://" + self.headers["Host"]]
+            and self.headers.get_all("Sec-Fetch-Site") == ["same-origin"]
+            and self.headers.get_all("Content-Length") == ["0"]
+            and "Transfer-Encoding" not in self.headers
+            and self._has_valid_token()
+        ):
+            self._reject_post(403, "REFUSED", "Use the local assisted tab.")
+            return
+        accepted = self.assistant.recheck()
+        self._json(202 if accepted else 409, {"accepted": accepted})
+
+
+class _LiveServer(ThreadingHTTPServer):
+    """One process owns a Live port, including on Windows."""
+
+    allow_reuse_address = os.name != "nt"
+    idle_seconds = 10 * 60  # Until its page is opened.
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def _viewer_port_hint(root, directory):
+    marker = live.live_record(directory / "viewer.json")
+    port = marker.get("port")
+    if type(port) is not int or not 32768 <= port <= 65535:
+        return 0
+    build = marker.get("viewer_sha256")
+    if marker.get("workspace_sha256") != live._workspace_hash(root):
+        return 0
+    registry = live.live_record(directory / "viewer-builds.json")
+    return port if isinstance(build, str) and registry.get(build) == port else 0
+
+
+_WORKSPACE_PORT_BASE, _WORKSPACE_PORT_SPAN, _WORKSPACE_PORT_PROBES = 42000, 6000, 16
+_PORT_BUSY = (errno.EADDRINUSE, errno.EACCES, 10048, 10013)
+
+
+def _workspace_port(root) -> int:
+    digest = int(live._workspace_hash(root)[:8], 16)
+    return _WORKSPACE_PORT_BASE + digest % _WORKSPACE_PORT_SPAN
+
+
+def _viewer_ports(root, directory):
+    if hint := _viewer_port_hint(root, directory):
+        yield hint
+        marker = live.live_record(directory / "viewer.json")
+        successor = live.viewer_fingerprint()
+        if marker.get("viewer_sha256") != successor and marker.get("port") == hint:
+            handoff = dict(marker, successor=successor, requested=monotonic())
+            live.write_live_record(directory / "viewer-handoff.json", handoff)
+            sleep(1.15)
+            yield hint
+    offset = _workspace_port(root) - _WORKSPACE_PORT_BASE
+    for step in range(_WORKSPACE_PORT_PROBES):
+        yield _WORKSPACE_PORT_BASE + (offset + step) % _WORKSPACE_PORT_SPAN
+
+
+def _activity_listener(root, directory, port, handler):
+    if not port:
+        for candidate in _viewer_ports(root, directory):
+            try:
+                return _LiveServer((LOOPBACK_HOST, candidate), handler)
+            except OSError as error:
+                if error.errno not in _PORT_BUSY:
+                    raise
+    return _LiveServer((LOOPBACK_HOST, port), handler)
+
+
+def _retire_viewer(server, directory):
+    # Only a recently authenticated, pinned tab can wait for its successor.
+    now = monotonic()
+    if now - getattr(server, "last_page", float("-inf")) >= server.idle_seconds:
+        return True
+    request = live.live_record(directory / "viewer-handoff.json")
+    return (
+        request.get("port") == server.server_port
+        and request.get("workspace_sha256")
+        == live._workspace_hash(directory.parent.parent)
+        and request.get("viewer_sha256") == live.viewer_fingerprint()
+        and type(request.get("requested")) is float
+        and 0 <= now - request["requested"] <= 2
+        and request.get("successor") == _disk_build() is not None
     )
-    with ThreadingHTTPServer((LOOPBACK_HOST, port), handler) as server:
+
+
+def _watch_activity(server, directory, background):
+    publish_viewer(directory, server.server_port)
+    server.timeout = 1
+    verify_after = monotonic() + 1
+    while not background or monotonic() - server.last_view < server.idle_seconds:
+        server.handle_request()
+        if monotonic() >= verify_after:
+            if _viewer_outdated() and _retire_viewer(server, directory):
+                break
+            verify_after = monotonic() + 1
+
+
+def serve_activity(
+    root: Path,
+    directory: Path,
+    port: int,
+    *,
+    background: bool,
+    assistant=None,
+    finished=None,
+) -> None:
+    """Serve local activity. Only foreground assisted sessions permit staged checks."""
+    if background and assistant is not None:
+        raise ValueError("Assisted checking requires a foreground session")
+    base = _AssistedActivityHandler if assistant is not None else _ActivityHandler
+    attrs = dict(studio_root=root, assistant=assistant)
+    attrs["studio_token"] = secrets.token_urlsafe(32)
+    handler = type("LocalActivity", (base,), attrs)
+    with _activity_listener(root, directory, port, handler) as server:
+        server.workflow_scope = live_app()
         server.daemon_threads = True
         server.last_view = monotonic()
+        server.shutdown_event = threading.Event()
         print(f"http://{LOOPBACK_HOST}:{server.server_port}/activity", flush=True)
         try:
-            if background:
-                write_live_record(
-                    directory / "viewer.json", {"port": server.server_port}
-                )
-                server.timeout = 1
-                while monotonic() - server.last_view < 600:
+            if finished is not None:
+                server.timeout = 0.25
+                while not finished():
                     server.handle_request()
-            else:
+            elif assistant is not None:
                 server.serve_forever()
+            else:
+                _watch_activity(server, directory, background)
         except KeyboardInterrupt:
             pass
+        finally:
+            server.shutdown_event.set()
+            live._notify_live_change()
 
 
 def make_handler(
     root: Path, token: str, *, activity: bool = False
 ) -> type[BaseHTTPRequestHandler]:
     """Bind immutable root and session data to a request handler class."""
-    return type(
-        "StudioHandler",
-        (_StudioHandler,),
-        {
-            "studio_root": root,
-            "studio_token": token,
-            "activity_entrypoint": activity,
-            "status_payload": studio_status(root, 0),
-        },
-    )
+    attrs = dict(studio_root=root, studio_token=token, activity_entrypoint=activity)
+    attrs["status_payload"] = studio_status(root, 0)
+    return type("StudioHandler", (_StudioHandler,), attrs)
 
 
 def create_server(
@@ -3036,421 +3997,3 @@ def serve_studio(
         pass
     finally:
         server.server_close()
-
-
-def _studio_file(path: Path, anchor: Path, maximum: int) -> Path:
-    """Resolve one regular file under anchor while rejecting links and reparse points."""
-    anchor = anchor.resolve(strict=True)
-    raw = Path(os.path.abspath(path))
-    if not raw.is_relative_to(anchor):
-        raise ValueError("Studio file must be beneath its declared root")
-    current = anchor
-    for part in raw.relative_to(anchor).parts:
-        current = current / part
-        info = current.lstat()
-        if current.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
-            raise ValueError("Studio files cannot traverse links or reparse points")
-    info = raw.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_size > maximum:
-        raise ValueError("Studio file must be a bounded regular file")
-    return raw
-
-
-def _studio_evidence_dir(root: Path, *, create: bool = False) -> Path:
-    root = root.resolve(strict=True)
-    factory_dir = root / ".factory"
-    directory = factory_dir / "studio-journey"
-    for path in (factory_dir, directory):
-        if path.exists() and (
-            path.is_symlink() or getattr(path.lstat(), "st_file_attributes", 0) & 0x400
-        ):
-            raise ValueError("Studio evidence directory cannot be a link")
-    if create:
-        directory.mkdir(parents=True, exist_ok=True)
-    if not directory.exists() or not directory.resolve(strict=True).is_relative_to(
-        root
-    ):
-        raise ValueError(
-            "Studio evidence directory is unavailable or outside the workspace"
-        )
-    return directory.resolve(strict=True)
-
-
-def _studio_retained_attempts(root: Path) -> list[dict]:
-    from .app_builder import _studio_sha
-
-    raw_directory = root.resolve() / ".factory" / "studio-journey"
-    directory = _studio_evidence_dir(root) if raw_directory.exists() else None
-    attempts = []
-    if directory is not None:
-        for path in sorted(directory.glob("attempt-*.json"))[-24:]:
-            try:
-                receipt_path = _studio_file(path, directory.resolve(), 65_536)
-                envelope = json.loads(receipt_path.read_text(encoding="utf-8"))
-                attempt = envelope["receipt"]
-                if envelope.get("receipt_sha256") == _studio_sha(attempt):
-                    attempts.append(attempt)
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
-    return attempts[-24:]
-
-
-def studio_journey_status(root: Path, payload: dict) -> dict:
-    """Read journey receipts and current candidate binding without dispatch."""
-    from .app_builder import (
-        STUDIO_JOURNEY_MARKERS,
-        STUDIO_JOURNEY_SCHEMA,
-        _studio_binding,
-        _studio_json,
-    )
-
-    _, _, verification, binding = _studio_binding(root, payload)
-    attempts = _studio_retained_attempts(root)
-    stages = {
-        name: {"state": "missing_evidence", "attempts": []}
-        for name in ("build", "preview", "verification", "repair")
-    }
-    for attempt in attempts:
-        stage = attempt.get("stage")
-        if stage == "verify":
-            stage = "verification"
-        if (
-            stage in stages
-            and attempt.get("candidate_sha256") == verification["candidate_sha256"]
-            and attempt.get("binding_sha256") == verification["binding_sha256"]
-        ):
-            stages[stage]["attempts"].append(
-                {
-                    key: attempt.get(key)
-                    for key in (
-                        "stage",
-                        "candidate_sha256",
-                        "binding_sha256",
-                        "plan_sha256",
-                        "exit_code",
-                        "ok",
-                        "timed_out",
-                        "cleanup_confirmed",
-                        "container_removed",
-                        "candidate_unchanged",
-                        "path",
-                    )
-                }
-            )
-            stages[stage]["state"] = "executed" if attempt.get("ok") else "failed"
-    for stage in stages.values():
-        stage["attempts"] = stage["attempts"][-8:]
-    response = {
-        "schema": STUDIO_JOURNEY_SCHEMA,
-        "candidate_sha256": verification["candidate_sha256"],
-        "binding_sha256": verification["binding_sha256"],
-        "stages": stages,
-        "commands": [row["argv"] for row in binding["declaration"]["commands"]],
-        "complete_application": False,
-        "markers": list(STUDIO_JOURNEY_MARKERS),
-        "invariants": {
-            marker: "checked"
-            if marker
-            in {
-                "STUDIO_JOURNEY_R1",
-                "STUDIO_JOURNEY_R2",
-                "STUDIO_JOURNEY_R8",
-                "STUDIO_JOURNEY_R9",
-            }
-            else "not_applicable"
-            for marker in STUDIO_JOURNEY_MARKERS
-        },
-        "limits": [
-            "Status reads retained local receipts only; it does not execute project commands."
-        ],
-    }
-    if len(_studio_json(response)) > 65_536:
-        raise ValueError(
-            "approved command manifest exceeds the Studio status response bound"
-        )
-    return response
-
-
-def studio_journey_plan(root: Path, payload: dict) -> dict:
-    """Create a digest-bound plan for one exact approved candidate argv."""
-    from .app_builder import (
-        STUDIO_ACTION_PLAN_SCHEMA,
-        _STUDIO_MAX_LOG,
-        _STUDIO_MAX_MEMORY,
-        _STUDIO_MAX_PIDS,
-        _STUDIO_MAX_TIME,
-        _studio_argv,
-        _studio_binding,
-        _studio_sha,
-        _studio_write,
-    )
-
-    binding_path, _, verification, binding = _studio_binding(root, payload)
-    stage = payload.get("stage")
-    if stage not in {"build", "verify"}:
-        raise ValueError("stage must be build or verify")
-    commands = binding["declaration"]["commands"]
-    index = payload.get("command_index")
-    if type(index) is not int or not 0 <= index < len(commands):
-        raise ValueError("command_index is outside the approved manifest")
-    command = commands[index]
-    _studio_argv(command["argv"])
-    if command.get("stage") not in {None, stage}:
-        raise ValueError("selected command is not declared for this stage")
-    image = payload.get("image")
-    if not isinstance(image, str) or not re.fullmatch(
-        r"[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}", image
-    ):
-        raise ValueError("image must be digest-pinned")
-    plan = {
-        "schema": STUDIO_ACTION_PLAN_SCHEMA,
-        "stage": stage,
-        "binding_path": str(binding_path),
-        "binding_sha256": verification["binding_sha256"],
-        "candidate_sha256": verification["candidate_sha256"],
-        "candidate_files": binding["files"],
-        "workspace": binding["workspace"],
-        "command_id": command["id"],
-        "argv": command["argv"],
-        "image": image,
-        "limits": {
-            "timeout_seconds": _STUDIO_MAX_TIME,
-            "memory_mib": _STUDIO_MAX_MEMORY,
-            "pids": _STUDIO_MAX_PIDS,
-            "network": "none",
-            "workspace_mount": "read-only",
-            "logs_per_stream_bytes": _STUDIO_MAX_LOG,
-        },
-    }
-    plan["plan_sha256"] = _studio_sha(plan)
-    path = _studio_write(root, "plan", plan)
-    return {
-        **plan,
-        "path": str(path),
-        "confirmation_required": {
-            "argv": command["argv"],
-            "candidate_sha256": verification["candidate_sha256"],
-            "image": image,
-        },
-    }
-
-
-def _studio_read_plan(root: Path, payload: dict) -> tuple[dict, str]:
-    from .app_builder import (
-        STUDIO_ACTION_PLAN_SCHEMA,
-        _STUDIO_MAX_LOG,
-        _STUDIO_MAX_MEMORY,
-        _STUDIO_MAX_PIDS,
-        _STUDIO_MAX_TIME,
-        _studio_evidence_dir,
-        _studio_file,
-        _studio_sha,
-    )
-
-    plan_input = payload.get("plan_path") or payload.get("plan")
-    if not isinstance(plan_input, str) or not plan_input:
-        raise ValueError("plan_path is required")
-    raw_plan = Path(plan_input)
-    evidence_dir = _studio_evidence_dir(root)
-    plan_path = _studio_file(
-        raw_plan if raw_plan.is_absolute() else root / raw_plan, evidence_dir, 65_536
-    )
-    stored = json.loads(plan_path.read_text(encoding="utf-8"))
-    plan = stored.get("receipt") if isinstance(stored, dict) else None
-    if not isinstance(plan, dict) or stored.get("receipt_sha256") != _studio_sha(plan):
-        raise ValueError("action plan receipt integrity differs")
-    plan = dict(plan)
-    digest = plan.pop("plan_sha256", None)
-    if digest != payload.get("plan_sha256") or _studio_sha(plan) != digest:
-        raise ValueError("action plan digest differs")
-    plan["plan_sha256"] = digest
-    required = {
-        "schema",
-        "stage",
-        "binding_path",
-        "binding_sha256",
-        "candidate_sha256",
-        "candidate_files",
-        "workspace",
-        "command_id",
-        "argv",
-        "image",
-        "limits",
-        "plan_sha256",
-    }
-    if set(plan) != required or plan.get("schema") != STUDIO_ACTION_PLAN_SCHEMA:
-        raise ValueError("action plan schema or fields are invalid")
-    if (
-        plan["stage"] not in {"build", "verify"}
-        or not isinstance(plan["image"], str)
-        or not re.fullmatch(r"[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}", plan["image"])
-    ):
-        raise ValueError("action plan stage or pinned image is invalid")
-    expected_limits = {
-        "timeout_seconds": _STUDIO_MAX_TIME,
-        "memory_mib": _STUDIO_MAX_MEMORY,
-        "pids": _STUDIO_MAX_PIDS,
-        "network": "none",
-        "workspace_mount": "read-only",
-        "logs_per_stream_bytes": _STUDIO_MAX_LOG,
-    }
-    if plan["limits"] != expected_limits:
-        raise ValueError("action plan limits differ from enforced constants")
-    return plan, digest
-
-
-def _studio_bind_plan(root: Path, payload: dict, plan: dict) -> tuple[dict, dict]:
-    from .app_builder import _studio_argv, _studio_revalidate
-
-    if payload.get("confirmed") is not True:
-        raise ValueError(
-            "explicit confirmation of exact argv, candidate and image is required"
-        )
-    supplied_binding = payload.get("binding_path")
-    if (
-        supplied_binding is not None
-        and (
-            Path(supplied_binding)
-            if Path(supplied_binding).is_absolute()
-            else root / supplied_binding
-        ).resolve()
-        != Path(plan["binding_path"]).resolve()
-    ):
-        raise ValueError("confirmed binding differs from the planned candidate")
-    binding_payload = {
-        "binding_path": plan["binding_path"],
-        "owner": payload.get("owner"),
-    }
-    _, _, verification, binding = _studio_revalidate(
-        root, binding_payload, plan["binding_sha256"]
-    )
-    if (
-        verification["candidate_sha256"] != plan["candidate_sha256"]
-        or binding["files"] != plan["candidate_files"]
-    ):
-        raise ProductMissionError(
-            "MISSION_CANDIDATE_INVALID",
-            "candidate source hashes changed after planning",
-        )
-    command = next(
-        (
-            row
-            for row in binding["declaration"]["commands"]
-            if row["id"] == plan["command_id"]
-        ),
-        None,
-    )
-    if command is None or command["argv"] != plan["argv"]:
-        raise ValueError("planned argv is no longer approved")
-    _studio_argv(plan["argv"])
-    return verification, binding
-
-
-def _studio_bound_preview_bytes(
-    binding: dict, relative_path: str, content: bytes
-) -> None:
-    from hashlib import sha256
-
-    bound_file = next(
-        (item for item in binding["files"] if item["path"] == relative_path), None
-    )
-    if (
-        bound_file is None
-        or bound_file["state"] != "existing"
-        or sha256(content).hexdigest() != bound_file["sha256"]
-    ):
-        raise ProductMissionError(
-            "MISSION_CANDIDATE_INVALID",
-            "preview asset differs from bound candidate bytes",
-        )
-
-
-def serve_studio_preview_asset(
-    root: Path,
-    binding_path: Path,
-    owner: str,
-    relative_path: str,
-    *,
-    max_bytes: int = 524_288,
-) -> dict:
-    """Read one current, declared regular-file preview asset from the candidate."""
-    from .app_builder import (
-        _STUDIO_MAX_PREVIEW,
-        _studio_file,
-        verify_mission_candidate,
-    )
-
-    root = Path(root).resolve(strict=True)
-    binding_given = Path(binding_path)
-    binding_path = _studio_file(
-        binding_given if binding_given.is_absolute() else root / binding_given,
-        root,
-        1_048_576,
-    )
-    verification = verify_mission_candidate(binding_path, root, owner=owner)
-    binding = json.loads(binding_path.read_text(encoding="utf-8"))
-    if (
-        not isinstance(relative_path, str)
-        or relative_path not in binding["declaration"]["paths"]
-    ):
-        raise ValueError("preview asset is not declared by the current candidate")
-    candidate = Path(binding["workspace"]).resolve(strict=True)
-    path = _studio_file(
-        candidate / relative_path, candidate, min(max_bytes, _STUDIO_MAX_PREVIEW)
-    )
-    if not stat.S_ISREG(path.lstat().st_mode):
-        raise ValueError("preview asset must be a bounded regular candidate file")
-    content = path.read_bytes()
-    _studio_bound_preview_bytes(binding, relative_path, content)
-    after = verify_mission_candidate(binding_path, root, owner=owner)
-    if after["candidate_sha256"] != verification["candidate_sha256"]:
-        raise ProductMissionError(
-            "MISSION_CANDIDATE_INVALID", "candidate changed while reading preview"
-        )
-    text_extensions = {".html", ".htm", ".css", ".js", ".json", ".svg", ".txt", ".md"}
-    if path.suffix.lower() not in text_extensions:
-        raise ValueError("binary preview assets are not returned as text")
-    try:
-        text = content.decode("utf-8", errors="strict")
-    except UnicodeDecodeError as error:
-        raise ValueError("preview asset must be UTF-8 text") from error
-    media = {
-        ".html": "text/html; charset=utf-8",
-        ".css": "text/css; charset=utf-8",
-        ".js": "text/javascript; charset=utf-8",
-        ".json": "application/json",
-        ".svg": "image/svg+xml",
-        ".png": "image/png",
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".webp": "image/webp",
-    }
-    csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"
-    if path.suffix.lower() in {".html", ".htm"}:
-        meta = f'<meta http-equiv="Content-Security-Policy" content="{csp}">'
-        referrer = '<meta name="referrer" content="no-referrer">'
-        text = re.sub(
-            r"<head\b[^>]*>",
-            lambda match: match.group(0) + meta,
-            text,
-            count=1,
-            flags=re.IGNORECASE,
-        )
-        text = re.sub(
-            r"<head\b[^>]*>",
-            lambda match: match.group(0) + referrer,
-            text,
-            count=1,
-            flags=re.IGNORECASE,
-        )
-        if meta not in text:
-            text = f"<!doctype html><html><head>{meta}{referrer}</head><body>{text}</body></html>"
-    return {
-        "candidate_sha256": verification["candidate_sha256"],
-        "path": relative_path,
-        "content_type": media.get(path.suffix.lower(), "text/plain; charset=utf-8"),
-        "content": text,
-        "sandbox": "allow-scripts",
-        "parent_origin_access": False,
-        "csp": csp,
-    }

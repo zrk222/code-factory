@@ -8,14 +8,14 @@ from itertools import chain
 from .semantic_credential_sensor import log_percent_slots, log_scalar_metadata
 from .captured_security_audit import captured_log_field_text_closed
 from .intent_quality import bound_sink_argument
-from . import credential_role_paths as log_evidence
+from . import credential_role_paths as log_evidence, review_audits as audit
+from .semantic_credential_sensor import log_security_provider_stable
 
 _LOGGING_LEVELS = frozenset("debug info warning error critical exception log".split())
 
 
 def audit_log_source_findings(relative, tree, nodes, aliases):
     """Find unneutralized input values passed to proven stdlib logging calls."""
-    from . import review_audits as audit
     from .review_integrity import (
         _security_django_request_parameter,
         _security_flask_request_collection,
@@ -26,11 +26,7 @@ def audit_log_source_findings(relative, tree, nodes, aliases):
         security_call_name,
     )
 
-    from .semantic_credential_sensor import log_security_provider_stable
-
-    tree._security_log_provider_stable = log_security_provider_stable(
-        tree, aliases, nodes
-    )
+    tree._security_log_provider_stable = None
     findings = []
     for scope in nodes:
         if not isinstance(scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -52,7 +48,11 @@ def audit_log_source_findings(relative, tree, nodes, aliases):
             calls_by_statement,
             tuple(chain.from_iterable(calls_by_statement.values())),
         )
-        reader._block(scope.body, {})
+        if any(map(reader._logging_name, reader.scope_calls)):
+            if tree._security_log_provider_stable is None:
+                stable = log_security_provider_stable(tree, aliases, nodes)
+                tree._security_log_provider_stable = stable
+            reader._block(scope.body, {})
     return findings
 
 

@@ -15,10 +15,52 @@ export function* mutationReports(archive, ruleIds) {
   }
 }
 
+const exhausted = item => item?.level === 'warning' &&
+  typeof item.message?.text === 'string' &&
+  item.message.text.trimEnd().endsWith('Sys_error("Thread.create: Resource temporarily unavailable")');
+
+export function retryableThreadFailure(report) {
+  const runs = report?.runs;
+  const calls = runs?.[0]?.invocations;
+  const notes = calls?.[0]?.toolExecutionNotifications;
+  return report?.version === '2.1.0' && Array.isArray(runs) && runs.length === 1 &&
+    Array.isArray(runs[0]?.results) && Array.isArray(calls) && calls.length === 1 &&
+    calls[0].executionSuccessful === true && Array.isArray(notes) && notes.length > 0 &&
+    notes.every(exhausted);
+}
+
+export function verifyMutationBatch(baseline, archive, receipt, save, retry) {
+  const records = receipt.detector_mutations = [];
+  for (const { ruleId, raw } of mutationReports(archive, receipt.native_rule_ids)) {
+    const index = records.length;
+    const record = { disabled_rule_id: ruleId };
+    let bytes = raw;
+    try {
+      // Never retry a finding mismatch. Only a positively identified, incomplete
+      // worker run can be replaced, once, after the parallel batch has exited.
+      let report = JSON.parse(raw);
+      if (retry && retryableThreadFailure(report)) {
+        record.resource_retry = save(ruleId, raw, index + '-resource');
+        bytes = retry(ruleId);
+        report = JSON.parse(bytes);
+      }
+      Object.assign(record, save(ruleId, bytes, index));
+      Object.assign(record, verifyRuleMutation(baseline, report, ruleId));
+    } catch (error) {
+      if (!record.native_sarif_sha256) Object.assign(record, save(ruleId, bytes, index));
+      record.state = 'BLOCKED';
+      record.error = error instanceof SyntaxError ? 'Invalid SARIF JSON' : error.message;
+    }
+    records.push(record);
+  }
+  const failed = records.find(item => item.state !== 'PASS');
+  if (failed) throw new Error(`${failed.disabled_rule_id}: ${failed.error} (${failed.native_sarif_sha256})`);
+}
+
 export function findingKeys(report) {
   const run = validatedRun(report);
   const keys = run.results.map(findingKey).sort();
-  requireUniqueFindings(keys);
+  if (keys.some((key, i) => key === keys[i - 1])) throw new Error('Duplicate native findings');
   return keys;
 }
 
@@ -35,7 +77,7 @@ function validatedRun(report) {
 function validateInvocation(invocations) {
   if (!Array.isArray(invocations) || invocations.length !== 1 ||
       invocations[0].executionSuccessful !== true ||
-      (invocations[0].toolExecutionNotifications ?? []).some(item => item.level === 'error')) {
+      (invocations[0].toolExecutionNotifications ?? []).some(item => item.level === 'error' || exhausted(item))) {
     throw new Error('Native detector execution is incomplete');
   }
 }
@@ -64,10 +106,6 @@ function findingKey(result) {
   return [rule, uri, line, ...(span ?? [])].join('|');
 }
 
-function requireUniqueFindings(keys) {
-  if (new Set(keys).size !== keys.length) throw new Error('Duplicate native findings');
-}
-
 export function verifyRuleMutation(baseline, mutated, ruleId) {
   if (typeof ruleId !== 'string' || !ruleId || ruleId.includes('|')) {
     throw new Error('Invalid disabled rule ID');
@@ -77,8 +115,10 @@ export function verifyRuleMutation(baseline, mutated, ruleId) {
   const target = before.filter(key => key.startsWith(`${ruleId}|`));
   if (!target.length) throw new Error('Disabled detector has no positive control');
   const expected = before.filter(key => !key.startsWith(`${ruleId}|`));
-  if (JSON.stringify(expected) !== JSON.stringify(after)) {
-    throw new Error('Mutation did not remove exactly the target detector findings');
+  if (expected.length !== after.length || expected.some((key, i) => key !== after[i])) {
+    const retained = new Set(after);
+    const missing = expected.filter(key => !retained.has(key)).length;
+    throw new Error(`Mutation drift: missing=${missing}, unexpected=${after.length - expected.length + missing}`);
   }
   return { state: 'PASS', disabled_rule_id: ruleId, removed_findings: target.length,
     retained_findings: after.length, target_finding_keys: target };
@@ -160,71 +200,32 @@ export const javascriptControlEndpoints = [
   ['html', 160, 164], ['html', 172, 175],
 ];
 export const fixedReviewedFindingCounts = Object.freeze({
-  'opt.factory.rules.c.unsafe-gets': 2,
-  'opt.factory.rules.csharp.disabled-certificate-verification': 5,
-  'opt.factory.rules.csharp.request-command-injection': 9,
-  'opt.factory.rules.csharp.request-sql-injection': 10,
-  'opt.factory.rules.go.archive-path-traversal': 4,
-  'opt.factory.rules.go.disabled-tls-verification': 2,
-  'opt.factory.rules.go.disabled-default-execution-policy': 2,
-  'opt.factory.rules.go.parameter-path-join-without-containment': 1,
-  'opt.factory.rules.go.parameter-shell-command': 5,
-  'opt.factory.rules.go.parameter-sql-text': 17,
-  'opt.factory.rules.go.request-command-injection': 8,
-  'opt.factory.rules.go.request-html-injection': 6,
-  'opt.factory.rules.go.request-path-traversal': 1,
-  'opt.factory.rules.go.request-sql-injection': 7,
-  'opt.factory.rules.go.tls-client-cert-requested-not-verified': 1,
-  'opt.factory.rules.go.tls-peer-not-verified': 7,
-  'opt.factory.rules.java.archive-path-traversal': 3,
-  'opt.factory.rules.java.disabled-hostname-verification': 5,
-  'opt.factory.rules.java.parameter-sql-text': 16,
-  'opt.factory.rules.java.request-command-injection': 8,
-  'opt.factory.rules.java.request-html-injection': 1,
-  'opt.factory.rules.java.request-path-traversal': 2,
-  'opt.factory.rules.java.request-sql-injection': 7,
-  'opt.factory.rules.javascript.archive-path-traversal': 3,
-  'opt.factory.rules.javascript.dom-innerhtml-from-variable': 9,
-  'opt.factory.rules.javascript.html-template-unescaped-interpolation': 9,
-  'opt.factory.rules.javascript.parameter-path-join-without-containment': 5,
-  'opt.factory.rules.javascript.parameter-shell-command': 9,
-  'opt.factory.rules.javascript.parameter-sql-text': 12,
-  'opt.factory.rules.javascript.request-command-injection': 5,
-  'opt.factory.rules.javascript.request-html-injection': 20,
-  'opt.factory.rules.javascript.request-path-traversal': 30,
-  'opt.factory.rules.javascript.request-sql-injection': 3,
-  'opt.factory.rules.javascript.tls-reject-unauthorized-disabled': 1,
-  'opt.factory.rules.php.archive-path-traversal': 3,
-  'opt.factory.rules.php.parameter-shell-command': 2,
-  'opt.factory.rules.php.parameter-sql-text': 17,
-  'opt.factory.rules.php.request-command-injection': 19,
-  'opt.factory.rules.php.request-file-inclusion': 5,
-  'opt.factory.rules.php.request-html-injection': 10,
-  'opt.factory.rules.php.request-path-traversal': 24,
-  'opt.factory.rules.php.request-sql-injection': 19,
-  'opt.factory.rules.php.request-unsafe-deserialization': 10,
-  'opt.factory.rules.python.archive-path-traversal': 4,
-  'opt.factory.rules.python.disabled-tls-verification': 9,
-  'opt.factory.rules.python.parameter-path-join-without-containment': 31,
-  'opt.factory.rules.python.parameter-shell-command': 15,
-  'opt.factory.rules.python.parameter-sql-text': 4,
-  'opt.factory.rules.python.request-command-injection': 2,
-  'opt.factory.rules.python.request-html-injection': 1,
-  'opt.factory.rules.python.request-path-traversal': 29,
-  'opt.factory.rules.python.request-sql-injection': 1,
-  'opt.factory.rules.python.tarfile-extractall-without-filter': 7,
-  'opt.factory.rules.python.unsafe-deserialization': 2,
-  'opt.factory.rules.python.unsafe-deserialization-unscoped': 10,
-  'opt.factory.rules.ruby.archive-path-traversal': 2,
-  'opt.factory.rules.ruby.disabled-tls-verification': 14,
-  'opt.factory.rules.ruby.parameter-shell-command': 17,
-  'opt.factory.rules.ruby.parameter-sql-text': 12,
-  'opt.factory.rules.ruby.request-command-injection': 4,
-  'opt.factory.rules.ruby.request-html-injection': 1,
-  'opt.factory.rules.ruby.request-path-traversal': 5,
-  'opt.factory.rules.ruby.request-sql-injection': 7,
-  'opt.factory.rules.rust.reqwest-disabled-tls-verification': 7,
-  'opt.factory.rules.swift.trust-exceptions': 3,
+  'opt.factory.rules.c.unsafe-gets': 2, 'opt.factory.rules.csharp.disabled-certificate-verification': 5, 'opt.factory.rules.csharp.request-command-injection': 9,
+  'opt.factory.rules.csharp.request-sql-injection': 10, 'opt.factory.rules.go.archive-path-traversal': 4, 'opt.factory.rules.go.disabled-tls-verification': 2,
+  'opt.factory.rules.go.disabled-default-execution-policy': 2, 'opt.factory.rules.go.parameter-path-join-without-containment': 1,
+  'opt.factory.rules.go.parameter-shell-command': 5, 'opt.factory.rules.go.parameter-sql-text': 17, 'opt.factory.rules.go.request-command-injection': 8,
+  'opt.factory.rules.go.request-html-injection': 6, 'opt.factory.rules.go.request-path-traversal': 1, 'opt.factory.rules.go.request-sql-injection': 7,
+  'opt.factory.rules.go.tls-client-cert-requested-not-verified': 1, 'opt.factory.rules.go.tls-peer-not-verified': 7,
+  'opt.factory.rules.java.archive-path-traversal': 3, 'opt.factory.rules.java.disabled-hostname-verification': 5, 'opt.factory.rules.java.parameter-sql-text': 16,
+  'opt.factory.rules.java.request-command-injection': 8, 'opt.factory.rules.java.request-html-injection': 1, 'opt.factory.rules.java.request-path-traversal': 2,
+  'opt.factory.rules.java.request-sql-injection': 7, 'opt.factory.rules.javascript.archive-path-traversal': 3,
+  'opt.factory.rules.javascript.dom-innerhtml-from-variable': 9, 'opt.factory.rules.javascript.html-template-unescaped-interpolation': 9,
+  'opt.factory.rules.javascript.parameter-path-join-without-containment': 5, 'opt.factory.rules.javascript.parameter-shell-command': 9,
+  'opt.factory.rules.javascript.parameter-sql-text': 12, 'opt.factory.rules.javascript.request-command-injection': 5,
+  'opt.factory.rules.javascript.request-html-injection': 20, 'opt.factory.rules.javascript.request-path-traversal': 30,
+  'opt.factory.rules.javascript.request-sql-injection': 3, 'opt.factory.rules.javascript.tls-reject-unauthorized-disabled': 1,
+  'opt.factory.rules.php.archive-path-traversal': 3, 'opt.factory.rules.php.parameter-shell-command': 2, 'opt.factory.rules.php.parameter-sql-text': 17,
+  'opt.factory.rules.php.request-command-injection': 19, 'opt.factory.rules.php.request-file-inclusion': 5, 'opt.factory.rules.php.request-html-injection': 10,
+  'opt.factory.rules.php.request-path-traversal': 24, 'opt.factory.rules.php.request-sql-injection': 19, 'opt.factory.rules.php.request-unsafe-deserialization': 10,
+  'opt.factory.rules.python.archive-path-traversal': 4, 'opt.factory.rules.python.disabled-tls-verification': 9,
+  'opt.factory.rules.python.parameter-path-join-without-containment': 31, 'opt.factory.rules.python.parameter-shell-command': 15,
+  'opt.factory.rules.python.parameter-sql-text': 4, 'opt.factory.rules.python.request-command-injection': 2, 'opt.factory.rules.python.request-html-injection': 1,
+  'opt.factory.rules.python.request-path-traversal': 29, 'opt.factory.rules.python.request-sql-injection': 1,
+  'opt.factory.rules.python.tarfile-extractall-without-filter': 7, 'opt.factory.rules.python.unsafe-deserialization': 2,
+  'opt.factory.rules.python.unsafe-deserialization-unscoped': 10, 'opt.factory.rules.ruby.archive-path-traversal': 2,
+  'opt.factory.rules.ruby.disabled-tls-verification': 14, 'opt.factory.rules.ruby.parameter-shell-command': 17, 'opt.factory.rules.ruby.parameter-sql-text': 12,
+  'opt.factory.rules.ruby.request-command-injection': 4, 'opt.factory.rules.ruby.request-html-injection': 1, 'opt.factory.rules.ruby.request-path-traversal': 5,
+  'opt.factory.rules.ruby.request-sql-injection': 7, 'opt.factory.rules.rust.reqwest-disabled-tls-verification': 7, 'opt.factory.rules.swift.trust-exceptions': 3,
 });
 // Fixed reviewed sink lines of the rule-family controls appended to the .ts
 // fixture (see extensionControlFiles); search-mode rules carry no source line.

@@ -31,7 +31,7 @@ from .e2e_proof import (
     validate_e2e_proof_receipt,
     verify_e2e_proof,
 )
-from .intent_quality import IntentQualityError, require_clear
+from .prd_grill import IntentQualityError, require_clear
 from .reality_check import RealityCheckError, validate_reality_check_manifest
 from . import canonical_sha as _sha
 from . import utc_now as _now
@@ -1595,6 +1595,11 @@ def verify_survival_card(
             signed = verify_receipt_v2(Path(envelope_path), Path(trust_root_path))
         except (ImportError, OSError, EnterpriseReceiptError) as exc:
             raise GauntletError("SURVIVAL_CARD_SIGNATURE_INVALID", str(exc)) from exc
+        if signed.get("verdict") != "VERIFIED":
+            raise GauntletError(
+                "SURVIVAL_CARD_SIGNATURE_INVALID",
+                f"Receipt verdict is {signed.get('verdict')}; a signed v2 envelope is required",
+            )
         envelope = json.loads(Path(envelope_path).read_text(encoding="utf-8"))
         import base64
 

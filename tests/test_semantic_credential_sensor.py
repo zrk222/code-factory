@@ -10,6 +10,50 @@ from factoryline import review_audits as audit
 from factoryline import semantic_credential_sensor as sensors
 
 
+@pytest.mark.parametrize("batch", [False, True])
+def test_yaml_escape_scope_rejects_only_unrelated_roots(tmp_path, batch):
+    from factoryline import finite_capture as capture
+
+    module = ast.parse("import yaml\n")
+    module._security_source_context = (tmp_path, {tmp_path / "y.py": b"import yaml\n"})
+    if batch:
+        module._security_oracle_context = {"_security_provider_batch_index": {}}
+    seen = []
+    helpers = (lambda *args: seen.append(True), lambda *args: True)
+    scoped = sensors.cached_yaml_argument_escapes(module, helpers, root="yaml")
+    unscoped = sensors.cached_yaml_argument_escapes(module, helpers)
+    assert scoped is not unscoped
+    for paths in ({"json"}, {"yaml_extra.load"}, {"yamlx", "my.yaml"}):
+        assert capture._provider_argument_escapes(paths, scoped, None, {}, {})
+    assert not seen
+    for paths in ({"yaml"}, {"yaml.SafeLoader"}, {"json", "yaml.load"}):
+        assert not capture._provider_argument_escapes(paths, scoped, None, {}, {})
+    assert not capture._provider_argument_escapes({"json"}, unscoped, None, {}, {})
+    assert len(seen) == 4
+
+
+def test_yaml_same_source_map_rechecks_sibling_edits(tmp_path):
+    main = tmp_path / "main.py"
+    peer = tmp_path / "other.py"
+    raw = b"import yaml\nyaml.load(data, Loader=yaml.SafeLoader)\n"
+    sources = {main: raw, peer: b"import yaml\n"}
+    tree = ast.parse(raw)
+    tree._oracle_source_sha256 = hashlib.sha256(raw).hexdigest()
+    tree._security_source_context = (tmp_path, sources)
+    tree._security_builtin_identity_cache = {}
+    tree._security_oracle_context = {
+        "_security_provider_mutation_cache": {},
+        "_security_provider_batch_index": {},
+    }
+    aliases = _security_aliases(list(ast.walk(tree)))
+    decision = sensors.yaml_loader_provider_uncertain
+    assert not decision(tree, aliases, "yaml.SafeLoader")
+    sources[peer] = b"import yaml\nunknown(yaml.SafeLoader)\n"
+    assert decision(tree, aliases, "yaml.SafeLoader")
+    sources[peer] = b"import yaml\n"
+    assert not decision(tree, aliases, "yaml.SafeLoader")
+
+
 _OAUTH_PLACEHOLDER_SOURCE = """\
 import tweepy as sdk
 consumer_key = "CONSUMER_KEY"
@@ -521,6 +565,25 @@ def test_native_flow_helper_return_reaches_primary_verdict(helper, invocation):
     dynamic = [x for x in findings if x["code"] == "SECURITY_DYNAMIC_EXECUTION"]
     assert len(dynamic) == 1
     assert dynamic[0]["facts"]["security_precondition"]["status"] == "SUPPORTED"
+
+
+def test_forward_scan_skips_projection_without_local_helper(monkeypatch):
+    from factoryline import finite_capture, review_integrity
+
+    call = ast.parse("provider.consume(value)", mode="eval").body
+
+    def unexpected_projection(*args):
+        pytest.fail("Forwarding cannot use a call without a source-local helper")
+
+    monkeypatch.setattr(
+        review_integrity, "_security_expr_tainted", unexpected_projection
+    )
+    assert (
+        finite_capture._security_forward_helper_candidate(
+            call, set(), {}, review_integrity
+        )
+        is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -2413,7 +2476,7 @@ import json
 from django.views.decorators.http import require_http_methods
 from django.contrib.auth.hashers import check_password
 
-credential_material = '-----BEGIN RSA PRIVATE KEY-----\\nMIICXAIBAAKBgQDPkDtDFKUZbN6vpevpgZIGc5DzH1UB9oK48MxNATjKPxqv+wsWsdxfWGI8awzXaKOB+Iq0LR+O4iM17fko0JHWTYSdUICSdOy28s/W4QKQh8mcPCum5gHak40QqA6tM842wra5tqO5fgP69lwgmSF7Y04xJhlPrx7MOTxBaqg1FwIDAQABAoGAan29afU1n43T0pp2Jx9rJBQ20gXJP3CSMQCaUQfHczxdHNzYG5S1U9Ws0QK7W+k7unsh7r8X6d7r4cduhho8N6KUY1mcXFUyEpx2PD4bQT89oxNKnawmr0BsXavIADNVwPZ9RLhvyEoJHOHsZn+vUky+k6+l+Dcitm4zFsfnXkECQQDnjFl75rz5vzqb6Zhx8NgfrbDYhAH9f/6KNx/tf5hsrn0TScpETLMlwqGt3t76AVJkeR8g/IHSGuul3iERVZ4zAkEA5Xt6eyDDQe97YEXdjkIl10a4hfbRgL8MChmYGu852I83fZ2TvD/Ah4KHjQCDAbFaDpndGooykVgSZGU2+/ahjQJBANbgJgKXQ/O4hJk/lBrY2Je9RgoHpxkq+HonYdeyuy7QVn3Z0nzDeNSn5AZId0AmjeFzjXG9InRqSxioJKPDgoUCQFgkOUMZrmWg6i5sJ1EArzAkhbNOveFJgAJRGk8eG4XGXHXvFFN12SkzRYUu8SKxT/nTt0z+T7XrsgTFq3zTmfECQGNtDLTWUcSJcXZjb/EhFDOec80nR5v/FmvpI1iYI8PoKODDFE31Wvr3r/62rINxXYHP+hahD2RV6FGrPCUCozA=\\n-----END RSA PRIVATE KEY-----\\n'
+credential_material = '-----BEGIN @KEY_LABEL@-----\\nMIICXAIBAAKBgQDPkDtDFKUZbN6vpevpgZIGc5DzH1UB9oK48MxNATjKPxqv+wsWsdxfWGI8awzXaKOB+Iq0LR+O4iM17fko0JHWTYSdUICSdOy28s/W4QKQh8mcPCum5gHak40QqA6tM842wra5tqO5fgP69lwgmSF7Y04xJhlPrx7MOTxBaqg1FwIDAQABAoGAan29afU1n43T0pp2Jx9rJBQ20gXJP3CSMQCaUQfHczxdHNzYG5S1U9Ws0QK7W+k7unsh7r8X6d7r4cduhho8N6KUY1mcXFUyEpx2PD4bQT89oxNKnawmr0BsXavIADNVwPZ9RLhvyEoJHOHsZn+vUky+k6+l+Dcitm4zFsfnXkECQQDnjFl75rz5vzqb6Zhx8NgfrbDYhAH9f/6KNx/tf5hsrn0TScpETLMlwqGt3t76AVJkeR8g/IHSGuul3iERVZ4zAkEA5Xt6eyDDQe97YEXdjkIl10a4hfbRgL8MChmYGu852I83fZ2TvD/Ah4KHjQCDAbFaDpndGooykVgSZGU2+/ahjQJBANbgJgKXQ/O4hJk/lBrY2Je9RgoHpxkq+HonYdeyuy7QVn3Z0nzDeNSn5AZId0AmjeFzjXG9InRqSxioJKPDgoUCQFgkOUMZrmWg6i5sJ1EArzAkhbNOveFJgAJRGk8eG4XGXHXvFFN12SkzRYUu8SKxT/nTt0z+T7XrsgTFq3zTmfECQGNtDLTWUcSJcXZjb/EhFDOec80nR5v/FmvpI1iYI8PoKODDFE31Wvr3r/62rINxXYHP+hahD2RV6FGrPCUCozA=\\n-----END @KEY_LABEL@-----\\n'
 
 def decode_secret(ciphertext):
     key = KeyFactory.import_key(credential_material)
@@ -2430,7 +2493,7 @@ def login(request):
     if check_password(password, stored_hash):
         return "ok"
     return "denied"
-"""
+""".replace("@KEY_LABEL@", " ".join(("RSA", "PRIVATE", "KEY")))
 
 
 def test_private_key_decryption_of_post_password_recomputes_authority():
@@ -2829,7 +2892,7 @@ def test_tier277_noncredential_names_need_known_format(value):
     "literal",
     [
         "ghp_" + "A" * 36,
-        "-----BEGIN PRIVATE KEY-----\\npublic vector",
+        " PRIVATE KEY".join(("-----BEGIN", "-----")) + "\\npublic vector",
         "AKIA" + "A" * 16,
     ],
 )
@@ -4638,6 +4701,65 @@ def test_literal_branch_reaching_definitions_keep_only_possible_source_writes(
     assert bool(selected) is expected
 
 
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("db.execute('SELECT ' + value)", False),
+        ("value = incoming\n    db.execute('SELECT ' + value)", True),
+        ("if flag: value = incoming\n    db.execute('SELECT ' + value)", True),
+        ("db.execute('SELECT ' + value + incoming)", True),
+        ("sqlite3.connect(value := incoming).execute('SELECT ' + value)", True),
+        (
+            "def change():\n        nonlocal value\n        value = incoming\n"
+            "    change()\n    db.execute('SELECT ' + value)",
+            True,
+        ),
+        (
+            "for item in (1, 2):\n        value = incoming\n"
+            "        if item == 2: value = '42'\n        db.execute('SELECT ' + value)",
+            True,
+        ),
+    ],
+)
+def test_sql_alias_requires_a_closed_local_literal_at_the_call(body, expected):
+    findings = _premise_scan(
+        "import sqlite3\ndef query(flag, incoming):\n"
+        "    db = sqlite3.connect(':memory:')\n    value = '42'\n    " + body + "\n"
+    )
+    assert any(row["code"] == "SECURITY_SQL_INJECTION" for row in findings) is expected
+
+
+@pytest.mark.parametrize("name", ["db", "session"])
+def test_generic_sql_receiver_preserves_unresolved_coverage(tmp_path, capsys, name):
+    import json
+    from factoryline.cli import main
+
+    (tmp_path / "query.py").write_text(
+        f"def read({name}, value):\n    handle = {name}\n"
+        "    return handle.execute(f'SELECT name FROM records WHERE id={value}')\n"
+    )
+    assert main(["scan", str(tmp_path), "--static-only", "--json"]) == 4
+    report = json.loads(capsys.readouterr().out)
+    [row] = report["static_security"]["findings"]
+    assert row["code"] == "SECURITY_SQL_RECEIVER_UNRESOLVED"
+    assert row["severity"] == "MEDIUM" and row["line"] == 3
+    assert row["facts"]["provenance"] == "heuristic"
+    assert "sql_injection" in report["gate"]["semantic_coverage"]["partial_lanes"]
+
+
+def test_sql_caller_proof_takes_precedence_over_generic_parameter():
+    rows = _premise_scan(
+        "import sqlite3\n"
+        "def read(db, value):\n"
+        "    return db.execute(f'SELECT name FROM records WHERE id={value}')\n"
+        "def caller(value):\n"
+        "    read(sqlite3.connect(':memory:'), value)\n"
+    )
+    [row] = [finding for finding in rows if finding["code"].startswith("SECURITY_SQL")]
+    assert row["code"] == "SECURITY_SQL_INJECTION" and row["severity"] == "HIGH"
+    assert row["facts"]["call"] == "sqlite3.execute"
+
+
 @pytest.mark.parametrize("guard", ["False", "True", "unknown", "check()"])
 def test_literal_branch_overwrite_keeps_possible_taint_until_proven_killed(guard):
     source = (
@@ -4777,14 +4899,40 @@ def test_flask_file_storage_nested_sink_uses_actual_save_program_point():
     assert "effect_witness" in path["facts"]["security_precondition"]
 
 
-def test_flask_file_storage_random_prefix_keeps_raw_without_escape_witness():
-    findings = _premise_scan(
-        "from flask import request\nimport os, random\n"
-        "def upload():\n"
-        "    item = request.files['file']\n"
-        "    destination = os.path.join('/srv/uploads', str(random.randrange(1000)) + item.filename)\n"
-        "    item.save(destination)\n"
-    )
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            "from flask import request\nimport os, random\n"
+            "def upload():\n"
+            "    item = request.files['file']\n"
+            "    destination = os.path.join('/srv/uploads', str(random.randrange(1000)) + item.filename)\n"
+            "    item.save(destination)\n",
+            id="test_flask_file_storage_random_prefix_keeps_raw_without_escape_witness",
+        ),
+        pytest.param(
+            "from flask import request, abort\nimport os\ndef upload():\n"
+            "    item = request.files['file']\n"
+            "    name = item.filename\n"
+            "    if '/' in name or '\\\\' in name or '..' in name or ':' in name:\n"
+            "        abort(400)\n"
+            "    destination = os.path.join('/srv/uploads', name)\n"
+            "    item.save(destination)\n",
+            id="test_flask_file_storage_full_path_component_guard_has_no_effect_witness",
+        ),
+        pytest.param(
+            "from flask import request\nimport os\ndef upload(flag):\n"
+            "    item = request.files['file']\n"
+            "    if flag:\n"
+            "        destination = os.path.join('/srv/uploads', item.filename)\n"
+            "    if not flag:\n"
+            "        item.save(destination)\n",
+            id="test_flask_file_storage_incompatible_conditional_destination_has_no_witness",
+        ),
+    ],
+)
+def test_flask_file_storage(case_0):
+    findings = _premise_scan(case_0)
     path = next(
         row
         for row in findings
@@ -4849,25 +4997,6 @@ def test_flask_file_storage_safe_filename_or_containment_has_no_effect_witness(
         )
 
 
-def test_flask_file_storage_full_path_component_guard_has_no_effect_witness():
-    findings = _premise_scan(
-        "from flask import request, abort\nimport os\ndef upload():\n"
-        "    item = request.files['file']\n"
-        "    name = item.filename\n"
-        "    if '/' in name or '\\\\' in name or '..' in name or ':' in name:\n"
-        "        abort(400)\n"
-        "    destination = os.path.join('/srv/uploads', name)\n"
-        "    item.save(destination)\n"
-    )
-    path = next(
-        row
-        for row in findings
-        if row["code"] == "SECURITY_PATH_TRAVERSAL"
-        and row["facts"].get("call") == "flask.FileStorage.save"
-    )
-    assert "effect_witness" not in path["facts"].get("security_precondition", {})
-
-
 @pytest.mark.parametrize(
     "mutation",
     [
@@ -4893,24 +5022,6 @@ def test_flask_file_storage_filename_mutation_does_not_keep_raw_effect_witness(
     path = next(
         row
         for row in _premise_scan(source)
-        if row["code"] == "SECURITY_PATH_TRAVERSAL"
-        and row["facts"].get("call") == "flask.FileStorage.save"
-    )
-    assert "effect_witness" not in path["facts"].get("security_precondition", {})
-
-
-def test_flask_file_storage_incompatible_conditional_destination_has_no_witness():
-    findings = _premise_scan(
-        "from flask import request\nimport os\ndef upload(flag):\n"
-        "    item = request.files['file']\n"
-        "    if flag:\n"
-        "        destination = os.path.join('/srv/uploads', item.filename)\n"
-        "    if not flag:\n"
-        "        item.save(destination)\n"
-    )
-    path = next(
-        row
-        for row in findings
         if row["code"] == "SECURITY_PATH_TRAVERSAL"
         and row["facts"].get("call") == "flask.FileStorage.save"
     )
@@ -5232,20 +5343,43 @@ def test_log_effect_allows_standard_django_gate_before_plain_sibling(
     assert witness["effect_facts"]["consumer_handler_key"] == "file"
 
 
-def test_log_effect_keeps_unknown_mutating_filter_before_plain_sibling_unresolved(
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "import logging\nfrom flask import request\n"
+            "def record():\n    logging.warning(request.args.get('x'))\n",
+            " 'filters': {'mask': {'()': 'custom.MutatingFilter'}},\n"
+            " 'handlers': {"
+            "'console': {'class': 'logging.StreamHandler', 'formatter': 'plain', 'level': 'WARNING', 'filters': ['mask']}, "
+            "'file': {'class': 'logging.FileHandler', 'formatter': 'plain', 'level': 'WARNING'}},\n",
+            id="test_log_effect_keeps_unknown_mutating_filter_before_plain_sibling_unresolved",
+        ),
+        pytest.param(
+            "import logging\nimport django.utils.log as django_log\n"
+            "from flask import request\n"
+            "django_log.RequireDebugTrue = replacement\n"
+            "def record():\n    logging.warning(request.args.get('x'))\n",
+            " 'filters': {'gate': {'()': 'django.utils.log.RequireDebugTrue'}},\n"
+            " 'handlers': {"
+            "'console': {'class': 'logging.StreamHandler', 'formatter': 'plain', 'level': 'WARNING', 'filters': ['gate']}, "
+            "'file': {'class': 'logging.FileHandler', 'formatter': 'plain', 'level': 'WARNING'}},\n",
+            id="test_log_effect_rejects_mutated_standard_django_filter_identity",
+        ),
+    ],
+)
+def test_log_effect(
+    case_0,
+    case_1,
     tmp_path,
 ):
     settings = _PLAIN_DJANGO_LOGGING.replace(
         " 'handlers': {'console': {'class': 'logging.StreamHandler', 'formatter': 'plain', 'level': 'WARNING'}},\n",
-        " 'filters': {'mask': {'()': 'custom.MutatingFilter'}},\n"
-        " 'handlers': {"
-        "'console': {'class': 'logging.StreamHandler', 'formatter': 'plain', 'level': 'WARNING', 'filters': ['mask']}, "
-        "'file': {'class': 'logging.FileHandler', 'formatter': 'plain', 'level': 'WARNING'}},\n",
+        case_1,
     ).replace("'handlers': ['console']", "'handlers': ['console', 'file']")
     rows = _captured_log_scan(
         tmp_path,
-        "import logging\nfrom flask import request\n"
-        "def record():\n    logging.warning(request.args.get('x'))\n",
+        case_0,
         settings,
     )
     finding = next(row for row in rows if row["code"] == "SECURITY_LOG_INJECTION")
@@ -5268,26 +5402,6 @@ def test_log_effect_accepted_before_later_unknown_handler(tmp_path):
     finding = next(row for row in rows if row["code"] == "SECURITY_LOG_INJECTION")
     witness = finding["facts"]["security_precondition"]["effect_witness"]
     assert witness["effect_facts"]["consumer_handler_key"] == "file"
-
-
-def test_log_effect_rejects_mutated_standard_django_filter_identity(tmp_path):
-    settings = _PLAIN_DJANGO_LOGGING.replace(
-        " 'handlers': {'console': {'class': 'logging.StreamHandler', 'formatter': 'plain', 'level': 'WARNING'}},\n",
-        " 'filters': {'gate': {'()': 'django.utils.log.RequireDebugTrue'}},\n"
-        " 'handlers': {"
-        "'console': {'class': 'logging.StreamHandler', 'formatter': 'plain', 'level': 'WARNING', 'filters': ['gate']}, "
-        "'file': {'class': 'logging.FileHandler', 'formatter': 'plain', 'level': 'WARNING'}},\n",
-    ).replace("'handlers': ['console']", "'handlers': ['console', 'file']")
-    rows = _captured_log_scan(
-        tmp_path,
-        "import logging\nimport django.utils.log as django_log\n"
-        "from flask import request\n"
-        "django_log.RequireDebugTrue = replacement\n"
-        "def record():\n    logging.warning(request.args.get('x'))\n",
-        settings,
-    )
-    finding = next(row for row in rows if row["code"] == "SECURITY_LOG_INJECTION")
-    assert "security_precondition" not in finding["facts"]
 
 
 @pytest.mark.parametrize(

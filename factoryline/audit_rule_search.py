@@ -17,72 +17,10 @@ import re
 from typing import Any, Callable, Mapping
 from array import array
 
-_NATIVE_OBSERVATION_KEYS = ("code", "path", "line", "column", "end_line", "end_column")
-_NATIVE_OBSERVATION_SCHEMA = "factory.native-observation-retention.v3"
-
-
-def retain_native_observations(tree, path, findings):
-    """Index complete producer reports by finding on their source generation."""
-    model = getattr(tree, "_security_source_model", None)
-    raw = model.source_bytes.get(path) if model is not None else None
-    if (
-        isinstance(raw, bytes)
-        and model.snapshots.get(path) is tree
-        and model.validate(path)
-    ):
-        grouped = {}
-        for row in findings:
-            if row.get("facts", {}).get("security_precondition"):
-                identity = tuple(row.get(key) for key in _NATIVE_OBSERVATION_KEYS)
-                grouped.setdefault(identity, []).append(
-                    {
-                        **dict(zip(_NATIVE_OBSERVATION_KEYS, identity)),
-                        "security_precondition": row["facts"]["security_precondition"],
-                    }
-                )
-        entries = {}
-        for identity, rows in grouped.items():
-            encoded = json.dumps(rows, sort_keys=True, ensure_ascii=True)
-            entries[identity] = {
-                "count": len(rows),
-                "sha256": sha256(encoded.encode()).hexdigest(),
-                "chunks": tuple(
-                    encoded[i : i + 64000] for i in range(0, len(encoded), 64000)
-                ),
-            }
-        tree._secondary_native_observations = (
-            raw,
-            {
-                "schema": _NATIVE_OBSERVATION_SCHEMA,
-                "count": sum(entry["count"] for entry in entries.values()),
-                "entries": entries,
-                "index_sha256": _native_observation_index_digest(entries),
-            },
-        )
-
-
-def _native_observation_index_digest(entries):
-    rows = [(key, entry["count"], entry["sha256"]) for key, entry in entries.items()]
-    if any(
-        not isinstance(key, tuple) or len(key) != len(_NATIVE_OBSERVATION_KEYS)
-        for key, _, _ in rows
-    ):
-        raise ValueError("invalid native observation identity key")
-    return sha256(json.dumps(rows, ensure_ascii=True).encode()).hexdigest()
-
-
-def _native_observation_entry(payload, finding):
-    entries = payload["entries"]
-    counts = [entry["count"] for entry in entries.values()]
-    if (
-        payload["schema"] != _NATIVE_OBSERVATION_SCHEMA
-        or type(payload["count"]) is not int
-        or any(type(count) is not int or count < 1 for count in counts)
-        or sum(counts) != payload["count"]
-        or _native_observation_index_digest(entries) != payload["index_sha256"]
-    ):
-        raise ValueError("inconsistent native observation inventory")
-    return entries.get(tuple(finding.get(key) for key in _NATIVE_OBSERVATION_KEYS))
+from .atomic_review_audit import (
+    _native_observation_entry,
+    retain_native_observations as retain_native_observations,
+)
 
 
 def _native_observation_delivery(payload, finding):
@@ -120,14 +58,10 @@ def _native_observation_delivery(payload, finding):
 
 def _actionability_source_refs(context, artifacts, location):
     """Index relevant source for the judge while preserving unresolved semantics."""
-    from collections import Counter
-
-    excerpts = artifacts[:-1]
-    identities = Counter((row["path"], row["sha256"]) for row in excerpts)
-    roles = {
-        (row["path"], row["start_line"], row["end_line"]): row["kind"]
-        for row in reversed(context["excerpts"])
-    }
+    roles = {}
+    for row in context["excerpts"]:
+        key = (row["path"], row["start_line"], row["end_line"])
+        roles.setdefault(key, set()).add(row["kind"])
     slots = {
         name: {"status": "unknown", "artifacts": []}
         for name in (
@@ -138,13 +72,10 @@ def _actionability_source_refs(context, artifacts, location):
             "counterevidence",
         )
     }
-    for artifact in excerpts:
+    for artifact in artifacts:
         bounds = artifact["source_binding"]
         path, first, last = (bounds[key] for key in ("path", "start_line", "end_line"))
-        if (
-            identities[(path, artifact["sha256"])] != 1
-            or not artifact["content"].strip()
-        ):
+        if not artifact["content"].strip():
             continue
         span = (first, last)
         ref = {
@@ -153,19 +84,116 @@ def _actionability_source_refs(context, artifacts, location):
             "start_line": first,
             "end_line": last,
         }
-        kind = roles[(path, *span)]
+        kinds = roles[(path, *span)]
         if (
-            kind != "retrieval_hint"
+            kinds & {"sink", "declaration", "caller", "body", "helper", "signature"}
             and path == location["path"]
             and first <= location["start_line"] <= location["end_line"] <= last
         ):
             slots["sink_behavior"]["artifacts"].append(ref)
-        if kind == "caller":
+        if "caller" in kinds:
             slots["callers"]["artifacts"].append(ref)
-        if kind in {"body", "helper", "caller"}:
+        if kinds & {"body", "helper", "caller"}:
             slots["input_origin"]["artifacts"].append(ref)
             slots["counterevidence"]["artifacts"].append(ref)
     return slots
+
+
+def _sink_trace_sha256(context, candidate, location, artifacts, slots):
+    """Portable ordered projection shared with scripts/jev_evidence.mjs."""
+    record = context["retrieval"]
+
+    def span(row):
+        return [row[key] for key in ("path", "sha256", "start_line", "end_line")]
+
+    trace = [
+        "factory.sink-trace.v1",
+        candidate["commit"],
+        candidate["path"],
+        candidate["sha256"],
+        location["start_line"],
+        location["end_line"],
+        context["status"],
+        record["finding_sha256"],
+        record["source_manifest_sha256"],
+        record["query_sha256"],
+        [[row["path"], row["sha256"]] for row in context["dependency_sources"]],
+        [[*span(row["source_binding"]), row["sha256"]] for row in artifacts],
+        [
+            [name, slot["status"], [span(ref) for ref in slot["artifacts"]]]
+            for name, slot in sorted(slots.items())
+        ],
+    ]
+    return sha256(
+        json.dumps(trace, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
+
+
+def _enrich_review(context, index, requirement, retriever, error):
+    """Keep native roles and checkpoints outside the retriever's mutable input."""
+    extra = dict(
+        excerpts=[],
+        edges=[],
+        unknowns=[],
+        truncation=[],
+        dependency_sources=[row.copy() for row in context["dependency_sources"]],
+    )
+    retriever.enrich(extra, index, requirement)
+    _check_retrieved_sources(extra, index, error)
+    if any(
+        row["kind"] not in {"retrieval_hint", "retrieved_helper"}
+        for row in extra["excerpts"]
+    ):
+        raise error("SINK_RETRIEVAL_ROLE_INVALID")
+    if (
+        extra["dependency_sources"][: len(context["dependency_sources"])]
+        != context["dependency_sources"]
+    ):
+        raise error("SINK_SOURCE_STALE")
+    for name in ("excerpts", "edges", "unknowns", "truncation"):
+        context[name].extend(extra[name])
+    if context["truncation"]:
+        context["status"] = "INCOMPLETE"
+    context["dependency_sources"] = extra["dependency_sources"]
+    context["retrieval"] = extra["retrieval"]
+
+
+def _check_retrieved_sources(context, index, error):
+    """Rebind all projected excerpts after enrichment, before deduplication."""
+    if len(context["dependency_sources"]) > 64 or len(context["excerpts"]) > 32:
+        raise error("SINK_BUDGET_EXHAUSTED")
+    sources = {}
+    for row in context["dependency_sources"]:
+        path = index.root / row["path"]
+        if (
+            row["path"] in sources
+            or index.inventory.get(path) != row["sha256"]
+            or index.relative(path) != row["path"]
+            or not index.validate(path)
+        ):
+            raise error("SINK_SOURCE_STALE")
+        sources[row["path"]] = row["sha256"]
+    lines = {}
+    for row in context["excerpts"]:
+        name = row["path"]
+        if name not in sources or sources[name] != row["sha256"]:
+            raise error("SINK_SOURCE_STALE")
+        if name not in lines:
+            lines[name] = (
+                index.source_bytes[index.root / name].decode().splitlines(keepends=True)
+            )
+        _check_excerpt(row, lines[name], error)
+
+
+def _check_excerpt(row, lines, error):
+    start, end = row["start_line"], row["end_line"]
+    if (
+        type(start) is not int
+        or type(end) is not int
+        or not 1 <= start <= end <= len(lines)
+        or row["content"] != "".join(lines[start - 1 : end])
+    ):
+        raise error("SINK_EXCERPT_MISMATCH")
 
 
 def build_retrieval_context(finding, index, requirement, retriever):
@@ -198,7 +226,7 @@ def build_retrieval_context(finding, index, requirement, retriever):
         if transport is not None:
             context["producer_precondition_transport"] = transport
     if retriever is not None:
-        retriever.enrich(context, index, requirement)
+        _enrich_review(context, index, requirement, retriever, JevClassificationError)
     else:
         context["retrieval"] = {
             "status": "NOT_RUN",
@@ -208,7 +236,8 @@ def build_retrieval_context(finding, index, requirement, retriever):
     hints = [row for row in context["excerpts"] if row["kind"] == "retrieval_hint"]
     context["retrieval"].update(
         {
-            "schema": "factory.retrieval-transport.v1",
+            "authority": "none",
+            "schema": "factory.retrieval-transport.v2",
             "finding_sha256": _digest(finding),
             "query_sha256": sha256(requirement.encode("utf-8")).hexdigest(),
             "source_manifest_sha256": _digest(
@@ -285,12 +314,150 @@ def _unresolved_declaration_context(
     return context
 
 
+def _informed_actionability_artifacts(context, candidate_commit, candidate, location):
+    """Materialize deduplicated source excerpts and the native sink ledger."""
+    artifacts, seen = [], set()
+    for excerpt in context["excerpts"]:
+        identity = tuple(excerpt[key] for key in ("path", "start_line", "end_line"))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        artifacts.append(
+            {
+                "kind": "source_excerpt",
+                "path": excerpt["path"],
+                "content": excerpt["content"],
+                "sha256": sha256(excerpt["content"].encode("utf-8")).hexdigest(),
+                "candidate_commit": candidate_commit,
+                "candidate_sha256": candidate["sha256"],
+                "source_binding": {
+                    key: excerpt[key]
+                    for key in ("path", "sha256", "start_line", "end_line")
+                },
+            }
+        )
+    slots = _actionability_source_refs(context, artifacts, location)
+    context["retrieval"]["trace_sha256"] = _sink_trace_sha256(
+        context, candidate, location, artifacts, slots
+    )
+    ledger = json.dumps(
+        {key: value for key, value in context.items() if key != "excerpts"},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    artifacts.append(
+        {
+            "kind": "native_sink_evidence",
+            "path": "evidence/native-sink.json",
+            "content": ledger,
+            "sha256": sha256(ledger.encode("utf-8")).hexdigest(),
+            "candidate_commit": candidate_commit,
+            "candidate_sha256": candidate["sha256"],
+        }
+    )
+    return artifacts, slots
+
+
+def _informed_actionability_item(
+    finding,
+    requirement,
+    candidate,
+    context,
+    candidate_commit,
+    digest,
+    classification_error,
+):
+    """Build the bounded review envelope and enforce evidence and size limits."""
+    location = {
+        "path": candidate["path"],
+        "start_line": finding["line"],
+        "end_line": finding.get("end_line", finding["line"]),
+    }
+    artifacts, slots = _informed_actionability_artifacts(
+        context, candidate_commit, candidate, location
+    )
+    item = {
+        "id": "sink-"
+        + digest(
+            {
+                "candidate": candidate,
+                "rule": finding.get("code"),
+                "span": [
+                    finding.get(key)
+                    for key in ("line", "column", "end_line", "end_column")
+                ],
+                "criterion_sha256": sha256(requirement.encode("utf-8")).hexdigest(),
+            }
+        )[:24],
+        "category": "security_actionability",
+        "state": {
+            "requirement": requirement,
+            "candidate": candidate,
+            "evidence": {
+                "location": location,
+                "artifacts": artifacts,
+                "dependencies": context["dependency_sources"],
+                "actionability": {
+                    **slots,
+                    "unknowns": [
+                        "Native source capture does not establish complete callers, authority or opaque object effects."
+                    ],
+                },
+            },
+        },
+    }
+    if not any(
+        row["kind"] == "source_excerpt" and row["path"] == candidate["path"]
+        for row in artifacts
+    ):
+        raise classification_error("SINK_LOCATION_UNRESOLVED")
+    if (
+        len(json.dumps(item, ensure_ascii=False).encode("utf-8")) > 64_000
+        or len(artifacts) > 32
+    ):
+        raise classification_error("SINK_BUDGET_EXHAUSTED")
+    return item
+
+
+def build_informed_actionability_case(
+    finding: Mapping[str, Any],
+    source_index: Any,
+    *,
+    candidate_commit: str,
+    requirement: str,
+    retriever=None,
+) -> dict[str, Any]:
+    """Project captured evidence without granting authority or admission."""
+    from .jev_classifier import JevClassificationError, _digest
+
+    if (
+        not isinstance(candidate_commit, str)
+        or len(candidate_commit) != 40
+        or any(c not in "0123456789abcdef" for c in candidate_commit)
+        or not isinstance(requirement, str)
+        or not requirement.strip()
+        or len(requirement.encode("utf-8")) > 8192
+    ):
+        raise JevClassificationError("invalid informed review criterion or revision")
+    context = build_retrieval_context(finding, source_index, requirement, retriever)
+    candidate = {
+        "commit": candidate_commit,
+        "path": finding["path"],
+        "sha256": source_index.inventory[source_index.root / finding["path"]],
+    }
+    return _informed_actionability_item(
+        finding,
+        requirement,
+        candidate,
+        context,
+        candidate_commit,
+        _digest,
+        JevClassificationError,
+    )
+
+
 def _declaration_transport_budget(context, finding, index, requirement):
     """Use the existing final projector to fit combined optional source context."""
-    from .context_efficiency import (
-        _informed_actionability_artifacts,
-        _informed_actionability_item,
-    )
     from .jev_classifier import JevClassificationError, _digest
 
     # Real candidate revisions are fixed-width hex; only their value differs.
@@ -306,7 +473,6 @@ def _declaration_transport_budget(context, finding, index, requirement):
                 finding,
                 requirement,
                 candidate,
-                _informed_actionability_artifacts(context, revision, candidate),
                 context,
                 revision,
                 _digest,
@@ -1316,7 +1482,9 @@ class HybridSourceRetriever:
                 if identity not in visited:
                     visited.add(identity)
                     context["excerpts"].append(
-                        _informed_excerpt(index, target[0], target[1], "helper")
+                        _informed_excerpt(
+                            index, target[0], target[1], "retrieved_helper"
+                        )
                     )
             if remaining < 0:
                 break
@@ -1570,6 +1738,25 @@ _CROSSCUTTING_MODULES = (
 )
 _REJECTION_PREFIXES = ("E_", "RUNTIME_", "CROSS_", "HOLLOW_", "INCOMPLETE_")
 _NON_REJECTION_MARKERS = {
+    "BEGIN",  # SQLite transaction boundaries.
+    "COMMIT",
+    "ROLLBACK",
+    "E_SCAN_DRAIN",  # Worker teardown, not a stateful contract rejection.
+    "FACTORY_SCAN_WORKERS",  # Cold-scan configuration, never a rejection code.
+    "FACTORY_SCAN_CACHE_DIR",  # Cache location or cold-run switch.
+    "O_BINARY",  # Optional platform file flag.
+    "CLEAN",  # Static scan summary state.
+    "NO_SOURCES",  # Static scan summary state.
+    "QUALITY_PRODUCTION_MOCK",  # Advisory finding for human review.
+    "MEDIUM",  # Finding severity.
+    "HIGH",
+    "COMPLETE",  # Semantic coverage states.
+    "NOT_APPLICABLE",
+    "CONSTANT",  # Value-flow origin.
+    "SECURITY_SQL_INJECTION",  # Static SQL findings outside the tenant matrix.
+    "SQLI_SQLALCHEMY_TEXT",
+    "SQLI_DYNAMIC_EXECUTE",
+    "UNKNOWN_REVIEW_REQUIRED",  # Finding intent.
     "ABSTAIN",
     "BOUND_LOCAL_EVIDENCE",
     "REGRESSION_GATES",
@@ -1746,7 +1933,9 @@ def _validate_query(arguments: dict[str, Any]) -> str:
 
 def _validate_lane(arguments: dict[str, Any]) -> str | None:
     lane = arguments.get("lane")
-    if lane is not None and lane not in {key for key, _, _ in _LANE_SPECS}:
+    if lane is not None and (
+        not isinstance(lane, str) or lane not in {key for key, _, _ in _LANE_SPECS}
+    ):
         raise AuditRuleSearchError(
             "lane must name one of the six mandatory audit lanes"
         )

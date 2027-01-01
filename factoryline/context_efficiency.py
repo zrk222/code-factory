@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Mapping
+from itertools import combinations
 import hashlib
 import io
 import json
@@ -14,17 +15,35 @@ import re
 import sqlite3
 import stat
 import sys
+import tempfile
 import threading
 import tokenize
+from contextlib import closing
+from .atomic_review_audit import consume_prescan_inputs, scan_retention_options
+from .worker_budget import _SCAN_STATS as _SCAN_STATS, scan_identity, scan_file_progress
 from copy import deepcopy
 from datetime import datetime, timezone
 from math import ceil
 from pathlib import Path
 from statistics import median
 from typing import Any, NoReturn
+from . import (
+    PrefixedCodedError,
+    fast_ast_nodes,
+    import_context,
+)
+from .type_intent_hollow import release_tree_sidecars
 from .import_context import (
+    _STOCK_AST_PARSE,
+    CapturedImportInventory,
     application_configuration_names,
     application_profile_configuration,
+    context_call_evidence,
+    order_context_candidates as _order_selection_rows,
+    prepared_security_snapshot_batch,
+    presentation_role_helpers,
+    _full_repository_workspace_cache_load_source as _full_repository_workspace_cache_load_source,
+    _full_repository_workspace_cached_source_entry as _full_repository_workspace_cached_source_entry,
 )
 
 from .context_protocol_audit import (
@@ -91,6 +110,9 @@ from .runtime_audit_integrity import (
 )
 from .type_intent_provider_provenance import (
     bind_provider_context as bind_provider_context,
+    captured_initializer_lookup as captured_initializer_lookup,
+    captured_local_import_closure as captured_local_import_closure,
+    _provider_package_initializers as _provider_package_initializers,
     provider_source_inventory as provider_source_inventory,
     bind_provider_inventory as bind_provider_inventory,
     provider_cache_fields as provider_cache_fields,
@@ -100,11 +122,7 @@ from .type_intent_provider_provenance import (
     _capability_reflection_names as _capability_reflection_names,
 )
 
-from .import_context import (
-    _full_repository_workspace_cached_source_entry as _full_repository_workspace_cached_source_entry,
-    _full_repository_workspace_cache_load_source as _full_repository_workspace_cache_load_source,
-)
-from . import PrefixedCodedError
+from .runtime_audit_integrity import captured_sink_evidence
 
 _FULL_REPOSITORY_WORKSPACE_PREFIX_CACHE = None
 # 64 MiB source retention plus 16 MiB for measured cache rows and containers.
@@ -248,7 +266,38 @@ EXPERIMENT_SCHEMA = "factory.context-efficiency-paired.v1"
 SHARD_CANDIDATE_SCHEMA = "factory.context-shard-candidate.v1"
 SHARD_REVIEW_SCHEMA = "factory.context-shard-review.v1"
 MODULE_VERSION = "1"
-_MAX_PROVIDER_SOURCE_MODULES = 64
+
+
+def _review_backend():
+    """Keep the shared scanner dependency lazy during mutual module initialization."""
+    from . import review_audits
+
+    return review_audits
+
+
+def _capture_import_table(root, snapshots, eligible, resolver, with_initializers):
+    """Share live path probes only for a producer that runs final validation."""
+    audit = _review_backend()
+
+    batch = (
+        import_context._ImportProbeBatch(root, eligible)
+        if with_initializers
+        and type(eligible) is dict
+        and resolver is audit._oracle_imports
+        else None
+    )
+    sources = eligible if batch is None else batch
+    imports = {
+        path: resolver(root, path, tree, sources) for path, tree in snapshots.items()
+    }
+
+    def validate_paths():
+        if batch is not None and not batch.current():
+            raise audit.ReviewAuditError(
+                "Import paths changed during captured generation"
+            )
+
+    return imports, validate_paths
 
 
 def captured_import_resolver(
@@ -257,12 +306,12 @@ def captured_import_resolver(
     """Capture imports and initializer reuse for a producer-owned no-link generation.
 
     Callers must validate initializer requests and reread source bindings before
-    returning a scan receipt; this is not a generic live-filesystem cache.
+    returning a scan receipt. This is not a generic live-filesystem cache.
     """
     captured_trees, captured_eligible = dict(snapshots), eligible.copy()
-    imports = {
-        path: resolver(root, path, tree, eligible) for path, tree in snapshots.items()
-    }
+    imports, validate_paths = _capture_import_table(
+        root, snapshots, eligible, resolver, with_initializers
+    )
 
     def check_generation(request_root, request_eligible):
         if (
@@ -288,107 +337,13 @@ def captured_import_resolver(
     lookup, validate = captured_initializer_lookup(
         root, snapshots, eligible, check_generation
     )
-    return resolve, lookup, validate
 
-
-def captured_initializer_lookup(root, snapshots, eligible, check_generation):
-    """Memoize exact requests and require a fresh final filesystem comparison."""
-    initializer_helper = _provider_package_initializers
-    initializer_code = initializer_helper.__code__
-    initializer_cache = {}
-    canonical_inventory = isinstance(eligible, dict) and all(
-        key == value for key, value in eligible.items()
-    )
-
-    def check_initializers():
+    def validate_capture():
+        validate()
+        validate_paths()
         check_generation(root, eligible)
-        if (
-            _provider_package_initializers is not initializer_helper
-            or initializer_helper.__code__ is not initializer_code
-        ):
-            raise ValueError("Initializer helper changed during captured generation")
 
-    def initializers(sources):
-        check_initializers()
-        key = tuple(sources)
-        if not canonical_inventory or any(source not in eligible for source in key):
-            return list(initializer_helper(root, key, eligible))
-        if key not in initializer_cache:
-            values = tuple(initializer_helper(root, key, eligible))
-            if len(initializer_cache) < 2 * len(snapshots) + 1:
-                initializer_cache[key] = values
-            return list(values)
-        return list(initializer_cache[key])
-
-    def validate_initializers():
-        check_initializers()
-        for sources, expected in initializer_cache.items():
-            if tuple(initializer_helper(root, sources, eligible)) != expected:
-                raise ValueError("Initializer paths changed during captured generation")
-        check_initializers()
-
-    return initializers, validate_initializers
-
-
-def captured_local_import_closure(
-    root,
-    imports,
-    snapshots,
-    eligible,
-    resolver,
-    extra_sources=(),
-    initializer_lookup=None,
-):
-    """Build a bounded, hash-bound closure from already captured source trees."""
-    if initializer_lookup is None:
-
-        def initializer_lookup(sources):
-            return _provider_package_initializers(root, sources, eligible)
-
-    pending = [source for source, _symbol in imports.values()] + list(extra_sources)
-    pending.extend(initializer_lookup(pending))
-    seen, rows = set(), []
-    while pending:
-        source = pending.pop()
-        if source in seen:
-            continue
-        seen.add(source)
-        if len(seen) > _MAX_PROVIDER_SOURCE_MODULES:
-            return [], False
-        tree = snapshots.get(source)
-        digest = getattr(tree, "_oracle_source_sha256", None)
-        if not isinstance(tree, ast.Module) or not isinstance(digest, str):
-            return [], False
-        resolved = resolver(root, source, tree, eligible)
-        try:
-            relative = source.relative_to(root).as_posix()
-        except ValueError:
-            return [], False
-        rows.append(
-            {"path": relative, "sha256": digest, "local_imports": sorted(resolved)}
-        )
-        imported = [target for target, _symbol in resolved.values()]
-        pending.extend(imported)
-        pending.extend(initializer_lookup(imported))
-    return sorted(rows, key=lambda row: row["path"]), True
-
-
-def _provider_package_initializers(root, sources, eligible):
-    paths = (
-        eligible
-        if isinstance(eligible, dict)
-        else {path.resolve(): path for path in eligible}
-    )
-    resolved_root = root.resolve()
-    result = set()
-    for source in sources:
-        for parent in source.resolve().parents:
-            initializer = (parent / "__init__.py").resolve()
-            if initializer in paths:
-                result.add(paths[initializer])
-            if parent == resolved_root:
-                break
-    return sorted(result)
+    return resolve, lookup, validate_capture
 
 
 def oracle_context_cache_context(item, decode_structural_context):
@@ -530,7 +485,8 @@ def bind_application_fixture_context(
         mock_fixture_provenance as fixture,
         credential_role_constructor_provider as roles,
     )
-    from . import review_audits as audit
+
+    audit = _review_backend()
 
     for path in snapshots:
         contexts.setdefault(path, {})["application_fixture_evidence"] = {}
@@ -565,11 +521,16 @@ def bind_application_fixture_context(
         if index is not None
         else roles.SourceSnapshotIndex(root, snapshots, captured, inventory)
     )
-    presentation = (
-        roles.PresentationRoleIndex(source, imports, audit)
-        if isinstance(imports, Mapping)
-        else None
-    )
+    presentation = None
+
+    def load_presentation():
+        # One index per capture, only when a literal needs cross-file resolution.
+        nonlocal presentation
+        if presentation is None:
+            presentation = roles.PresentationRoleIndex(source, imports, audit)
+        return presentation
+
+    fallback = load_presentation if isinstance(imports, Mapping) else None
     manifest = {
         path.relative_to(root).as_posix(): digest for path, digest in inventory.items()
     }
@@ -587,14 +548,14 @@ def bind_application_fixture_context(
             tree,
             audit,
             lambda node, literal: _application_literal_evidence(
-                fixture, index, presentation, path, node, literal
+                fixture, index, fallback, path, node, literal
             ),
             {"inventory_sha256": digest, "configuration_sha256": config_hashes},
             candidates[path],
         )
 
 
-def _application_literal_evidence(fixture, index, presentation, path, node, literal):
+def _application_literal_evidence(fixture, index, fallback, path, node, literal):
     item = (
         fixture.application_test_secret_evidence(
             index, path, node.value.lineno, literal
@@ -602,7 +563,8 @@ def _application_literal_evidence(fixture, index, presentation, path, node, lite
         if index is not None
         else {}
     )
-    if item.get("eligible") is not True and presentation is not None:
+    if item.get("eligible") is not True and fallback is not None:
+        presentation = fallback()
         item = presentation.evidence(path, node)
         if item.get("eligible") is True:
             source = presentation.source
@@ -634,7 +596,8 @@ def bind_django_fixture_context(
 ):
     """Use existing byte bindings and parse trees; cache only evidence projections."""
     from . import mock_fixture_provenance as fixture
-    from . import review_audits as audit
+
+    audit = _review_backend()
 
     if not isinstance(source_bytes, dict) or not isinstance(source_inventory, dict):
         return
@@ -659,9 +622,10 @@ def bind_django_fixture_context(
 
 
 def _fixture_literal_candidates(tree, audit):
+    assign_types = (ast.Assign, ast.AnnAssign)
     candidates = []
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+    for node in fast_ast_nodes(tree):
+        if not isinstance(node, assign_types):
             continue
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         literal = audit._secret_literal(node)
@@ -703,35 +667,20 @@ def provider_context_cache_helpers(contracts):
     """Return the source inventory and cache helpers in the cache epoch."""
     from . import credential_role_constructor_provider as roles
     from .review_audits import _literal_credential_candidate
-    from .import_context import presentation_role_helpers
 
     return (
         roles.security_snapshot_model,
         roles.application_snapshot_index,
         roles.verified_security_tree,
         roles.security_source_snapshots,
+        roles._captured_security_snapshot_model,
         roles.consume_cached_security_snapshots,
         roles.PresentationRoleIndex,
         *presentation_role_helpers(),
         *(
             getattr(roles, name)
-            for name in (
-                "declaration_fact",
-                "function_bindings",
-                "binding_occurrences",
-                "binding_statements",
-                "declared_origins",
-                "resolve_class",
-                "_method_decorators_allowed",
-                "_scope",
-                "_assignment_target",
-                "_name_origins",
-                "_assigned_origins",
-                "_direct_origins",
-                "_imported_attribute",
-                "_container_origins",
-                "_scope_scope_bindings",
-                "_scope_bindings",
+            for name in tuple(
+                "declaration_fact function_bindings binding_occurrences binding_statements declared_origins resolve_class _method_decorators_allowed _scope _assignment_target _name_origins _assigned_origins _direct_origins _imported_attribute _container_origins _scope_scope_bindings _scope_bindings".split()
             )
         ),
         *(
@@ -753,6 +702,7 @@ def provider_context_cache_helpers(contracts):
         bind_provider_inventory,
         bind_provider_context,
         captured_import_resolver,
+        _capture_import_table,
         captured_initializer_lookup,
         captured_local_import_closure,
         _provider_package_initializers,
@@ -781,15 +731,28 @@ def provider_context_cache_helpers(contracts):
 @_measured_source_read
 def _read_bounded_workspace_source(workspace, relative, max_bytes, path_resolver):
     """Read one bounded regular workspace file without following linked entries."""
+    from .runtime_audit_common import _linked_entry, local_file as _default_local_file
+
     path = path_resolver(workspace, relative)
+    fast_stat = path_resolver is _default_local_file
     descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     with os.fdopen(descriptor, "rb") as stream:
         opened = os.fstat(stream.fileno())
-        checked = path_resolver(workspace, relative).stat()
+        if fast_stat:
+            checked = os.lstat(path)
+            if _linked_entry(checked):
+                raise OSError("linked evidence is not supported")
+        else:
+            checked = path_resolver(workspace, relative).stat()
         if (opened.st_dev, opened.st_ino) != (checked.st_dev, checked.st_ino):
             raise OSError("source changed before read")
         data = stream.read(max_bytes + 1)
-        after = path_resolver(workspace, relative).stat()
+        if fast_stat:
+            after = os.lstat(path)
+            if _linked_entry(after):
+                raise OSError("linked evidence is not supported")
+        else:
+            after = path_resolver(workspace, relative).stat()
         if (opened.st_ino, opened.st_size, opened.st_mtime_ns) != (
             after.st_ino,
             after.st_size,
@@ -797,6 +760,154 @@ def _read_bounded_workspace_source(workspace, relative, max_bytes, path_resolver
         ):
             raise OSError("source changed during read")
     return data
+
+
+def _scan_input_key(root, options):
+    """Bind shared inputs separately from the full list of source byte bindings."""
+    audit = _review_backend()
+    from .audit_action_refs import _static_scan_engine_digest
+
+    files = audit._security_source_files(root)
+    limit = options.get("max_files")
+    if not files or len(files) > audit._validate_source_file_limit(limit):
+        return None
+    opts = scan_retention_options(_SCAN_STATS.get(), files)
+    source_bytes, sources, manifest, safe = audit._oracle_source_inputs(
+        root, files, **opts
+    )
+    if not safe:
+        return None
+    # Bind tests and hooks globally, without collecting them a second time.
+    _, collection = audit._pytest_collection_config(root, (), allow_unknown=False)
+    if collection.get("path") and not collection.get("sha256"):
+        return None
+    read = audit._security_source_bytes
+    typecheck_sources, config, identity, valid, benchmarks = (
+        audit.integrity.oracle_configuration(
+            root, files, audit._declared_typecheck_sources, read, audit.MAX_BYTES
+        )
+    )
+    sql, gaps = _database_sql_paths(root)
+    if not valid or gaps:
+        return None
+    db_config, binding = _database_configuration(root, read, gaps)
+    if gaps:
+        return None
+    sql_bindings = [(p, hashlib.sha256(read(root, p)).hexdigest()) for p in sql]
+    patterns = audit._pytest_collection_settings(collection)["python_files"]
+    src_rows = [
+        row
+        if path.name == "conftest.py"
+        or audit._pytest_file_matches(row["path"], patterns)
+        else row["path"]
+        for path, row in zip(files, manifest, strict=True)
+    ]
+    snapshot = [
+        scan_identity(root),
+        sys.version,
+        sys.platform,
+        _static_scan_engine_digest(),
+        options,
+        src_rows,
+        collection,
+        config,
+        identity,
+        db_config,
+        binding,
+        sql_bindings,
+    ]
+    if isinstance(stats := _SCAN_STATS.get(), dict) and stats.get("_capture_prescan"):
+        stats["_prescan"] = (
+            root,
+            tuple(files),
+            (source_bytes, sources, manifest, safe),
+            (typecheck_sources, config, identity, valid, benchmarks),
+        )
+    return hashlib.sha256(
+        json.dumps(snapshot, sort_keys=True).encode()
+    ).digest(), sources
+
+
+def _oracle_prescan_inputs(
+    root, files, read_inputs, read_config, *, cache_enabled=True
+):
+    stats = _SCAN_STATS.get()
+    return consume_prescan_inputs(
+        stats, root, files, read_inputs, read_config, cache_enabled=cache_enabled
+    )
+
+
+def _scan_memo(workspace, options):
+    from .context_protocol_audit import _scan_auth_key
+    from .repo_coordination import _make_scan_shard, _static_scan_cache_dir
+
+    folder = _static_scan_cache_dir()
+    if not folder or folder.resolve() != folder or folder.is_relative_to(workspace):
+        return None
+    stats = _SCAN_STATS.get()
+    if capturing := isinstance(stats, dict):
+        stats["_capture_prescan"], _ = True, stats.pop("_prescan", None)
+    try:
+        scope = _scan_input_key(workspace, options)
+    finally:
+        capturing and stats.pop("_capture_prescan", None)
+    if scope is None or not (key := _scan_auth_key(workspace)):
+        capturing and stats.pop("_prescan", None)
+        return None
+    shard = folder / (
+        "python-" + hashlib.sha256(scan_identity(workspace).encode()).hexdigest()[:24]
+    )
+    if shard.resolve() != shard:
+        return None
+    _make_scan_shard(shard)
+    return shard / "observations.bin", key, scope
+
+
+def _dispatch_security_scan_jobs(
+    audit,
+    jobs,
+    scan_one,
+    scan_snapshot,
+    workspace,
+    retained,
+    test_file_patterns,
+    security_only,
+    source_model_out,
+):
+    from . import audit_action_refs as pool
+
+    if rows := audit.integrity.pressure_scan_rows(jobs, retained, scan_one):
+        return rows
+    if (
+        scan_snapshot is audit._security_scan_file_snapshot
+        and getattr(audit._security_scan_tree, "__module__", None)
+        == "factoryline.review_audits"
+        and not (_SCAN_STATS.get() or {}).get("serial_rows")
+    ):
+        settings = test_file_patterns, security_only, source_model_out
+        spawned = pool.map_scan_jobs_spawned(
+            jobs, workspace, retained, *settings, scan_one
+        )
+        if spawned is not None:
+            return spawned
+    workers = pool.scan_workers(len(jobs))
+    pool.note_scan_dispatch(mode="fork" if workers > 1 else "serial", workers=workers)
+    if workers == 1:
+        rows = pool._late_parent_rows(
+            jobs, retained, scan_one, 0, audit.integrity._scan_chunks
+        )
+        if rows is not None:
+            return rows
+    return pool.map_scan_jobs(jobs, scan_one, *pool.scan_batch_bridge(source_model_out))
+
+
+def _snapshot_reuse(files, snapshots, workspace, retained, contexts=None):
+    """Only a complete parse can support reuse of previously finished rows."""
+    start = (_SCAN_STATS.get() or {}).get("reuse_rows")
+    complete = len(snapshots) == len(files)
+    return (
+        start(workspace, retained, snapshots, contexts) if start and complete else None
+    )
 
 
 def _consume_security_snapshots(
@@ -815,30 +926,38 @@ def _consume_security_snapshots(
 ):
     """Consume trees while retaining an owned source model for later consumers."""
     from . import test_oracle_misuse as oracle
-    from . import review_audits as audit
-    from .import_context import prepared_security_snapshot_batch
-    from .audit_action_refs import map_scan_jobs, scan_batch_bridge
+
+    audit = _review_backend()
 
     def scan_one(path, calls, bindings, context, tree):
-        fingerprint = fingerprints.get(path)
-        args = (test_file_patterns, retained.get(path), tree, fingerprint)
-        return scan_snapshot(workspace, path, calls, bindings, context, *args)
+        args = (test_file_patterns, retained.get(path), tree, fingerprints.get(path))
+        row = scan_snapshot(workspace, path, calls, bindings, context, *args)
+        return (release_tree_sidecars(tree), row)[1] if len(files) > 1 else row
 
     security_only = audit._SECURITY_ONLY_SCAN.get() is True
-    provider_mutations = {}
+    provider_mutations, provider_batch_index = {}, {}
     scopes = scoped_reads or {}
     try:
-        with prepared_security_snapshot_batch(
-            audit, workspace, source_model_out, (snapshots, fingerprints, retained)
+        inputs = snapshots, fingerprints, retained
+        with (
+            prepared_security_snapshot_batch(
+                audit, workspace, source_model_out, inputs
+            ),
+            oracle.callback_batch(snapshots, fingerprints, security_only) as state,
         ):
-            rows, state = {}, ({}, {})
-            if not security_only:
-                state = oracle.source_callback_snapshot_state(snapshots, fingerprints)
+            rows = {}
+            reuse = _snapshot_reuse(files, snapshots, workspace, retained, contexts)
+            model = source_model_out or {}
             jobs = []
             for path in files:
                 if (tree := snapshots.pop(path, None)) is None:
                     continue
                 relative = path.relative_to(workspace).as_posix()
+                if reuse and (
+                    row := reuse(relative, retained.get(path), tree, test_file_patterns)
+                ):
+                    rows[path] = scan_file_progress(path, row)
+                    continue
                 scope = scopes.get(relative, scopes.get("", {}))
                 calls = set(tenant_read_calls) | set(scope.get("calls", ()))
                 calls = tuple(sorted(calls))
@@ -847,11 +966,10 @@ def _consume_security_snapshots(
                     **contexts.get(path, {}),
                     "_tenant_policy_applies": scope.get("_policy_applies", False),
                     "_security_source_context": (workspace, retained),
-                    "_security_launch_configs": (source_model_out or {}).get(
-                        "configuration_bytes", {}
-                    ),
+                    "_security_launch_configs": model.get("configuration_bytes", {}),
                     "_security_provider_mutation_cache": provider_mutations,
-                    "_security_source_model": (source_model_out or {}).get("source"),
+                    "_security_provider_batch_index": provider_batch_index,
+                    "_security_source_model": model.get("source"),
                 }
                 if not security_only:
                     bind = oracle.source_callback_snapshot_context
@@ -859,8 +977,19 @@ def _consume_security_snapshots(
                         bind(context.get("captured_imports", {}), workspace, *state)
                     )
                 jobs.append((path, calls, bindings, context, tree))
+
             rows.update(
-                map_scan_jobs(jobs, scan_one, *scan_batch_bridge(source_model_out))
+                _dispatch_security_scan_jobs(
+                    audit,
+                    jobs,
+                    scan_one,
+                    scan_snapshot,
+                    workspace,
+                    retained,
+                    test_file_patterns,
+                    security_only,
+                    source_model_out,
+                )
             )
     finally:
         snapshots.clear()
@@ -916,26 +1045,37 @@ def _verify_source_bindings(
     captured_out=None,
 ):
     """Reject any source binding whose bounded bytes changed before receipt creation."""
-    for binding in bindings:
-        current = workspace / binding["path"]
+    # Separate observations of the same path must each survive a fresh read.
+    observations = tuple(bindings)
+
+    def _verify_one(binding):
+        rel = binding["path"]
         try:
+            current = workspace / rel
             if current.stat().st_size > max_bytes:
-                raise error_type(
-                    f"Evidence changed during {operation}: {binding['path']}"
-                )
-            data = source_reader(workspace, binding["path"])
+                raise error_type(f"Evidence changed during {operation}: {rel}")
+            data = source_reader(workspace, rel)
             if len(data) > max_bytes or current.stat().st_size > max_bytes:
-                raise error_type(
-                    f"Evidence changed during {operation}: {binding['path']}"
-                )
+                raise error_type(f"Evidence changed during {operation}: {rel}")
         except (OSError, UnicodeError, runtime_error) as exc:
-            raise error_type(
-                f"Evidence changed during {operation}: {binding['path']}"
-            ) from exc
+            raise error_type(f"Evidence changed during {operation}: {rel}") from exc
         if len(data) != binding["bytes"] or hash_source(data) != binding["sha256"]:
-            raise error_type(f"Evidence changed during {operation}: {binding['path']}")
-        if captured_out is not None:
-            captured_out[binding["path"]] = data
+            raise error_type(f"Evidence changed during {operation}: {rel}")
+        return rel, data
+
+    from .worker_budget import optimal_worker_count, ordered_work
+
+    workers = (
+        optimal_worker_count(items=len(observations), cap=8)
+        if len(observations) >= 16
+        else 1
+    )
+    verified = ordered_work(_verify_one, observations, workers, batch_size=4)
+    if captured_out is not None:
+        captured_out.update(dict(verified))
+    else:
+        for _ in verified:
+            pass
 
 
 def _security_source_failure(
@@ -947,7 +1087,7 @@ def _security_source_failure(
 
 def _undeclared_tenant_read_findings(relative, nodes, aliases, declared_reads, applies):
     """Report ORM reads outside an explicitly applicable declaration."""
-    from . import review_audits as audit
+    audit = _review_backend()
 
     if not declared_reads and not applies:
         return []
@@ -986,13 +1126,15 @@ def _scan_security_source(
     fingerprint=None,
 ):
     """Scan one bounded source, consuming only an internal producer-owned AST."""
-    from . import review_audits as audit
+    audit = _review_backend()
     from .review_integrity import local_security_snapshot_batch
+    from .live_activity import processing_file
 
     relative = path.relative_to(workspace).as_posix()
     binding = None
     try:
-        initial_size = audit.local_file(workspace, relative).stat().st_size
+        resolved = audit.local_file(workspace, relative)
+        initial_size = os.lstat(resolved).st_size
         if initial_size > audit.MAX_BYTES:
             return _security_source_failure(
                 audit,
@@ -1007,7 +1149,9 @@ def _scan_security_source(
         data = source_data
         if data is None:
             data = audit._security_source_bytes(workspace, relative)
-        final_size = audit.local_file(workspace, relative).stat().st_size
+            final_size = os.lstat(resolved).st_size
+        else:
+            final_size = initial_size
         if len(data) > audit.MAX_BYTES or final_size > audit.MAX_BYTES:
             return _security_source_failure(
                 audit,
@@ -1036,7 +1180,8 @@ def _scan_security_source(
         )
         tree._oracle_source_sha256 = binding["sha256"]
         encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
-        tree._oracle_source_lines = data.decode(encoding).splitlines()
+        source_text = data.decode(encoding)
+        tree._oracle_source_lines = source_text.splitlines()
     except (OSError, UnicodeError, audit.RuntimeAuditError) as exc:
         return _security_source_failure(
             audit,
@@ -1065,10 +1210,13 @@ def _scan_security_source(
         []
         if security_only is True
         else audit.contracts.implementation_findings(
-            relative, tree, data, oracle_context
+            relative, tree, source_text, oracle_context
         )
     )
-    with local_security_snapshot_batch(audit, tree, oracle_context):
+    with (
+        processing_file(path),
+        local_security_snapshot_batch(audit, tree, oracle_context),
+    ):
         findings += audit._security_scan_tree(
             workspace,
             path,
@@ -1078,13 +1226,14 @@ def _scan_security_source(
             oracle_context,
             test_file_patterns,
             (oracle_context or {}).get("_tenant_policy_applies", False),
+            source_text=source_text,
         )
     return binding, findings, "audited"
 
 
 def _expected_exception_else_failure(node, aliases):
     """Recognize a specific expected exception with a failure when absent."""
-    from . import review_audits as audit
+    audit = _review_backend()
 
     return any(
         isinstance(parent, ast.Try)
@@ -1234,45 +1383,45 @@ def _module_import_origin_module_path(module, origin, api):
 
 
 def _module_import_aliases_are_closed(
-    module, target_module, audit, *, api=None, effect_nodes=None
+    module,
+    target_module,
+    audit,
+    *,
+    api=None,
+    effect_nodes=None,
+    nodes=None,
+    parents=None,
 ):
     """Fail closed on equivalent imported modules that can mutate this API."""
     if not isinstance(module, ast.Module) or not isinstance(target_module, str):
         return False
-    nodes = _bounded_ast_nodes(module)
+    nodes = _bounded_ast_nodes(module) if nodes is None else nodes
     if nodes is None:
         return False
-    parents = _ast_parent_map(nodes)
+    parents = _ast_parent_map(nodes) if parents is None else parents
     candidates = []
     for statement in nodes:
-        bindings = _module_import_alias_candidates(statement, target_module, api)
-        if bindings is None:
+        if (
+            bindings := _module_import_alias_candidates(statement, target_module, api)
+        ) is None:
             return False
-        candidates.extend(
-            (statement, binding, imported_path, origin)
-            for binding, imported_path, origin in bindings
-        )
+        candidates.extend((statement, b, p, o) for b, p, o in bindings)
+    effects = nodes if effect_nodes is None else effect_nodes
     return (
         bool(candidates)
-        and not _module_has_dynamic_capability_access(
-            nodes if effect_nodes is None else effect_nodes
-        )
+        and not _module_has_dynamic_capability_access(effects)
         and all(
             _module_import_alias_is_closed(
-                module, candidate, target_module, parents, audit, api
+                module, c, target_module, parents, audit, api
             )
-            for candidate in candidates
+            for c in candidates
         )
     )
 
 
 def _ast_parent_map(nodes):
     """Build a bounded child-to-parent index for one AST walk."""
-    parents = {}
-    for parent in nodes:
-        for child in ast.iter_child_nodes(parent):
-            parents[id(child)] = parent
-    return parents
+    return import_context._ast_parent_map(nodes, by_id=True)
 
 
 def _module_import_alias_is_closed(
@@ -1480,12 +1629,7 @@ def _closed_capability_use_proof(
 
 def _bounded_ast_nodes(scope):
     """Walk an AST only up to the shared proof node limit."""
-    nodes = []
-    for node in ast.walk(scope):
-        if len(nodes) >= MAX_AST_NODES:
-            return None
-        nodes.append(node)
-    return nodes
+    return fast_ast_nodes(scope, limit=MAX_AST_NODES)
 
 
 def _capability_uses_match(scope_nodes, binding, uses):
@@ -1565,7 +1709,7 @@ _ASYNC_RUNNER_MAX_FIXTURES = 16
 
 def async_runner_fixture_context(root, files, snapshots):
     """Build bounded, JSON-safe provenance for inherited async runner fixtures."""
-    from . import review_audits as audit
+    audit = _review_backend()
 
     if len(snapshots) > audit.MAX_SECURITY_SOURCE_FILES:
         return {}
@@ -1611,11 +1755,7 @@ def _async_runner_snapshot_records(root, eligible, snapshots, audit):
     for path, tree in snapshots.items():
         if path not in eligible or not _async_runner_snapshot_candidate(path, tree):
             continue
-        oversized = False
-        for count, _node in enumerate(ast.walk(tree), start=1):
-            if count > MAX_AST_NODES:
-                oversized = True
-                break
+        oversized = fast_ast_nodes(tree, limit=MAX_AST_NODES) is None
         source_sha = getattr(tree, "_oracle_source_sha256", None)
         if not _is_sha256(source_sha):
             continue
@@ -2070,7 +2210,7 @@ def _async_runner_wrapper_receiver(function, tree, aliases, audit):
 
 def _nested_async_runner_invocations(test, definitions, targets, aliases):
     """Return nested assertions consumed by a proven event-loop runner."""
-    from . import review_audits as audit
+    audit = _review_backend()
 
     module = getattr(test, "_oracle_module", None)
     if not isinstance(module, ast.Module):
@@ -2397,71 +2537,118 @@ def database_workspace_context(
 
 
 def _database_workspace_context(
-    root, python_sources, read_source, python_inventory=None, oracle_snapshots=None
+    root,
+    python_sources,
+    read_source,
+    python_inventory=None,
+    oracle_snapshots=None,
+    *,
+    _allow_defer=True,
+    _expected_digests=None,
 ):
     """Build the JSON projection without exposing parser trees to callers."""
-    from .intent_quality import database_structure
+    from . import intent_quality as iq
 
+    orig_inv = python_inventory
     paths, gaps = _database_sql_paths(root)
-    python_gaps = _database_python_inventory_gaps(python_inventory, python_sources)
-    gaps.extend(python_gaps)
-    database_signals = bool(paths) or any(
-        any(name in raw for name in (b"sqlalchemy", b"sqlite3", b"psycopg", b"alembic"))
-        for raw in python_sources.values()
+    streamed, python_inventory = iq._db_streamed_sources(
+        root,
+        python_inventory,
+        read_source,
+        oracle_snapshots,
+        defer_parse=(
+            _allow_defer and oracle_snapshots is None and ast.parse is _STOCK_AST_PARSE
+        ),
+        expected_digests=_expected_digests,
     )
+
+    original = root, python_sources, read_source, orig_inv, oracle_snapshots
+    retry = dict(_allow_defer=False, _expected_digests=streamed.deferred)
+    python_gaps = iq._database_python_inventory_gaps(python_inventory)
+    gaps.extend(python_gaps)
+    database_signals = bool(paths or streamed.signaled) or any(
+        any(name in raw for name in iq._DB_SIGNALS) for raw in python_sources.values()
+    )
+    released = streamed.files if database_signals else {}
     selected = (
-        {path.relative_to(root).as_posix(): raw for path, raw in python_sources.items()}
+        {p.relative_to(root).as_posix(): raw for p, raw in python_sources.items()}
         if database_signals
         else {}
     )
     config, config_binding = _database_configuration(root, read_source, gaps)
     bindings = [config_binding] if config_binding else []
     bindings.extend(_database_sql_sources(root, paths, read_source, selected, gaps))
-    if not selected or any("limit" in gap for gap in gaps):
-        result = {
-            "status": "NOT_APPLICABLE",
-            "gaps": [],
-            "tables": [],
-            "queries": [],
-            "operations": [],
-            "source_manifest": [],
-        }
+    imported_schemas = None
+    if not (selected or released) or any("limit" in gap for gap in gaps):
+        if streamed.deferred:
+            return _database_workspace_context(*original, **retry)
+        result = iq._empty_database_projection()
     else:
-        if oracle_snapshots is None:
-            result = database_structure(
-                selected,
-                config.get("dialect", "postgres"),
-                migration_order=config.get("migration_order"),
-            )
+        trees = iq._db_verified_trees(
+            root, python_sources, oracle_snapshots, streamed.trees, released
+        )
+        candidates = (
+            iq._sqlite_only_sources(selected, trees=trees)
+            if not (paths or released or config or gaps or config_binding)
+            else set()
+        )
+        dialect = config.get("dialect", "sqlite" if candidates else "postgres")
+        order = config.get("migration_order")
+        if trees is None:
+            result = iq.database_structure(selected, dialect, migration_order=order)
         else:
-            from .intent_quality import _database_structure
-
-            trees = {
-                path.relative_to(root).as_posix(): tree
-                for path, raw in python_sources.items()
-                if isinstance((tree := oracle_snapshots.get(path)), ast.Module)
-                and getattr(tree, "_oracle_source_sha256", None)
-                == hashlib.sha256(raw).hexdigest()
-            }
-            result = _database_structure(
+            result = iq._database_structure(
                 selected,
-                config.get("dialect", "postgres"),
-                config.get("migration_order"),
+                dialect,
+                order,
                 trees,
+                released,
+                cache_only=bool(streamed.deferred),
             )
-        if "dialect" not in config:
-            gaps.append("database_dialect_confirmation_required")
+        if "_deferred_cache_miss" in result:
+            return _database_workspace_context(*original, **retry)
+        from . import database_context_audit as dca
+
+        imported_schemas = iq.resolve_imported_ddl_tables(
+            root, selected, trees, result, dialect, read_source, bindings, gaps, iq, dca
+        )
+        if "dialect" not in config and not iq._sqlite_projection_confirmed(
+            result, candidates
+        ):
+            if _fixture_projection(
+                result, selected, iq, paths or released or gaps or bindings
+            ):
+                result = iq._empty_database_projection()
+                database_signals, selected = False, {}
+            else:
+                gaps.append("database_dialect_confirmation_required")
     result["gaps"] = sorted(set(result["gaps"] + gaps))
     if result["gaps"]:
         result["status"] = "INCOMPLETE"
-    result["discovery"] = _database_context_discovery(
+    result["discovery"] = iq._database_context_discovery(
         root, paths, gaps, python_gaps, python_inventory, selected, database_signals
     )
+    if imported_schemas:
+        result["discovery"]["imported_schema_modules"] = imported_schemas
+    if released:
+        result["discovery"]["python_sources_streamed"] = len(released)
     result["configuration_sources"] = bindings
     result.pop("graph_digest", None)
     result["graph_digest"] = _sha(result)
     result["_bindings"] = bindings
     return result
+
+
+def _fixture_projection(result, selected, iq, excluded):
+    if excluded or result["status"] != "COMPLETE":
+        return False
+    if any(result.get(key) for key in ("tables", "queries", "operations", "gaps")):
+        return False
+    return all(
+        iq.migration._db_fixture_literals(path, raw, iq._DB_SIGNALS)
+        for path, raw in selected.items()
+        if any(name in raw for name in iq._DB_SIGNALS)
+    )
 
 
 def _populate_oracle_database_context(
@@ -2501,57 +2688,10 @@ def _database_sql_sources(root, paths, read_source, selected, gaps):
     return bindings
 
 
-def _database_context_discovery(
-    root, paths, gaps, python_gaps, python_inventory, selected, database_signals
-):
-    return {
-        "sql_files": len(paths),
-        "paths": paths,
-        "configuration_present": (root / "factory.database.json").exists()
-        or (root / "factory.database.json").is_symlink(),
-        "inventory_complete": not any(
-            "discovery" in gap or "limit" in gap for gap in gaps
-        )
-        and not python_gaps,
-        "python_sources_complete": not python_gaps,
-        "python_sources_discovered": len(python_inventory or []),
-        "python_sources_selected": sum(
-            path.lower().endswith(".py") for path in selected
-        ),
-        "source_selection": "all_retained_python_when_database_signaled"
-        if database_signals
-        else "not_applicable",
-    }
-
-
-def _database_python_inventory_gaps(python_inventory, python_sources):
-    if python_inventory is None:
-        return ["database_python_inventory_unverified"]
-    gaps = []
-    for item in python_inventory:
-        path = item.get("path", "")
-        state = item.get("state")
-        if state != "read":
-            gaps.append(f"database_python_source_{state or 'unverified'}:{path}")
-        elif not item.get("retained"):
-            gaps.append(f"database_python_source_retention_limit:{path}")
-    return gaps
-
-
 def _database_sql_paths(root: Path) -> tuple[list[str], list[str]]:
-    ignored = {
-        ".git",
-        ".factory",
-        ".venv",
-        "venv",
-        "build",
-        "dist",
-        "tmp",
-        "vendor",
-        "site-packages",
-        "__pycache__",
-        "node_modules",
-    }
+    ignored = set(
+        ".git .factory .venv venv build dist tmp vendor site-packages __pycache__ node_modules".split()
+    )
     paths, gaps, entries = [], [], 0
     for directory, dirs, names in os.walk(
         root,
@@ -2612,6 +2752,7 @@ def _database_configuration(
 ) -> tuple[dict, dict | None]:
     name = "factory.database.json"
     path = root / name
+    binding = None
     if not path.exists() and not path.is_symlink():
         return {}, None
     try:
@@ -2626,9 +2767,8 @@ def _database_configuration(
         config = json.loads(raw, object_pairs_hook=_database_json_pairs)
         if (
             not isinstance(config, dict)
-            or not {"schema", "dialect"}
-            <= set(config)
-            <= {"schema", "dialect", "migration_order"}
+            or not {"schema", "dialect"}.issubset(config)
+            or set(config) - {"schema", "dialect", "migration_order"}
             or config["schema"] != "factory.database-context-config.v1"
             or not isinstance(config["dialect"], str)
             or config["dialect"] not in {"postgres", "sqlite"}
@@ -2644,7 +2784,7 @@ def _database_configuration(
         return config, binding
     except (OSError, RuntimeAuditError, ValueError, UnicodeError):
         gaps.append("database_configuration_invalid")
-        return {}, locals().get("binding")
+        return {}, binding
 
 
 def _database_json_pairs(pairs):
@@ -2661,6 +2801,8 @@ MAX_CHANGED_PATHS = 128
 MAX_CACHE_FILES = 100
 MAX_USAGE_ROWS = MAX_CACHE_FILES * 10
 _USAGE_LOCK = threading.Lock()
+MAX_PACKET_BYTES = 1_000_000
+_ROUTING = "UNVERIFIED_HEURISTIC_required_changed_import_calls_task_terms_v3"
 MAX_CANDIDATES = 64
 MAX_SELECTED_SOURCES = 64
 MAX_EXPERIMENT_SAMPLES = 100
@@ -2784,10 +2926,18 @@ def _relative_path(root: Path, raw: Any, field: str) -> tuple[Path, str]:
     return resolved, resolved.relative_to(workspace).as_posix()
 
 
+def _source_file_identity(info: os.stat_result) -> dict[str, int]:
+    return {"size": info.st_size, "mtime_ns": info.st_mtime_ns, "ino": info.st_ino}
+
+
 def _stable_file(path: Path) -> tuple[bytes, str, dict[str, int]]:
     try:
         before = path.stat()
-        if not path.is_file() or path.is_symlink() or before.st_size > MAX_SOURCE_BYTES:
+        if (
+            not stat.S_ISREG(before.st_mode)
+            or path.is_symlink()
+            or before.st_size > MAX_SOURCE_BYTES
+        ):
             _invalid(
                 "E_SOURCE_BOUNDARY",
                 f"source is missing, a symlink, or exceeds {MAX_SOURCE_BYTES} bytes",
@@ -2815,17 +2965,8 @@ def _stable_file(path: Path) -> tuple[bytes, str, dict[str, int]]:
         raise ContextEfficiencyError(
             "E_SOURCE_READ", f"cannot read source: {path}"
         ) from exc
-    identity_before = {
-        "size": int(before.st_size),
-        "mtime_ns": int(before.st_mtime_ns),
-        "ino": int(getattr(before, "st_ino", 0)),
-    }
-    identity_after = {
-        "size": int(after.st_size),
-        "mtime_ns": int(after.st_mtime_ns),
-        "ino": int(getattr(after, "st_ino", 0)),
-    }
-    if identity_before != identity_after:
+    identity_before = _source_file_identity(before)
+    if identity_before != _source_file_identity(after):
         _invalid("E_SOURCE_CHANGED", f"source changed while reading: {path}")
     raw = b"".join(chunks)
     return raw, digest.hexdigest(), identity_before
@@ -2912,8 +3053,7 @@ def _select_context_request(
     if not required.issubset({row["path"] for row in rows}):
         _invalid("E_REQUIRED_EVIDENCE", "required path is absent from candidates")
     rows.sort(key=lambda row: (-row["score"], row["path"]))
-    role_required = _required_role_paths(rows, required_roles)
-    required.update(role_required)
+    required.update(_required_role_paths(rows, required_roles))
     _order_selection_rows(rows, changed, required)
     selected = rows[:max_sources]
     if any(row["required"] for row in rows[len(selected) :]):
@@ -2997,6 +3137,7 @@ def _score_candidate(
         pattern.search(raw) for pattern in _SECRET_BYTES
     ):
         source_text = ""
+    route = {}
     path_terms = set(re.findall(r"[a-z0-9]+", path.lower()))
     role_terms = set(re.findall(r"[a-z0-9]+", role.lower()))
     content_terms = set(re.findall(r"[a-z0-9]+", source_text.lower()))
@@ -3019,11 +3160,12 @@ def _score_candidate(
         "matched_terms": matched_terms,
         "why_selected": "",
         "raw": raw,
-        "structure": _structural_evidence(path, raw),
+        "structure": _structural_evidence(path, raw, route, path in changed),
+        "route": route,
     }
 
 
-class _EvidenceVisitor(ast.NodeVisitor):
+class _EvidenceVisitor:
     def __init__(self) -> None:
         self.visited = 0
         self.identifiers: set[str] = set()
@@ -3045,96 +3187,73 @@ class _EvidenceVisitor(ast.NodeVisitor):
             )
         target.add(value)
 
-    def generic_visit(self, node: ast.AST) -> None:
-        """Collect bounded identifiers while traversing syntax without execution."""
+    def visit(self, node: ast.AST) -> None:
+        """Collect syntax in one bounded walk, counting import statements as leaves."""
         self._count_node()
         if isinstance(node, ast.Name):
             self._add_bounded(self.identifiers, node.id)
-        super().generic_visit(node)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            self._definition(
+                node, "class" if isinstance(node, ast.ClassDef) else "function"
+            )
+        elif isinstance(node, ast.Call):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", "")
+            if name:
+                self._add_bounded(self.calls, name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            self._imports(node)
+            return
+        for child in ast.iter_child_nodes(node):
+            self.visit(child)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        """Record function definition ranges and visit their bounded syntax tree."""
+    def _imports(self, node):
+        if isinstance(node, ast.ImportFrom):
+            self._add_bounded(self.imports, "." * node.level + (node.module or ""))
+        for item in node.names:
+            self._add_bounded(self.imports, item.name)
+
+    def _definition(self, node, kind):
         self.definitions.append(
             {
                 "name": node.name,
-                "kind": "function",
+                "kind": kind,
                 "start": node.lineno,
                 "end": node.end_lineno or node.lineno,
             }
         )
-        self.generic_visit(node)
-
-    visit_AsyncFunctionDef = visit_FunctionDef
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        """Record class definition ranges and visit their bounded syntax tree."""
-        self.definitions.append(
-            {
-                "name": node.name,
-                "kind": "class",
-                "start": node.lineno,
-                "end": node.end_lineno or node.lineno,
-            }
-        )
-        self.generic_visit(node)
-
-    def visit_Import(self, node: ast.Import) -> None:
-        """Collect bounded direct module imports from this syntax node."""
-        self._count_node()
-        for item in node.names:
-            self._add_bounded(self.imports, item.name)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        """Collect bounded relative or absolute imports from this syntax node."""
-        self._count_node()
-        self._add_bounded(self.imports, "." * node.level + (node.module or ""))
-        for item in node.names:
-            self._add_bounded(self.imports, item.name)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        """Collect bounded syntactic call names without resolving their targets."""
-        name = (
-            node.func.id
-            if isinstance(node.func, ast.Name)
-            else node.func.attr
-            if isinstance(node.func, ast.Attribute)
-            else ""
-        )
-        if name:
-            self._add_bounded(self.calls, name)
-        self.generic_visit(node)
 
 
-def _structural_evidence(path: str, raw: bytes) -> dict[str, Any]:
+def _empty_structure(status):
+    return {
+        "status": status,
+        "definitions": [],
+        "imports": [],
+        "calls": [],
+        "identifiers": [],
+    }
+
+
+def _structural_evidence(
+    path: str, raw: bytes, route=None, changed=False
+) -> dict[str, Any]:
     if path.lower().endswith(".sql"):
         return _database_structural_evidence(path, raw)
+    if path.endswith(".py") and len(raw) > MAX_AST_SOURCE_BYTES:
+        return _empty_structure("PARSE_LIMIT")
     if (
         not path.endswith(".py")
         or _SECRET_NAME.search(path)
         or any(pattern.search(raw) for pattern in _SECRET_BYTES)
-        or len(raw) > MAX_AST_SOURCE_BYTES
     ):
-        return {
-            "status": "PARSE_LIMIT"
-            if path.endswith(".py") and len(raw) > MAX_AST_SOURCE_BYTES
-            else "NOT_PARSED",
-            "definitions": [],
-            "imports": [],
-            "calls": [],
-            "identifiers": [],
-        }
+        return _empty_structure("NOT_PARSED")
     try:
         tree = ast.parse(raw.decode("utf-8"), filename=path)
         visitor = _EvidenceVisitor()
         visitor.visit(tree)
     except (SyntaxError, UnicodeError, RecursionError, ContextEfficiencyError):
-        return {
-            "status": "PARSE_LIMIT_OR_ERROR",
-            "definitions": [],
-            "imports": [],
-            "calls": [],
-            "identifiers": [],
-        }
+        return _empty_structure("PARSE_LIMIT_OR_ERROR")
+    if route is not None:
+        route["symbols"] = context_call_evidence(path, tree, changed)
     return {
         "status": "SYNTACTIC_ONLY",
         "node_count": visitor.visited,
@@ -3159,13 +3278,7 @@ def _database_identifier_hints(path: str, raw: bytes) -> set[str]:
 
 
 def _database_structural_evidence(path: str, raw: bytes) -> dict[str, Any]:
-    empty = {
-        "status": "NOT_PARSED",
-        "definitions": [],
-        "imports": [],
-        "calls": [],
-        "identifiers": [],
-    }
+    empty = _empty_structure("NOT_PARSED")
     if (
         _SECRET_NAME.search(path)
         or any(pattern.search(raw) for pattern in _SECRET_BYTES)
@@ -3187,52 +3300,29 @@ def _database_structural_evidence(path: str, raw: bytes) -> dict[str, Any]:
 def _required_role_paths(
     rows: list[dict[str, Any]], required_roles: list[str]
 ) -> set[str]:
-    available = {row["role"].lower() for row in rows}
-    missing = sorted(set(required_roles) - available)
+    # Reuse a mandatory source before spending another slot on the same role.
+    available = {}
+    for row in rows:
+        role = row["role"].lower()
+        if role not in available or row["required"]:
+            available[role] = row["path"]
+    missing = sorted(set(required_roles) - available.keys())
     if missing:
         _invalid(
             "E_REQUIRED_EVIDENCE",
             "missing candidate evidence roles: " + ", ".join(missing),
         )
-    return {
-        next(row["path"] for row in rows if row["role"].lower() == role)
-        for role in required_roles
-    }
+    return {available[role] for role in required_roles}
 
 
-def _order_selection_rows(
-    rows: list[dict[str, Any]], changed: list[str], required: set[str]
-) -> None:
-    for row in rows:
-        row["required"] = row["path"] in required
-        row["stage"] = (
-            0
-            if row["required"]
-            else 1
-            if row["path"] in changed
-            else 2
-            if row["score"]
-            else 3
-        )
-        row["priority"] = (
-            100
-            if row["stage"] == 0
-            else 80 + min(row["score"], 19)
-            if row["stage"] == 1
-            else 50 + min(row["score"], 29)
-            if row["stage"] == 2
-            else 0
-        )
-        row["why_selected"] = (
-            "required_evidence"
-            if row["required"]
-            else "changed_path"
-            if row["path"] in changed
-            else "task_terms:" + ",".join(row["matched_terms"])
-            if row["matched_terms"]
-            else "bounded_fallback"
-        )
-    rows.sort(key=lambda row: (row["stage"], -row["score"], row["path"]))
+def _selected_row(row):
+    result = _context_project_fields(row, "path score stage required why_selected")
+    if "trace" in row:
+        result["trace"] = {
+            **row["trace"],
+            "sha256": _sha(["factory.context-call.v1", row["trace"]]),
+        }
+    return result
 
 
 def _selection_outputs(
@@ -3245,6 +3335,7 @@ def _selection_outputs(
     required: set[str],
     required_roles: list[str],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    links = _candidate_links(rows)
     request = {
         "schema": REQUEST_SCHEMA,
         "mission_id": manifest["mission_id"],
@@ -3266,14 +3357,11 @@ def _selection_outputs(
                 **_context_project_fields(
                     row, "path role sha256 identity score matched_terms structure"
                 ),
-                "related_paths": _related_candidate_paths(row, rows),
+                "related_paths": links[row["path"]],
             }
             for row in rows
         ],
-        "selected": [
-            {**_context_project_fields(row, "path score stage required why_selected")}
-            for row in selected
-        ],
+        "selected": [_selected_row(row) for row in selected],
         "omitted": [
             {
                 **_context_project_fields(row, "path role sha256 score"),
@@ -3287,27 +3375,23 @@ def _selection_outputs(
         "missing_evidence_roles": sorted(
             set(required_roles) - {row["role"].lower() for row in selected}
         ),
-        "ranking": "UNVERIFIED_HEURISTIC_task_terms_path_and_declared_role_v1",
+        "ranking": _ROUTING,
     }
     return request, selection
 
 
-def _related_candidate_paths(
-    candidate: dict[str, Any], rows: list[dict[str, Any]]
-) -> list[str]:
-    names = set(candidate["structure"].get("identifiers", []))
-    if not names:
-        return []
-    related = []
-    for row in rows:
-        if row["path"] == candidate["path"]:
-            continue
-        overlap = names & set(row["structure"].get("identifiers", []))
-        if overlap:
-            related.append((len(overlap), row["path"]))
-    return [
-        path for _, path in sorted(related, key=lambda item: (-item[0], item[1]))[:16]
-    ]
+def _candidate_links(rows):
+    """Index once per snapshot and count each unordered pair only once."""
+    names = {r["path"]: set(r["structure"]["identifiers"]) for r in rows}
+    links = {path: [] for path in names}
+    for left, right in combinations((p for p in names if names[p]), 2):
+        count = len(names[left] & names[right])
+        if count:
+            links[left].append((-count, right))
+            links[right].append((-count, left))
+    return {
+        path: [p for _, p in sorted(matches)[:16]] for path, matches in links.items()
+    }
 
 
 def _validate_request(root: Path, request: Any) -> dict[str, Any]:
@@ -3369,7 +3453,7 @@ def _selection(
     half = max(1, budget // 2)
     head = raw[:half].decode("utf-8", "ignore")
     tail = raw[-half:].decode("utf-8", "ignore")
-    selected = _redact(head) + "\nÃ¢â‚¬Â¦[context omitted]Ã¢â‚¬Â¦\n" + _redact(tail)
+    selected = _redact(head) + "\n…[context omitted]…\n" + _redact(tail)
     selected_bytes = len(selected.encode("utf-8"))
     if selected_bytes > budget:
         selected = selected.encode("utf-8")[:budget].decode("utf-8", "ignore")
@@ -3393,22 +3477,30 @@ def _validated_root(root: Path) -> Path:
     return lexical.resolve()
 
 
+def _validate_usage_path(root, path):
+    raw_root = Path(root).absolute()
+    if _has_reparse_ancestor(raw_root):
+        raise ValueError("unsafe usage path")
+    workspace = raw_root.resolve()
+    factory_dir = workspace / ".factory"
+    cache_dir = _cache_dir(workspace)
+    if _unsafe_cache_path(workspace, factory_dir, cache_dir, path):
+        raise ValueError("unsafe usage path")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    if _unsafe_cache_path(workspace, factory_dir, cache_dir, path):
+        raise ValueError("unsafe usage path")
+
+
 def _record_cache_hit(root: Path, cache_key: str) -> bool:
     """Record bounded operational telemetry outside immutable packet bytes."""
     path = _cache_dir(root) / "usage.sqlite3"
     try:
-        raw_root = Path(root).absolute()
-        if _has_reparse_ancestor(raw_root):
-            return False
-        workspace = raw_root.resolve()
-        factory_dir = workspace / ".factory"
-        cache_dir = _cache_dir(workspace)
-        if _unsafe_cache_path(workspace, factory_dir, cache_dir, path):
-            return False
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        if _unsafe_cache_path(workspace, factory_dir, cache_dir, path):
-            return False
-        with _USAGE_LOCK, sqlite3.connect(path, timeout=2) as database:
+        _validate_usage_path(root, path)
+        with (
+            _USAGE_LOCK,
+            closing(sqlite3.connect(path, timeout=2)) as database,
+            database,
+        ):
             database.execute("PRAGMA max_page_count=256")
             database.execute(
                 "CREATE TABLE IF NOT EXISTS cache_usage ("
@@ -3510,7 +3602,7 @@ def _cache_hit_count(root: Path, cache_key: str) -> int | None:
         if incomplete.exists():
             return None
         uri = path.resolve().as_uri() + "?mode=ro"
-        with sqlite3.connect(uri, uri=True, timeout=2) as database:
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as database:
             row = database.execute(
                 "SELECT hits FROM cache_usage WHERE cache_key = ?", (cache_key,)
             ).fetchone()
@@ -3530,7 +3622,7 @@ def _cache_hit_count(root: Path, cache_key: str) -> int | None:
         return None
 
 
-def _read_bounded(path: Path, limit: int = 1_000_000) -> bytes:
+def _read_bounded(path: Path, limit: int = MAX_PACKET_BYTES) -> bytes:
     with path.open("rb") as stream:
         raw = stream.read(limit + 1)
     if len(raw) > limit:
@@ -3588,12 +3680,89 @@ def _load_cached_packet(
         return None
 
 
-def _write_packet(path: Path, packet: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(packet, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
-        encoding="utf-8",
-    )
+def _packet_bytes(packet):
+    raw = _canonical(packet) + b"\n"
+    if len(raw) > MAX_PACKET_BYTES:
+        _invalid(
+            "E_INPUT_BOUNDARY",
+            f"packet exceeds {MAX_PACKET_BYTES} bytes, reduce candidates or split the request",
+        )
+    return raw
+
+
+def _write_packet(packet, *paths):
+    raw = _packet_bytes(packet)
+    for path in paths:
+        if path is None:
+            continue
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+        temporary = Path(stream.name)
+        try:
+            with stream:
+                stream.write(raw)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _routing_fields(selection):
+    if selection is None:
+        return {}
+    structures = {r["path"]: r["structure"] for r in selection["candidates"]}
+    return {
+        r["path"]: dict(
+            stage=r["stage"],
+            why_selected=r["why_selected"],
+            structural_evidence=structures[r["path"]],
+        )
+        for r in selection["selected"]
+    }
+
+
+def _packet_budget(request, sources, selection):
+    selected_bytes = sum(row["selected_bytes"] for row in sources)
+    source_bytes = sum(row["source_bytes"] for row in sources)
+    truncated = sum(row["inclusion"] == "head_tail" for row in sources)
+    digest_only = sum(row["inclusion"] == "digest_only" for row in sources)
+    return {
+        "max_tokens": request["max_tokens"],
+        "max_bytes": request["max_tokens"] * 4,
+        "estimated_tokens": ceil(selected_bytes / 4),
+        "selected_bytes": selected_bytes,
+        "source_bytes": source_bytes,
+        "omitted_bytes": source_bytes - selected_bytes,
+        "decision": "TRUNCATED"
+        if truncated or digest_only or selected_bytes < source_bytes
+        else "WITHIN_BUDGET",
+        "truncated_files": truncated,
+        "digest_only_files": digest_only,
+        "token_quality": "estimated_from_utf8_bytes_not_provider_usage",
+        "progression": [
+            {
+                "stage": stage,
+                "selected_sources": sum(row["stage"] == stage for row in sources),
+                "selected_bytes": sum(
+                    row["selected_bytes"] for row in sources if row["stage"] == stage
+                ),
+                "meaning": meaning,
+            }
+            for stage, meaning in enumerate(
+                ("required", "changed", "task_relevant", "bounded_fallback")
+            )
+        ]
+        if selection is not None
+        else [],
+    }
+
+
+def _verify_packet_budget(packet, request, sources):
+    expected = _packet_budget(request, sources, packet.get("selection"))
+    matches = _canonical(packet.get("budget")) == _canonical(expected)
+    if not matches or expected["selected_bytes"] > expected["max_bytes"]:
+        _invalid("E_BUDGET", "packet budget does not match source accounting")
+    return expected
 
 
 def _assemble_packet(
@@ -3603,16 +3772,11 @@ def _assemble_packet(
     cache_path: Path,
     selection: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    max_bytes = normalized["max_tokens"] * 4
-    remaining = max_bytes
+    remaining = normalized["max_tokens"] * 4
     selected_rows: list[dict[str, Any]] = []
-    total_source_bytes = 0
-    selected_bytes = 0
-    truncated = 0
-    digest_only = 0
+    routing = _routing_fields(selection)
     for row in rows:
         raw = row["raw"]
-        total_source_bytes += len(raw)
         excerpt, inclusion, used, omitted = _selection(
             raw,
             normalized["per_file_tokens"],
@@ -3620,9 +3784,6 @@ def _assemble_packet(
             sensitive_name=bool(_SECRET_NAME.search(row["source"]["path"])),
         )
         remaining -= used
-        selected_bytes += used
-        truncated += int(inclusion == "head_tail")
-        digest_only += int(inclusion == "digest_only")
         item: dict[str, Any] = {
             "path": row["source"]["path"],
             "role": row["source"]["role"],
@@ -3635,19 +3796,7 @@ def _assemble_packet(
             "identity": row["identity"],
         }
         if selection is not None:
-            selected_metadata = next(
-                selected
-                for selected in selection["selected"]
-                if selected["path"] == row["source"]["path"]
-            )
-            item["stage"] = selected_metadata["stage"]
-            item["why_selected"] = selected_metadata["why_selected"]
-            candidate_metadata = next(
-                candidate
-                for candidate in selection["candidates"]
-                if candidate["path"] == row["source"]["path"]
-            )
-            item["structural_evidence"] = candidate_metadata["structure"]
+            item.update(routing[item["path"]])
         if excerpt is not None:
             item["excerpt"] = excerpt
         selected_rows.append(item)
@@ -3670,42 +3819,7 @@ def _assemble_packet(
         "request": normalized,
         "sources": selected_rows,
         "selection": selection,
-        "budget": {
-            "max_tokens": normalized["max_tokens"],
-            "max_bytes": max_bytes,
-            "estimated_tokens": ceil(selected_bytes / 4),
-            "selected_bytes": selected_bytes,
-            "source_bytes": total_source_bytes,
-            "omitted_bytes": max(0, total_source_bytes - selected_bytes),
-            "decision": "TRUNCATED"
-            if truncated or digest_only or selected_bytes < total_source_bytes
-            else "WITHIN_BUDGET",
-            "truncated_files": truncated,
-            "digest_only_files": digest_only,
-            "token_quality": "estimated_from_utf8_bytes_not_provider_usage",
-            "progression": [
-                {
-                    "stage": stage,
-                    "selected_sources": sum(
-                        row.get("stage") == stage for row in selected_rows
-                    ),
-                    "selected_bytes": sum(
-                        row["selected_bytes"]
-                        for row in selected_rows
-                        if row.get("stage") == stage
-                    ),
-                    "meaning": (
-                        "required",
-                        "changed",
-                        "task_relevant",
-                        "bounded_fallback",
-                    )[stage],
-                }
-                for stage in range(4)
-            ]
-            if selection is not None
-            else [],
-        },
+        "budget": _packet_budget(normalized, selected_rows, selection),
         "cache": {
             "key": cache_key,
             "hit": False,
@@ -3735,6 +3849,7 @@ def build_context_packet(
         rows, source_digests = _rows_from_selection_snapshot(
             normalized, selection, source_snapshot
         )
+    captured_identities = source_digests if source_snapshot is None else source_snapshot
     cache_key = _sha(
         {
             "module_version": MODULE_VERSION,
@@ -3747,10 +3862,11 @@ def build_context_packet(
     if cache_path.is_file():
         cached = _load_cached_packet(cache_path, normalized, rows, selection)
         if cached is not None:
+            _recheck_source_identities(workspace, captured_identities)
             telemetry_recorded = _record_cache_hit(workspace, cache_key)
             if not telemetry_recorded:
                 _mark_cache_usage_unknown(workspace)
-            result = deepcopy(cached)
+            result = cached  # Freshly decoded for this request, never shared.
             result["cache"] = {
                 **result.get("cache", {}),
                 "hit": True,
@@ -3759,13 +3875,11 @@ def build_context_packet(
                 else None,
             }
             result["packet_sha256"] = _packet_digest(result)
-            if out is not None:
-                _write_packet(Path(out), result)
+            _write_packet(result, out)
             return result
     packet = _assemble_packet(normalized, rows, cache_key, cache_path, selection)
-    _write_packet(cache_path, packet)
-    if out is not None:
-        _write_packet(Path(out), packet)
+    _recheck_source_identities(workspace, captured_identities)
+    _write_packet(packet, cache_path, out)
     return packet
 
 
@@ -3791,28 +3905,14 @@ def _rows_from_selection_snapshot(
     if selection is None:
         _invalid("E_SELECTION_FIELDS", "selection is required")
     candidates_by_path = {row["path"]: row for row in candidates}
-    rows = []
-    digests = []
+    rows, digests = [], []
     for source in request["sources"]:
         candidate = candidates_by_path.get(source["path"])
         if candidate is None or candidate["role"] != source["role"]:
             _invalid("E_SELECTION_FIELDS", "selected source is not in snapshot")
-        raw = candidate["raw"]
-        rows.append(
-            {
-                "source": source,
-                "raw": raw,
-                "sha256": candidate["sha256"],
-                "identity": candidate["identity"],
-            }
-        )
-        digests.append(
-            {
-                "path": source["path"],
-                "sha256": candidate["sha256"],
-                "identity": candidate["identity"],
-            }
-        )
+        bound = _context_project_fields(candidate, "sha256 identity")
+        rows.append({"source": source, "raw": candidate["raw"], **bound})
+        digests.append({"path": source["path"], **bound})
     return rows, digests
 
 
@@ -4073,7 +4173,7 @@ def _validate_source_row_accounting(row: dict[str, Any]) -> None:
     if row.get("inclusion") not in {"full", "head_tail", "digest_only"}:
         _invalid("E_SOURCE_ROWS", "packet source inclusion is invalid")
     sizes = ("source_bytes", "selected_bytes", "omitted_bytes")
-    if any(not isinstance(row.get(field), int) for field in sizes):
+    if any(type(row.get(field)) is not int for field in sizes):
         _invalid("E_SOURCE_ROWS", "packet source byte accounting is invalid")
     if (
         row["selected_bytes"] < 0
@@ -4111,6 +4211,13 @@ def _validate_source_rows(
     return packet_sources
 
 
+def _route_matches(item, expected):
+    return all(
+        item.get(k) == expected.get(k) and (k in item) == (k in expected)
+        for k in ("stage", "why_selected", "structural_evidence")
+    )
+
+
 def _validate_packet_snapshot(
     packet: dict[str, Any],
     request: dict[str, Any],
@@ -4119,21 +4226,22 @@ def _validate_packet_snapshot(
 ) -> None:
     if packet.get("request") != request:
         _invalid("E_REQUEST_MISMATCH", "packet request is not normalized")
-    expected_sources = []
     by_path = {row["source"]["path"]: row for row in rows}
-    for source in request["sources"]:
-        row = by_path[source["path"]]
-        expected_sources.append(
-            {
-                "path": source["path"],
-                "sha256": row["sha256"],
-                "identity": row["identity"],
-            }
-        )
+    expected_sources = [
+        {"path": path, "sha256": row["sha256"], "identity": row["identity"]}
+        for path, row in by_path.items()
+    ]
     if _source_identity_rows(packet_sources) != expected_sources:
         _invalid("E_SOURCE_ROWS", "cached source identity does not match snapshot")
+    if _canonical(packet.get("authority")) != _canonical(
+        _context_read_only_authority()
+    ):
+        _invalid("E_PACKET_AUTHORITY", "context packets must be read-only")
+    routing = _routing_fields(packet.get("selection"))
     remaining = request["max_tokens"] * 4
     for source, item in zip(request["sources"], packet_sources):
+        if not _route_matches(item, routing.get(source["path"], {})):
+            _invalid("E_SELECTION_FIELDS", "source routing differs from selection")
         raw = by_path[source["path"]]["raw"]
         excerpt, inclusion, selected, omitted = _selection(
             raw,
@@ -4154,7 +4262,7 @@ def _validate_packet_snapshot(
                 "E_EXCERPT_MISMATCH",
                 f"cached excerpt does not match source: {source['path']}",
             )
-    _verify_packet_budget(packet)
+    _verify_packet_budget(packet, request, packet_sources)
 
 
 def _source_identity_rows(
@@ -4184,14 +4292,18 @@ def _validate_packet_cache(
             "selection": packet.get("selection"),
         }
     )
-    if not isinstance(cache, dict) or cache.get("key") != expected_key:
+    if (
+        not isinstance(cache, dict)
+        or cache.get("key") != expected_key
+        or cache.get("path") != f".factory/context-efficiency/{expected_key}.json"
+    ):
         _invalid(
             "E_CACHE_KEY", "cache key does not match request and source identities"
         )
 
 
 def _verify_selection_evidence(
-    workspace: Path, selection: Any, packet_sources: list[dict[str, Any]]
+    workspace: Path, selection: Any, packet_sources: list[dict[str, Any]], changed
 ) -> None:
     if selection is None:
         return
@@ -4213,10 +4325,31 @@ def _verify_selection_evidence(
             "E_SELECTION_FIELDS", "selection metadata has missing or unknown fields"
         )
     candidates, selected, omitted = _selection_rows(selection)
-    candidate_paths = _verify_candidates(workspace, candidates)
+    live = _verify_candidates(workspace, candidates, changed)
     _verify_selection_partition(
-        selection, candidates, selected, omitted, packet_sources, candidate_paths
+        selection, candidates, selected, omitted, packet_sources, set(live)
     )
+    _verify_routing(selection, list(live.values()), changed)
+
+
+def _verify_routing(selection, rows, changed):
+    selected = selection["selected"]
+    if selection["ranking"] != _ROUTING:
+        if selection["ranking"] not in (
+            "UNVERIFIED_HEURISTIC_task_terms_role_and_changed_call_ties_v2",
+            "UNVERIFIED_HEURISTIC_task_terms_path_and_declared_role_v1",
+        ) or any(
+            "trace" in r or r["why_selected"] == "changed_import_call" for r in selected
+        ):
+            _invalid("E_SELECTION_FIELDS", "unexpected import trace in legacy packet")
+        return
+    _order_selection_rows(rows, changed, set(selection["required_paths"]))
+    if _canonical([_selected_row(r) for r in rows[: len(selected)]]) != _canonical(
+        selected
+    ):
+        _invalid(
+            "E_SELECTION_DRIFT", "context routing or call trace differs from source"
+        )
 
 
 def _selection_rows(
@@ -4238,8 +4371,8 @@ def _selection_rows(
     return candidates, selected, omitted
 
 
-def _verify_candidates(workspace: Path, candidates: list[Any]) -> set[str]:
-    candidate_paths: set[str] = set()
+def _verify_candidates(workspace, candidates, changed):
+    live = {}
     for row in candidates:
         if not isinstance(row, dict) or set(row) != {
             "path",
@@ -4256,23 +4389,24 @@ def _verify_candidates(workspace: Path, candidates: list[Any]) -> set[str]:
             workspace, row["path"], "selection.candidates.path"
         )
         if (
-            relative in candidate_paths
+            relative in live
             or _digest(row["sha256"], "selection.candidates.sha256") != row["sha256"]
         ):
             _invalid("E_SELECTION_FIELDS", "candidate evidence identity is invalid")
-        candidate_paths.add(relative)
         _validate_structure(row["structure"])
         if not isinstance(row["related_paths"], list) or len(row["related_paths"]) > 16:
             _invalid("E_SELECTION_FIELDS", "related candidate list is malformed")
         raw, digest, identity = _stable_file(path)
-        structural = _structural_evidence(relative, raw)
+        route = {}
+        structural = _structural_evidence(relative, raw, route, relative in changed)
+        live[relative] = dict(row, route=route)
         if (
             digest != row["sha256"]
             or identity != row["identity"]
             or structural != row["structure"]
         ):
             _invalid("E_SELECTION_DRIFT", f"candidate changed: {relative}")
-    return candidate_paths
+    return live
 
 
 def _verify_selection_partition(
@@ -4308,9 +4442,9 @@ def _verify_selection_partition(
                 "E_SELECTION_FIELDS",
                 "omitted source is not bound to candidate evidence",
             )
-    candidate_rows = list(candidate_by_path.values())
+    links = _candidate_links(candidates)
     for row in candidates:
-        if row["related_paths"] != _related_candidate_paths(row, candidate_rows):
+        if row["related_paths"] != links[row["path"]]:
             _invalid("E_SELECTION_FIELDS", "related candidate references do not match")
     _verify_required_selection(selection, packet_sources, selected_paths)
 
@@ -4437,7 +4571,9 @@ def _verify_packet_header(
                 "E_REQUIRED_EVIDENCE",
                 "required context evidence is missing or truncated",
             )
-        _verify_selection_evidence(workspace, selection, packet_sources)
+        _verify_selection_evidence(
+            workspace, selection, packet_sources, request["changed_paths"]
+        )
     source_identities = _source_identity_rows(packet_sources)
     _validate_packet_cache(packet, request, source_identities)
     return request, packet_sources
@@ -4474,35 +4610,45 @@ def _verify_packet_sources(
     return rows
 
 
-def _verify_packet_budget(packet: dict[str, Any]) -> None:
-    budget = packet.get("budget")
-    if (
-        not isinstance(budget, dict)
-        or budget.get("selected_bytes", -1) > budget.get("max_bytes", -2)
-        or budget.get("token_quality") != "estimated_from_utf8_bytes_not_provider_usage"
-    ):
-        _invalid("E_BUDGET", "packet budget is invalid")
+def _recheck_source_identities(workspace: Path, rows: list[dict[str, Any]]) -> None:
+    """Check for source drift across the read batch using final path metadata."""
+    for row in rows:
+        path = workspace / row["path"]
+        try:
+            info = path.lstat()
+        except OSError as exc:
+            raise ContextEfficiencyError(
+                "E_SOURCE_DRIFT", f"source disappeared after reading: {row['path']}"
+            ) from exc
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or _source_file_identity(info) != row["identity"]
+        ):
+            _invalid("E_SOURCE_DRIFT", f"source changed after reading: {row['path']}")
 
 
 def verify_context_packet(root: Path, packet_path: Path) -> dict[str, Any]:
     """Verify packet identity and every selected source without executing it."""
+    return _verified_snapshot(root, packet_path)[0]
+
+
+def _verified_snapshot(root: Path, packet_path: Path):
+    """Keep shard consumers on the exact object that passed verification."""
     workspace = _validated_root(root)
-    path = (
-        Path(packet_path)
-        if Path(packet_path).is_absolute()
-        else workspace / packet_path
-    )
+    path = workspace / packet_path
     try:
         packet = json.loads(_read_bounded(path).decode("utf-8"))
         if not isinstance(packet, dict):
             _invalid("E_SCHEMA", "packet must be an object")
         request, packet_sources = _verify_packet_header(workspace, packet)
         source_rows = _verify_packet_sources(workspace, packet_sources)
-        _validate_packet_snapshot(
-            packet,
-            request,
-            source_rows,
-            packet_sources,
+        _validate_packet_snapshot(packet, request, source_rows, packet_sources)
+        selection = packet.get("selection")
+        _recheck_source_identities(
+            workspace,
+            selection["candidates"]
+            if selection is not None
+            else _source_identity_rows(packet_sources),
         )
         return {
             "schema": VERIFICATION_SCHEMA,
@@ -4512,7 +4658,7 @@ def verify_context_packet(root: Path, packet_path: Path) -> dict[str, Any]:
             "source_count": len(source_rows),
             "cache_key": packet["cache"]["key"],
             "claim_boundary": "Packet and source digests match; this is read-only evidence and estimated token accounting, not an approval or usage receipt.",
-        }
+        }, packet
     except (
         ContextEfficiencyError,
         OSError,
@@ -4528,7 +4674,7 @@ def verify_context_packet(root: Path, packet_path: Path) -> dict[str, Any]:
             "code": getattr(exc, "code", "E_PACKET_READ"),
             "message": getattr(exc, "message", str(exc)),
             "claim_boundary": "Verification failed closed; no execution or approval authority is granted.",
-        }
+        }, None
 
 
 def _shard_digest(value: dict[str, Any], field: str) -> str:
@@ -4757,13 +4903,12 @@ def _normalize_shard_retention(
 def _candidate_source_state(
     workspace: Path, artifact: dict[str, Any], packet_path: Path
 ) -> str:
-    verified = verify_context_packet(workspace, packet_path)
-    if not verified.get("valid") or verified.get("packet_sha256") != artifact.get(
+    verified, packet = _verified_snapshot(workspace, packet_path)
+    if packet is None or verified.get("packet_sha256") != artifact.get(
         "packet", {}
     ).get("packet_sha256"):
         return "STALE"
     try:
-        packet = json.loads(_read_bounded(packet_path).decode("utf-8"))
         sources = _shard_source_rows(workspace, packet)
         locators = [
             item
@@ -4906,10 +5051,9 @@ def build_context_shard_candidate(
         else str(packet_path),
         "packet_path",
     )
-    verified = verify_context_packet(workspace, packet_path_value)
-    if not verified.get("valid"):
+    verified, packet = _verified_snapshot(workspace, packet_path_value)
+    if packet is None:
         _invalid("E_SHARD_PACKET", "source packet failed verification")
-    packet = json.loads(_read_bounded(packet_path_value).decode("utf-8"))
     sources = _shard_source_rows(workspace, packet)
     normalized_claims = _normalize_shard_claims(workspace, claims, sources)
     retained = _normalize_shard_retention(workspace, retained_records, sources)
@@ -5170,8 +5314,12 @@ def _collect_packet_status(workspace: Path, directory: Path) -> dict[str, Any]:
             if not valid:
                 invalid += 1
                 continue
-            budget = packet.get("budget", {})
-            estimated_tokens += int(budget.get("estimated_tokens", 0))
+            request = packet["request"]
+            _validate_request_fields(request)
+            _bounded_int(request["max_tokens"], "max_tokens", MIN_TOKENS, MAX_TOKENS)
+            sources = _validate_source_rows(packet.get("sources"), request["sources"])
+            budget = _verify_packet_budget(packet, request, sources)
+            estimated_tokens += budget["estimated_tokens"]
             packet_hits = _cache_hit_count(
                 workspace, packet.get("cache", {}).get("key", "")
             )
@@ -5201,11 +5349,11 @@ def _collect_packet_status(workspace: Path, directory: Path) -> dict[str, Any]:
                     "path": path.relative_to(workspace).as_posix(),
                     "packet_sha256": packet["packet_sha256"],
                     "state": "READY",
-                    "estimated_tokens": budget.get("estimated_tokens", 0),
-                    "source_count": len(packet.get("sources", [])),
+                    "estimated_tokens": budget["estimated_tokens"],
+                    "source_count": len(sources),
                 }
             )
-        except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, KeyError):
             invalid += 1
     return {
         "rows": rows,
@@ -5441,7 +5589,6 @@ def _informed_mutation(tree, name):
 
 
 def _informed_import(index, path, binding, name, expr, inventory, capture):
-    from .import_context import resolve_import_source, import_source_symbol
     from .credential_role_constructor_provider import binding_occurrences
 
     alias = next(
@@ -5456,14 +5603,14 @@ def _informed_import(index, path, binding, name, expr, inventory, capture):
         return None
     module = binding.module if isinstance(binding, ast.ImportFrom) else alias.name
     imported = alias.name if isinstance(binding, ast.ImportFrom) else None
-    selected = resolve_import_source(
+    selected = import_context.resolve_import_source(
         index.root, path, binding, module, inventory, imported, captured=True
     )
     if selected is None:
         return None
     if not _informed_admit(index, selected, capture):
         return None
-    symbol = import_source_symbol(
+    symbol = import_context.import_source_symbol(
         index.root,
         path,
         binding,
@@ -5811,117 +5958,10 @@ def _informed_sink_finish(result, native, max_output_bytes):
     return result
 
 
-def _informed_actionability_artifacts(context, candidate_commit, candidate):
-    """Materialize deduplicated source excerpts and the native sink ledger."""
-    artifacts, seen = [], set()
-    for excerpt in context["excerpts"]:
-        identity = tuple(excerpt[key] for key in ("path", "start_line", "end_line"))
-        if identity in seen:
-            continue
-        seen.add(identity)
-        artifacts.append(
-            {
-                "kind": "source_excerpt",
-                "path": excerpt["path"],
-                "content": excerpt["content"],
-                "sha256": hashlib.sha256(
-                    excerpt["content"].encode("utf-8")
-                ).hexdigest(),
-                "candidate_commit": candidate_commit,
-                "candidate_sha256": candidate["sha256"],
-                "source_binding": {
-                    key: excerpt[key]
-                    for key in ("path", "sha256", "start_line", "end_line")
-                },
-            }
-        )
-    ledger = json.dumps(
-        {key: value for key, value in context.items() if key != "excerpts"},
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    artifacts.append(
-        {
-            "kind": "native_sink_evidence",
-            "path": "evidence/native-sink.json",
-            "content": ledger,
-            "sha256": hashlib.sha256(ledger.encode("utf-8")).hexdigest(),
-            "candidate_commit": candidate_commit,
-            "candidate_sha256": candidate["sha256"],
-        }
-    )
-    return artifacts
-
-
-def _informed_actionability_item(
-    finding,
-    requirement,
-    candidate,
-    artifacts,
-    context,
-    candidate_commit,
-    digest,
-    classification_error,
-):
-    """Build the bounded review envelope and enforce evidence and size limits."""
-    from .audit_rule_search import _actionability_source_refs
-
-    location = {
-        "path": candidate["path"],
-        "start_line": finding["line"],
-        "end_line": finding.get("end_line", finding["line"]),
-    }
-    item = {
-        "id": "sink-"
-        + digest(
-            {
-                "candidate": candidate,
-                "rule": finding.get("code"),
-                "span": [
-                    finding.get(key)
-                    for key in ("line", "column", "end_line", "end_column")
-                ],
-                "criterion_sha256": hashlib.sha256(
-                    requirement.encode("utf-8")
-                ).hexdigest(),
-            }
-        )[:24],
-        "category": "security_actionability",
-        "state": {
-            "requirement": requirement,
-            "candidate": candidate,
-            "evidence": {
-                "location": location,
-                "artifacts": artifacts,
-                "dependencies": context["dependency_sources"],
-                "actionability": {
-                    **_actionability_source_refs(context, artifacts, location),
-                    "unknowns": [
-                        "Native source capture does not establish complete callers, authority or opaque object effects."
-                    ],
-                },
-            },
-        },
-    }
-    if not any(
-        row["kind"] == "source_excerpt" and row["path"] == candidate["path"]
-        for row in artifacts
-    ):
-        raise classification_error("SINK_LOCATION_UNRESOLVED")
-    if (
-        len(json.dumps(item, ensure_ascii=False).encode("utf-8")) > 64_000
-        or len(artifacts) > 32
-    ):
-        raise classification_error("SINK_BUDGET_EXHAUSTED")
-    return item
-
-
 def build_informed_sink_context(
     finding, source_index, *, max_sources=64, max_states=512, max_output_bytes=64000
 ):
     """Expand captured source evidence; source closure never grants execution authority."""
-    from .import_context import CapturedImportInventory
-    from .runtime_audit_integrity import captured_sink_evidence
 
     index = source_index
     failure = _informed_preflight(
@@ -5955,43 +5995,3 @@ def build_informed_sink_context(
             "SINK_SOURCE_STALE", "dependency_changed_after_capture"
         )
     return _informed_sink_finish(result, native, max_output_bytes)
-
-
-def build_informed_actionability_case(
-    finding: Mapping[str, Any],
-    source_index: Any,
-    *,
-    candidate_commit: str,
-    requirement: str,
-    retriever=None,
-) -> dict[str, Any]:
-    """Project captured evidence without granting authority or admission."""
-    from .jev_classifier import JevClassificationError, _digest
-    from .audit_rule_search import build_retrieval_context
-
-    if (
-        not isinstance(candidate_commit, str)
-        or len(candidate_commit) != 40
-        or any(c not in "0123456789abcdef" for c in candidate_commit)
-        or not isinstance(requirement, str)
-        or not requirement.strip()
-        or len(requirement.encode("utf-8")) > 8192
-    ):
-        raise JevClassificationError("invalid informed review criterion or revision")
-    context = build_retrieval_context(finding, source_index, requirement, retriever)
-    candidate = {
-        "commit": candidate_commit,
-        "path": finding["path"],
-        "sha256": source_index.inventory[source_index.root / finding["path"]],
-    }
-    artifacts = _informed_actionability_artifacts(context, candidate_commit, candidate)
-    return _informed_actionability_item(
-        finding,
-        requirement,
-        candidate,
-        artifacts,
-        context,
-        candidate_commit,
-        _digest,
-        JevClassificationError,
-    )

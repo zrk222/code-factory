@@ -105,10 +105,11 @@ function handle(message) {
 }
 
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
+const send = (response) => process.stdout.write(`${JSON.stringify(response)}\n`);
 input.on('line', (line) => {
-  if (Buffer.byteLength(line, 'utf8') > 32_768) return;
+  if (Buffer.byteLength(line, 'utf8') > 32_768) return send(error(null, -32600, 'Message too large'));
   let message;
-  try { message = JSON.parse(line); } catch { return; }
+  try { message = JSON.parse(line); } catch { return send(error(null, -32700, 'Parse error')); }
   const response = handle(message);
-  if (response) process.stdout.write(`${JSON.stringify(response)}\n`);
+  if (response) send(response);
 });

@@ -1,0 +1,618 @@
+{
+ "schema": "factory.recall-heldout-result.v1",
+ "date": "2026-12-13",
+ "status": "first completed result of the paired held-out test registered in fresh-test-plan-q14-2023q4.json, reported whatever its direction",
+ "registration": "fresh-test-plan-q14-2023q4.json",
+ "registration_sha256": "1df146cda0cc696f17ce1e316868e9f05502df9e30edf539a955ce1c46f52dbc",
+ "cohort_sha256": "a75f794909d2259b090295466dcb4d9b6efcf8d58f43dd474cf0a7560289ff96",
+ "manifest_cases_sha256": "5634ba37c38b6252156ac2bc7df9aaa3d7ea152f4eb4e5d4a6de79b27c99a062",
+ "candidate_commit": "59c82142eb57e7225f0464d671e0441f8910e0c7",
+ "pinned_files_unchanged": true,
+ "pinned_files_changed": [],
+ "prompts_match_registration": {
+  "verify-v2": true,
+  "caller-v2": true,
+  "falsify-v2": true,
+  "verify-v3": true,
+  "caller-v3": true,
+  "falsify-v3": true,
+  "hunter": true
+ },
+ "decision": "REJECT",
+ "decision_basis": "v3 - v2 = -1 fix-hunk cases (ADOPT >= 1, ADOPT_CLEAR >= 3, REJECT <= 0); precision guard passes: v3-only 8/8, v3 all 43/44 vs v2 all 37/38; same decision without flagged cases: True",
+ "target": {
+  "rule": "M1_v3 >= 1.25 x M1_v2",
+  "met": false,
+  "relative_gain": -0.0667,
+  "met_without_flagged_cases": false
+ },
+ "primary": {
+  "excluded": [],
+  "denominator": 30,
+  "P1": -1,
+  "v3_only_cases": [
+   "GHSA-49gm-5685-8fxv"
+  ],
+  "v2_only_cases": [
+   "GHSA-43cp-6p3q-2pc4",
+   "GHSA-j5hq-6frc-64v3"
+  ],
+  "PREC": {
+   "v3_only": {
+    "tp": 8,
+    "of": 8,
+    "rate": 1.0,
+    "wilson95": [
+     0.6756,
+     1.0
+    ],
+    "labels": {
+     "TP": 8
+    },
+    "both_labellers_tp": 6
+   },
+   "v2_only": {
+    "tp": 2,
+    "of": 2,
+    "rate": 1.0,
+    "wilson95": [
+     0.3424,
+     1.0
+    ],
+    "labels": {
+     "TP": 2
+    },
+    "both_labellers_tp": 1
+   },
+   "both": {
+    "tp": 35,
+    "of": 36,
+    "rate": 0.9722,
+    "wilson95": [
+     0.8583,
+     0.9951
+    ],
+    "labels": {
+     "TP": 35,
+     "FP": 1
+    },
+    "both_labellers_tp": 29
+   },
+   "v2_all": {
+    "tp": 37,
+    "of": 38,
+    "rate": 0.9737,
+    "wilson95": [
+     0.865,
+     0.9953
+    ],
+    "labels": {
+     "TP": 37,
+     "FP": 1
+    },
+    "both_labellers_tp": 30
+   },
+   "v3_all": {
+    "tp": 43,
+    "of": 44,
+    "rate": 0.9773,
+    "wilson95": [
+     0.8819,
+     0.996
+    ],
+    "labels": {
+     "TP": 43,
+     "FP": 1
+    },
+    "both_labellers_tp": 35
+   },
+   "v3_only_fix_hunk": {
+    "tp": 5,
+    "of": 5,
+    "rate": 1.0,
+    "wilson95": [
+     0.5655,
+     1.0
+    ],
+    "labels": {
+     "TP": 5
+    },
+    "both_labellers_tp": 5
+   },
+   "v3_all_disputed": {
+    "tp": 12,
+    "of": 12,
+    "rate": 1.0,
+    "wilson95": [
+     0.7575,
+     1.0
+    ],
+    "labels": {
+     "TP": 12
+    },
+    "both_labellers_tp": 8
+   }
+  },
+  "guard_passes": true,
+  "decision": "REJECT",
+  "M1_v2": {
+   "hits": 15,
+   "of": 30,
+   "rate": 0.5,
+   "wilson95": [
+    0.3315,
+    0.6685
+   ]
+  },
+  "M1_v3": {
+   "hits": 14,
+   "of": 30,
+   "rate": 0.4667,
+   "wilson95": [
+    0.3023,
+    0.6386
+   ]
+  },
+  "relative_gain": -0.0667,
+  "target_met": false,
+  "absolute": "IMPROVED"
+ },
+ "without_flagged_cases": {
+  "excluded": [],
+  "denominator": 30,
+  "P1": -1,
+  "v3_only_cases": [
+   "GHSA-49gm-5685-8fxv"
+  ],
+  "v2_only_cases": [
+   "GHSA-43cp-6p3q-2pc4",
+   "GHSA-j5hq-6frc-64v3"
+  ],
+  "PREC": {
+   "v3_only": {
+    "tp": 8,
+    "of": 8,
+    "rate": 1.0,
+    "wilson95": [
+     0.6756,
+     1.0
+    ],
+    "labels": {
+     "TP": 8
+    },
+    "both_labellers_tp": 6
+   },
+   "v2_only": {
+    "tp": 2,
+    "of": 2,
+    "rate": 1.0,
+    "wilson95": [
+     0.3424,
+     1.0
+    ],
+    "labels": {
+     "TP": 2
+    },
+    "both_labellers_tp": 1
+   },
+   "both": {
+    "tp": 35,
+    "of": 36,
+    "rate": 0.9722,
+    "wilson95": [
+     0.8583,
+     0.9951
+    ],
+    "labels": {
+     "TP": 35,
+     "FP": 1
+    },
+    "both_labellers_tp": 29
+   },
+   "v2_all": {
+    "tp": 37,
+    "of": 38,
+    "rate": 0.9737,
+    "wilson95": [
+     0.865,
+     0.9953
+    ],
+    "labels": {
+     "TP": 37,
+     "FP": 1
+    },
+    "both_labellers_tp": 30
+   },
+   "v3_all": {
+    "tp": 43,
+    "of": 44,
+    "rate": 0.9773,
+    "wilson95": [
+     0.8819,
+     0.996
+    ],
+    "labels": {
+     "TP": 43,
+     "FP": 1
+    },
+    "both_labellers_tp": 35
+   },
+   "v3_only_fix_hunk": {
+    "tp": 5,
+    "of": 5,
+    "rate": 1.0,
+    "wilson95": [
+     0.5655,
+     1.0
+    ],
+    "labels": {
+     "TP": 5
+    },
+    "both_labellers_tp": 5
+   },
+   "v3_all_disputed": {
+    "tp": 12,
+    "of": 12,
+    "rate": 1.0,
+    "wilson95": [
+     0.7575,
+     1.0
+    ],
+    "labels": {
+     "TP": 12
+    },
+    "both_labellers_tp": 8
+   }
+  },
+  "guard_passes": true,
+  "decision": "REJECT",
+  "M1_v2": {
+   "hits": 15,
+   "of": 30,
+   "rate": 0.5,
+   "wilson95": [
+    0.3315,
+    0.6685
+   ]
+  },
+  "M1_v3": {
+   "hits": 14,
+   "of": 30,
+   "rate": 0.4667,
+   "wilson95": [
+    0.3023,
+    0.6386
+   ]
+  },
+  "relative_gain": -0.0667,
+  "target_met": false,
+  "absolute": "IMPROVED"
+ },
+ "M1_del": {
+  "v2": {
+   "hits": 13,
+   "of": 30,
+   "rate": 0.4333,
+   "wilson95": [
+    0.2738,
+    0.608
+   ]
+  },
+  "v3": {
+   "hits": 14,
+   "of": 30,
+   "rate": 0.4667,
+   "wilson95": [
+    0.3023,
+    0.6386
+   ]
+  }
+ },
+ "absolute": {
+  "decision": "IMPROVED",
+  "comparator": "pooled Q11+Q12b+Q13 shipped v2 under the old rule, 28/90 (31.1%)",
+  "rule": "IMPROVED >= 13/30, REGRESSED <= 5/30, on M1_v3"
+ },
+ "M2": {
+  "hunter": {
+   "hits": 25,
+   "of": 30,
+   "rate": 0.8333,
+   "wilson95": [
+    0.6644,
+    0.9266
+   ],
+   "deleted_line": {
+    "hits": 22,
+    "of": 30,
+    "rate": 0.7333,
+    "wilson95": [
+     0.5555,
+     0.8582
+    ]
+   },
+   "chance": {
+    "hunk_expected": 12.3,
+    "hunk_above_chance": 12.7,
+    "deleted_expected": 3.3,
+    "deleted_above_chance": 18.7
+   }
+  },
+  "hunter_novel": {
+   "hits": 20,
+   "of": 30,
+   "rate": 0.6667,
+   "wilson95": [
+    0.4878,
+    0.8077
+   ],
+   "deleted_line": {
+    "hits": 18,
+    "of": 30,
+    "rate": 0.6,
+    "wilson95": [
+     0.4232,
+     0.7541
+    ]
+   },
+   "chance": {
+    "hunk_expected": 9.3,
+    "hunk_above_chance": 10.7,
+    "deleted_expected": 2.6,
+    "deleted_above_chance": 15.4
+   }
+  },
+  "union": {
+   "hits": 25,
+   "of": 30,
+   "rate": 0.8333,
+   "wilson95": [
+    0.6644,
+    0.9266
+   ],
+   "deleted_line": {
+    "hits": 22,
+    "of": 30,
+    "rate": 0.7333,
+    "wilson95": [
+     0.5555,
+     0.8582
+    ]
+   },
+   "chance": {
+    "hunk_expected": 15.8,
+    "hunk_above_chance": 9.2,
+    "deleted_expected": 4.3,
+    "deleted_above_chance": 17.7
+   }
+  }
+ },
+ "M3": {
+  "baseline": {
+   "hits": 1,
+   "of": 30,
+   "rate": 0.0333,
+   "wilson95": [
+    0.0059,
+    0.1667
+   ],
+   "deleted_line": {
+    "hits": 1,
+    "of": 30,
+    "rate": 0.0333,
+    "wilson95": [
+     0.0059,
+     0.1667
+    ]
+   },
+   "chance": {
+    "hunk_expected": 1,
+    "hunk_above_chance": 0,
+    "deleted_expected": 0.4,
+    "deleted_above_chance": 0.6
+   }
+  },
+  "sink_coverage": {
+   "hits": 10,
+   "of": 30,
+   "rate": 0.3333,
+   "wilson95": [
+    0.1923,
+    0.5122
+   ],
+   "deleted_line": {
+    "hits": 6,
+    "of": 30,
+    "rate": 0.2,
+    "wilson95": [
+     0.0951,
+     0.3731
+    ]
+   },
+   "chance": {
+    "hunk_expected": 8.9,
+    "hunk_above_chance": 1.1,
+    "deleted_expected": 2.3,
+    "deleted_above_chance": 3.7
+   }
+  }
+ },
+ "funnel": {
+  "v2": {
+   "lead_cases": 25,
+   "verified_cases": 16,
+   "confirmed_cases": 15,
+   "lost": {
+    "verify_fp": 6,
+    "verify_unclear": 3,
+    "falsifier_fp": 1
+   }
+  },
+  "v3": {
+   "lead_cases": 25,
+   "verified_cases": 14,
+   "confirmed_cases": 14,
+   "lost": {
+    "verify_fp": 6,
+    "verify_unclear": 5,
+    "falsifier_fp": 0
+   }
+  }
+ },
+ "stages": {
+  "hunter": {
+   "items": 88,
+   "batches": 6,
+   "findings": 233
+  },
+  "verify_packets": 173,
+  "labelling": {
+   "lines": 46,
+   "labeller_agreement": {
+    "TP/TP": 36,
+    "UNCLEAR/FP": 1,
+    "FP/FP": 1,
+    "UNCLEAR/UNCLEAR": 6,
+    "TP/UNCLEAR": 2
+   },
+   "adjudicated": 9
+  },
+  "v2": {
+   "verify": {
+    "TP": 39,
+    "UNCLEAR": 47,
+    "FP": 87
+   },
+   "caller_packets": 47,
+   "caller": {
+    "UNCLEAR": 36,
+    "FP": 9,
+    "TP": 2
+   },
+   "falsify_packets": 41,
+   "falsify": {
+    "TP": 21,
+    "UNCLEAR": 17,
+    "FP": 3
+   }
+  },
+  "v3": {
+   "verify": {
+    "TP": 43,
+    "UNCLEAR": 53,
+    "FP": 77
+   },
+   "caller_packets": 53,
+   "caller": {
+    "UNCLEAR": 44,
+    "FP": 8,
+    "TP": 1
+   },
+   "falsify_packets": 44,
+   "falsify": {
+    "TP": 32,
+    "UNCLEAR": 12
+   }
+  }
+ },
+ "misses_by_class": {
+  "v2": {
+   "ecosystem": {
+    "Go": "0/1",
+    "Maven": "4/6",
+    "NuGet": "1/1",
+    "Packagist": "5/13",
+    "PyPI": "3/4",
+    "RubyGems": "1/2",
+    "npm": "1/3"
+   },
+   "family": {
+    "cmd": "1/2",
+    "code": "1/3",
+    "deser": "1/1",
+    "path": "1/2",
+    "sql": "1/1",
+    "xss": "10/21"
+   },
+   "fix_files": {
+    "1": "6/13",
+    "2-3": "6/12",
+    ">3": "3/5"
+   },
+   "fix_size": {
+    "11-50": "8/18",
+    ">50": "7/12"
+   }
+  },
+  "v3": {
+   "ecosystem": {
+    "Go": "0/1",
+    "Maven": "5/6",
+    "NuGet": "0/1",
+    "Packagist": "4/13",
+    "PyPI": "3/4",
+    "RubyGems": "1/2",
+    "npm": "1/3"
+   },
+   "family": {
+    "cmd": "1/2",
+    "code": "1/3",
+    "deser": "1/1",
+    "path": "1/2",
+    "sql": "1/1",
+    "xss": "9/21"
+   },
+   "fix_files": {
+    "1": "7/13",
+    "2-3": "5/12",
+    ">3": "2/5"
+   },
+   "fix_size": {
+    "11-50": "8/18",
+    ">50": "6/12"
+   }
+  }
+ },
+ "leak_audit": {
+  "runner_outputs": 40,
+  "ghsa_ids": 0,
+  "cve_ids": 0,
+  "fix_shas": 0,
+  "repository_names": 0,
+  "cve_aliases_of_cohort_named": 0,
+  "cases_named_in_outputs": {},
+  "input_identity_cases": []
+ },
+ "cases_without_evaluation_row": 0,
+ "deviations": [
+  "pin checks use pins14.py, a read-only checker for the paired plan (check_pins.py was written for the Q13 plan structure); it changes no input or score"
+ ],
+ "artifacts_sha256": {
+  "baseline-score.json": "cb13e743b17d72b76d9ca7ed4abf060524dea6911c980a900768e281a13a81c0",
+  "caller-packets-v2.json": "7e5755acbf23409c53036b097ce59b590011a711e0626259f7819ee4415d30a6",
+  "caller-packets-v3.json": "4afd77f85cf92f5232d58f76c48b09b514aba51ebea0c307486f62888420995a",
+  "caller-verdicts-v2.json": "494c03f9b2f9b7ed889adcae48d846ce8b44e4c93739e48be5003b4a38d91828",
+  "caller-verdicts-v3.json": "faec322f21f4de647ebd6d77850a629395cf21d7745b4e2a0d9ab388d96ff932",
+  "confirm-pass1-v2.json": "9a06ab40def82cd2c5e1b6172a5d73f48e5497b283fd63dc7bdc83d8f71fab7b",
+  "confirm-pass1-v3.json": "5f45e325212b8ccc0072173f04b4d2547b4e3ab62c869e21c4f3669e05cb2161",
+  "confirm-pass2-v2.json": "09c2414ab886c31b31e0a9935445116e810d81962be8a2bc8f8ad291c4bedb5a",
+  "confirm-pass2-v3.json": "f237c5f5b91b980bea3c2b3eb5efedc9a409d29918ca2229e3cea7126b1fbdc1",
+  "confirm-v2.json": "30ec765773b7a2a6b56b21d695977d33655705316d9d6b24c9594fc5d310fb87",
+  "confirm-v3.json": "6d85117aeed5ea0a72f87449a01dd41643b006b059b8fba36ead13833963062e",
+  "falsify-packets-v2.json": "5820c07dc69cf570bde27f8c95c447b468ac18ccac3142df9b87dec80960d9a4",
+  "falsify-packets-v3.json": "39f7156973c4caa080921af4ba358865b39535bacba45d4bd29cb047b00a5a61",
+  "falsify-verdicts-v2.json": "d89daf540f2f464b9418d3139b75777f231fb794f776380818d6affc278d9114",
+  "falsify-verdicts-v3.json": "57761e5cc5660f2d3059bb6abc6e36a64a670774f6fc1c8ef86eb2110d1504f1",
+  "hunt-index.json": "2b952f8b35ea7f19027fe91361bd982fefac33fcfc78470b10751b82752555ae",
+  "hunter-evaluation.json": "c22a8a817ca77bcc8347fa488e6c085a83856568c3d4cde0d34c613edf94266b",
+  "hunter-findings.json": "85dd37525d10ed7ed3309e35d1ff83bb5eb7b5a6d055c3a72034825512ce3858",
+  "label-key.json": "265b7545a3abed11469ae00f1a95364193397f471180047063d283c68187d7b0",
+  "labels-final.json": "d622f755e63d1f18f594aefa61db62e60ac1b0ed0d6cd5d0269a0db8c1d84159",
+  "prerun-notes.json": "560185409e0a7248504d996e778f4e2d56d51cbb35ddb30c31d2653e05bf0d91",
+  "sink-evaluation.json": "469ac563bb28c825b146ca9ce427b1b16c15f5d857dd04012ccb1835a4591af5",
+  "sink-score.json": "5e207af5a3da380d6439f6e129690eb2c448296098f55469127b77d147219cec",
+  "verify-packets.json": "d9bc431ec79cd74b98e562aef801f64c681db7d55e606b6169014286406aab8b",
+  "verify-verdicts-v2.json": "ac4880adbb6788d3be3df91e9730bd1164c6e9c5e6b8f900cc2c8de5e018f13b",
+  "verify-verdicts-v3.json": "8193ae56be548752ae6e9a6d05030e08104abe680e9a6abb577f7374ff76024f"
+ }
+}

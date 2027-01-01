@@ -2,6 +2,7 @@ import * as path from "node:path";
 import { realpath } from "node:fs/promises";
 import * as vscode from "vscode";
 import { LANES, Lane, Result, audit, findings, redact, summary } from "@factoryline/proof-client";
+import { nativeLiveHost } from "./live";
 
 type Row = { label: string; description?: string; detail: string; result?: Result; child?: boolean; location?: { root: string; path: string; line?: number } };
 
@@ -92,7 +93,7 @@ class EvidenceView implements vscode.TreeDataProvider<Row>, vscode.Disposable {
     for (const lane of lanes) {
       if (controller.signal.aborted) break;
       progress(LANES[lane].label);
-      const result = await audit(folder.uri.fsPath, lane, { factory: config.get<string>("command", "factory"), forge: config.get<string>("forgeCommand", "forge"), signal: controller.signal });
+      const result = await audit(folder.uri.fsPath, lane, { factory: config.get<string>("command", "factory"), forge: config.get<string>("forgeCommand", "forge"), liveHost: nativeLiveHost(), signal: controller.signal });
       this.results.get(folder.uri.toString())!.push(result);
       this.changed.fire(undefined);
     }

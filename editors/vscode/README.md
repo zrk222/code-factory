@@ -1,16 +1,40 @@
 # FactoryLine for VS Code
 
-## VS Code 1.4.0
+Open one finding beside your code, then recheck the repair. For larger reviews, follow a diff through Live and use the companion CLI to assemble a feature against its acceptance criteria.
 
-**Broader code coverage. Findings you can verify.** Pair FactoryLine 1.4.0 with
-Code Factory core 0.51.0 to review TypeScript, Ruby, Go and PHP findings from
-VS Code. Install the CLI separately and configure the native workers you need.
+**Lower API costs with shorter reports.** On one Codex installation, 1,590 briefs
+contained **59,939,119 fewer tokens** than full reports. At $2 per million
+input tokens, that could save **$119.88** if every brief replaced a full report.
+[See the 30-day projection and pricing assumptions](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#api-cost-estimates).
+Subscription quotas vary and fixed fees may stay the same.
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+
+Give your coding assistant the short verdict before sharing a full report. In a three-report CLI sample, CF briefs used [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (36,124 to 871) and kept every verdict.
+
+[Compare the same two reports in Codex, Claude Code and Antigravity](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint). The briefs used 3,116 tokens versus 5,247 for the full reports in a local adapter test.
+
+## VS Code 2.1.6
+
+[Preview the full workflow](https://github.com/zrk222/code-factory/blob/main/docs/PREVIEW.md) ·
+[Read the Prestige design review (3-page PDF)](https://github.com/zrk222/code-factory/blob/main/docs/assets/prestige-design-review.pdf)
+
+Start at the highlighted line, inspect the evidence, then recheck the
+repair. See how the companion tools connect a requirement to a challenged
+test, a compiled rule, a design review and mobile build evidence.
+
+**See the code, the finding, and the evidence together.** FactoryLine 2.1.6
+pairs with Code Factory core 0.56.7. Install the CLI separately from the
+[signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.56.7)
+or PyPI, then configure the native workers you need.
+
+Code Factory core 0.56.8 is a release candidate. The bundle linked above
+contains the published 0.56.7 CLI.
 
 Use **FactoryLine: Scan Current File** for supported single-file static checks,
 or **FactoryLine: Run CF + ForgeLine Audits** to start a broader review. Open
 findings at their source and inspect what was checked before deciding what to
-repair. The separate core passed 123 local tests for recall scoring, paired
-CodeQL evidence and retention. [Review coverage and benchmark evidence](https://github.com/zrk222/code-factory/blob/main/docs/RECALL_PRECISION.md).
+repair. [Review coverage and benchmark evidence](https://github.com/zrk222/code-factory/blob/main/docs/RECALL_PRECISION.md).
 
 **Run First Proof** is a setup demonstration that checks the local
 CLI; it does not assess repository code. For a repository assessment, run
@@ -18,6 +42,12 @@ CLI; it does not assess repository code. For a repository assessment, run
 and evidence state before deciding what to accept. Missing or unbound evidence
 stays incomplete; these bounded checks do not claim exhaustive detection or
 measured accuracy.
+
+In a trusted local workspace, a verified blocked scan or check can open
+**Factory Live Activity** beside your code. If the editor misses a finish
+notification, it briefly rechecks the existing local result. This never
+starts a scan. Closing the pane keeps it closed for that app. Use
+**FactoryLine: Open Live Activity** to reopen it.
 
 Use FactoryLine when you want to turn an outcome into a buildable starting
 point or review AI and teammate changes with evidence. Open **Graph Ops** for
@@ -44,6 +74,12 @@ the workflow helps.
 
 ![Graph Ops current audit and agent repair telemetry](https://raw.githubusercontent.com/zrk222/code-factory/main/docs/assets/marketplace/graph-ops-audit-telemetry-current.png)
 
+
+### RED-TEAM · 25-tool MCP security suite
+
+Use the optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) in the separate CLI to retrieve a brief and compare redacted reports in Graph Ops. Keep the service key out of prompts.
+
+**Free basic audit and two free deep reports per agent key.** This powerful suite stays private to limit misuse. Authorized reviews only. [See access options](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge).
 
 ## Native CF and ForgeLine evidence
 
@@ -108,7 +144,7 @@ independent detection accuracy.
 verifiers must pass approved/defective/wrong-candidate calibration and one
 human-observed intake-to-handoff lap before supervised autonomy is considered.
 Incidents can be promoted into permanent regression gates, and only typed
-transient provider failures are retryable. See [First Lap](../../docs/FIRST_LAP.md).
+transient provider failures are retryable. See [First Lap](https://github.com/zrk222/code-factory/blob/main/docs/FIRST_LAP.md).
 
 **New in 0.9.4:** the Oracle Firewall blocks same-ID rewrites of a blocking or
 release obligation's meaning, source binding, provenance, criticality, effect,
@@ -137,12 +173,12 @@ and never contacts or mutates the provider.
 
 The Open VSX extension and local proof core remain free. Every capability
 shipped before the transition is free through December 14, 2026. Beginning
-December 15, Founding Proof Pro may remain $5.95/month or $60/year for early
+December 15, Founding Proof Pro may remain $12.95/month or $139.95/year for early
 adopters; standard Proof Pro is planned at $9/month or $90/year, AppForge
 Builder at $24/month or $240/year, and Team Assurance at $20 per active
 contributor/month annually or $24 monthly. Hosted execution is metered separately; downloading
 the extension and using local CLI, MCP, Studio, Graph Ops, receipts, and proof
-gates remain free. See the [Open VSX service plan](../../docs/OPEN_VSX_MONETIZATION_2026.md).
+gates remain free. See the [Open VSX service plan](https://github.com/zrk222/code-factory/blob/main/docs/OPEN_VSX_MONETIZATION_2026.md).
 
 ## Commands
 
@@ -170,20 +206,20 @@ feature name containing letters, digits, hyphens, and underscores; it does not
 pass arbitrary shell fragments to your terminal.
 
 For a GitHub pull request, the optional
-[`factory github proof-review`](../../docs/GITHUB_PROOF_REVIEW.md) workflow
+[`factory github proof-review`](https://github.com/zrk222/code-factory/blob/main/docs/GITHUB_PROOF_REVIEW.md) workflow
 can publish the same deterministic proof facts beside CodeRabbit or another AI
 reviewer. It does not require their account, import their comments as proof,
 auto-approve, merge, or modify source.
 
 For a team-operated agent change, run the CLI’s
-[`factory plan verify`](../../docs/PLAN_TO_PROOF_REVIEW.md) in the trusted
+[`factory plan verify`](https://github.com/zrk222/code-factory/blob/main/docs/PLAN_TO_PROOF_REVIEW.md) in the trusted
 workspace and attach the optional local JSON/Markdown/Mermaid packet to the
 review. It makes approved scope alignment and Proof Debt visible; it does not
 add an autonomous extension action, execute tests, approve, merge, or modify
-source. See the [Teams and Enterprise Operations Manual](../../docs/ENTERPRISE_TEAMS_OPERATIONS.md)
+source. See the [Teams and Enterprise Operations Manual](https://github.com/zrk222/code-factory/blob/main/docs/ENTERPRISE_TEAMS_OPERATIONS.md)
 for role boundaries and rollout.
 
-For UI-scoped work, add the optional [Prestige Design Review](../../docs/PRESTIGE_DESIGN.md)
+For UI-scoped work, add the optional [Prestige Design Review](https://github.com/zrk222/code-factory/blob/main/docs/PRESTIGE_DESIGN.md)
 to the same local evidence path. It supplies a purpose-led design brief and
 review artifacts for hierarchy, responsive behavior, affordances, consistency,
 and design tokens. The extension does not apply a design change or treat a
@@ -222,7 +258,7 @@ Build a local VSIX from this directory, then install it in VS Code:
 ```powershell
 npm ci
 npm run package
-code --install-extension factoryline-vscode-1.4.0.vsix
+code --install-extension factoryline-vscode-2.1.6.vsix
 ```
 
 Set `factoryline.command` if the `factory` executable is not on VS Code's PATH.
@@ -249,12 +285,12 @@ durable mission graphs, and secret-free BYOK policies. VS Code workspaces use
 those controls through the local `factory` CLI or loopback Studio; the
 extension never stores provider keys.
 It is deployed separately from this local editor extension; see
-[Hosted PR assurance](../../docs/HOSTED_PR_ASSURANCE.md).
+[Hosted PR assurance](https://github.com/zrk222/code-factory/blob/main/docs/HOSTED_PR_ASSURANCE.md).
 
 ## Scope
 
 This is the VS Code adapter. The separate JetBrains Platform adapter and its
-compatibility boundary are documented in [docs/INTELLIJ.md](../../docs/INTELLIJ.md).
+compatibility boundary are documented in [docs/INTELLIJ.md](https://github.com/zrk222/code-factory/blob/main/docs/INTELLIJ.md).
 
 ### Verifier Plane
 

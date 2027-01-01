@@ -1,5 +1,31 @@
 # Current product visuals
 
+[Open the product preview](PREVIEW.md) · [See what each brick delivers](OVERVIEW.md)
+
+## Code Factory Live
+
+The narrow editor pane shows the workflow, token meter, seven bricks and
+proof trail together. [Open the original PNG](assets/code-factory-live.png)
+or [review the measured Codex and Claude Code sample](SAVINGS_TRACKER.md#codex-and-claude-code).
+
+<p align="center">
+  <a href="assets/code-factory-live.png">
+    <picture>
+      <source media="(prefers-reduced-motion: no-preference)" srcset="assets/code-factory-in-action.png">
+      <img src="assets/code-factory-live.png" width="560" alt="Code Factory Live shows Codex handing QA to ForgeLine with Check lit on the factory line">
+    </picture>
+  </a>
+  <br><em>Live capture · Codex to ForgeLine · Time-lapse</em>
+  <br><a href="assets/code-factory-in-action.png">Watch the line (animated PNG)</a> · <a href="assets/code-factory-live.png">See the full dashboard (still PNG)</a>
+</p>
+
+## Prestige design review
+
+[View the three-page PDF](assets/prestige-design-review.pdf) for a side-by-side
+mobile capture, a control that changed the score without changing the sample,
+and proposed acceptance tests. This is a reviewer-authored example using
+Prestige 0.9.1. The recommendations on page three describe proposed work.
+
 Use actual product results for public previews. The First Proof animation
 reformats output from the released CLI. The operational proof loop illustrates
 how the tools work together.
@@ -68,7 +94,7 @@ the JUnit report is local and has no current-candidate binding.
 This labeled explainer is based on the capture below. Use the original when
 exact UI pixels are required.
 
-![Actual FactoryLine 0.44 Graph Ops dashboard showing a waiting-for-human assembly, live telemetry, and evidence-backed next actions](assets/marketplace/factoryline-0.44-live-dashboard.png)
+![Actual FactoryLine 0.44 Graph Ops dashboard showing a waiting-for-human assembly, live telemetry, and evidence-backed next actions](assets/marketplace/factoryline-0.44-live-dashboard.jpg)
 
 Use for the dated operations example: follow a local Assembly, see its exact
 waiting boundary, and turn changed work into evidence-backed next actions.

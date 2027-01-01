@@ -1,0 +1,42 @@
+{
+ "schema": "factory.recall-heldout-result.v1",
+ "date": "2026-12-13",
+ "status": "VOID before any model call, recorded as registered",
+ "registration": "docs/evidence/fresh-test-plan-q12-2024q2.json",
+ "registration_sha256": "62680a4a23f6dfcff6ceb6e041599a46e4ad558204405a79fa286b2e29924fe6",
+ "cohort_sha256": "06aff20fb62fc56b8be324021fd71c538b832aec37c993cb0c46a5379712d14c",
+ "manifest_cases_sha256": "45ea26086b1057a94119dbf3f8a5a2447a1aefcedb23d6f20eae0f23c69a5387",
+ "candidate_commit": "e9a99e3b",
+ "decision": "VOID",
+ "decision_basis": "the registration voids a run with more than 3 of 30 cases without an evaluation row; the registered fetch left 4 (26 ready)",
+ "cases_without_evaluation_row": [
+  {
+   "ghsa": "GHSA-m45c-v46h-c788",
+   "status": "unfetchable"
+  },
+  {
+   "ghsa": "GHSA-9p73-x86v-jw57",
+   "status": "unfetchable"
+  },
+  {
+   "ghsa": "GHSA-qq99-p57r-g3v7",
+   "status": "no_source_change"
+  },
+  {
+   "ghsa": "GHSA-3h6c-c475-jm7v",
+   "status": "no_source_change"
+  }
+ ],
+ "cause": {
+  "unfetchable": "both fix commits of ParisNeo/lollms are no longer served upstream (git upload-pack: not our ref); permanent, not transient",
+  "no_source_change": "the fix changed no source file in the registered scope (empty in-scope diff)"
+ },
+ "model_calls": 0,
+ "spend": "local CPU only (static scans and source fetch)",
+ "not_done": "no Hunter, verify, caller, falsifier or labelling runner was started; no metric is reported, so no result direction exists to select on",
+ "artifacts_sha256": {
+  "hunt-index.json": "74a86770c04100f3f6c7e040d8137e9480697f74f807bebc80b267bda601556d",
+  "baseline-score.json": "2aa9b69125982deb194b4360688acfd9b30081fdb728edad8da2165e61485359",
+  "sink-score.json": "984b829b75733c735b553bac8befea11666d72b33ae5fdca5a521131e9f63a94"
+ }
+}

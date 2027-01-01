@@ -8,6 +8,7 @@ and runtime lane. Unknown or not-applicable-without-review blocks the receipt.
 
 from __future__ import annotations
 
+from .contract import bounded_text, require_candidate_identity
 from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 from .contract import write_atomic_json
@@ -15,8 +16,11 @@ from .contract import write_atomic_json
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+import base64
 import hashlib
+import ast
 import json
+import re
 
 from .revenueforge import _artifact_local, _artifact_json
 from .revenueforge import AUTHORITY, RevenueForgeError
@@ -58,13 +62,13 @@ CONDITIONAL_CHECKS = ("purchase_and_restore",)
 
 
 def _text(value: object, field: str, *, limit: int = 500) -> str:
-    result = str(value or "").strip()
-    if not result or len(result) > limit:
-        raise RevenueForgeError(
-            "APPFORGE_QUALITY_AUDIT_INVALID",
-            f"{field} must be a non-empty bounded string",
-        )
-    return result
+    return bounded_text(
+        value,
+        field,
+        limit=limit,
+        error_type=RevenueForgeError,
+        code="APPFORGE_QUALITY_AUDIT_INVALID",
+    )
 
 
 def _digest(value: object, field: str) -> str:
@@ -79,14 +83,15 @@ def _digest(value: object, field: str) -> str:
 
 
 def _candidate(value: object, field: str) -> dict[str, str]:
-    if not isinstance(value, dict):
-        raise RevenueForgeError(
-            "APPFORGE_QUALITY_CANDIDATE_INVALID", f"{field} must be an object"
-        )
-    return {
-        key: _text(value.get(key), f"{field}.{key}", limit=200)
-        for key in CANDIDATE_KEYS
-    }
+    return require_candidate_identity(
+        value,
+        field,
+        CANDIDATE_KEYS,
+        text_fn=_text,
+        error_type=RevenueForgeError,
+        code="APPFORGE_QUALITY_CANDIDATE_INVALID",
+        limit=200,
+    )
 
 
 def _timestamp(value: object, field: str) -> str:
@@ -104,16 +109,16 @@ def _local(root: Path, path: Path, *, exists: bool = True) -> Path:
     return _artifact_local(root, path, "APPFORGE_QUALITY", exists)
 
 
-def _read_json(root: Path, path: Path, schema: str) -> tuple[dict[str, Any], Path]:
+def _read_json(root: Path, path: Path, schema: str) -> tuple[dict[str, Any], str]:
     source = _local(root, path)
-    value = _artifact_json(
+    return _artifact_json(
         source,
         "APPFORGE_QUALITY",
         MAX_BYTES,
         schema=schema,
         large_message="input exceeds 1 MiB",
+        include_digest=True,
     )
-    return value, source
 
 
 def _atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -350,8 +355,8 @@ def _missing_check_findings(
 def _quality_receipt_core(
     expected: dict[str, str],
     intent: str,
-    contract_source: Path,
-    evidence_source: Path,
+    contract_digest: str,
+    evidence_digest: str,
     review_summary: dict[str, Any] | None,
     passed: list[dict[str, str]],
     skipped: list[dict[str, str]],
@@ -366,8 +371,8 @@ def _quality_receipt_core(
         "action_summary": "Verify exact-candidate user-design review, strict iOS experience/accessibility checks, and full-stack release evidence; never infer a visual result, run a device, upload, submit, or claim Apple approval.",
         "candidate": expected,
         "user_design_input_sha256": intent,
-        "contract_sha256": hashlib.sha256(contract_source.read_bytes()).hexdigest(),
-        "evidence_sha256": hashlib.sha256(evidence_source.read_bytes()).hexdigest(),
+        "contract_sha256": contract_digest,
+        "evidence_sha256": evidence_digest,
         "design_review": review_summary,
         "checks_passed": sorted(passed, key=lambda item: item["id"]),
         "not_applicable": skipped,
@@ -384,12 +389,12 @@ def _quality_receipt_core(
 
 
 def verify_quality_audit(
-    root: Path, contract_path: Path, evidence_path: Path, out_path: Path
+    root: Path, contract_path: Path, evidence_path: Path, out_path: Path | None
 ) -> dict[str, Any]:
     """Verify strict candidate-bound design, accessibility, and full-stack evidence."""
     workspace = Path(root).resolve()
-    contract, contract_source = _read_json(workspace, contract_path, CONTRACT_SCHEMA)
-    evidence, evidence_source = _read_json(workspace, evidence_path, EVIDENCE_SCHEMA)
+    contract, contract_digest = _read_json(workspace, contract_path, CONTRACT_SCHEMA)
+    evidence, evidence_digest = _read_json(workspace, evidence_path, EVIDENCE_SCHEMA)
     expected = _candidate(contract.get("candidate"), "contract.candidate")
     observed = _candidate(evidence.get("candidate"), "evidence.candidate")
     intent = _digest(
@@ -403,18 +408,27 @@ def verify_quality_audit(
         workspace, evidence.get("checks"), required, findings
     )
     _missing_check_findings(required, seen, findings)
-    destination = _local(workspace, out_path, exists=False)
+    journey = {}
+    if "onboarding" in contract or "onboarding" in evidence:
+        from .appforge_device_reality import onboarding_evidence
+
+        journey = onboarding_evidence(contract, evidence, required, findings)
     core = _quality_receipt_core(
         expected,
         intent,
-        contract_source,
-        evidence_source,
+        contract_digest,
+        evidence_digest,
         review_summary,
         passed,
         skipped,
         findings,
     )
+    if core["ok"]:
+        core.update(journey)
     core["receipt_sha256"] = _sha(core)
+    if out_path is None:
+        return core
+    destination = _local(workspace, out_path, exists=False)
     _atomic(destination, core)
     return {**core, "path": destination.relative_to(workspace).as_posix()}
 
@@ -466,3 +480,484 @@ def quality_audit_projection(
         "authority": AUTHORITY,
         "claim_boundary": "hash-verified local quality audit status only; not a visual certification, physical-device result, or App Review approval.",
     }
+
+
+LAUNCH_CHECK_SCHEMA = "factory.launch-check.v1"
+_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    (
+        "stripe_secret_key",
+        re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b"),
+        "A live Stripe secret key is visible in browser code; anyone can charge or refund your customers.",
+    ),
+    (
+        "openai_or_anthropic_key",
+        re.compile(r"\b(?:sk-proj-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,})\b"),
+        "An AI provider API key is exposed in client code; attackers can run up your API bill.",
+    ),
+    (
+        "aws_access_key",
+        re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+        "An AWS access key is hardcoded in your app; attackers can access your cloud resources.",
+    ),
+    (
+        "private_key_pem",
+        re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+        "A private signing key is committed in your source code.",
+    ),
+    (
+        "db_url_with_password",
+        re.compile(
+            r"\b(?:postgres(?:ql)?|mongodb(?:\+srv)?|mysql)://[^/\s:@]+:[^/\s@]+@"
+        ),
+        "A database password is written directly in source code instead of a server environment variable.",
+    ),
+)
+_JWT_RE = re.compile(
+    r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"
+)
+_PUBLIC_SECRET_ENV_RE = re.compile(
+    r"\b(?:VITE|NEXT_PUBLIC|REACT_APP)_[A-Z0-9_]*(?:SECRET|SERVICE_ROLE|PRIVATE(?:_KEY)?|PASSWORD|API_KEY)\b"
+)
+_SQL_CREATE_TABLE_RE = re.compile(
+    r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:\"public\"|public)\.)?\"?([A-Za-z_][A-Za-z0-9_]*)\"?",
+    re.I,
+)
+_SQL_ENABLE_RLS_RE = re.compile(
+    r"\bALTER\s+TABLE\s+(?:ONLY\s+)?(?:(?:\"public\"|public)\.)?\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY\b",
+    re.I,
+)
+_SQL_OPEN_POLICY_RE = re.compile(
+    r"\bCREATE\s+POLICY\b[^;]*\bON\s+(?:(?:\"public\"|public)\.)?\"?([A-Za-z_][A-Za-z0-9_]*)\"?[^;]*\bFOR\s+(INSERT|UPDATE|DELETE|ALL)\b[^;]*(?:USING|WITH\s+CHECK)\s*\(\s*true\s*\)",
+    re.I | re.S,
+)
+_FB_OPEN_RULE_RE = re.compile(
+    r"\ballow\s+(?:read\s*,\s*write|write|read|create|update|delete)[^:;]*:\s*if\s+true\b",
+    re.I,
+)
+_FB_TEST_EXPIRY_RE = re.compile(
+    r"\ballow\s+[^:;]*:\s*if\s+request\.time\s*<\s*timestamp\.date\b", re.I
+)
+_RTDB_OPEN_RE = re.compile(r'"\.(read|write)"\s*:\s*(?:true|"true")')
+_NEXT_MUTATION_RE = re.compile(
+    r"\bexport\s+(?:async\s+)?function\s+(POST|PUT|PATCH|DELETE)\b"
+)
+_AUTH_GUARD_RE = re.compile(
+    r"\b(?:getServerSession|getSession|auth\(|getUser|verifyIdToken|authorization|bearer|x-api-key|createRouteHandlerClient|currentUser|requireAuth|jwt\.verify)\b",
+    re.I,
+)
+_DANGEROUS_HTML_RE = re.compile(
+    r"dangerouslySetInnerHTML\s*=\s*\{\{\s*__html\s*:\s*([^}]+)\}\}"
+)
+
+
+def _handoff_sql_gap(tree, covered):
+    """Track query aliases without asserting that an unknown receiver is a database."""
+    from .runtime_audit_tenant import (
+        SQL_EXEC_METHODS,
+        _sql_binding,
+        _sql_imports,
+        _sql_literal_fragments,
+        _sql_statement,
+    )
+
+    literals = _sql_literal_fragments(tree)
+
+    def inspect(node, aliases, queries):
+        if isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            aliases, queries = aliases.copy(), {}
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in SQL_EXEC_METHODS
+            and node.lineno not in covered
+            and node.args
+            and _sql_statement(node.args[0], aliases, queries, literals)
+        ):
+            return True
+        # Conditional writes may add possible dynamic queries but cannot clear them.
+        branch = isinstance(
+            node,
+            (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match),
+        )
+        local = queries.copy() if branch else queries
+        for child in ast.iter_child_nodes(node):
+            if inspect(child, aliases, local):
+                return True
+            if branch:
+                queries.update(local)
+                local.update(queries)
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                _sql_binding(target, node.value, aliases, {}, queries, literals)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            aliases.update(_sql_imports([node]))
+        return False
+
+    return inspect(tree, {}, {})
+
+
+def _line_number(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+def is_launch_client_path(rel: str) -> bool:
+    """Return True when a repo-relative path ships to or executes in the browser."""
+    low = rel.lower()
+    if any(
+        tok in low for tok in ("/api/", "server/", "backend/", "supabase/functions/")
+    ):
+        return False
+    return low.endswith((".tsx", ".jsx", ".vue", ".svelte", ".html")) or low.startswith(
+        ("src/", "app/", "pages/", "components/", "public/")
+    )
+
+
+def _jwt_role(token: str) -> str | None:
+    try:
+        payload = token.split(".")[1]
+        padded = payload + "=" * (-len(payload) % 4)
+        data = json.loads(
+            base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        )
+        role = data.get("role") if isinstance(data, dict) else None
+        return str(role) if isinstance(role, str) else None
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError, IndexError):
+        return None
+
+
+def launch_finding(
+    finding_id: str,
+    *,
+    category: str,
+    blocker: bool,
+    title: str,
+    consequence: str,
+    where: str,
+    fix_label: str,
+    fix_preview: str,
+    undoable: bool,
+) -> dict[str, Any]:
+    """Construct a plain-English, consequence-first Launch Check finding."""
+    return {
+        "id": finding_id,
+        "category": category,
+        "blocker": blocker,
+        "severity_label": "Must fix before launch" if blocker else "Worth reviewing",
+        "title": title,
+        "consequence": consequence,
+        "where": where,
+        "fix_label": fix_label,
+        "fix_preview": fix_preview,
+        "undoable": undoable,
+    }
+
+
+def _scan_client_bundle_secrets(rel: str, text: str) -> list[dict[str, Any]]:
+    if not is_launch_client_path(rel):
+        return []
+    findings: list[dict[str, Any]] = []
+    for key_id, pattern, consequence in _SECRET_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            line = _line_number(text, match.start())
+            findings.append(
+                launch_finding(
+                    f"client_secret_{key_id}",
+                    category="secrets",
+                    blocker=True,
+                    title="Private API key or password exposed in browser code",
+                    consequence=consequence,
+                    where=f"{rel}:{line}",
+                    fix_label="Move this key to a server-only environment variable and rotate it",
+                    fix_preview=f"# Remove literal secret at {rel}:{line}; load from server env only.",
+                    undoable=False,
+                )
+            )
+    for match in _JWT_RE.finditer(text):
+        if _jwt_role(match.group(0)) == "service_role":
+            line = _line_number(text, match.start())
+            findings.append(
+                launch_finding(
+                    "client_supabase_service_role",
+                    category="secrets",
+                    blocker=True,
+                    title="Supabase admin (service_role) key shipped to the browser",
+                    consequence="Anyone visiting your site can bypass every database permission and read or wipe all user data.",
+                    where=f"{rel}:{line}",
+                    fix_label="Replace with the public anon key on the client and rotate the service_role key",
+                    fix_preview=f"# Never expose service_role JWT in {rel}:{line}; use anon key + Row Level Security.",
+                    undoable=False,
+                )
+            )
+            break
+    env_match = _PUBLIC_SECRET_ENV_RE.search(text)
+    if env_match:
+        line = _line_number(text, env_match.start())
+        var = env_match.group(0)
+        findings.append(
+            launch_finding(
+                "public_secret_env_prefix",
+                category="secrets",
+                blocker=True,
+                title=f"Secret variable {var} is bundled into the public frontend",
+                consequence=f"Variables starting with VITE_/NEXT_PUBLIC_/REACT_APP_ are copied directly into the user's browser, exposing {var}.",
+                where=f"{rel}:{line}",
+                fix_label="Move this call into a server API route and drop the public prefix",
+                fix_preview=f"# Rename {var} on the server without VITE_/NEXT_PUBLIC_ prefix.",
+                undoable=False,
+            )
+        )
+    return findings
+
+
+def _scan_supabase_sql_rules(rel: str, text: str) -> list[dict[str, Any]]:
+    if not rel.lower().endswith(".sql"):
+        return []
+    findings: list[dict[str, Any]] = []
+    rls_enabled = {m.group(1).lower() for m in _SQL_ENABLE_RLS_RE.finditer(text)}
+    seen_tables: set[str] = set()
+    for match in _SQL_CREATE_TABLE_RE.finditer(text):
+        table = match.group(1)
+        if table.lower() in rls_enabled or table.lower() in seen_tables:
+            continue
+        seen_tables.add(table.lower())
+        line = _line_number(text, match.start())
+        findings.append(
+            launch_finding(
+                f"supabase_rls_missing_{table.lower()}",
+                category="database",
+                blocker=True,
+                title=f"Database table '{table}' is open to the public internet",
+                consequence=f"Row Level Security is turned off on '{table}', so any visitor using your site's public key can read or modify every row.",
+                where=f"{rel}:{line}",
+                fix_label=f"Turn on Row Level Security for '{table}'",
+                fix_preview=f'ALTER TABLE public."{table}" ENABLE ROW LEVEL SECURITY;',
+                undoable=True,
+            )
+        )
+    for match in _SQL_OPEN_POLICY_RE.finditer(text):
+        table, action = match.group(1), match.group(2).upper()
+        line = _line_number(text, match.start())
+        findings.append(
+            launch_finding(
+                f"supabase_permissive_policy_{table.lower()}",
+                category="database",
+                blocker=True,
+                title=f"Database policy lets anyone {action.lower()} rows in '{table}'",
+                consequence=f"A USING(true) / WITH CHECK(true) policy on '{table}' allows unauthenticated visitors to tamper with other users' data.",
+                where=f"{rel}:{line}",
+                fix_label=f"Restrict '{table}' policy to signed-in owners (auth.uid())",
+                fix_preview=f'-- Replace true with (auth.uid() = user_id) on public."{table}"',
+                undoable=True,
+            )
+        )
+    return findings
+
+
+def _scan_firebase_rules(rel: str, text: str) -> list[dict[str, Any]]:
+    name = rel.rsplit("/", 1)[-1].lower()
+    if name not in {"firestore.rules", "storage.rules", "database.rules.json"}:
+        return []
+    findings: list[dict[str, Any]] = []
+    if name == "database.rules.json":
+        match = _RTDB_OPEN_RE.search(text)
+        if match:
+            line = _line_number(text, match.start())
+            findings.append(
+                launch_finding(
+                    "firebase_rtdb_public",
+                    category="database",
+                    blocker=True,
+                    title="Firebase Realtime Database is wide open to the public",
+                    consequence="Anyone on the internet can read or overwrite your entire Firebase database without signing in.",
+                    where=f"{rel}:{line}",
+                    fix_label="Require signed-in users in database.rules.json",
+                    fix_preview='{ "rules": { ".read": "auth != null", ".write": "auth != null" } }',
+                    undoable=True,
+                )
+            )
+        return findings
+    match = _FB_OPEN_RULE_RE.search(text) or _FB_TEST_EXPIRY_RE.search(text)
+    if match:
+        line = _line_number(text, match.start())
+        findings.append(
+            launch_finding(
+                f"firebase_rules_open_{name.replace('.', '_')}",
+                category="database",
+                blocker=True,
+                title=f"Firebase {name} is still in wide-open test mode",
+                consequence="Anyone on the internet can read, change, or delete data covered by this rule without logging in.",
+                where=f"{rel}:{line}",
+                fix_label=f"Lock {name} to authenticated owners",
+                fix_preview="allow read, write: if request.auth != null && request.auth.uid == userId;",
+                undoable=True,
+            )
+        )
+    return findings
+
+
+def _scan_jsts_api_and_xss(rel: str, text: str) -> list[dict[str, Any]]:
+    low = rel.lower()
+    if not low.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs")):
+        return []
+    findings: list[dict[str, Any]] = []
+    if is_launch_client_path(rel) and "auth.admin" in text:
+        line = _line_number(text, text.index("auth.admin"))
+        findings.append(
+            launch_finding(
+                "client_supabase_auth_admin",
+                category="auth",
+                blocker=True,
+                title="Admin user-management call placed in browser code",
+                consequence="Admin auth operations must run on the server; calling them in browser code requires exposing admin credentials.",
+                where=f"{rel}:{line}",
+                fix_label="Move supabase.auth.admin call into a server API route",
+                fix_preview=f"# Move auth.admin logic out of {rel}:{line} into a server route.",
+                undoable=False,
+            )
+        )
+    xss = _DANGEROUS_HTML_RE.search(text)
+    if xss and not xss.group(1).strip().startswith(('"', "'")):
+        line = _line_number(text, xss.start())
+        findings.append(
+            launch_finding(
+                "react_dangerous_html",
+                category="security",
+                blocker=False,
+                title="Unescaped HTML rendered directly into the page",
+                consequence="If this text comes from a user or database, attackers can inject scripts and hijack user accounts.",
+                where=f"{rel}:{line}",
+                fix_label="Render plain text or sanitize with DOMPurify before inserting HTML",
+                fix_preview="dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(content) }}",
+                undoable=True,
+            )
+        )
+    if "/api/" in f"/{low}" and low.rsplit("/", 1)[-1].startswith("route."):
+        mut = _NEXT_MUTATION_RE.search(text)
+        if mut and not _AUTH_GUARD_RE.search(text):
+            line = _line_number(text, mut.start())
+            findings.append(
+                launch_finding(
+                    f"next_api_unauth_{mut.group(1).lower()}",
+                    category="auth",
+                    blocker=False,
+                    title=f"API route accepts {mut.group(1)} requests without an obvious login check",
+                    consequence="If this endpoint writes to your database or triggers paid APIs, strangers can call it directly without signing in.",
+                    where=f"{rel}:{line}",
+                    fix_label="Verify the user's session at the top of the handler",
+                    fix_preview="const session = await getServerSession(); if (!session) return Response.json({ error: 'Unauthorized' }, { status: 401 });",
+                    undoable=True,
+                )
+            )
+    return findings
+
+
+def scan_launch_file_security(
+    rel: str, text: str, *, is_supabase: bool = False
+) -> list[dict[str, Any]]:
+    """Run deep JS/TS client-bundle secret, Supabase RLS, Firebase rules, and auth checks on one file."""
+    findings = _scan_client_bundle_secrets(rel, text)
+    if is_supabase:
+        findings.extend(_scan_supabase_sql_rules(rel, text))
+    findings.extend(_scan_firebase_rules(rel, text))
+    findings.extend(_scan_jsts_api_and_xss(rel, text))
+    return findings
+
+
+def _launch_case_findings(case):
+    from tempfile import TemporaryDirectory
+    from .security_sensors.fast_checks import _launch_section
+
+    if case["sensor"] == "file":
+        findings = scan_launch_file_security(
+            case["path"], case["text"], is_supabase=True
+        )
+        return sorted(item["id"] for item in findings)
+    if case["sensor"] != "env" or case["path"] not in {
+        ".env",
+        ".env.local",
+        ".env.production",
+    }:
+        raise ValueError("Unsupported seeded environment fixture")
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        (root / case["path"]).write_text(case["text"], encoding="utf-8")
+        (root / ".gitignore").write_text(case["gitignore"], encoding="utf-8")
+        section, findings = _launch_section(root)
+        if section["state"] != "OK" or section["files_checked"] != 1:
+            raise ValueError("Fixture was not fully collected")
+        return sorted(item["rule_id"] for item in findings)
+
+
+def translate_launch_report(
+    stack: dict[str, Any],
+    findings: list[dict[str, Any]],
+    *,
+    skipped_files: int = 0,
+    live_url: str | None = None,
+) -> dict[str, Any]:
+    """Translate raw audit signals into a plain-English, zero-jargon Launch Report."""
+    blockers = [f for f in findings if f.get("blocker")]
+    warnings = [f for f in findings if not f.get("blocker")]
+    partial = skipped_files or not stack["source_file_count"]
+    verdict, headline = _launch_verdict(blockers, warnings, partial)
+    checked = [
+        f"Checked {stack['source_file_count']} app and config files for leaked API keys, passwords, and open database rules.",
+        f"Checked {len(stack['routes'])} discovered app route(s) and environment variable references.",
+    ]
+    not_checked = []
+    if not live_url:
+        not_checked.append(
+            "We couldn't click through your live app in a real browser yet because no running preview URL was provided."
+        )
+    if not stack["has_tests"]:
+        not_checked.append(
+            "Your app has no automated tests yet — preview and add the generated starter smoke test so future edits don't break pages silently."
+        )
+    if not stack["source_file_count"]:
+        not_checked.append(
+            "No app or configuration files were checked. Check the workspace path."
+        )
+    if skipped_files:
+        not_checked.append(
+            f"Skipped {skipped_files} input(s) due to size or count limits, links, or unreadable data."
+        )
+    not_checked.append(
+        "We couldn't inspect your live hosting dashboard settings (Vercel/Netlify/Supabase project secrets) from local files alone."
+    )
+    return {
+        "schema": LAUNCH_CHECK_SCHEMA,
+        "coverage": "INCOMPLETE" if partial else "OK",
+        "skipped_files": skipped_files,
+        "verdict": verdict,
+        "headline": headline,
+        "blocker_count": len(blockers),
+        "warning_count": len(warnings),
+        "blockers": blockers,
+        "warnings": warnings,
+        "stack": stack,
+        "no_tests_detected": not stack["has_tests"],
+        "what_we_checked": checked,
+        "what_we_could_not_check": not_checked,
+        "authority": {
+            "auto_apply": False,
+            "workspace_modified": False,
+            "publish": False,
+            "deploy": False,
+        },
+    }
+
+
+def _launch_verdict(blockers, warnings, partial):
+    if blockers:
+        noun = "blocker" if len(blockers) == 1 else "blockers"
+        return "not_ready", f"Not ready to launch — {len(blockers)} {noun}"
+    if partial:
+        return "review", "Launch Check incomplete — review coverage before launch"
+    if warnings:
+        noun = "thing" if len(warnings) == 1 else "things"
+        return "review", f"Almost ready — {len(warnings)} {noun} to review"
+    return "ready", "Ready to launch"

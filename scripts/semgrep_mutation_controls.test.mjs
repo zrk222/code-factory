@@ -1,12 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findingKeys, mutationReports, verifyRuleMutation, verifySourceSinkFlows, verifyFlowControlMatrix, verifyFindingCountMatrix,
+import { findingKeys, verifyMutationBatch, mutationReports, verifyRuleMutation, verifySourceSinkFlows, verifyFlowControlMatrix, verifyFindingCountMatrix,
   verifyNativeControlFindings,
-  fixedReviewedFindingCounts, javascriptControlManifest, verifyJavascriptControlMatrix,
+  fixedReviewedFindingCounts, javascriptControlManifest, verifyJavascriptControlMatrix, retryableThreadFailure,
   tsxQualificationSuffix, appendExtensionControls, typescriptExtensionEndpoints } from './semgrep_mutation_controls.mjs';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+
+test('only isolated thread exhaustion warnings allow retry', () => {
+  const note = {level: 'warning', message: {text: 'Sys_error("Thread.create: Resource temporarily unavailable")'}};
+  const call = {executionSuccessful: true, toolExecutionNotifications: [note]};
+  const report = {version: '2.1.0', runs: [{results: [], invocations: [call]}]};
+  assert.equal(retryableThreadFailure(report), true);
+  call.toolExecutionNotifications.push({...note, level: 'error'});
+  assert.equal(retryableThreadFailure(report), false);
+  assert.equal(retryableThreadFailure(null), false);
+});
 
 const finding = (ruleId, line = 1) => ({ ruleId, locations: [{ physicalLocation: {
   artifactLocation: { uri: '/cases/control.py' }, region: { startLine: line },
@@ -22,6 +32,33 @@ test('disabled detector removes target and preserves unrelated findings', () => 
   });
 });
 
+test('resource exhaustion retries once and preserves both native attempts', () => {
+  const complete = report([finding('other', 2)]);
+  const busy = structuredClone(complete);
+  const issue = { level: 'warning', message: { text: 'Sys_error("Thread.create: Resource temporarily unavailable")' } };
+  busy.runs[0].invocations[0].toolExecutionNotifications = [issue];
+  const retry = (initial, replacement, attempts) => {
+    const row = JSON.stringify(['target', gzipSync(JSON.stringify(initial)).toString('base64')]);
+    const receipt = { native_rule_ids: ['target'] };
+    verifyMutationBatch(baseline, row, receipt,
+      (_, raw, i) => { attempts.push([i, JSON.parse(raw)]); return { native_sarif_sha256: 'digest-' + i }; },
+      id => { assert.equal(id, 'target'); return Buffer.from(JSON.stringify(replacement)); });
+    return receipt.detector_mutations[0];
+  };
+  const attempts = [];
+  const control = retry(busy, complete, attempts);
+  assert.deepEqual(attempts, [['0-resource', busy], [0, complete]]);
+  assert.equal(control.resource_retry.native_sarif_sha256, 'digest-0-resource');
+  assert.equal(control.state, 'PASS');
+  assert.throws(() => retry(busy, busy, []), /incomplete/);
+  assert.throws(() => retry(busy, baseline, []), /Mutation drift/);
+  assert.throws(() => retry(baseline, complete, []), /Mutation drift/);
+  busy.runs[0].invocations[0].toolExecutionNotifications.push({ level: 'warning', message: { text: 'another diagnostic' } });
+  assert.throws(() => retry(busy, complete, []), /incomplete/);
+  busy.runs[0].invocations[0].toolExecutionNotifications.push({ level: 'error' });
+  assert.throws(() => retry(busy, complete, []), /incomplete/);
+});
+
 test('mutationReports restores exact report bytes and rejects missing, reordered or invalid evidence', () => {
   const first = Buffer.from(JSON.stringify(report([finding('other', 2)])) + '\r\n');
   const second = Buffer.from(JSON.stringify(report([finding('target')])) + '\n');
@@ -32,6 +69,21 @@ test('mutationReports restores exact report bytes and rejects missing, reordered
   const reports = unpack(rows.join('\n'));
   assert.deepEqual(reports, [{ ruleId: 'target', raw: first }, { ruleId: 'other', raw: second }]);
   for (const { ruleId, raw } of reports) assert.equal(verifyRuleMutation(baseline, JSON.parse(raw), ruleId).state, 'PASS');
+  const receipt = { native_rule_ids: rules };
+  const saved = [];
+  const save = (id, raw, i) => {
+    saved[i] = raw;
+    return { native_sarif_sha256: 'digest-' + i };
+  };
+  verifyMutationBatch(baseline, rows.join('\n'), receipt, save);
+  assert.deepEqual(receipt.detector_mutations.map(item => item.state), ['PASS', 'PASS']);
+  for (const bad of [Buffer.from('private invalid body'), Buffer.from(JSON.stringify(baseline))]) {
+    saved.length = 0;
+    assert.throws(() => verifyMutationBatch(baseline, [line('target', bad), rows[1]].join('\n'), receipt, save),
+      /^Error: target: (Invalid SARIF JSON|Mutation drift: missing=0, unexpected=1) \(digest-0\)$/);
+    assert.deepEqual(saved, [bad, second]);
+    assert.deepEqual(receipt.detector_mutations.map(item => item.state), ['BLOCKED', 'PASS']);
+  }
   assert.throws(() => unpack(rows[0]), /Incomplete native mutation batch/);
   assert.throws(() => unpack([...rows].reverse().join('\n')), /batch rule identity differs/);
   assert.throws(() => unpack([rows[0], JSON.stringify(['other', 'bad'])].join('\n')));
@@ -44,6 +96,17 @@ for (const [name, mutated] of [
   ['additional finding', report([finding('other', 2), finding('new', 4)])],
   ['duplicate finding', report([finding('other', 2), finding('other', 2)])],
 ]) test(name, () => assert.throws(() => verifyRuleMutation(baseline, mutated, 'target')));
+
+test('mutation drift counts changed spans even at equal cardinality without leaking paths', () => {
+  for (const [results, missing, unexpected] of [
+    [[], 1, 0],
+    [[finding('other', 3)], 1, 1],
+    [[finding('target'), finding('other', 2)], 0, 1],
+  ]) {
+    assert.throws(() => verifyRuleMutation(baseline, report(results), 'target'),
+      { message: `Mutation drift: missing=${missing}, unexpected=${unexpected}` });
+  }
+});
 
 test('missing positive detector control is rejected', () => {
   assert.throws(() => verifyRuleMutation(baseline, baseline, 'unknown'));

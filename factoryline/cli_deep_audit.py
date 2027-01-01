@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import base64
 import json
@@ -11,7 +12,21 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .cli_foundations import add_deep_audit_parser as add_parser  # noqa: F401 - compatibility
 from .runtime_audit_common import RuntimeAuditError
+from . import sha256_hex
+from collections import deque
+from contextlib import ExitStack
+from types import CodeType
+import copy
+import fnmatch
+import io
+import shutil
+import stat
+import subprocess
+import threading
+import time
+import types
 
 COMMAND_GROUP = "deep-audit"
 OWNER = "senior-audit-maintainers"
@@ -21,7 +36,6 @@ def serve_deep_audit_coordinator(
     root, lease_seconds, session_nonce, input_stream, output_stream
 ) -> dict:
     """Serve owned signed audits; fresh children wait for verified acknowledgement."""
-    import time
     from .agentic_control import CoordinatorRequestStore
     from .assembly_process import _process_identity_absent
 
@@ -76,8 +90,6 @@ def _coordinator_emit(stream, value):
 
 
 def _coordinator_readline(stream, context):
-    import io
-    import time
     from .agentic_control import AgenticControlError
 
     buffer = context.setdefault("input_buffer", bytearray())
@@ -115,7 +127,6 @@ def _coordinator_renew(context, activity=False):
     Idle sessions still expire one TTL after their last request. Renewal never
     revives an expired lease; contention is retried on the next poll.
     """
-    import time
     from .agentic_control import AgenticControlError
 
     ttl, job = context.get("ttl"), context.get("job")
@@ -133,10 +144,6 @@ def _coordinator_renew(context, activity=False):
 
 
 def _coordinator_input_chunk(fd, capacity, context):
-    import os
-    import stat
-    import time
-
     if stat.S_ISREG(os.fstat(fd).st_mode):
         return os.read(fd, min(capacity, 4096))
     if os.name == "nt":
@@ -393,8 +400,6 @@ def _coordinator_code_identity(code):
 
 
 def _coordinator_constant(value):
-    from types import CodeType
-
     if isinstance(value, CodeType):
         return ["code", _coordinator_code_identity(value)]
     if isinstance(value, tuple):
@@ -439,7 +444,6 @@ def _coordinator_constant(value):
 
 
 def _coordinator_owner(root, session_nonce, runtime_sha256=None):
-    import os
     from .assembly_process import _process_creation_identity
 
     creation = _process_creation_identity(os.getpid())
@@ -457,8 +461,6 @@ def _coordinator_owner(root, session_nonce, runtime_sha256=None):
 
 
 def _coordinator_check_owner(root, request, owner, context):
-    import time
-
     expiry = context.get("expires_at")
     if type(expiry) not in (int, float) or not 0 < expiry < float("inf"):
         raise ValueError("invalid coordinator expiry")
@@ -556,7 +558,6 @@ def _coordinator_status(request, context):
 
 
 def _coordinator_admit(root, request, owner, context):
-    import threading
     from .agentic_control import AgenticControlError
     from .deep_audit_io import digest
 
@@ -631,7 +632,6 @@ def _coordinator_admit(root, request, owner, context):
 
 def _coordinator_control_directory(root):
     import tempfile
-    import stat
 
     current = Path(root).resolve(strict=True)
     for name in (".factory", "deep-runs", "requests"):
@@ -718,7 +718,6 @@ def _coordinator_execute(root, request, owner, context, job):
 
 
 def _coordinator_execute_job(root, request, owner, context, job):
-    import time
     from .assembly_process import CLEANUP_TIMEOUT_SECONDS, run_cli_detailed
 
     directory, result = None, None
@@ -838,7 +837,6 @@ def _coordinator_bind_interrupted(root, request, context, job):
 
 def _coordinator_worker(root, directory, encoded):
     """Fixed fresh child entry; no caller-selected executable or run UUID."""
-    import time
     from .deep_audit import scan_deep_audit
     from .deep_audit_io import local_file, digest, strict_json
 
@@ -879,7 +877,6 @@ def _coordinator_worker(root, directory, encoded):
 
 
 def _coordinator_worker_event(root, directory, config, event):
-    import time
     from .deep_audit_io import digest
 
     if event["kind"] != "run_started":
@@ -910,7 +907,6 @@ def _coordinator_worker_event(root, directory, config, event):
 
 
 def _coordinator_heartbeat(root, request, owner, context, job):
-    import time
     from .agentic_control import AgenticControlError
     from .assembly_process import CLEANUP_TIMEOUT_SECONDS
 
@@ -949,8 +945,6 @@ def _coordinator_cancel_grace(job, now):
 
 
 def _coordinator_begin_cancel(root, job, grace_seconds):
-    import time
-
     job["cancel"].set()
     if "cancel_deadline" in job:
         return
@@ -972,8 +966,6 @@ def _coordinator_begin_cancel(root, job, grace_seconds):
 
 
 def _coordinator_live_lease(root, request, owner, context):
-    import os
-    import time
     from .assembly_process import _process_creation_identity
 
     if (
@@ -1068,7 +1060,6 @@ def _coordinator_record_failure(request, context, job):
 
 
 def _coordinator_remove_control(root, directory):
-    import time
     from .assembly_process import CLEANUP_TIMEOUT_SECONDS
 
     deadline = time.monotonic() + CLEANUP_TIMEOUT_SECONDS
@@ -1110,262 +1101,6 @@ def _coordinator_shutdown(context):
         return True
     job["thread"].join(timeout=CLEANUP_TIMEOUT_SECONDS * 2)
     return not job["thread"].is_alive() and job["cleanup_confirmed"] is True
-
-
-def add_parser(sub: Any) -> None:
-    """Register senior-audit commands without loading audit engines."""
-    deep = sub.add_parser(
-        "deep-audit",
-        help="evaluate signed analyzer evidence or read local repair guidance; never release approval",
-    )
-    deep_sub = deep.add_subparsers(required=True, dest="deep_cmd")
-    coordinator = deep_sub.add_parser(
-        "coordinator",
-        help="serve opt-in foreground signed audit requests over owned raw stdin",
-    )
-    coordinator.add_argument("--root", default=".")
-    coordinator.add_argument("--session-nonce", required=True)
-    coordinator.add_argument("--lease-seconds", type=int, default=300)
-    blade = deep_sub.add_parser(
-        "blade-structure", help="account for Blade expression spans and view references"
-    )
-    blade.add_argument("source", type=Path)
-    blade.add_argument("--grammar-dir", type=Path, required=True)
-    blade.add_argument(
-        "--views-root",
-        type=Path,
-        help="trace literal includes and layouts within this directory",
-    )
-    blade.add_argument("--json", action="store_true")
-    _add_execution_parsers(deep_sub)
-    for action in ("evaluate", "status", "compare", "attestation"):
-        command = deep_sub.add_parser(action)
-        command.add_argument("--root", default=".")
-        command.add_argument("--json", action="store_true")
-        if action == "compare":
-            command.add_argument("--before", required=True)
-            command.add_argument("--after", required=True)
-            command.add_argument("--before-attestation")
-            command.add_argument("--after-attestation")
-            command.add_argument("--trust-root")
-            command.add_argument("--require-attestation", action="store_true")
-            command.add_argument("--max-age-seconds", type=int, default=3600)
-        if action == "attestation":
-            command.add_argument("attestation")
-            command.add_argument("--receipt", required=True)
-            command.add_argument("--trust-root", required=True)
-            command.add_argument("--max-age-seconds", type=int, default=3600)
-        if action == "evaluate":
-            command.add_argument("--plan", required=True)
-            command.add_argument("--trust-root", required=True)
-            command.add_argument("--trust-root-sha256", required=True)
-
-    runtime = sub.add_parser(
-        "runtime-audit", help="run or inspect six signed senior-engineering audit lanes"
-    )
-    runtime_sub = runtime.add_subparsers(required=True, dest="runtime_audit_cmd")
-    diff = runtime_sub.add_parser(
-        "mutation-diff", help="inspect unsigned historical local diff bytes"
-    )
-    diff.add_argument("capture")
-    diff.add_argument("--root", default=".")
-    diff.add_argument("--json", action="store_true")
-    for action in ("inspect", "run"):
-        command = runtime_sub.add_parser(
-            action, help=f"{action} one signed runtime audit plan"
-        )
-        command.add_argument("plan")
-        command.add_argument("--root", default=".")
-        command.add_argument("--trust-root", required=True)
-        command.add_argument("--trust-root-sha256", required=True)
-        command.add_argument("--environment-sha256", required=True)
-        command.add_argument(
-            "--require-intake",
-            action="store_true",
-            help="require the signed plan to bind an authoritative intake-parameter envelope",
-        )
-        if action == "run":
-            command.add_argument("--out", default=".factory/runtime-audits")
-            command.add_argument(
-                "--max-parallelism",
-                type=int,
-                default=1,
-                choices=range(1, 9),
-                metavar="1..8",
-                help="bounded lane concurrency, allowed only by the signed execution policy",
-            )
-        command.add_argument("--json", action="store_true")
-    status = runtime_sub.add_parser(
-        "status", help="read the latest self-hash-verified local runtime audit receipt"
-    )
-    status.add_argument("--root", default=".")
-    status.add_argument("--json", action="store_true")
-
-    senior = sub.add_parser(
-        "senior",
-        help="independent evidence, real-defect benchmarks, and incremental scheduling",
-    )
-    senior_sub = senior.add_subparsers(required=True, dest="senior_cmd")
-    attest = senior_sub.add_parser(
-        "attest", help="verify one DSSE-signed independent execution attestation"
-    )
-    attest.add_argument("receipt")
-    attest.add_argument("--trust-root", required=True)
-    attest.add_argument("--candidate-sha256")
-    attest.add_argument("--plan-sha256")
-    attest.add_argument("--json", action="store_true")
-    boundary = senior_sub.add_parser(
-        "boundary", help="verify one DSSE-signed runtime-boundary attestation"
-    )
-    boundary.add_argument("receipt")
-    boundary.add_argument("--trust-root", required=True)
-    boundary.add_argument("--candidate-sha256")
-    boundary.add_argument("--plan-sha256")
-    boundary.add_argument("--environment-sha256")
-    boundary.add_argument("--json", action="store_true")
-    benchmark = senior_sub.add_parser(
-        "benchmark", help="evaluate supplied defect benchmark or recall observations"
-    )
-    benchmark.add_argument("manifest")
-    benchmark.add_argument("--observations", required=True)
-    benchmark.add_argument("--out")
-    benchmark.add_argument("--json", action="store_true")
-    schedule = senior_sub.add_parser(
-        "schedule", help="plan dependency-aware proof routing without executing gates"
-    )
-    schedule.add_argument("manifest")
-    schedule.add_argument("--root", default=".")
-    schedule.add_argument("--out")
-    schedule.add_argument("--json", action="store_true")
-    shadow = senior_sub.add_parser(
-        "shadow", help="compare incremental and full plan obligations/findings"
-    )
-    shadow.add_argument("incremental")
-    shadow.add_argument("full")
-    shadow.add_argument("--out")
-    shadow.add_argument("--json", action="store_true")
-    replay = senior_sub.add_parser(
-        "replay",
-        help="reproduce one contract-bound candidate in a fresh process workspace",
-    )
-    replay.add_argument("manifest")
-    replay.add_argument("--root", default=".")
-    replay.add_argument(
-        "--execute",
-        action="store_true",
-        help="run the declared argv; without this flag only validate the replay plan",
-    )
-    replay.add_argument("--out")
-    replay.add_argument("--json", action="store_true")
-    repair = senior_sub.add_parser(
-        "repair", help="compare the original failure, repair, and negative controls"
-    )
-    repair.add_argument("manifest")
-    repair.add_argument("--root", default=".")
-    repair.add_argument(
-        "--execute",
-        action="store_true",
-        help="run all declared replay legs; without this flag only validate the comparison",
-    )
-    repair.add_argument("--out")
-    repair.add_argument("--json", action="store_true")
-    reuse = senior_sub.add_parser(
-        "reuse", help="explain exact proof reuse or the reason a gate must run"
-    )
-    reuse.add_argument("manifest")
-    reuse.add_argument("--root", default=".")
-    reuse.add_argument("--out")
-    reuse.add_argument("--json", action="store_true")
-    brief = senior_sub.add_parser(
-        "brief", help="turn one failed receipt into an evidence-linked failure briefing"
-    )
-    brief.add_argument("receipt")
-    brief.add_argument("--out")
-    brief.add_argument("--json", action="store_true")
-    live = senior_sub.add_parser(
-        "live", help="give change-aware feedback and run only affected checks"
-    )
-    live.add_argument("manifest")
-    live.add_argument("--root", default=".")
-    live.add_argument(
-        "--changed",
-        action="append",
-        help="override changed paths; repeat for multiple paths",
-    )
-    live.add_argument(
-        "--execute",
-        action="store_true",
-        help="run affected checks in fresh temporary workspaces",
-    )
-    live.add_argument("--out")
-    live.add_argument("--json", action="store_true")
-    fix = senior_sub.add_parser(
-        "fix",
-        help="reproduce a failure, verify a repair, and challenge negative controls",
-    )
-    fix.add_argument("manifest")
-    fix.add_argument("--root", default=".")
-    fix.add_argument(
-        "--execute",
-        action="store_true",
-        help="run all replay legs in fresh temporary workspaces",
-    )
-    fix.add_argument("--out")
-    fix.add_argument("--json", action="store_true")
-    fix.add_argument("--prior-attempt", action="append", default=[])
-    fix.add_argument("--max-rounds", type=int, default=3)
-    incident = senior_sub.add_parser(
-        "incident", help="prepare an exposed incident regression packet"
-    )
-    incident.add_argument("manifest")
-    incident.add_argument("--root", default=".")
-    incident.add_argument("--out")
-    incident.add_argument("--json", action="store_true")
-
-
-def _add_execution_parsers(sub: Any) -> None:
-    for action in (
-        "inventory",
-        "scan",
-        "progress",
-        "cancel",
-        "pause",
-        "playback",
-        "review",
-        "repairs",
-    ):
-        parser = sub.add_parser(
-            action, help=f"{action} explicit isolated deep-audit execution"
-        )
-        parser.add_argument("--root", default=".")
-        parser.add_argument("--json", action="store_true")
-        if action in {"progress", "cancel", "pause", "playback", "review", "repairs"}:
-            parser.add_argument("--run-id", required=True)
-        if action == "playback":
-            parser.add_argument("--after", type=int, default=0)
-            parser.add_argument("--limit", type=int, default=100)
-        if action == "repairs":
-            parser.add_argument("--before-run")
-        if action == "scan":
-            parser.add_argument("--manifest", required=True)
-            parser.add_argument("--manifest-sha256", required=True)
-            parser.add_argument("--authorization", required=True)
-            parser.add_argument(
-                "--request-file",
-                help="bounded exact operator request under .factory/deep-runs/requests",
-            )
-            parser.add_argument("--resume")
-            parser.add_argument(
-                "--events",
-                action="store_true",
-                help="emit NDJSON progress and final result",
-            )
-        if action in {"scan", "review"}:
-            parser.add_argument("--trust-root", required=True)
-            parser.add_argument("--trust-root-sha256", required=True)
-        if action == "review":
-            parser.add_argument("--attestation", required=True)
-            parser.add_argument("--invocation", required=True)
 
 
 def _run_control(args: Any, root: Path) -> dict:
@@ -1578,7 +1313,6 @@ def _stage_blade_grammars(grammar_dir, sandbox, host, grammar_limit):
 
 
 def _blade_runtime() -> str:
-    import sys
     from importlib.metadata import PackageNotFoundError, version
     from platform import machine
 
@@ -1603,7 +1337,6 @@ def _blade_runtime() -> str:
 
 def blade_structure(source: Path, grammar_dir: Path) -> dict:
     """Analyze a bounded source snapshot in a fresh parser process."""
-    import sys
     from tempfile import TemporaryDirectory
 
     from .deep_audit_contract import _adapter_command_failed
@@ -1677,7 +1410,6 @@ def _blade_php_expression(parser, raw: bytes):
 
 def blade_view_graph(source: Path, views_root: Path, grammar_dir: Path) -> dict:
     """Follow literal Blade view dependencies within an explicitly supplied root."""
-    from collections import deque
 
     from .deep_audit_io import digest, local_file
 
@@ -1854,8 +1586,6 @@ def _blade_view_reference(node, raw, parser):
 
 def _run_blade_parser(grammar_dir: str) -> None:
     import ctypes
-    import sys
-    from contextlib import ExitStack
     from tree_sitter import Language, Parser
 
     names, identities = _BLADE_GRAMMARS[sys.platform]
@@ -2042,7 +1772,6 @@ def _run_deep(args: Any) -> int:
 
 def _run_coordinator(args: Any) -> int:
     """Hand exclusive raw stdin to the existing foreground coordinator."""
-    import io
     from .agentic_control import AgenticControlError
 
     try:
@@ -2201,6 +1930,17 @@ def _senior_benchmark(args: Any) -> tuple[dict[str, Any], int]:
     from .benchmark_lab import evaluate_benchmark, load_benchmark_json
     from .senior_assurance import RECALL_SCHEMA, evaluate_source_bound_recall
 
+    if getattr(args, "confirmation_dir", None) is not None:
+        from .run_metrics import confirmation_accounting
+
+        result = confirmation_accounting(
+            Path(args.manifest),
+            Path(args.observations),
+            Path(args.confirmation_dir),
+            out=_optional_output(args),
+        )
+        return result, 0
+
     manifest = load_benchmark_json(Path(args.manifest))
     observations = load_benchmark_json(Path(args.observations))
     recall = manifest.get("schema") == RECALL_SCHEMA
@@ -2306,7 +2046,6 @@ def _senior_live(args: Any) -> tuple[dict[str, Any], int]:
 
 def _prior_fix_refs(root: Path, paths: list[str]) -> list[dict[str, str]]:
     from .fix_workflow import _repair_history_path, FixWorkflowError
-    import hashlib
 
     refs = []
     for name in paths:
@@ -2469,3 +2208,1516 @@ def run(args: Any) -> int:
     if args.cmd == "runtime-audit":
         return _run_runtime(args)
     return _run_senior(args)
+
+
+# --- factory check --lanes: three diff-scoped lanes ------------------------
+# Lint/types, then anti-hollow tests, then security, each on changed files
+# only. External tools are optional: a missing one is a clear skip, and a
+# failure only under --strict. CF's own sabotage lane, oracle audit and fast
+# checks keep each stage useful when nothing extra is installed.
+
+LANES_SCHEMA = "factory.check-lanes.v1"
+_LANE_TITLES = {
+    "lint": "Lint and types",
+    "hollow": "Anti-hollow",
+    "security": "Security",
+}
+_LANE_TARGET_SECONDS = {"lint": 5, "hollow": 20, "security": 60}
+_LANE_TOOL_TIMEOUT = {"lint": 60, "hollow": 300, "security": 300}
+_LANE_PY = frozenset({".py"})
+_LANE_JS = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"})
+_LANE_TS = frozenset({".ts", ".tsx", ".mts", ".cts"})
+_LANE_MIN_DIFF_COVERAGE = 80
+_LANE_COVERAGE_REPORTS = (
+    "coverage.xml",
+    "coverage/cobertura-coverage.xml",
+    "coverage/lcov.info",
+    "lcov.info",
+)
+_LANE_ORACLE_CODES = {
+    "QUALITY_HOLLOW_TEST": "fail",
+    "QUALITY_WEAK_TEST_ORACLE": "warn",
+    "QUALITY_UNKNOWN_TEST_ORACLE": "warn",
+}
+_LANE_FAILING = frozenset({"fail", "error"})
+_LANE_DEFAULT_BASE = "origin/main"
+_LANE_BLOCK_FIELDS = ("body", "orelse", "finalbody", "handlers")
+_LANE_MUTMUT_NATIVE = os.name != "nt"
+_LANE_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_LANE_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_LANE_TEST_NAME = re.compile(r"(^test_.*\.py$|_test\.py$|\.(test|spec)\.[cm]?[jt]sx?$)")
+_LANE_HOOK_FILES = (
+    "lefthook.yml",
+    "lefthook.yaml",
+    ".lefthook.yml",
+    ".lefthook.yaml",
+    ".config/lefthook.yml",
+    ".config/lefthook.yaml",
+)
+_LANE_OTHER_HOOK_FILES = (
+    "lefthook.toml",
+    "lefthook.json",
+    ".lefthook.toml",
+    ".lefthook.json",
+)
+_LANE_HOOKS = (
+    (
+        "pre-commit",
+        "factory-check-lint",
+        "factory check --lanes lint --since HEAD",
+    ),
+    (
+        "pre-push",
+        "factory-check-hollow",
+        "factory check --lanes hollow",
+    ),
+)
+# Runs pytest with a line tracer: sys.monitoring on 3.12+, sys.settrace before.
+_LANE_LINE_TRACER = """
+import json, os, sys, threading
+targets = {os.path.normcase(p) for p in json.loads(sys.argv[1])}
+out, args, seen, names = sys.argv[2], sys.argv[3:], {}, {}
+def keep(filename):
+    if filename not in names:
+        names[filename] = os.path.normcase(os.path.realpath(filename or "?"))
+    return names[filename]
+mon, tool = getattr(sys, "monitoring", None), None
+for candidate in (mon.COVERAGE_ID, mon.PROFILER_ID, mon.OPTIMIZER_ID) if mon else ():
+    try:
+        mon.use_tool_id(candidate, "factory-lanes")
+        tool = candidate
+        break
+    except ValueError:
+        continue
+if tool is not None:
+    def on_line(code, line):
+        path = keep(code.co_filename)
+        if path in targets:
+            seen.setdefault(path, set()).add(line)
+        return mon.DISABLE
+    mon.register_callback(tool, mon.events.LINE, on_line)
+    mon.set_events(tool, mon.events.LINE)
+else:
+    def local(frame, event, arg):
+        if event == "line":
+            seen.setdefault(keep(frame.f_code.co_filename), set()).add(frame.f_lineno)
+        return local
+    def tracer(frame, event, arg):
+        return local if keep(frame.f_code.co_filename) in targets else None
+    sys.settrace(tracer)
+    threading.settrace(tracer)
+import pytest
+code = pytest.main(args)
+with open(out, "w", encoding="utf-8") as handle:
+    json.dump({path: sorted(lines) for path, lines in seen.items()}, handle)
+sys.exit(int(code))
+"""
+
+
+def _lane_git(root: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-c", "core.quotePath=false", *args],
+        cwd=root,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+    if done.returncode:
+        raise ValueError(done.stderr.strip() or f"git {args[0]} failed")
+    return done.stdout
+
+
+def _lane_changed_lines(patch: str) -> dict[str, set[int]]:
+    """Map each file in a ``git diff -U0`` patch to its added line numbers."""
+    changed: dict[str, set[int]] = {}
+    current = None
+    for line in patch.splitlines():
+        if line.startswith("+++ "):
+            target = _lane_unquote(line[4:].rstrip("\t"))
+            current = target[2:] if target.startswith("b/") else None
+            if current:
+                changed.setdefault(current, set())
+        elif current and (match := _LANE_HUNK.match(line)):
+            start, count = int(match[1]), int(match[2] or 1)
+            changed[current].update(range(start, start + count))
+    return changed
+
+
+def _lane_unquote(name: str) -> str:
+    """Undo Git's C-style quoting of names with quotes or control characters."""
+    if len(name) > 1 and name[0] == name[-1] == '"':
+        import codecs
+
+        return codecs.escape_decode(name[1:-1].encode("utf-8"))[0].decode("utf-8")
+    return name
+
+
+def _lane_merge_base(root: Path, base: str) -> tuple[str, str]:
+    """The merge base; the default base falls back to origin/HEAD, then upstream."""
+    refs = [base]
+    if base == _LANE_DEFAULT_BASE:
+        refs += ["origin/HEAD", "@{upstream}"]
+    for ref in refs:
+        try:
+            return ref, _lane_git(root, "merge-base", ref, "HEAD").strip()
+        except ValueError as exc:
+            error = exc
+    raise ValueError(f"cannot compare with {base}: {error}")
+
+
+def _lane_diff(root: Path, base: str) -> dict:
+    """Changed files and lines from the merge base to the working tree."""
+    base, merge_base = _lane_merge_base(root, base)
+    diff_args = ("--diff-filter=ACMR", "--no-renames", merge_base)
+    names = _lane_git(root, "diff", "--name-only", "-z", *diff_args).split("\0")
+    untracked = _lane_git(root, "ls-files", "-z", "--others", "--exclude-standard")
+    names += untracked.split("\0")
+    files = sorted({name for name in names if name and (root / name).is_file()})
+    lines = _lane_changed_lines(_lane_git(root, "diff", "-U0", *diff_args))
+    # A file missing from the patch is untracked, so new in full (None).
+    return {
+        "base": base,
+        "merge_base": merge_base,
+        "files": files,
+        "lines": {name: lines.get(name) for name in files},
+    }
+
+
+def _lane_is_test(name: str) -> bool:
+    parts = name.split("/")
+    in_test_dir = any(part in {"tests", "test", "__tests__"} for part in parts[:-1])
+    return in_test_dir or bool(_LANE_TEST_NAME.search(parts[-1]))
+
+
+def _lane_tool(root: Path, name: str) -> str | None:
+    """Prefer the project's own copy (node_modules, .venv), then PATH."""
+
+    folders = (
+        root / "node_modules" / ".bin",
+        root / ".venv" / ("Scripts" if os.name == "nt" else "bin"),
+    )
+    suffixes = (".cmd", ".exe", "") if os.name == "nt" else ("",)
+    for folder in folders:
+        for suffix in suffixes:
+            candidate = folder / f"{name}{suffix}"
+            if candidate.is_file():
+                return str(candidate)
+    return shutil.which(name)
+
+
+def _lane_step(name: str, state: str, detail: str, seconds=0.0, tool=None) -> dict:
+    return {
+        "name": name,
+        "tool": tool,
+        "state": state,
+        "detail": detail,
+        "seconds": round(seconds, 2),
+    }
+
+
+def _lane_missing(name: str, package: str) -> dict:
+    return _lane_step(name, "skip", f"not installed - install {package} to enable")
+
+
+def _lane_na(name: str, detail: str) -> dict:
+    return _lane_step(name, "n/a", detail)
+
+
+def _lane_tail(text: str, lines: int = 12) -> str:
+    text = _LANE_ANSI.sub("", text)
+    kept = [row for row in text.strip().splitlines() if row.strip()][-lines:]
+    return "\n".join(kept)[-1500:] or "no output"
+
+
+def _lane_exec(ctx: dict, name: str, argv: list[str], ok=(0,), env=None) -> dict:
+    """Run one tool under the bounded runner and map its exit code."""
+
+    from .assembly_process import run_cli_detailed
+
+    tool = Path(argv[0]).stem
+    started = time.monotonic()
+    result = run_cli_detailed(
+        argv[0],
+        argv[1:],
+        ctx["root"],
+        timeout=ctx["timeout"],
+        max_stream_bytes=512 * 1024,
+        env=env,
+    )
+    seconds = time.monotonic() - started
+    output = (result["stdout"] + result["stderr"]).decode("utf-8", "replace")
+    ctx["last_output"] = result["stdout"].decode("utf-8", "replace")
+    ctx["last_exit"] = result.get("exit_code")
+    if result.get("reason") or result.get("exit_code") is None:
+        reason = result.get("reason") or result.get("output") or "did not start"
+        return _lane_step(name, "error", f"{tool} {reason}", seconds, tool)
+    if result["exit_code"] in ok:
+        return _lane_step(name, "pass", "no problems found", seconds, tool)
+    return _lane_step(name, "fail", _lane_tail(output), seconds, tool)
+
+
+def _lane_ranges(numbers) -> list[tuple[int, int]]:
+    ranges: list[list[int]] = []
+    for number in sorted(numbers):
+        if ranges and number == ranges[-1][1] + 1:
+            ranges[-1][1] = number
+        else:
+            ranges.append([number, number])
+    return [(start, end) for start, end in ranges]
+
+
+def _lane_read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return ""
+
+
+# Stage 1: fast feedback -----------------------------------------------------
+
+
+def _lane_wants(ctx: dict, unit: str) -> bool:
+    """Whether a unit was selected (``--lanes``, ``--skip`` or factory.toml)."""
+    return ctx.get("units") is None or unit in ctx["units"]
+
+
+def _lane_units(ctx: dict, units) -> list[dict]:
+    """Run only the selected (unit, runner) pairs; each runner returns steps."""
+    return [step for unit, run in units if _lane_wants(ctx, unit) for step in run()]
+
+
+def _lane_ruff(ctx: dict) -> list[dict]:
+    wanted = [unit for unit in ("lint", "format") if _lane_wants(ctx, unit)]
+    ruff = _lane_tool(ctx["root"], "ruff") if wanted else None
+    if not wanted or ruff is None:
+        return [_lane_missing("lint", "ruff")] if wanted else []
+    files = ["--force-exclude", *ctx["py"]]
+    steps = (
+        [_lane_exec(ctx, "lint", [ruff, "check", "--output-format=concise", *files])]
+        if "lint" in wanted
+        else []
+    )
+    if "format" in wanted and _lane_ruff_formats(ctx["root"]):
+        steps.append(_lane_exec(ctx, "format", [ruff, "format", "--check", *files]))
+    return steps
+
+
+def _lane_fast(ctx: dict) -> list[dict]:
+    py, js = bool(ctx["py"]), bool(ctx["js"])
+    steps = _lane_ruff(ctx) if py else []
+    steps += _lane_units(
+        ctx,
+        (
+            ("types", lambda: [_lane_python_types(ctx)] if py else []),
+            ("lint", lambda: [_lane_js_lint(ctx)] if js else []),
+            ("types", lambda: [_lane_tsc(ctx)] if js else []),
+        ),
+    )
+    detail = (
+        "no selected check applies" if py or js else "no Python or TS/JS files changed"
+    )
+    return steps or [_lane_na("lint", detail)]
+
+
+def _lane_ruff_formats(root: Path) -> bool:
+    """Only projects that configure ruff format are held to it."""
+    if "[tool.ruff.format]" in _lane_read(root / "pyproject.toml"):
+        return True
+    return any("[format]" in _lane_read(root / n) for n in ("ruff.toml", ".ruff.toml"))
+
+
+def _lane_type_checker(root: Path) -> str:
+    """pyright unless the project declares mypy."""
+    pyproject = _lane_read(root / "pyproject.toml")
+    if (root / "pyrightconfig.json").is_file() or "[tool.pyright]" in pyproject:
+        return "pyright"
+    declared = (
+        (root / "mypy.ini").is_file()
+        or (root / ".mypy.ini").is_file()
+        or "[tool.mypy]" in pyproject
+        or "[mypy]" in _lane_read(root / "setup.cfg")
+    )
+    return "mypy" if declared else "pyright"
+
+
+def _lane_python_types(ctx: dict) -> dict:
+    checker = _lane_type_checker(ctx["root"])
+    exe = _lane_tool(ctx["root"], checker)
+    if exe is None:
+        return _lane_missing("types", checker)
+    extra = [] if checker == "pyright" else ["--follow-imports=silent"]
+    return _lane_exec(ctx, "types", [exe, *extra, *ctx["py"]])
+
+
+def _lane_js_lint(ctx: dict) -> dict:
+    root = ctx["root"]
+    biome = _lane_tool(root, "biome")
+    if biome:
+        argv = [biome, "check", "--no-errors-on-unmatched", *ctx["js"]]
+        return _lane_exec(ctx, "lint", argv)
+    eslint = _lane_tool(root, "eslint")
+    if eslint:
+        step = _lane_exec(ctx, "lint", [eslint, *ctx["js"]])
+        if ctx.get("last_exit") == 2:  # eslint: configuration problem
+            return _lane_step("lint", "skip", "eslint has no usable config - add one")
+        return step
+    return _lane_missing("lint", "@biomejs/biome (or eslint)")
+
+
+def _lane_tsc(ctx: dict) -> dict:
+    root = ctx["root"]
+    typed = [name for name in ctx["js"] if Path(name).suffix in _LANE_TS]
+    if not typed:
+        return _lane_na("types", "no TypeScript files changed")
+    tsc = _lane_tool(root, "tsc")
+    if tsc is None:
+        return _lane_missing("types", "typescript")
+    # A tsconfig.json decides its own file set; otherwise check the diff only.
+    if (root / "tsconfig.json").is_file():
+        return _lane_exec(ctx, "types", [tsc, "--noEmit", "-p", "tsconfig.json"])
+    return _lane_exec(ctx, "types", [tsc, "--noEmit", *typed])
+
+
+# Stage 2: anti-hollow -------------------------------------------------------
+
+
+def _lane_anti_hollow(ctx: dict) -> list[dict]:
+    return _lane_units(
+        ctx,
+        (
+            ("coverage", lambda: [_lane_coverage(ctx)]),
+            ("mutation", lambda: _lane_mutation(ctx)),
+            ("oracles", lambda: [_lane_oracles(ctx)]),
+        ),
+    )
+
+
+def _lane_sources(ctx: dict, key: str) -> list[str]:
+    return [name for name in ctx[key] if not _lane_is_test(name)]
+
+
+def _lane_coverage(ctx: dict) -> dict:
+    root = ctx["root"]
+    if not _lane_sources(ctx, "py") and not _lane_sources(ctx, "js"):
+        return _lane_na("diff coverage", "no changed source files")
+    report = next(
+        (name for name in _LANE_COVERAGE_REPORTS if (root / name).is_file()), None
+    )
+    tool = _lane_tool(root, "diff-cover") if report else None
+    if report and tool:
+        argv = [tool, report, f"--compare-branch={ctx['merge_base']}"]
+        argv.append(f"--fail-under={_LANE_MIN_DIFF_COVERAGE}")
+        return _lane_exec(ctx, "diff coverage", argv)
+    if _lane_sources(ctx, "py"):
+        return _lane_derived_coverage(ctx)
+    return _lane_missing("diff coverage", "diff-cover and write a coverage report")
+
+
+def _lane_related_tests(ctx: dict, sources: list[str]) -> list[str]:
+    """Changed tests plus test_<name>.py / <name>_test.py for changed modules."""
+    tests = {name for name in ctx["py"] if _lane_is_test(name)}
+    wanted = set()
+    for name in sources:
+        stem = Path(name).stem
+        wanted |= {f"test_{stem}.py", f"{stem}_test.py"}
+    for name in _lane_git(ctx["root"], "ls-files", "*.py").splitlines():
+        if name.rsplit("/", 1)[-1] in wanted and (ctx["root"] / name).is_file():
+            tests.add(name)
+    return sorted(name for name in tests if name.endswith(".py"))
+
+
+def _lane_python(root: Path) -> str:
+    """The project's own .venv interpreter when present, else this one."""
+    folder = "Scripts" if os.name == "nt" else "bin"
+    for name in ("python.exe", "python") if os.name == "nt" else ("python",):
+        candidate = root / ".venv" / folder / name
+        if candidate.is_file():
+            return str(candidate)
+    return sys.executable
+
+
+def _lane_executable_lines(path: Path) -> set[int]:
+    lines: set[int] = set()
+    pending = [compile(_lane_read(path), str(path), "exec")]
+    while pending:
+        code = pending.pop()
+        lines.update(line for _, _, line in code.co_lines() if line)
+        pending.extend(c for c in code.co_consts if isinstance(c, types.CodeType))
+    return lines
+
+
+def _lane_derived_coverage(ctx: dict) -> dict:
+    """Trace the related tests and keep only the changed executable lines."""
+    import tempfile
+
+    sources = _lane_sources(ctx, "py")
+    tests = _lane_related_tests(ctx, sources)
+    if not tests:
+        detail = "no related test file found for the changed code"
+        return _lane_step("diff coverage", "warn", detail)
+    root = ctx["root"]
+    targets = [os.path.normcase(os.path.realpath(root / name)) for name in sources]
+    with tempfile.TemporaryDirectory(prefix="factory-lanes-") as folder:
+        out = Path(folder) / "lines.json"
+        python = _lane_python(root)
+        argv = [python, "-c", _LANE_LINE_TRACER, json.dumps(targets)]
+        argv += [str(out), "-q", "-x", "-p", "no:cacheprovider", *tests]
+        step = _lane_exec(ctx, "diff coverage", argv)
+        step["tool"] = "pytest + line tracer"
+        if "No module named 'pytest'" in step["detail"]:
+            return _lane_missing("diff coverage", f"pytest for {python}")
+        if step["state"] != "pass":
+            step["detail"] = "related tests did not pass: " + step["detail"]
+            return step
+        executed = json.loads(out.read_text(encoding="utf-8"))
+    return _lane_coverage_verdict(ctx, sources, targets, executed, step)
+
+
+def _lane_coverage_verdict(ctx, sources, targets, executed, step) -> dict:
+    measured = covered = 0
+    missed = []
+    for name, target in zip(sources, targets):
+        try:
+            executable = _lane_executable_lines(ctx["root"] / name)
+        except (SyntaxError, ValueError):
+            continue
+        changed = ctx["lines"].get(name)
+        wanted = executable if changed is None else executable & changed
+        hit = wanted & set(executed.get(target, ()))
+        measured, covered = measured + len(wanted), covered + len(hit)
+        missed += [f"{name}:{a}-{b}" for a, b in _lane_ranges(wanted - hit)]
+    if not measured:
+        return _lane_na("diff coverage", "no changed executable lines")
+    percent = f"{100 * covered / measured:.4g}%"
+    detail = f"{percent} of {measured} changed lines ran under the related tests"
+    if covered * 100 >= measured * _LANE_MIN_DIFF_COVERAGE:
+        return {**step, "detail": detail}
+    shown = ", ".join(missed[:6]) + (" ..." if len(missed) > 6 else "")
+    detail += f" (need {_LANE_MIN_DIFF_COVERAGE}%); never ran: {shown}"
+    return {**step, "state": "fail", "detail": detail}
+
+
+def _lane_changed_functions(ctx: dict, name: str) -> list[tuple]:
+    """(class, function, first line, last line) for functions the diff touches."""
+    try:
+        tree = ast.parse(_lane_read(ctx["root"] / name), filename=name)
+    except (SyntaxError, ValueError):
+        return []
+    changed = ctx["lines"].get(name)
+    found, pending = [], [(node, None) for node in tree.body]
+    while pending:
+        node, owner = pending.pop()
+        if isinstance(node, ast.ClassDef):
+            pending += [(child, node.name) for child in node.body]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+            span = range(first, (node.end_lineno or node.lineno) + 1)
+            if changed is None or changed.intersection(span):
+                found.append((owner, node.name, span.start, span.stop - 1))
+        else:
+            # Functions defined inside if/try/with blocks still count.
+            for field in _LANE_BLOCK_FIELDS:
+                value = getattr(node, field, None)
+                if isinstance(value, list):
+                    pending += [(child, owner) for child in value]
+    return sorted(found, key=lambda row: row[2])
+
+
+def _lane_mutation(ctx: dict) -> list[dict]:
+    """mutmut / StrykerJS on changed functions; CF sabotage when neither runs."""
+    steps, missing = [], []
+    for key, runner, package in (
+        ("py", _lane_mutmut, "mutmut"),
+        ("js", _lane_stryker, "@stryker-mutator/core"),
+    ):
+        sources = _lane_sources(ctx, key)
+        if not sources:
+            continue
+        step = runner(ctx, sources)
+        if step is None:
+            missing.append(package)
+        else:
+            steps.append(step)
+    if missing:
+        steps.append(_lane_sabotage(ctx, missing))
+    return steps or [_lane_na("mutation", "no changed source functions")]
+
+
+def _lane_mutmut_targets(ctx: dict, sources: list[str]) -> list[tuple]:
+    """(name glob, file, mangled function, first line) per changed function."""
+    targets = []
+    for name in sources:
+        module = ".".join(Path(name).with_suffix("").parts).removeprefix("src.")
+        for owner, function, first, _ in _lane_changed_functions(ctx, name):
+            mangled = f"x\u01c1{owner}\u01c1{function}" if owner else f"x_{function}"
+            targets.append((f"{module}.{mangled}__mutmut_*", name, mangled, first))
+    return targets
+
+
+def _lane_mutmut_patterns(ctx: dict, sources: list[str]) -> list[str]:
+    """mutmut 3 mutant names for the changed functions (class methods use ǁ)."""
+    return [target[0] for target in _lane_mutmut_targets(ctx, sources)]
+
+
+def _lane_mutmut(ctx: dict, sources: list[str]) -> dict | None:
+    exe = _lane_tool(ctx["root"], "mutmut")
+    # mutmut refuses native Windows; CF's sabotage lane covers that case.
+    if exe is None or not _LANE_MUTMUT_NATIVE:
+        return None
+    targets = _lane_mutmut_targets(ctx, sources)
+    patterns = [target[0] for target in targets]
+    if not patterns:
+        return _lane_na("mutation", "no changed Python functions")
+    step = _lane_exec(ctx, "mutation", [exe, "run", *patterns])
+    if step["state"] != "pass":
+        return step
+    results = _lane_exec(ctx, "mutation", [exe, "results"])
+    if results["state"] != "pass":
+        return results
+    output = ctx.get("last_output", "")
+    return _lane_mutmut_verdict(step, output, patterns, ctx["root"], targets)
+
+
+def _lane_mutmut_verdict(
+    step: dict, output: str, patterns: list[str], root=None, targets=()
+) -> dict:
+    names = [row.split(":", 1)[0].strip() for row in output.splitlines()]
+    survived = [
+        name
+        for name, row in zip(names, output.splitlines())
+        if "survived" in row and any(fnmatch.fnmatchcase(name, p) for p in patterns)
+    ]
+    if not survived:
+        return {**step, "detail": "every mutant of the changed functions was killed"}
+    shown = ", ".join(survived[:5]) + (" ..." if len(survived) > 5 else "")
+    detail = f"{len(survived)} mutant(s) survived, so a test would miss them: {shown}"
+    found = _lane_mutmut_survivors(Path(root), survived, targets) if root else []
+    return {**step, "state": "fail", "detail": detail, "survivors": found}
+
+
+def _lane_stryker(ctx: dict, sources: list[str]) -> dict | None:
+    exe = _lane_tool(ctx["root"], "stryker")
+    if exe is None:
+        return None
+    targets = []
+    for name in sources:
+        changed = ctx["lines"].get(name)
+        if changed is None:
+            targets.append(name)
+        else:
+            targets += [f"{name}:{a}-{b}" for a, b in _lane_ranges(changed)]
+    # The command runner cannot see which tests changed, so incremental
+    # results would replay stale survivors; run those projects in full.
+    incremental = _lane_stryker_runner(ctx["root"]) != "command"
+    argv = [exe, "run", *(["--incremental"] if incremental else [])]
+    argv += ["--mutate", ",".join(targets), "--reporters", "json,clear-text"]
+    started = time.time()
+    step = _lane_exec(ctx, "mutation", argv)
+    if step["state"] != "pass":
+        return step
+    return _lane_stryker_verdict(ctx, step, started)
+
+
+def _lane_stryker_runner(root: Path) -> str | None:
+    try:
+        config = json.loads(_lane_read(root / "stryker.config.json") or "{}")
+    except ValueError:
+        return None
+    return config.get("testRunner") if isinstance(config, dict) else None
+
+
+def _lane_stryker_verdict(ctx: dict, step: dict, started: float = 0.0) -> dict:
+    report = ctx["root"] / "reports" / "mutation" / "mutation.json"
+    try:
+        if report.stat().st_mtime < started - 1:
+            raise ValueError("stale report")
+        payload = json.loads(report.read_text(encoding="utf-8"))
+        files = payload["files"]
+        alive = [
+            f"{name}:{mutant['location']['start']['line']}"
+            for name, row in files.items()
+            for mutant in row.get("mutants", ())
+            if mutant.get("status") in {"Survived", "NoCoverage"}
+        ]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {**step, "state": "error", "detail": "no readable Stryker JSON report"}
+    if not alive:
+        return {**step, "detail": "every mutant of the changed lines was killed"}
+    detail = f"{len(alive)} mutant(s) survived: " + ", ".join(alive[:5])
+    try:
+        found = _lane_stryker_survivors(payload)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        found = []  # records are extra detail; the verdict above stands
+    return {**step, "state": "fail", "detail": detail, "survivors": found}
+
+
+def _lane_sabotage(ctx: dict, missing: list[str]) -> dict:
+    """CF's red-team sabotage lane: break one changed function, expect a red test."""
+    import importlib.util
+
+    from .redteam_bridge import lane_sabotage
+
+    argv = [sys.executable, "-m", "factoryline.cli", "first-proof"]
+    argv += ["--root", str(ctx["root"]), "--since", ctx["merge_base"], "--json"]
+    python = _lane_python(ctx["root"])
+    if python != sys.executable or importlib.util.find_spec("pytest"):
+        # Naming the interpreter skips first-proof's own (slower) discovery.
+        argv += ["--python", python]
+    # Run the same FactoryLine source as this process, not an installed copy.
+    source = str(Path(__file__).resolve().parent.parent)
+    path = os.pathsep.join(filter(None, (source, os.environ.get("PYTHONPATH"))))
+    env = {**os.environ, "PYTHONPATH": path}
+    step = _lane_exec(ctx, "mutation", argv, ok=(0, 1), env=env)
+    step["tool"] = "factory first-proof (sabotage lane)"
+    why = " and ".join(missing) + " not available (install to enable); "
+    if step["state"] == "error":
+        step["detail"] = why + step["detail"]
+        return step
+    try:
+        payload = json.loads(ctx.get("last_output", "").strip() or "null")
+    except ValueError:
+        payload = None
+    lane = lane_sabotage(payload)
+    state = {"pass": "pass", "fail": "fail"}.get(lane["verdict"], "warn")
+    detail = why + "used CF's sabotage lane: " + lane["detail"]
+    found = _lane_sabotage_survivors(payload)
+    return {**step, "state": state, "detail": detail, "survivors": found}
+
+
+# Hollow-lane survivors ------------------------------------------------------
+# Structured records of surviving mutants, cached per workspace in the user
+# cache folder (never in the repository) for `factory mcp serve --profile hollow`.
+
+HOLLOW_SCHEMA = "factory.hollow-run.v1"
+HOLLOW_RERUN = "factory check --lanes hollow --json"
+_HOLLOW_KEEP = 50  # survivor records kept per run; the count stays exact
+_HOLLOW_MAX_FIX_ATTEMPTS = 3
+_HOLLOW_HIDDEN = ("__pycache__", ".")
+_HOLLOW_UNFINISHED = frozenset({"error", "warn", "skip"})
+_HOLLOW_SUMMARY = (
+    "mutant_id",
+    "tool",
+    "file",
+    "symbol",
+    "line",
+    "fix_attempts",
+    "circuit_open",
+)
+
+
+class HollowUnavailable(ValueError):
+    """No current hollow-lane run to answer from; rerun the lane."""
+
+
+def _lane_survivor(tool, file, symbol, line, mutation, diff="", tests=()) -> dict:
+    """One surviving mutant; its id ignores tests, so it holds while tests change."""
+    key = "\0".join((tool, file, symbol, str(line), mutation))
+    return {
+        "mutant_id": hashlib.sha256(key.encode("utf-8")).hexdigest()[:16],
+        "tool": tool,
+        "file": file,
+        "symbol": symbol,
+        "line": int(line or 0),
+        "mutation": mutation,
+        "unified_diff": diff,
+        "covering_tests": sorted({test for test in tests if test}),
+    }
+
+
+def _lane_unified(file: str, old: list[str], new: list[str]) -> str:
+    import difflib
+
+    lines = difflib.unified_diff(old, new, f"a/{file}", f"b/{file}", lineterm="", n=1)
+    return "\n".join(lines) + "\n" if old != new else ""
+
+
+def _lane_mutmut_diff(root: Path, file: str, mutant: str, mangled: str) -> str:
+    """A mutant against its original, read from mutmut's mutants/ copy."""
+    source = _lane_read(root / "mutants" / file)
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return ""
+    wanted, bodies = {mutant, f"{mangled}__mutmut_orig"}, {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name in wanted and node.body:
+                segment = ast.get_source_segment(source, node) or ""
+                bodies[node.name] = segment.splitlines()[1:]
+    old, new = bodies.get(f"{mangled}__mutmut_orig"), bodies.get(mutant)
+    return _lane_unified(file, old, new) if old and new else ""
+
+
+def _lane_mutmut_survivors(root: Path, names: list[str], targets) -> list[dict]:
+    try:
+        stats = json.loads(_lane_read(root / "mutants" / "mutmut-stats.json") or "{}")
+        covering = dict(stats.get("tests_by_mangled_function_name") or {})
+    except (ValueError, AttributeError, TypeError):
+        covering = {}
+    rows = []
+    for name in names[:_HOLLOW_KEEP]:
+        match = [row for row in targets if fnmatch.fnmatchcase(name, row[0])]
+        if not match:
+            continue
+        _, file, mangled, line = match[0]
+        symbol = ".".join(mangled.split("\u01c1")[1:]) or mangled.removeprefix("x_")
+        diff = _lane_mutmut_diff(root, file, name.rsplit(".", 1)[-1], mangled)
+        tests = covering.get(name.rsplit("__mutmut_", 1)[0]) or ()
+        rows.append(_lane_survivor("mutmut", file, symbol, line, name, diff, tests))
+    return rows
+
+
+def _lane_stryker_tests(report: dict) -> dict:
+    tests = {}
+    for path, row in (report.get("testFiles") or {}).items():
+        for test in (row or {}).get("tests") or ():
+            start = ((test.get("location") or {}).get("start") or {}).get("line", 0)
+            end = ((test.get("location") or {}).get("end") or {}).get("line", start)
+            node = f"{path}::{test.get('name', test.get('id'))}"
+            tests[test.get("id")] = (node, path, start, end)
+    return tests
+
+
+def _lane_stryker_survivor(name: str, lines: list[str], mutant: dict, tests) -> dict:
+    start = mutant["location"]["start"]
+    end = mutant["location"].get("end") or {**start, "column": start.get("column", 1)}
+    old = lines[start["line"] - 1 : end["line"]]
+    joined = "\n".join(old)
+    cut = sum(len(line) + 1 for line in old[:-1]) + end["column"] - 1
+    replacement = str(mutant.get("replacement", ""))
+    new = (joined[: start["column"] - 1] + replacement + joined[cut:]).split("\n")
+    known = [tests[test] for test in mutant.get("coveredBy") or () if test in tests]
+    mutation = f"{mutant.get('mutatorName', 'mutation')}: {replacement}"
+    diff = _lane_unified(name, old, new) if old else ""
+    row = _lane_survivor("stryker", name, "", start["line"], mutation, diff)
+    row["covering_tests"] = sorted({test[0] for test in known})
+    row["test_locations"] = [
+        {"test_node_id": node, "file": path, "start_line": a, "end_line": b}
+        for node, path, a, b in sorted(set(known))
+    ]
+    return row
+
+
+def _lane_stryker_survivors(report: dict) -> list[dict]:
+    tests, rows = _lane_stryker_tests(report), []
+    for name, row in report["files"].items():
+        lines = str(row.get("source", "")).splitlines()
+        for mutant in row.get("mutants", ()):
+            if mutant.get("status") in {"Survived", "NoCoverage"}:
+                rows.append(_lane_stryker_survivor(name, lines, mutant, tests))
+    return rows[:_HOLLOW_KEEP]
+
+
+def _lane_sabotage_survivors(payload: object) -> list[dict]:
+    """The sabotage lane's missed break, when First Proof found a hollow test."""
+    act = payload.get("activation") if isinstance(payload, dict) else None
+    if not isinstance(act, dict) or act.get("demo") is not False:
+        return []
+    if act.get("marker") != "HOLLOW_TEST_DETECTED":
+        return []
+    subject = act.get("subject") if isinstance(act.get("subject"), dict) else {}
+    mutation = (
+        subject.get("mutation") if isinstance(subject.get("mutation"), dict) else {}
+    )
+    file, _, symbol = str(subject.get("function", "")).partition(":")
+    line = int(mutation.get("line") or 0)
+    old, new = str(mutation.get("original", "")), str(mutation.get("broken", ""))
+    diff = f"--- a/{file}\n+++ b/{file}\n@@ -{line} +{line} @@\n-{old}\n+{new}\n"
+    what = f"{old.strip()} -> {new.strip()}"
+    test = [str(subject["test"])] if subject.get("test") else []
+    return [_lane_survivor("sabotage", file, symbol, line, what, diff, test)]
+
+
+def _hollow_snapshot(root: Path, merge_base: str, files) -> str:
+    """Contents of the changed and covering files, plus their folders' file names."""
+    digest, folders = hashlib.sha256(merge_base.encode("utf-8")), set()
+    for name in sorted(set(files)):
+        folders.add((Path(root) / name).parent)
+        digest.update(f"\0{name}\0{_hollow_file_sha(root, name)}".encode("utf-8"))
+    for folder in sorted(folders):
+        try:
+            names = sorted(
+                n for n in os.listdir(folder) if not n.startswith(_HOLLOW_HIDDEN)
+            )
+        except OSError:
+            names = []
+        digest.update(("\0" + "/".join(names)).encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _hollow_cache(root: Path) -> Path:
+    from .ops_telemetry import _provenance_cache_dir
+
+    tag = hashlib.sha256(str(Path(root).resolve()).encode("utf-8")).hexdigest()[:16]
+    return _provenance_cache_dir() / f"hollow-{tag}.json"
+
+
+def read_hollow_run(root: Path) -> dict | None:
+    """The workspace's latest hollow-lane run, or None."""
+    try:
+        run = json.loads(_hollow_cache(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return run if isinstance(run, dict) and run.get("schema") == HOLLOW_SCHEMA else None
+
+
+def _hollow_file_sha(root: Path, name: str) -> str:
+    """Content hash; a line-ending-only change (an editor's revert) is no edit."""
+    try:
+        data = (Path(root) / name).read_bytes().replace(b"\r\n", b"\n")
+    except OSError:
+        return "-"
+    return hashlib.sha256(data).hexdigest()
+
+
+def _hollow_attempts(survivors: list[dict], previous: dict, attempt: bool):
+    """Failed test-fix attempts per surviving mutant; only verify_fix reruns count."""
+    earlier, counts, rows = previous.get("fix_attempts", {}), {}, []
+    for row in survivors:
+        count = int(earlier.get(row["mutant_id"], 0)) + int(attempt)
+        counts[row["mutant_id"]] = count
+        circuit = count >= _HOLLOW_MAX_FIX_ATTEMPTS
+        rows.append({**row, "fix_attempts": count, "circuit_open": circuit})
+    return rows, counts
+
+
+def _record_hollow_run(ctx: dict, stage: dict) -> dict:
+    """Cache this hollow run for the MCP hollow loop; return a short summary."""
+    from datetime import datetime, timezone
+
+    root, steps = ctx["root"], stage["steps"]
+    survivors = [row for step in steps for row in step.get("survivors", ())]
+    mutation = [step for step in steps if step["name"] == "mutation"]
+    complete = bool(mutation) and all(
+        s["state"] not in _HOLLOW_UNFINISHED for s in mutation
+    )
+    sources = [name for name in ctx["files"] if name in ctx["py"] + ctx["js"]]
+    previous = read_hollow_run(root) or {}
+    if previous.get("merge_base") != ctx["merge_base"]:
+        previous = {}
+    tests = {test.split("::")[0] for row in survivors for test in row["covering_tests"]}
+    files = sorted(set(ctx["files"]) | tests)
+    ids = {row["mutant_id"] for row in survivors}
+    rows, attempts = _hollow_attempts(
+        survivors, previous, ctx.get("hollow_attempt", False)
+    )
+    earlier = {row["mutant_id"] for row in previous.get("survivors", ())}
+    run = {
+        "schema": HOLLOW_SCHEMA,
+        "root": str(root),
+        "base": ctx["base"],
+        "merge_base": ctx["merge_base"],
+        "snapshot_sha": _hollow_snapshot(root, ctx["merge_base"], files),
+        "files": files,
+        "production": {
+            name: _hollow_file_sha(root, name)
+            for name in sources
+            if not _lane_is_test(name)
+        },
+        "observed_at": datetime.now(timezone.utc).isoformat(),
+        "state": stage["state"],
+        "complete": complete,
+        "verdict": stage["verdict"],
+        "survivor_count": len(survivors),
+        "survivors": rows[:_HOLLOW_KEEP],
+        "killed": sorted(earlier - ids) if complete else [],
+        "fix_attempts": attempts,
+    }
+    try:
+        cache = _hollow_cache(root)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(run, indent=1), encoding="utf-8")
+    except OSError as exc:
+        return {"snapshot_sha": run["snapshot_sha"], "cached": False, "error": str(exc)}
+    return {
+        "snapshot_sha": run["snapshot_sha"],
+        "survivors": len(survivors),
+        "cached": True,
+    }
+
+
+def _hollow_current(root: Path) -> tuple[dict, str]:
+    run = read_hollow_run(root)
+    if run is None:
+        raise HollowUnavailable(
+            f"No hollow-lane run for this workspace yet. Run `{HOLLOW_RERUN}` first."
+        )
+    return run, _hollow_snapshot(root, run["merge_base"], run["files"])
+
+
+def _hollow_next(state: str, rows: list[dict]) -> str:
+    stuck = [row["mutant_id"] for row in rows if row["circuit_open"]]
+    if stuck:
+        return (
+            f"{len(stuck)} mutant(s) survived {_HOLLOW_MAX_FIX_ATTEMPTS} fix attempts "
+            f"({', '.join(stuck)}): stop and ask a human."
+        )
+    return {
+        "incomplete": "The mutation step did not finish; install mutmut or StrykerJS, "
+        f"or read the verdict, then rerun `{HOLLOW_RERUN}`.",
+        "stale": "Files changed since this run. Call factory.verify_fix with this "
+        "snapshot_sha to rerun the hollow lane.",
+        "survivors": "Call factory.mutant_diff for each mutant_id, strengthen the "
+        "covering tests only, then call factory.verify_fix.",
+    }.get(state, "No surviving mutants in the changed functions.")
+
+
+def hollow_status(root: Path) -> dict:
+    """factory.hollow_status: the latest hollow run, and whether it is still current."""
+    run, current = _hollow_current(root)
+    rows = [{key: row[key] for key in _HOLLOW_SUMMARY} for row in run["survivors"]]
+    stale = current != run["snapshot_sha"]
+    state = "stale" if stale else "survivors" if rows else "clean"
+    state = state if run["complete"] or rows else "incomplete"
+    return {
+        "schema": "factory.hollow-status.v1",
+        "state": state,
+        "snapshot_sha": run["snapshot_sha"],
+        "stale": stale,
+        "observed_at": run["observed_at"],
+        "verdict": run["verdict"],
+        "survivor_count": run["survivor_count"],
+        "survivors": rows,
+        "killed": run["killed"],
+        "next_action": _hollow_next(state, rows),
+    }
+
+
+def hollow_mutant(root: Path, mutant_id: str, snapshot_sha: str) -> dict:
+    """factory.mutant_diff: one survivor's diff and tests, for a current snapshot."""
+    run, current = _hollow_current(root)
+    if snapshot_sha != run["snapshot_sha"] or current != snapshot_sha:
+        raise HollowUnavailable(
+            "That snapshot is no longer current. Call factory.hollow_status for the "
+            "latest snapshot_sha, or factory.verify_fix if you changed tests."
+        )
+    row = next((r for r in run["survivors"] if r["mutant_id"] == mutant_id), None)
+    if row is None:
+        raise HollowUnavailable(
+            f"{mutant_id} is not a survivor of this run. Call factory.hollow_status."
+        )
+    tests = ", ".join(row["covering_tests"]) or f"a test that calls {row['file']}"
+    return {
+        "schema": "factory.hollow-mutant.v1",
+        "snapshot_sha": snapshot_sha,
+        **row,
+        "instruction": f"Change tests only: make {tests} fail on this mutant. "
+        f"Do not edit {row['file']}; factory.verify_fix refuses production changes.",
+    }
+
+
+def hollow_verify(root: Path, snapshot_sha: str, mutant_ids=None) -> dict:
+    """factory.verify_fix: refuse production edits, rerun the lane, report kills."""
+    run = read_hollow_run(root)
+    if run is None or run["snapshot_sha"] != snapshot_sha:
+        raise HollowUnavailable(
+            "That snapshot is not the latest hollow run. Call factory.hollow_status."
+        )
+    changed = [
+        name
+        for name, sha in run["production"].items()
+        if _hollow_file_sha(root, name) != sha
+    ]
+    if changed:
+        raise HollowUnavailable(
+            f"Production file(s) changed since the hollow run: {', '.join(changed)}. "
+            "factory.verify_fix accepts test-only fixes: revert those edits, or "
+            f"rerun `{HOLLOW_RERUN}` to start a new run."
+        )
+    wanted = set(mutant_ids or [row["mutant_id"] for row in run["survivors"]])
+    result = run_lanes(root, run["base"], ["hollow"], attempt=True)
+    after = read_hollow_run(root) or {"survivors": [], "snapshot_sha": None}
+    alive = {row["mutant_id"]: row for row in after["survivors"]}
+    surviving = [
+        {k: alive[i][k] for k in _HOLLOW_SUMMARY} for i in sorted(wanted & set(alive))
+    ]
+    state = "survivors" if alive else "killed"
+    return {
+        "schema": "factory.hollow-verify.v1",
+        "state": state,
+        "snapshot_sha": after["snapshot_sha"],
+        "previous_snapshot_sha": snapshot_sha,
+        "verdict": result["verdict"],
+        "seconds": result["seconds"],
+        "killed": sorted(wanted - set(alive)),
+        "surviving": surviving,
+        "new_survivors": sorted(
+            set(alive) - {r["mutant_id"] for r in run["survivors"]}
+        ),
+        "next_action": _hollow_next(state, list(alive.values())),
+    }
+
+
+def _lane_oracles(ctx: dict) -> dict:
+    """CF's review-audit oracle checks, on changed test functions only."""
+    from . import review_audits
+
+    tests = [name for name in ctx["py"] if _lane_is_test(name)]
+    if not tests:
+        return _lane_na("hollow tests", "no changed Python tests to audit")
+    root, found = ctx["root"], []
+    for name in tests:
+        spans = [range(a, b + 1) for *_, a, b in _lane_changed_functions(ctx, name)]
+        try:
+            tree = ast.parse(_lane_read(root / name), filename=name)
+            rows = review_audits._security_scan_tree(root, root / name, tree)
+        except (SyntaxError, ValueError, RecursionError):
+            continue
+        found += [
+            (_LANE_ORACLE_CODES[row["code"]], f"{name}:{row.get('line')}", row)
+            for row in rows
+            if row.get("code") in _LANE_ORACLE_CODES
+            and any(row.get("line") in span for span in spans)
+        ]
+    tool = "factory review audits"
+    if not found:
+        detail = f"{len(tests)} changed test file(s) assert on results"
+        return _lane_step("hollow tests", "pass", detail, tool=tool)
+    state = "fail" if any(level == "fail" for level, *_ in found) else "warn"
+    shown = "; ".join(f"{where} {row['code']}" for _, where, row in found[:5])
+    return _lane_step("hollow tests", state, shown, tool=tool)
+
+
+# Stage 3: security ----------------------------------------------------------
+
+
+def _lane_security(ctx: dict) -> list[dict]:
+    return _lane_units(
+        ctx,
+        (
+            ("semgrep", lambda: [_lane_semgrep(ctx)]),
+            ("fast-checks", lambda: [_lane_fast_checks(ctx)]),
+        ),
+    )
+
+
+def _lane_semgrep(ctx: dict) -> dict:
+    root = ctx["root"]
+    exe = _lane_tool(root, "semgrep")
+    if exe is None:
+        return _lane_missing("semgrep", "semgrep")
+    argv = [exe, "scan", "--baseline-commit", ctx["merge_base"], "--error", "--quiet"]
+    for config in (".semgrep.yml", ".semgrep.yaml", ".semgrep"):
+        if (root / config).exists():
+            argv += ["--config", config]
+            break
+    return _lane_exec(ctx, "semgrep", argv)
+
+
+def _lane_fast_checks(ctx: dict) -> dict:
+    from .security_sensors.fast_checks import run_fast_checks
+
+    if not ctx["files"]:
+        return _lane_na("fast checks", "no changed files")
+    root, started = ctx["root"], time.monotonic()
+    captured = {name: sha256_hex((root / name).read_bytes()) for name in ctx["files"]}
+    report = run_fast_checks(root, patterns=True, deps=False, captured=captured)
+    seconds, tool = time.monotonic() - started, "factory fast checks"
+    rows = report.get("findings") or []
+    if not rows:
+        detail = f"no findings in {len(captured)} changed file(s)"
+        return _lane_step("fast checks", "pass", detail, seconds, tool)
+    shown = "; ".join(
+        f"{row.get('path')}:{row.get('line')} {row.get('rule_id')}" for row in rows[:5]
+    )
+    state = "fail" if any(r.get("severity") == "error" for r in rows) else "warn"
+    return _lane_step("fast checks", state, shown, seconds, tool)
+
+
+# Orchestration, output, receipt and hooks ------------------------------------
+
+_LANE_RUNNERS = {
+    "lint": _lane_fast,
+    "hollow": _lane_anti_hollow,
+    "security": _lane_security,
+}
+
+
+def _lane_stage(stage: str, steps: list[dict], seconds: float, strict: bool) -> dict:
+    """One plain-English verdict for a stage from its step states."""
+    title, target = _LANE_TITLES[stage], _LANE_TARGET_SECONDS[stage]
+    skipped = [s for s in steps if s["state"] == "skip"]
+    failed = [s for s in steps if s["state"] in _LANE_FAILING]
+    failed += skipped if strict else []
+    verdict = f"{title} {'failed' if failed else 'passed'} in {seconds:.1f} s"
+    verdict += f" (target under {target} s)"
+    if failed:
+        reasons = [
+            f"{s['name']} {'skipped (--strict)' if s['state'] == 'skip' else s['state']}"
+            for s in failed
+        ]
+        verdict += ": " + ", ".join(reasons)
+    elif skipped:
+        verdict += f"; {len(skipped)} check(s) skipped"
+    if seconds > target:
+        verdict += f". Over the {target} s target"
+    return {
+        "stage": stage,
+        "title": title,
+        "state": "fail" if failed else "pass",
+        "seconds": round(seconds, 2),
+        "target_seconds": target,
+        "over_target": seconds > target,
+        "verdict": verdict + ".",
+        "steps": steps,
+    }
+
+
+def _lane_not_run(stage: str, blocked: str) -> dict:
+    title = _LANE_TITLES[stage]
+    return {
+        "stage": stage,
+        "title": title,
+        "state": "not-run",
+        "seconds": 0,
+        "target_seconds": _LANE_TARGET_SECONDS[stage],
+        "over_target": False,
+        "verdict": f"{title} did not run because {blocked} failed.",
+        "steps": [],
+    }
+
+
+def lane_context(root: Path, base: str) -> dict:
+    """The diff every stage reads: changed files, lines and their languages."""
+    root = Path(root).resolve()
+    diff = _lane_diff(root, base)
+    files = diff["files"]
+    return {
+        **diff,
+        "root": root,
+        "timeout": _LANE_TOOL_TIMEOUT["lint"],
+        "py": [name for name in files if Path(name).suffix in _LANE_PY],
+        "js": [name for name in files if Path(name).suffix in _LANE_JS],
+    }
+
+
+def _lane_run_stages(ctx: dict, stages, strict: bool) -> list[dict]:
+    """Each selected stage in order; a failed stage blocks the later ones."""
+
+    results, blocked = [], None
+    for stage, runner in _LANE_RUNNERS.items():
+        if stages and stage not in stages:
+            continue
+        if blocked:
+            results.append(_lane_not_run(stage, blocked))
+            continue
+        ctx["timeout"], started = _LANE_TOOL_TIMEOUT[stage], time.monotonic()
+        steps = runner(ctx)
+        record = _lane_stage(stage, steps, time.monotonic() - started, strict)
+        results.append(record)
+        blocked = record["title"] if record["state"] == "fail" else None
+    return results
+
+
+def _lane_hollow_record(ctx: dict, results: list[dict]) -> dict:
+    """Cache a hollow run for the MCP loop; partial runs keep the last full one."""
+    hollow = [r for r in results if r["stage"] == "hollow" and r["state"] != "not-run"]
+    if not hollow or not _lane_wants(ctx, "mutation"):
+        return {}
+    return {"hollow": _record_hollow_run(ctx, hollow[0])}
+
+
+def run_lanes(
+    root: Path, base: str, stages=None, strict=False, attempt=False, units=None
+) -> dict:
+    """Run the selected diff-scoped gates in order and stop after a failure."""
+
+    began = time.monotonic()
+    ctx = {**lane_context(root, base), "hollow_attempt": attempt}
+    ctx["units"] = frozenset(units) if units else None
+    results = _lane_run_stages(ctx, stages, strict)
+    failed = any(record["state"] == "fail" for record in results)
+    return {
+        **_lane_hollow_record(ctx, results),
+        "schema": LANES_SCHEMA,
+        "base": base,
+        "merge_base": ctx["merge_base"],
+        "changed_files": ctx["files"],
+        "strict": strict,
+        "units": sorted(ctx["units"]) if ctx["units"] else "all",
+        "verdict": "FAIL" if failed else "PASS",
+        "seconds": round(time.monotonic() - began, 2),
+        "stages": results,
+    }
+
+
+def _lane_render(result: dict) -> str:
+    lines = [
+        f"factory check lanes: {len(result['changed_files'])} changed file(s) "
+        f"since {result['base']} ({result['merge_base'][:12]})"
+    ]
+    for stage in result["stages"]:
+        lines.append(stage["verdict"])
+        for step in stage["steps"]:
+            detail = step["detail"].replace("\n", "\n           ")
+            lines.append(f"  {step['state']:>7}  {step['name']}: {detail}")
+    if result.get("units", "all") != "all":
+        lines.append(f"Selected units: {', '.join(result['units'])}")
+    lines.append(f"Verdict: {result['verdict']} in {result['seconds']:.1f} s")
+    if result.get("receipt"):
+        lines.append(f"Receipt: {result['receipt']['path']}")
+    return "\n".join(lines)
+
+
+def _lane_receipt_path(root: Path, relative: str) -> Path:
+    path = (root / relative).resolve()
+    inside = path.is_relative_to(root) and ".git" not in path.relative_to(root).parts
+    if not inside or path.suffix != ".json":
+        raise ValueError("--receipt must be a .json path in the workspace, not .git")
+    if path.exists():
+        try:
+            schema = json.loads(path.read_text(encoding="utf-8")).get("schema")
+        except (OSError, ValueError, AttributeError):
+            schema = None
+        if schema != "factory.check-lanes.receipt.v1":
+            raise ValueError(f"{relative} exists and is not a check-lanes receipt")
+    return path
+
+
+def _lane_write_receipt(root: Path, relative: str, result: dict) -> dict:
+    from . import canonical_sha, sha256_hex
+
+    path = _lane_receipt_path(root, relative)
+    body = {
+        **result,
+        "schema": "factory.check-lanes.receipt.v1",
+        "head": _lane_git(root, "rev-parse", "HEAD").strip(),
+        "file_sha256": {
+            name: sha256_hex((root / name).read_bytes())
+            for name in result["changed_files"]
+            if (root / name).is_file()
+        },
+    }
+    body["sha256"] = canonical_sha(body)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(body, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return {"path": path.relative_to(root).as_posix(), "sha256": body["sha256"]}
+
+
+def _lane_lines(text: str, newline: str) -> list[str]:
+    """Split on the file's own newline only, unlike str.splitlines()."""
+    lines = text.split(newline) if text else []
+    return lines[:-1] if lines and lines[-1] == "" else lines
+
+
+def _lane_hook_block(lines: list[str], text: str, hook: str):
+    """Start and end line of a top-level block-style ``hook:`` key."""
+    header = re.compile(rf"^{re.escape(hook)}\s*:\s*(#.*)?$")
+    start = next((i for i, line in enumerate(lines) if header.match(line)), None)
+    if start is None:
+        if re.search(rf"(?m)^{re.escape(hook)}\s*:", text):
+            raise ValueError(f"{hook} uses inline YAML; add the job by hand")
+        return None
+    later = range(start + 1, len(lines))
+    end = next(
+        (j for j in later if lines[j].strip() and not lines[j][0].isspace()),
+        len(lines),
+    )
+    return start, end
+
+
+def _lane_hook_insert(text: str, hook: str, name: str, command: str) -> str:
+    """Add one command under ``hook.commands`` without touching other lines."""
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = _lane_lines(text, newline)
+    block = _lane_hook_block(lines, text, hook)
+    if block is None:
+        gap = [""] if lines and lines[-1].strip() else []
+        added = [f"{hook}:", "  commands:", f"    {name}:", f"      run: {command}"]
+        return newline.join(lines + gap + added) + newline
+    start, end = block
+    body = [j for j in range(start + 1, end) if lines[j].strip()]
+    depth = {j: len(lines[j]) - len(lines[j].lstrip()) for j in body}
+    indent = min(depth.values(), default=2)
+    commands = re.compile(rf"^ {{{indent}}}commands\s*:\s*(#.*)?$")
+    at = next((j for j in body if commands.match(lines[j])), None)
+    if at is None:
+        pad = " " * indent
+        new = [f"{pad}commands:", f"{pad * 2}{name}:", f"{pad * 3}run: {command}"]
+        lines[start + 1 : start + 1] = new
+    else:
+        child = next((depth[j] for j in body if j > at and depth[j] > indent), None)
+        child = child or indent * 2
+        step = max(child - indent, 2)
+        new = [f"{' ' * child}{name}:", f"{' ' * (child + step)}run: {command}"]
+        lines[at + 1 : at + 1] = new
+    return newline.join(lines) + newline
+
+
+def _lane_hook_config(root: Path) -> Path:
+    for name in _LANE_HOOK_FILES:
+        if (root / name).is_file():
+            return root / name
+    for name in _LANE_OTHER_HOOK_FILES:
+        if (root / name).is_file():
+            raise ValueError(f"{name} is not YAML; add the jobs to it by hand")
+    return root / _LANE_HOOK_FILES[0]
+
+
+def _lane_yaml(text: str, name: str):
+    import yaml
+
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{name} is not valid YAML: {exc}") from exc
+
+
+def _lane_hook_merge(before: dict, original: str) -> tuple[dict, str, list[str]]:
+    """Add each missing job to the parsed config and to its text."""
+
+    expected, text, added = copy.deepcopy(before), original, []
+    for hook, name, command in _LANE_HOOKS:
+        section = expected.get(hook)
+        section = section if isinstance(section, dict) else {}
+        commands = section.get("commands")
+        commands = commands if isinstance(commands, dict) else {}
+        if name in commands:
+            continue
+        expected[hook] = {**section, "commands": {**commands, name: {"run": command}}}
+        text = _lane_hook_insert(text, hook, name, command)
+        added.append(f"{hook}.{name}")
+    return expected, text, added
+
+
+def install_lane_hooks(root: Path) -> dict:
+    """Merge the two jobs into any existing Lefthook config; never overwrite it."""
+    root = Path(root).resolve()
+    path = _lane_hook_config(root)
+    # Bytes, not read_text: universal newlines would hide CRLF line endings.
+    original = path.read_bytes().decode("utf-8") if path.is_file() else ""
+    before = _lane_yaml(original, path.name) or {}
+    if not isinstance(before, dict):
+        raise ValueError(f"{path.name} is not a YAML mapping")
+    expected, text, added = _lane_hook_merge(before, original)
+    # The edit must add exactly our jobs; anything else means a layout we
+    # cannot edit safely, so the file is left as it was.
+    if added and _lane_yaml(text, path.name) != expected:
+        raise ValueError(
+            f"{path.name} could not be merged safely; add the jobs by hand"
+        )
+    if added:
+        path.write_text(text, encoding="utf-8", newline="")
+    return {
+        "schema": "factory.check-hooks.v1",
+        "path": path.relative_to(root).as_posix(),
+        "added": added,
+        "state": "UPDATED" if added else "UNCHANGED",
+        "next_action": "run `lefthook install` to activate the hooks",
+    }
+
+
+def _lane_hooks_text(result: dict) -> str:
+    text = f"{result['path']}: {result['state'].lower()}"
+    text += "".join(f"\n  added {job}" for job in result["added"])
+    return text + f"\nNext: {result['next_action']}"
+
+
+def _lane_print(text: str, stream=None) -> None:
+    """Print tool output on any console encoding instead of crashing."""
+    stream = stream or sys.stdout
+    encoding = getattr(stream, "encoding", None) or "utf-8"
+    print(text.encode(encoding, "replace").decode(encoding), file=stream)
+
+
+_LANE_UNITS = {
+    "lint": ("lint", "format", "types"),
+    "hollow": ("coverage", "mutation", "oracles"),
+    "security": ("semgrep", "fast-checks"),
+}
+_LANE_CHOICES = "; ".join(f"{lane} = {','.join(u)}" for lane, u in _LANE_UNITS.items())
+
+
+def _lane_names(value: object, source: str) -> set[str]:
+    """Lane or unit names from a comma list or a TOML list, expanded to units."""
+    names = value.split(",") if isinstance(value, str) else value
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise ValueError(f"{source} must list lane or unit names")
+    names = [name.strip() for name in names if name.strip()]
+    known = {unit for units in _LANE_UNITS.values() for unit in units}
+    unknown = sorted(set(names) - known - set(_LANE_UNITS))
+    if unknown:
+        raise ValueError(
+            f"unknown lane {','.join(unknown)!r} in {source}; "
+            f"choose from {_LANE_CHOICES}"
+        )
+    return {unit for name in names for unit in _LANE_UNITS.get(name, (name,))}
+
+
+def _lane_defaults(root: Path) -> dict:
+    """The team default from factory.toml [check]: lanes and skip lists."""
+    file = Path(root) / "factory.toml"
+    if not file.is_file():
+        return {}
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:  # pragma: no cover - Python 3.10 ships tomli as a dependency
+        import tomli as tomllib
+
+    try:
+        check = tomllib.loads(file.read_text(encoding="utf-8-sig")).get("check", {})
+    except (tomllib.TOMLDecodeError, UnicodeError) as exc:
+        raise ValueError(f"factory.toml is not valid TOML: {exc}") from exc
+    if not isinstance(check, dict) or set(check) - {"lanes", "skip"}:
+        raise ValueError("factory.toml [check] supports lanes and skip")
+    return check
+
+
+def _lane_selection(args: Any) -> tuple[list[str], list[str]] | None:
+    """(lanes, units) to run; None means hooks only. Flags win over factory.toml."""
+    if not (args.diff or args.lanes):
+        return None
+    defaults = _lane_defaults(Path(args.root)) if hasattr(args, "root") else {}
+    picked = args.lanes or defaults.get("lanes", list(_LANE_UNITS))
+    skip = getattr(args, "skip", None)
+    skip = defaults.get("skip", []) if skip is None else skip
+    units = _lane_names(picked, "--lanes") - _lane_names(skip, "--skip")
+    if not units:
+        raise ValueError(f"nothing left to run; choose from {_LANE_CHOICES}")
+    lanes = [lane for lane, own in _LANE_UNITS.items() if units.intersection(own)]
+    return lanes, sorted(units)
+
+
+def _lane_outcome(args: Any, root: Path) -> tuple[dict | None, dict | None]:
+    """Install hooks and/or run the lanes; a None result means hooks only."""
+    selection = _lane_selection(args)
+    if selection is None and not args.install_hooks:
+        raise ValueError("give --diff, --lanes or --install-hooks")
+    hooks = install_lane_hooks(root) if args.install_hooks else None
+    if selection is None:
+        return None, hooks
+    lanes, units = selection
+    full = units == sorted(u for own in _LANE_UNITS.values() for u in own)
+    base = args.since or _LANE_DEFAULT_BASE
+    result = run_lanes(root, base, lanes, args.strict, units=None if full else units)
+    if hooks:
+        result["hooks"] = hooks
+    if args.receipt:
+        result["receipt"] = _lane_write_receipt(root, args.receipt, result)
+    return result, hooks
+
+
+def _lane_output(args: Any, result: dict | None, hooks: dict | None) -> str:
+    if args.json:
+        return json.dumps(hooks if result is None else result, indent=2)
+    if result is None:
+        return _lane_hooks_text(hooks)
+    text = _lane_render(result)
+    return _lane_hooks_text(hooks) + "\n" + text if hooks else text
+
+
+def run_check_lanes(args: Any) -> int:
+    """Entry point for ``factory check --diff``, ``--lanes`` and ``--install-hooks``."""
+    root = Path(args.root).resolve()
+    try:
+        result, hooks = _lane_outcome(args, root)
+    except (OSError, ValueError, ImportError) as exc:
+        message = json.dumps(
+            {"schema": "factory.check-lanes.error.v1", "message": str(exc)}
+        )
+        _lane_print(message if args.json else f"check lanes failed: {exc}", sys.stderr)
+        return 2
+    _lane_print(_lane_output(args, result, hooks))
+    return 0 if result is None or result["verdict"] == "PASS" else 1

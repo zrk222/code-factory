@@ -8,14 +8,28 @@ result safe to invoke from an IDE action or a read-only MCP tool.
 
 from __future__ import annotations
 
+import tokenize
+import re
+import io
+import ast
 from hashlib import sha256
 import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 import platform as platform_module
-from typing import Mapping
-from . import CodedError
+from typing import Any, Mapping
+from collections import Counter
+import stat
+from .protocol import POLYGLOT_SUFFIXES
+from .runtime_audit_common import _linked_entry
+from . import compat_sha as _sha
+from . import CodedError, fast_ast_nodes
+from .proof_reuse import (
+    safe_edit_shapes,
+    _context_digests as _context_digests,
+    stale_contexts,
+)
 
 
 WORKSPACE_ADVISOR_SCHEMA = "factory.workspace_advisor.v1"
@@ -24,23 +38,8 @@ MAX_FILES = 20_000
 MAX_LARGE_FILES = 20
 MAX_TOP_LEVEL_DIRECTORIES = 20
 _SKIP_DIRECTORY_NAMES = {".git"}
-_GENERATED_DIRECTORY_NAMES = {
-    "build",
-    "dist",
-    "out",
-    "target",
-    ".next",
-    ".nuxt",
-    "coverage",
-}
-_DEPENDENCY_DIRECTORY_NAMES = {
-    "node_modules",
-    ".venv",
-    "venv",
-    "vendor",
-    ".gradle",
-    ".m2",
-}
+_GENERATED_DIRECTORY_NAMES = set(".next .nuxt build coverage dist out target".split())
+_DEPENDENCY_DIRECTORY_NAMES = set(".gradle .m2 .venv node_modules vendor venv".split())
 _IDE_DIRECTORY_NAMES = {".idea", ".fleet"}
 _MANIFESTS = {
     "pyproject.toml": "python",
@@ -54,6 +53,35 @@ _MANIFESTS = {
     "Cargo.toml": "rust",
     "*.sln": "dotnet",
 }
+
+
+def _manifest_paths(root: Path) -> list[str]:
+    names = set(
+        (
+            "build.gradle build.gradle.kts cargo.lock cargo.toml "
+            "composer.json composer.lock gemfile.lock go.mod go.sum "
+            "package-lock.json package.json pipfile.lock pnpm-lock.yaml "
+            "poetry.lock pom.xml pyproject.toml requirements.lock uv.lock "
+            "yarn.lock"
+        ).split()
+    )
+    ignored = {".git", ".factory", ".venv", "venv", "node_modules", "dist", "build"}
+    found: list[str] = []
+    for directory, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = sorted(
+            name
+            for name in dirnames
+            if name not in ignored and not (Path(directory) / name).is_symlink()
+        )
+        for name in sorted(filenames):
+            key = name.lower()
+            if key in names or (
+                key.startswith("requirements") and key.endswith(".txt")
+            ):
+                path = Path(directory) / name
+                if not path.is_symlink():
+                    found.append(path.relative_to(root).as_posix())
+    return sorted(found)
 
 
 class WorkspaceAdvisorError(CodedError):
@@ -473,3 +501,495 @@ def write_workspace_advisor_artifacts(
     return {
         name: path.relative_to(workspace).as_posix() for name, path in paths.items()
     }
+
+
+_INVENTORY_IGNORED_DIRS = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".factory",
+        ".venv",
+        "venv",
+        "node_modules",
+        "dist",
+        "build",
+        "__pycache__",
+    }
+)
+
+
+def _inventory_policy_entry(path, relative):
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        return {"path": relative, "reason_code": _inventory_failure(exc)}
+    if _linked_entry(info):
+        return {"path": relative, "reason_code": "linked"}
+    if not stat.S_ISREG(info.st_mode):
+        return {"path": relative, "reason_code": "nonregular"}
+    return {"path": relative, "bytes": info.st_size}
+
+
+def _inventory_failure(exc):
+    if isinstance(exc, PermissionError):
+        return "permission"
+    return "missing" if isinstance(exc, FileNotFoundError) else "read_error"
+
+
+def _inventory_dirs(base, workspace, dirs, policy):
+    selected = []
+    for name in sorted(dirs):
+        path = base / name
+        code = "excluded" if name in _INVENTORY_IGNORED_DIRS else None
+        if not code:
+            try:
+                if not _linked_entry(path.lstat()):
+                    selected.append(name)
+                    continue
+                code = "linked"
+            except OSError as exc:
+                code = _inventory_failure(exc)
+        if policy is not None and name not in {".factory", ".git"}:
+            policy.append(
+                {
+                    "path": path.relative_to(workspace).as_posix(),
+                    "reason_code": code,
+                    "directory": True,
+                }
+            )
+    return selected
+
+
+def _workspace_inventory(
+    workspace: Path, *, limit: int = 10_000, policy=None, supporting_inputs=()
+) -> dict[str, Any]:
+    """Collect only relative file metadata for an immediate, safe assessment."""
+    rows: list[dict[str, Any]] = []
+    truncated = False
+
+    def inaccessible(exc):
+        if policy is not None:
+            rel = Path(exc.filename or workspace).relative_to(workspace).as_posix()
+            policy.append(
+                {"path": rel, "reason_code": _inventory_failure(exc), "directory": True}
+            )
+
+    for directory, dirnames, filenames in os.walk(
+        workspace, followlinks=False, onerror=inaccessible
+    ):
+        base = Path(directory)
+        dirnames[:] = _inventory_dirs(base, workspace, dirnames, policy)
+        for name in sorted(filenames):
+            if base == workspace and name == ".git":
+                continue
+            path = base / name
+            relative = path.relative_to(workspace).as_posix()
+            if relative in supporting_inputs:
+                continue
+            entry = _inventory_policy_entry(path, relative)
+            if policy is not None:
+                policy.append(entry)
+            rows.append({"path": entry["path"], "bytes": entry.get("bytes", 0)})
+            if len(rows) >= limit:
+                truncated = True
+                break
+        if truncated:
+            break
+    suffixes = {"python": (".py",), **POLYGLOT_SUFFIXES, "docs": (".md", ".rst")}
+    totals = Counter(
+        "." + row["path"].rpartition(".")[2].lower()
+        for row in rows
+        if "." in row["path"]
+    )
+    counts = {
+        lang: sum(totals[ext] for ext in group) for lang, group in suffixes.items()
+    }
+    return {
+        "state": "ASSESSED" if rows else "INCOMPLETE",
+        "files_discovered": len(rows),
+        "files_truncated": truncated,
+        "file_types": counts,
+        "inventory_sha256": _sha(rows),
+        "scope": "relative file names and byte sizes only; source contents were not read",
+    }
+
+
+def _comment_append(data, old, new):
+    """Prove the old source is intact and no executable or type syntax changed."""
+    size = old["bytes"]
+    if not data or not 0 < len(data) - size <= 4096 or len(data) > 262144:
+        return False
+    prefix = data[:size]
+    if (
+        not prefix.endswith(b"\n")
+        or sha256(prefix).hexdigest() != old["sha256"]
+        or sha256(data).hexdigest() != new["sha256"]
+        or not re.fullmatch(
+            rb"(?:[ \t]*(?:#[ \t]+[a-zA-Z0-9 _-]+)?\r?\n)+", data[size:]
+        )
+    ):
+        return False
+
+    def syntax(source):
+        return ast.dump(ast.parse(source, type_comments=True), include_attributes=True)
+
+    try:
+        return syntax(prefix) == syntax(data)
+    except (SyntaxError, ValueError, RecursionError, LookupError):
+        return False
+
+
+def _unretained_source(root, relative):
+    """Use the scanner's bounded reader when the workspace exceeds retention."""
+    from .review_audits import _security_source_bytes
+
+    try:
+        return _security_source_bytes(root, relative)
+    except (OSError, ValueError):
+        return None
+
+
+def _only_comment_appends(previous, prescan):
+    if not prescan:
+        return False
+    root, _, (contents, current, _, safe), _ = prescan
+    if not safe or len(previous) != len(current):
+        return False
+    changed = False
+    for old, new in zip(previous, current, strict=True):
+        if old["path"] != new["path"]:
+            return False
+        if old != new:
+            path = new["path"]
+            data = (
+                contents.get(root / path)
+                if contents
+                else _unretained_source(root, path)
+            )
+            if not _comment_append(data, old, new):
+                return False
+            changed = True
+    return changed
+
+
+def _comment_projection(before, after, data, prior, *, comment_only=True):
+    """AST identity preserves SQL facts only while raw driver signals also match."""
+    from .intent_quality import _DB_SIGNALS
+
+    region = data[before["bytes"] :] if comment_only else data
+    if any(signal in region for signal in _DB_SIGNALS):
+        return None
+    graph = dict(prior)
+    if graph.pop("graph_digest") != _sha(graph):
+        return None
+    manifest = [dict(row) for row in graph["source_manifest"]]
+    for row in manifest:
+        if row["path"] == before["path"]:
+            if row["sha256"] != before["sha256"] or row["size"] != before["bytes"]:
+                return None
+            row.update(sha256=after["sha256"], size=after["bytes"])
+    graph["source_manifest"] = manifest
+    graph["graph_digest"] = _sha(graph)
+    return graph
+
+
+def _parse_utf8_tree(data):
+    try:
+        data.decode("utf-8")
+        return ast.parse(data)
+    except (SyntaxError, ValueError, RecursionError, LookupError):
+        return None
+
+
+def _inert_single_edit(saved, inputs, shapes):
+    """Validate a single clean-file comment append or unshadowed print-literal edit."""
+    root, _, (contents, sources, _, safe), _ = inputs
+    if not safe or len(saved["sources"]) != len(sources):
+        return None
+    edits = [(a, b) for a, b in zip(saved["sources"], sources, strict=True) if a != b]
+    if len(edits) != 1:
+        return None
+    old, new = edits[0]
+    rel = new["path"]
+    if old["path"] != rel or any(f["path"] == rel for f in saved["findings"]):
+        return None
+    data = contents.get(root / rel) if contents else _unretained_source(root, rel)
+    if data is None or sha256(data).hexdigest() != new["sha256"]:
+        return None
+    comment_only = _comment_append(data, old, new)
+    if (tree := _parse_utf8_tree(data)) is None:
+        return None
+    path = root / rel
+    new_shapes = _return_shapes(root, {path: data}, {path: tree}) if shapes else {}
+    prior = (shapes or {}).get(rel)
+    # A single-file refresh cannot establish that other files leave print intact.
+    if comment_only and rel in new_shapes:
+        if not (
+            isinstance(prior, (list, tuple))
+            and len(prior) == len(new_shapes[rel])
+            and type(prior[1]) is str
+            and re.fullmatch("[0-9a-f]{64}", prior[1])
+        ):
+            new_shapes[rel] = (new_shapes[rel][0], None, *new_shapes[rel][2:])
+    elif not comment_only and _shape_match_kind(prior, new_shapes.get(rel)) != "prt":
+        return None
+    return root, sources, old, new, rel, data, tree, comment_only, new_shapes
+
+
+def _comment_observations(saved, inputs, shapes, digests):
+    """Reuse observations only for one proven inert append or print literal edit."""
+    if not inputs or "selected_defect_policy" in saved:
+        return None
+    if saved.get("finding_conservation", {}).get("state") != "PASS":
+        return None
+    if (matched := _inert_single_edit(saved, inputs, shapes)) is None:
+        return None
+    root, sources, old, new, relative, data, tree, comment_only, new_shapes = matched
+    from . import review_audits as audit
+    from .audit_action_refs import _finish_security_scan_seal, _security_scan_hash
+
+    digests.pop(relative, None)
+    path = root / relative
+    source_text = data.decode("utf-8")
+    tree._oracle_source_sha256 = new["sha256"]
+    tree._oracle_source_lines = source_text.splitlines()
+    if audit._security_scan_tree(root, path, tree, source_text=source_text):
+        return None
+    if not comment_only and audit.contracts.implementation_findings(
+        relative, tree, data, {}
+    ):
+        return None
+    if shapes and relative in shapes:
+        shapes.pop(relative)
+        shapes.update(new_shapes)
+    db = _comment_projection(
+        old, new, data, saved["database_context"], comment_only=comment_only
+    )
+    if db is None:
+        return None
+    report = dict(saved, sources=sources, database_context=db)
+    if old["sha256"] in json.dumps(report):
+        return None
+    report["source_manifest_sha256"] = _security_scan_hash(
+        {k: report[k] for k in ("sources", "oracle_context", "database_context")},
+        ensure_ascii=False,
+    )
+    result = _finish_security_scan_seal(audit, report, {}, [], [])
+    return result if result["finding_conservation"]["state"] == "PASS" else None
+
+
+def _return_shapes(root, retained, snapshots):
+    """Bind every byte except proven-inert return digits or plain print literals."""
+    return safe_edit_shapes(root, retained, snapshots, reader=_unretained_source)
+
+
+def _index_import_names(names, relative, reverse, pending):
+    for name in names:
+        for part in (name or "").split("."):
+            if part in {"*", "importlib", "__import__", "runpy"}:
+                pending.append(relative)
+            elif part:
+                reverse.setdefault(part.casefold(), set()).add(relative)
+
+
+def _return_dependencies(tree, relative, reverse, pending, decorated):
+    """Index possible module references and invalidate ambiguous imports."""
+    for node in fast_ast_nodes(tree):
+        if getattr(node, "decorator_list", None):
+            decorated.add(relative)
+        if isinstance(node, ast.ImportFrom) and node.level:
+            # A relative import can resolve through any enclosing package initializer.
+            pending.append(relative)
+        elif isinstance(node, (ast.alias, ast.ImportFrom)):
+            name = node.name if isinstance(node, ast.alias) else node.module
+            _index_import_names((name,), relative, reverse, pending)
+        elif isinstance(node, ast.Attribute):
+            reverse.setdefault(node.attr.casefold(), set()).add(relative)
+            if node.attr in {"__import__", "import_module", "modules", "load_module"}:
+                pending.append(relative)
+        elif isinstance(node, ast.Name) and node.id in {
+            "__import__",
+            "exec",
+            "eval",
+            "getattr",
+            "globals",
+            "locals",
+            "vars",
+        }:
+            pending.append(relative)
+
+
+def _shape_match_kind(old_shape, new_shape):
+    """Match the same schema and only reuse complete fingerprints."""
+    if type(old_shape) is str:
+        return "ret" if old_shape and old_shape == new_shape else None
+    if not all(isinstance(s, (list, tuple)) for s in (old_shape, new_shape)):
+        return None
+    if len(old_shape) != len(new_shape) or len(old_shape) not in (2, 3):
+        return None
+    for i, kind in ((1, "prt"), (0, "ret"), (2, "body")):
+        if i < len(old_shape) and old_shape[i] == new_shape[i]:
+            pattern = "[0-9a-f]{32}" if i == 2 else "[0-9a-f]{64}"
+            if type(old_shape[i]) is str and re.fullmatch(pattern, old_shape[i]):
+                return kind
+    return None
+
+
+def _return_peers(
+    previous, shapes, prescan, sources, snapshots, old_ctx=None, new_ctx=None
+):
+    """Propagate changes to code and context through the same reverse import graph."""
+    if not previous or not shapes or not prescan:
+        return set()
+    root, _, (_, current, _, safe), _ = prescan
+    edits = [b["path"] for a, b in zip(sources, current, strict=True) if a != b]
+    if not safe or len(edits) != 1:
+        return set()
+    changed = edits[0]
+    kind = _shape_match_kind(previous.get(changed), shapes.get(changed))
+    if not kind or any(snapshots.get(root / row["path"]) is None for row in current):
+        return set()
+    reverse, peers, pending, decorated = {}, set(), list(edits), set()
+    for path, tree in snapshots.items():
+        relative = path.relative_to(root).as_posix()
+        peers.add(relative)
+        _return_dependencies(tree, relative, reverse, pending, decorated)
+    pending.extend(decorated)
+    if kind == "body" or old_ctx is not None or new_ctx is not None:
+        pending.extend(stale_contexts(peers, old_ctx, new_ctx))
+    while pending:
+        relative = pending.pop()
+        if relative in peers:
+            peers.remove(relative)
+            path = Path(relative)
+            key = path.parent.name if path.name == "__init__.py" else path.stem
+            pending.extend(reverse.pop(key.casefold(), ()))
+    return peers
+
+
+def _local_python_reuse(saved, reused, matches_test, prescan, previous, old_ctx=None):
+    """Reuse clean rows when project syntax is unchanged or the row stands alone."""
+    flagged = {row["path"] for row in saved["findings"]}
+    clean = {row["path"]: row for row in saved["sources"] if row["path"] not in flagged}
+    equivalent = _only_comment_appends(saved["sources"], prescan)
+    blocked = (ast.Import, ast.ImportFrom, ast.ClassDef, ast.Attribute, ast.Call)
+    sources = saved["sources"]
+    peers, stale = set(), set()
+
+    def prepare(shapes, snapshots, new_ctx=None):
+        nonlocal peers, stale
+        if not equivalent:
+            args = previous, shapes, prescan, sources, snapshots
+            peers = _return_peers(*args, old_ctx, new_ctx)
+            stale = set(stale_contexts(clean, old_ctx, new_ctx))
+        return lookup
+
+    def lookup(relative, data, tree, patterns):
+        binding = clean.get(relative)
+        if (
+            not binding
+            or getattr(tree, "_oracle_source_sha256", None) != binding["sha256"]
+            or Path(relative).name == "conftest.py"
+            or matches_test(relative, patterns["python_files"])
+        ):
+            return None
+        # Outside the proven independent set, preserve the standalone rule.
+        if relative not in peers:
+            if relative in stale:
+                return None
+            if any(
+                getattr(n, "decorator_list", None)
+                or (not equivalent and isinstance(n, blocked))
+                for n in ast.walk(tree)
+            ):
+                return None
+        if data is None and prescan and not prescan[2][0]:
+            data = _unretained_source(prescan[0], relative)
+        if data is None or sha256(data).hexdigest() != binding["sha256"]:
+            return None
+        reused.append(relative)
+        return binding, [], "audited"
+
+    return prepare
+
+
+def _find_enclosing_symbol(
+    node: ast.AST, line: int, prefix: str
+) -> tuple[int, int, str] | None:
+    best: tuple[int, int, str] | None = None
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        start = getattr(child, "lineno", 0)
+        end = getattr(child, "end_lineno", None) or start
+        if not (start <= line <= end):
+            continue
+        full = f"{prefix}.{child.name}" if prefix else child.name
+        candidate = (end - start, start, full)
+        nested = _find_enclosing_symbol(child, line, full)
+        winner = (
+            nested if nested is not None and nested[0] <= candidate[0] else candidate
+        )
+        if best is None or winner[0] <= best[0]:
+            best = winner
+    return best
+
+
+def _enclosing_python_symbol(
+    source: str,
+    line: int,
+    tree_cache: dict[str, ast.AST | None] | None = None,
+    path: str = "",
+) -> str:
+    """Return dotted enclosing class/function name covering 1-indexed ``line``."""
+    if not source or line <= 0:
+        return "<module>"
+    tree: ast.AST | None
+    if tree_cache is not None and path in tree_cache:
+        tree = tree_cache[path]
+    else:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            tree = None
+        if tree_cache is not None:
+            tree_cache[path] = tree
+    if tree is None:
+        return "<module>"
+    best = _find_enclosing_symbol(tree, line, "")
+    return best[2] if best is not None else "<module>"
+
+
+def _normalized_code_span(
+    source: str, line: int, end_line: int, *, is_python: bool
+) -> str:
+    """Extract lines ``line..end_line`` with comments and layout whitespace removed."""
+    lines = source.splitlines()
+    if not lines or line <= 0:
+        return ""
+    start_idx = max(0, min(line - 1, len(lines) - 1))
+    end_idx = max(start_idx, min(max(end_line, line) - 1, len(lines) - 1))
+    snippet = "\n".join(lines[start_idx : end_idx + 1])
+    if is_python:
+        ignored = {
+            tokenize.COMMENT,
+            tokenize.NL,
+            tokenize.NEWLINE,
+            tokenize.INDENT,
+            tokenize.DEDENT,
+            tokenize.ENCODING,
+            tokenize.ENDMARKER,
+        }
+        try:
+            tokens = [
+                tok.string
+                for tok in tokenize.generate_tokens(io.StringIO(snippet).readline)
+                if tok.type not in ignored and tok.string
+            ]
+            if tokens:
+                return " ".join(tokens)
+        except (tokenize.TokenError, IndentationError):
+            pass
+    cleaned = re.sub(r"(?:#|//).*$", "", snippet, flags=re.M)
+    return " ".join(cleaned.split())

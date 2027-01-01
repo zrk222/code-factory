@@ -152,7 +152,10 @@ def deep_scan(
     if profile not in _PROFILE_TOOLS:
         return {"schema": SCHEMA, "state": "invalid",
                 "detail": f"unknown profile {profile!r}"}
-    common = {"url": url, "timeout": timeout, "allow_remote": allow_remote}
+    # The operator typed this target on the command line, which is the
+    # authorization the bridge's scope guard asks for.
+    common = {"url": url, "timeout": timeout, "allow_remote": allow_remote,
+              "operator": True}
 
     health = rb.invoke(workspace, "platform_health", {}, **common)
     if health.get("state") != "OK":

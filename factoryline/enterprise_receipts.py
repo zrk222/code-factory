@@ -19,11 +19,11 @@ from pathlib import Path
 from typing import Any
 from dataclasses import dataclass
 import re
-import shutil
 from typing import NoReturn
 from . import utc_iso as _now
 from . import sha256_hex as _sha256
 from . import PrefixedCodedRuntimeError
+import hashlib as _hashlib
 
 serialization: Any = None
 Ed25519PrivateKey: Any = None
@@ -311,15 +311,15 @@ def receipt_v2_from_v1(
     return validate_receipt_v2(converted)
 
 
-def _load_private_key(path: Path):
+def _load_private_key(source: Path | bytes):
     _require_crypto()
     try:
-        raw = Path(path).read_bytes()
+        raw = source if isinstance(source, bytes) else Path(source).read_bytes()
     except OSError as exc:
         raise EnterpriseReceiptError("E_PRIVATE_KEY_UNAVAILABLE", str(exc)) from exc
     try:
         key = serialization.load_pem_private_key(raw, password=None)
-    except ValueError:
+    except (TypeError, ValueError):
         try:
             key = Ed25519PrivateKey.from_private_bytes(
                 _b64d(raw.decode("ascii").strip(), "private_key")
@@ -370,16 +370,16 @@ def sign_payload(
     payload: dict,
     *,
     payload_type: str,
-    private_key_path: Path,
+    private_key_path: Path | bytes,
     keyid: str,
     identity: str,
     issuer: str,
 ) -> dict:
-    """Create a DSSE envelope or raise EnterpriseReceiptError for invalid signing inputs."""
+    """Sign with a key file or bytes. Raise EnterpriseReceiptError on invalid inputs."""
     _require_crypto()
     if not isinstance(payload, dict):
         raise EnterpriseReceiptError("E_INVALID_PAYLOAD", "payload must be an object")
-    private_key = _load_private_key(Path(private_key_path))
+    private_key = _load_private_key(private_key_path)
     payload_bytes = _canonical(payload)
     signature = private_key.sign(dsse_pae(payload_type, payload_bytes))
     return {
@@ -783,7 +783,7 @@ def verify_receipt_v2(
     """Verify DSSE, identity, policy, and revocation or raise EnterpriseReceiptError."""
     envelope = _read_json(Path(path))
     if envelope.get("schema") != DSSE_SCHEMA:
-        if str(envelope.get("schema", "")).startswith("factory.receipt.v1"):
+        if envelope.get("schema") == "factory.receipt.v1":
             return {
                 "schema": RESULT_SCHEMA,
                 "verdict": "LEGACY_UNVERIFIED",
@@ -792,6 +792,28 @@ def verify_receipt_v2(
         raise EnterpriseReceiptError(
             "E_INVALID_ENVELOPE", "expected a DSSE Receipt v2 envelope"
         )
+    return verify_receipt_v2_envelope(
+        envelope,
+        trust_root_path,
+        policy_bundle_path,
+        revocations_path,
+        require_revocations=require_revocations,
+        max_revocation_age_seconds=max_revocation_age_seconds,
+        now=now,
+    )
+
+
+def verify_receipt_v2_envelope(
+    envelope: dict,
+    trust_root_path: Path,
+    policy_bundle_path: Path | None = None,
+    revocations_path: Path | None = None,
+    *,
+    require_revocations: bool = False,
+    max_revocation_age_seconds: int = DEFAULT_MAX_REVOCATION_AGE_SECONDS,
+    now: datetime | None = None,
+) -> dict:
+    """Verify an already-read DSSE envelope against independent trust material."""
     trust_root = _validate_trust_root(_read_json(Path(trust_root_path)))
     payload, signature, _ = _verify_envelope(
         envelope, expected_payload_type=RECEIPT_PAYLOAD_TYPE, trust_root=trust_root
@@ -971,6 +993,7 @@ Two deliberate constraints keep grants honest:
 ENTITLEMENT_SCHEMA = "factory.commercial.entitlement.v1"
 ENTITLEMENT_PAYLOAD_TYPE = "application/vnd.factory.commercial.entitlement.v1+json"
 PRODUCT = "code-factory"
+SOLO_PRODUCT = "code-factory-solo"
 TRUST_ROOT_FILENAME = "commercial-trust-root.json"
 ENTITLEMENTS_DIR = "entitlements"
 ACTIVATION_BINDING_FILENAME = "activation.json"
@@ -1181,7 +1204,7 @@ def sign_entitlement(
 def _commercial_read_json(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CommercialEntitlementError("E_ENTITLEMENT_IO", str(exc)) from exc
 
 
@@ -1199,25 +1222,31 @@ def _commercial_store_home(home: str | Path | None) -> Path:
 #: accepted ONLY when its canonical digest matches this pin. This defeats a
 #: shipped-with-the-entitlement trust root (signature-model bypass).
 PINNED_COMMERCIAL_TRUST_DIGEST = (
-    ""  # release CI writes the issuer-anchor digest here; env can override
+    "82f5cf77ec608b343efe24d1b60fa816516eaae7682b3422cb2a069018312c78"
 )
 
 
 def _canonical_root_digest(trust_root: dict[str, Any]) -> str:
-    import hashlib as _hashlib
-
     body = json.dumps(trust_root, sort_keys=True, separators=(",", ":"))
     return _hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
 def pinned_trust_root_digest() -> str:
-    """Return the digest operators must match when supplying a trust root."""
-    import os
+    """The release pins a public issuer independently of the activation response."""
+    return PINNED_COMMERCIAL_TRUST_DIGEST
 
-    return (
-        os.environ.get("FACTORY_COMMERCIAL_TRUST_PIN", "").strip()
-        or PINNED_COMMERCIAL_TRUST_DIGEST
-    )
+
+def require_commercial_issuer(trust_root: dict[str, Any]) -> None:
+    """Reject untrusted roots before any paid access decision."""
+    if (
+        not isinstance(trust_root, dict)
+        or _canonical_root_digest(trust_root) != pinned_trust_root_digest()
+    ):
+        raise CommercialEntitlementError(
+            "E_TRUST_ROOT_UNPINNED",
+            "The commercial issuer does not match this release. "
+            "Verify the service address and install a trusted Code Factory release.",
+        )
 
 
 def import_entitlement(
@@ -1243,25 +1272,7 @@ def import_entitlement(
         raise CommercialEntitlementError(
             "E_TRUST_ROOT_SCHEMA", "trust root must be an object"
         )
-    observed = _canonical_root_digest(trust_root)
-    pinned = pinned_trust_root_digest()
-    if not pinned:
-        import os
-
-        if os.environ.get("FACTORY_COMMERCIAL_ALLOW_UNPINNED", "") != "1":
-            raise CommercialEntitlementError(
-                "E_TRUST_ROOT_UNPINNED",
-                "no commercial trust-root pin configured; set "
-                "FACTORY_COMMERCIAL_TRUST_PIN (issuer anchor digest) or, for "
-                "local development only, FACTORY_COMMERCIAL_ALLOW_UNPINNED=1",
-            )
-    elif observed != pinned:
-        raise CommercialEntitlementError(
-            "E_TRUST_ROOT_UNPINNED",
-            "the supplied commercial trust root does not match the pinned "
-            "issuer anchor; refusing to trust a root shipped with the "
-            "entitlement",
-        )
+    require_commercial_issuer(trust_root)
     entitlement = verify_entitlement_envelope(envelope, trust_root=trust_root)
     base = _commercial_store_home(home)
     entitlements_dir = base / ENTITLEMENTS_DIR
@@ -1276,7 +1287,9 @@ def import_entitlement(
                 "refusing to mix issuers silently",
             )
     else:
-        shutil.copyfile(trust_root_path, stored_root)
+        stored_root.write_text(
+            json.dumps(trust_root, sort_keys=True) + "\n", encoding="utf-8"
+        )
     target = entitlements_dir / f"{entitlement.payload_sha256}.json"
     target.write_text(
         json.dumps(envelope, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -1291,14 +1304,19 @@ def load_entitlements(home: str | Path | None = None) -> list[Entitlement]:
     stored_root = base / TRUST_ROOT_FILENAME
     if not entitlements_dir.is_dir() or not stored_root.exists():
         return []
-    trust_root = _commercial_read_json(stored_root)
+    try:
+        trust_root = _commercial_read_json(stored_root)
+        require_commercial_issuer(trust_root)
+    except CommercialEntitlementError:
+        return []
     valid: list[Entitlement] = []
     for path in sorted(entitlements_dir.glob("*.json")):
-        envelope = _commercial_read_json(path)
-        if not isinstance(envelope, dict):
-            continue
         try:
-            valid.append(verify_entitlement_envelope(envelope, trust_root=trust_root))
+            envelope = _commercial_read_json(path)
+            if isinstance(envelope, dict):
+                valid.append(
+                    verify_entitlement_envelope(envelope, trust_root=trust_root)
+                )
         except CommercialEntitlementError:
             continue
     return valid
@@ -1471,3 +1489,83 @@ def covering_entitlement(
         ):
             return entitlement
     return None
+
+
+def _git_user_email() -> str:
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            ["git", "config", "user.email"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        email = (proc.stdout or "").strip()
+        return email if proc.returncode == 0 and email else ""
+    except Exception:
+        return ""
+
+
+def resolve_commercial_subject(*, env: dict[str, str] | None = None) -> str:
+    """Resolve the human seat subject for local metering.
+
+    Order: ``FACTORY_COMMERCIAL_SUBJECT`` (explicit), the local git user
+    email (best effort, usually the checkout email), the operating-system
+    login name. Never empty: the login name is the last resort.
+    """
+    import getpass
+
+    selected = os.environ if env is None else env
+    explicit = (selected.get("FACTORY_COMMERCIAL_SUBJECT") or "").strip()
+    if explicit:
+        return explicit
+    email = _git_user_email()
+    if email:
+        return email
+    return getpass.getuser()
+
+
+def resolve_commercial_subject_info(
+    *,
+    env: dict[str, str] | None = None,
+    home: str | Path | None = None,
+) -> dict[str, Any]:
+    """Resolve the seat subject with its provenance and entitlement alignment."""
+    import getpass
+
+    selected = os.environ if env is None else env
+    explicit = (selected.get("FACTORY_COMMERCIAL_SUBJECT") or "").strip()
+    git_email = _git_user_email()
+    if explicit:
+        subject, source = explicit, "env"
+    elif git_email:
+        subject, source = git_email, "git"
+    else:
+        subject, source = getpass.getuser(), "os_login"
+    entitlement_subjects = list(
+        dict.fromkeys(e.subject for e in load_entitlements(home))
+    )
+    aligned = not entitlement_subjects or any(
+        subject_matches(subject, item) for item in entitlement_subjects
+    )
+    info: dict[str, Any] = {
+        "subject": subject,
+        "source": source,
+        "git_email": git_email or None,
+        "entitlement_subjects": entitlement_subjects,
+        "aligned": aligned,
+        "warning": None,
+        "remediation": None,
+    }
+    if not aligned:
+        target = entitlement_subjects[0]
+        info["warning"] = (
+            f"Resolved seat subject '{subject}' ({source}) does not match "
+            f"imported entitlement subject '{target}'."
+        )
+        info["remediation"] = (
+            f'Set FACTORY_COMMERCIAL_SUBJECT="{target}" or configure '
+            f'`git config --global user.email "{target}"`.'
+        )
+    return info

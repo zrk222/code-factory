@@ -14,6 +14,7 @@ from typing import Any
 
 import yaml
 
+from . import read_yaml
 from .release_route_integrity import _needs_include, release_route_checks
 
 
@@ -140,7 +141,7 @@ def _validator_has_tagged_artifact(job: Any, artifact_name: str) -> bool:
 
 def _fan_in_context(workflow: str) -> dict[str, Any]:
     try:
-        document = yaml.load(workflow, Loader=yaml.BaseLoader)
+        document = read_yaml(workflow, strings_only=True)
     except yaml.YAMLError:
         document = None
 
@@ -152,27 +153,25 @@ def _fan_in_context(workflow: str) -> dict[str, Any]:
     jobs = _mapping(document.get("jobs"))
     validator_names = ("validate_python", "validate_vscode", "validate_intellij")
     validator_jobs = [jobs.get(name, {}) for name in validator_names]
-    artifact_names = (
-        "release-python-${{ inputs.release_tag }}",
-        "release-vscode-${{ inputs.release_tag }}",
-        "release-intellij-${{ inputs.release_tag }}",
+    guard = _mapping(jobs.get("guard"))
+    guard_outputs = _mapping(guard.get("outputs"))
+    guarded_archive = "release_tag" in guard_outputs
+    tag_selector = (
+        "${{ needs.guard.outputs.release_tag }}"
+        if guarded_archive
+        else "${{ inputs.release_tag }}"
     )
-    publish_job = jobs.get("publish", {})
+    artifact_names = tuple(
+        f"release-{channel}-{tag_selector}"
+        for channel in ("python", "vscode", "intellij")
+    )
+    publish_job = jobs.get("prepare_release", {})
     publish_steps = _sequence(publish_job.get("steps", []))
-    step_content = [
-        step.get("uses", step.get("run", ""))
-        for step in publish_steps
-        if isinstance(step, dict)
-    ]
-    guard = jobs.get("guard", {})
     guard_steps = guard.get("steps", []) if isinstance(guard, dict) else []
     guard_script = "\n".join(
         step.get("run", "") for step in guard_steps if isinstance(step, dict)
     )
     publish_permissions = _mapping(publish_job.get("permissions", {}))
-    publish_environment = publish_job.get("environment", {})
-    if isinstance(publish_environment, dict):
-        publish_environment = publish_environment.get("name", "")
     downloaded_artifacts = [
         step.get("with", {}).get("name")
         for step in publish_steps
@@ -181,24 +180,6 @@ def _fan_in_context(workflow: str) -> dict[str, Any]:
         == "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
         and isinstance(step.get("with"), dict)
     ]
-    pypi_position = next(
-        (
-            index
-            for index, content in enumerate(step_content)
-            if content
-            == "pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33"
-        ),
-        -1,
-    )
-    public_release_position = next(
-        (
-            index
-            for index, content in enumerate(step_content)
-            if 'gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false'
-            in content
-        ),
-        -1,
-    )
     return {
         "document": document,
         "triggers": triggers,
@@ -211,11 +192,9 @@ def _fan_in_context(workflow: str) -> dict[str, Any]:
         "publish_steps": publish_steps,
         "guard": guard,
         "guard_script": guard_script,
+        "guarded_archive": guarded_archive,
         "publish_permissions": publish_permissions,
-        "publish_environment": publish_environment,
         "downloaded_artifacts": downloaded_artifacts,
-        "pypi_position": pypi_position,
-        "public_release_position": public_release_position,
     }
 
 
@@ -238,7 +217,12 @@ def _guard_rules_pass(context: dict[str, Any]) -> bool:
     return (
         isinstance(guard, dict)
         and '[[ "$GITHUB_REF" == "refs/heads/main" ]]' in guard_script
-        and r'[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]' in guard_script
+        and (
+            r'[[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$ ]]'
+            if context["guarded_archive"]
+            else r'[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?$ ]]'
+        )
+        in guard_script
         and 'gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq \'.isDraft\''
         in guard_script
         and '[[ "$is_draft" == "true" ]]' in guard_script
@@ -254,9 +238,17 @@ def _validator_jobs_pass(context: dict[str, Any]) -> bool:
     jobs = context["jobs"]
     names = context["validator_names"]
     artifacts = context["artifact_names"]
+    guarded_archive = context["guarded_archive"]
+    if guarded_archive and not _archive_dependency_passes(context):
+        return False
     return set(jobs) >= {"guard", *names, "publish"} and all(
         isinstance(job, dict)
-        and job.get("needs") == ["guard"]
+        and job.get("needs")
+        == (
+            ["guard", "intel_dependency"]
+            if guarded_archive and name == "validate_python"
+            else ["guard"]
+        )
         and (
             _checkout_uses_requested_tag(job)
             or (name == "validate_python" and _python_selects_protected_candidate(job))
@@ -268,41 +260,162 @@ def _validator_jobs_pass(context: dict[str, Any]) -> bool:
     )
 
 
-def _publish_job_passes(context: dict[str, Any]) -> bool:
-    publish_job = context["publish_job"]
-    publish_steps = context["publish_steps"]
-    validator_names = context["validator_names"]
-    artifact_names = context["artifact_names"]
+def _archive_dependency_passes(context: dict[str, Any]) -> bool:
+    jobs = context["jobs"]
+    intel = _mapping(jobs.get("intel_dependency"))
+    python_job = _mapping(jobs.get("validate_python"))
+    outputs = _mapping(context["guard"].get("outputs"))
     return (
-        isinstance(publish_job, dict)
-        and publish_job.get("needs") == ["guard", *validator_names]
-        and context["publish_environment"] == "pypi"
-        and context["publish_permissions"].get("contents") == "write"
-        and context["publish_permissions"].get("id-token") == "write"
-        and _checkout_uses_requested_tag(publish_job)
-        and context["downloaded_artifacts"] == list(artifact_names)
-        and context["pypi_position"] >= 0
-        and context["public_release_position"] > context["pypi_position"]
-        and _publish_tag_guards_pass(publish_steps)
-    )
-
-
-def _publish_tag_guards_pass(publish_steps: list[Any]) -> bool:
-    action_scripts = (
-        ("gh release upload", "gh release upload"),
-        ("gh release edit", "gh release edit"),
-    )
-    for search, action in action_scripts:
-        step = next(
-            (item for item in publish_steps if search in str(item.get("run", ""))),
-            {},
+        outputs.get("release_tag") == "${{ steps.candidate.outputs.tag }}"
+        and outputs.get("app_archive") == "${{ steps.candidate.outputs.app_archive }}"
+        and intel.get("needs") == ["guard"]
+        and intel.get("if") == "${{ needs.guard.outputs.app_archive != '' }}"
+        and intel.get("permissions") == {}
+        and intel.get("outputs", {}).get("artifact")
+        == "${{ steps.upload.outputs.artifact-id }}"
+        and python_job.get("if")
+        == (
+            "${{ !cancelled() && needs.guard.result == 'success' "
+            "&& needs.guard.outputs.verified_reuse_run_id == '' "
+            "&& ((needs.guard.outputs.app_archive != '' && needs.intel_dependency.result == 'success' "
+            "&& needs.intel_dependency.outputs.artifact != '') "
+            "|| (needs.guard.outputs.app_archive == '' && needs.intel_dependency.result == 'skipped')) }}"
         )
+    )
+
+
+def _recall_gate_passes(context: dict[str, Any]) -> bool:
+    """Require exact-source retention even for artifact reuse and core-only releases."""
+    return context["jobs"].get("validate_recall") == {
+        "needs": ["guard"],
+        "permissions": {"contents": "read"},
+        "uses": "./.github/workflows/registered-recall.yml",
+        "with": {"candidate_sha": "${{ needs.guard.outputs.candidate_commit }}"},
+    } and context["publish_job"].get("if") == (
+        "${{ !cancelled() && needs.guard.result == 'success' && needs.validate_recall.result == 'success' "
+        "&& ((inputs.core_only && needs.validate_python.result == 'success' "
+        "&& needs.validate_vscode.result == 'skipped' && needs.validate_intellij.result == 'skipped') "
+        "|| (!inputs.core_only && (needs.guard.outputs.verified_reuse_run_id != '' "
+        "|| (needs.validate_python.result == 'success' && needs.validate_vscode.result == 'success' "
+        "&& needs.validate_intellij.result == 'success')))) }}"
+    )
+
+
+def _publish_job_passes(context: dict[str, Any]) -> bool:
+    jobs = context["jobs"]
+    prepare = context["publish_job"]
+    sign = _mapping(jobs.get("sign_release"))
+    pypi = _mapping(jobs.get("publish_pypi"))
+    publish = _mapping(jobs.get("publish"))
+    verify = _mapping(jobs.get("verify_clean_room"))
+    return (
+        prepare.get("needs")
+        == ["guard", *context["validator_names"], "validate_recall"]
+        and _recall_gate_passes(context)
+        and context["publish_permissions"] == {"contents": "read", "actions": "read"}
+        and _checkout_uses_requested_tag(prepare)
+        and context["downloaded_artifacts"] == list(context["artifact_names"])
+        and verify
+        == {
+            "needs": ["prepare_release"],
+            "if": "${{ !cancelled() && needs.prepare_release.result == 'success' }}",
+            "permissions": {"contents": "read", "actions": "read"},
+            "uses": "./.github/workflows/release.yml",
+            "with": {
+                "artifact_id": "${{ needs.prepare_release.outputs.package_id }}",
+                "manifest_sha256": "${{ needs.prepare_release.outputs.manifest_sha256 }}",
+            },
+        }
+        and _release_publication_dependencies(sign, pypi, publish)
+        and _checkout_uses_requested_tag(sign)
+        and _publish_tag_guards_pass(sign.get("steps", []), publish.get("steps", []))
+        and _pypi_steps_pass(pypi.get("steps", []))
+    )
+
+
+def _release_publication_dependencies(sign: dict, pypi: dict, publish: dict) -> bool:
+    return (
+        sign.get("needs")
+        == ["guard", "validate_python", "prepare_release", "verify_clean_room"]
+        and sign.get("if")
+        == "${{ !cancelled() && needs.guard.result == 'success' && needs.prepare_release.result == 'success' && needs.verify_clean_room.result == 'success' }}"
+        and sign.get("environment") == "pypi"
+        and sign.get("permissions")
+        == {
+            "contents": "write",
+            "actions": "read",
+            "attestations": "write",
+            "id-token": "write",
+        }
+        and pypi.get("needs") == ["guard", "prepare_release", "sign_release"]
+        and pypi.get("if")
+        == "${{ !cancelled() && needs.guard.result == 'success' && needs.prepare_release.result == 'success' && needs.sign_release.result == 'success' }}"
+        and pypi.get("environment") == "pypi"
+        and pypi.get("permissions")
+        == {"contents": "read", "actions": "read", "id-token": "write"}
+        and publish.get("needs") == ["guard", "publish_pypi"]
+        and publish.get("if")
+        == "${{ !cancelled() && needs.guard.result == 'success' && needs.publish_pypi.result == 'success' }}"
+        and publish.get("permissions") == {"contents": "write"}
+    )
+
+
+def _publish_tag_guards_pass(sign_steps: list[Any], publish_steps: list[Any]) -> bool:
+    for steps, action in (
+        (sign_steps, "gh release upload"),
+        (
+            publish_steps,
+            'gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false',
+        ),
+    ):
+        step = next((item for item in steps if action in str(item.get("run", ""))), {})
         if not _tag_guard_precedes(step, action):
             return False
     return True
 
 
-def _fan_in_check(workflow: str) -> dict[str, Any]:
+def _pypi_steps_pass(steps: list[Any]) -> bool:
+    if len(steps) != 4:
+        return False
+    download, verify, guard, publish = steps
+    return (
+        download.get("uses")
+        == "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+        and download.get("with", {}).get("artifact-ids")
+        == "${{ needs.prepare_release.outputs.package_id }}"
+        and verify.get("env", {}).get("MANIFEST_SHA256")
+        == "${{ needs.prepare_release.outputs.manifest_sha256 }}"
+        and "sha256sum --check --strict SHA256SUMS.txt" in verify.get("run", "")
+        and _tag_guard_precedes(guard, "", standalone=True)
+        and publish.get("uses")
+        == "pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33"
+        and publish.get("with")
+        == {"packages-dir": "release-bundle/python/", "attestations": "true"}
+        and all("continue-on-error" not in step and "if" not in step for step in steps)
+    )
+
+
+def _clean_room_passes(workflow: str) -> bool:
+    return (
+        "workflow_call:" in workflow
+        and "workflow_dispatch:" not in workflow
+        and "id-token:" not in workflow
+        and "contents: read" in workflow
+        and "actions: read" in workflow
+        and "artifact-ids: ${{ inputs.artifact_id }}" in workflow
+        and "MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}" in workflow
+        and "sha256sum --check --strict SHA256SUMS.txt" in workflow
+        and 'sha256sum -- "${wheels[0]}" "${sources[0]}" | cmp - SHA256SUMS.txt'
+        in workflow
+        and "python -I -m venv" in workflow
+        and "-I -m pip install --disable-pip-version-check dist/python/*.whl"
+        in workflow
+        and "/smoke/bin/factory check --help" in workflow
+        and "continue-on-error" not in workflow
+    )
+
+
+def _fan_in_check(workflow: str, clean_room: str) -> dict[str, Any]:
     """Check the reviewed, draft-first publication path and its artifact fan-in."""
     context = _fan_in_context(workflow)
     passed = (
@@ -310,6 +423,7 @@ def _fan_in_check(workflow: str) -> dict[str, Any]:
         and _guard_rules_pass(context)
         and _validator_jobs_pass(context)
         and _publish_job_passes(context)
+        and _clean_room_passes(clean_room)
     )
     return _check(
         "RELEASE_FAN_IN_EXACT",
@@ -318,20 +432,21 @@ def _fan_in_check(workflow: str) -> dict[str, Any]:
     )
 
 
-def _tag_guard_precedes(step: dict, action: str) -> bool:
+def _tag_guard_precedes(step: dict, action: str, *, standalone: bool = False) -> bool:
     script = str(step.get("run", ""))
     fetch = 'git fetch --no-tags origin "refs/tags/${RELEASE_TAG}"'
     comparison = (
         '[[ "$(git rev-parse \'FETCH_HEAD^{commit}\')" == "$EXPECTED_COMMIT" ]] || {'
     )
+    if 'git -C "$RUNNER_TEMP/verify-tag" fetch' in script:
+        fetch = 'git -C "$RUNNER_TEMP/verify-tag" fetch --quiet --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$RELEASE_TAG"'
+        comparison = '[[ "$(git -C "$RUNNER_TEMP/verify-tag" rev-parse \'FETCH_HEAD^{commit}\')" == "$EXPECTED_COMMIT" ]] || {'
     return (
         fetch in script
         and comparison in script
         and "exit 1" in script
-        and script.index(fetch)
-        < script.index(comparison)
-        < script.index("exit 1")
-        < script.index(action)
+        and script.index(fetch) < script.index(comparison) < script.index("exit 1")
+        and (standalone or script.index("exit 1") < script.index(action))
         and step.get("env", {}).get("EXPECTED_COMMIT")
         == "${{ needs.guard.outputs.candidate_commit }}"
     )
@@ -362,8 +477,10 @@ def _candidate_preflight_command_bound(publish: str, command: str) -> bool:
 def _candidate_preflight_ordered(publish: str, marker: str) -> bool:
     try:
         gate_index = publish.index(marker)
-        upload_index = publish.index("gh release upload")
-        pypi_index = publish.index("pypa/gh-action-pypi-publish")
+        upload_index = publish.index(
+            "Seal Python release files separately from installers"
+        )
+        pypi_index = publish.index("id: packages")
     except ValueError:
         gate_index = upload_index = pypi_index = -1
     ordered = (
@@ -385,7 +502,7 @@ def _candidate_preflight_check(workflow: str) -> dict[str, Any]:
     has not supplied a workspace-contained release contract, and it must run
     the exact candidate preflight before the first external upload step.
     """
-    publish = _job(workflow, "publish")
+    publish = _job(workflow, "prepare_release")
     marker = "Require sealed release candidate preflight before external publication"
     command = "python -m factoryline.cli release preflight"
     passed = (
@@ -455,6 +572,18 @@ def _openvsx_dependency_passes(validate: str, publish: str) -> bool:
     )
 
 
+def _blank_exception_refused(gate: str) -> bool:
+    """A reason without a version must stop, never fall back to an older release."""
+    return bool(
+        re.search(
+            r'elif \[\[ -z "\$EXCEPTION_VERSION" \]\]; then\n'
+            r'\s+echo "A cadence exception must name its exact version\." >&2\n'
+            r"\s+exit 1\n",
+            gate,
+        )
+    )
+
+
 def _openvsx_preflight_passes(workflow: str, validate: str, publish: str) -> bool:
     exception_guard = validate.find("Validate one-time cadence exception request")
     preflight_step = validate.find("Require the sealed candidate preflight")
@@ -465,8 +594,8 @@ def _openvsx_preflight_passes(workflow: str, validate: str, publish: str) -> boo
         and "cadence_exception_reason:" in workflow
         and 0 <= exception_guard < preflight_step
         and 'test "$PUBLISH" = true' in exception_gate
-        and 'test "$RELEASE_REF" = vscode-v1.1.4+build.1' in exception_gate
-        and "require('./package.json').version\")\" = 1.1.4" in exception_gate
+        and _blank_exception_refused(exception_gate)
+        and "1.1.4" not in workflow
         and 'test "${#EXCEPTION_REASON}" -ge 12 && test "${#EXCEPTION_REASON}" -le 500'
         in exception_gate
         and (
@@ -506,7 +635,7 @@ def _openvsx_check(workflow: str) -> dict[str, Any]:
 
 
 def _pypi_check(workflow: str) -> dict[str, Any]:
-    publish = _job(workflow, "publish")
+    publish = _job(workflow, "publish_pypi")
     passed = (
         "environment: pypi" in publish
         and "id-token: write" in publish
@@ -528,7 +657,7 @@ def _jetbrains_check(workflow: str) -> dict[str, Any]:
         < workflow.index("actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6")
         and workflow.index(guard)
         < workflow.index(
-            "gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92"
+            "gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb"
         )
     )
     return _check(
@@ -597,15 +726,21 @@ def _python_package_data_check(root: Path) -> dict[str, Any]:
     except ModuleNotFoundError:  # Python 3.10
         import tomli as tomllib
 
-    baseline = [
+    required = [
         "builtin_packs/**/*.json",
         "builtin_packs/**/*.yaml",
         "data/*.json",
+        "data/cf-plan-intake/SKILL.md",
+        "data/cf-plan-intake/agents/openai.yaml",
         "hosted_console.html",
         "graph_ops.html",
         "studio_audit.js",
-    ]
-    janitor = [
+        "mutation_registry.html",
+        "mutation_proof.mjs",
+        "studio_live.html",
+        "studio_integrations.html",
+        "antigravity_live.html",
+        "appforge_gallery.html",
         "data/janitor/specs/janitor-rotation.yml",
         "data/janitor/goldens/janitor_rotation/cases.jsonl",
         "studio_janitor.html",
@@ -618,12 +753,7 @@ def _python_package_data_check(root: Path) -> dict[str, Any]:
         data = sorted(package["package-data"]["factoryline"])
         passed = (
             package["include-package-data"] is False
-            and data
-            in (
-                sorted(baseline),
-                sorted(baseline + janitor),
-                sorted(baseline + janitor + ["studio_live.html"]),
-            )
+            and data == sorted(required)
             and sorted(package["exclude-package-data"]["factoryline"])
             == ["**/*.py[cod]", "**/__pycache__/*"]
         )
@@ -640,7 +770,7 @@ def _checks(root: Path) -> list[dict[str, Any]]:
     publish = _read_workflow(root, "publish.yml")
     openvsx = _read_workflow(root, "openvsx.yml")
     return [
-        _fan_in_check(publish),
+        _fan_in_check(publish, _read_workflow(root, "release.yml")),
         _candidate_preflight_check(publish),
         _partition_check(publish),
         _openvsx_check(openvsx),

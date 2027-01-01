@@ -17,7 +17,7 @@ Architect verdict: PASS
 
 ## Tasks (atomic — each independently shippable)
 
-- [ ] T1 | slice=factoryline | files=factoryline/codex_metadata.py | verify=`python -m pytest -q tests/test_codex_metadata.py` | Implement hashing, complete parsing, deterministic findings, and authority boundary.
-- [ ] T2 | slice=factoryline | files=factoryline/cli.py | verify=`python -m pytest -q tests/test_codex_metadata.py tests/test_policy_compiler.py` | Expose `factory ops metadata` with fail-closed exit codes.
-- [ ] T3 | slice=tests | files=tests/test_codex_metadata.py | verify=`python -m pytest -q tests/test_codex_metadata.py` | Prove the hostile bypass cases and CLI read-back.
+- [ ] T1 | slice=factoryline | files=factoryline/codex_metadata.py | verify=`python -m pytest -q tests/test_change_review.py` | Implement hashing, complete parsing, deterministic findings, and authority boundary.
+- [ ] T2 | slice=factoryline | files=factoryline/cli.py | verify=`python -m pytest -q tests/test_change_review.py tests/test_policy_compiler.py` | Expose `factory ops metadata` with fail-closed exit codes.
+- [ ] T3 | slice=tests | files=tests/test_change_review.py | verify=`python -m pytest -q tests/test_change_review.py` | Prove the hostile bypass cases and CLI read-back.
 - [ ] T4 | slice=docs | files=docs/ENTERPRISE_OPERATIONS.md | verify=`python -m pytest -q tests/test_publication_metadata.py` | Document scope, findings, and evidence boundary.

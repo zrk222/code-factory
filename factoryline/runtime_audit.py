@@ -24,13 +24,15 @@ from .runtime_audit_recovery import evaluate_recovery
 from .runtime_audit_runner import run_runtime_audit_plan
 from .runtime_audit_stateful import evaluate_stateful
 from .runtime_audit_tenant import evaluate_tenant
-from .runtime_audit_integrity import (
+from .runtime_audit_policy import (
     index_executions,
     repair_guidance,
     validate_receipt_decision,
 )
 from .runtime_attestation import runtime_boundary_decision
 from .audit_action_refs import audit_remediation_packet
+import hashlib
+import os
 
 Evaluator = Callable[..., dict[str, Any]]
 EVALUATORS: dict[str, Evaluator] = {
@@ -701,8 +703,6 @@ def _commercial_admission(*, owner: str, binding: dict, verification: dict):
     human seat subject is the run's owner, never an agent identity.
     """
     from datetime import datetime, timezone
-    import hashlib
-    import os
 
     from . import __version__ as _package_version
     from .enterprise_enforcement import (

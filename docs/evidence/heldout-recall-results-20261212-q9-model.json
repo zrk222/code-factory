@@ -1,0 +1,137 @@
+{
+  "schema": "factory.q9-local-model-evidence.v1",
+  "date": "2026-12-12",
+  "run_date": "2026-12-11",
+  "scope": "Full registered Q9 cohort, local historical model run. Hosted static reproduction has its own receipt.",
+  "registered": 102,
+  "sha256": {
+    "heldout-recall-results-20261211-q9-ci.json": "951c1a74071795c8a52117a78102afe757c96797ffb49c52794290e2854b6d94",
+    "q9-hunter-v5-evaluation.json": "ce4930ffd3a93d93ecb08667876eed18f467414edcd2a37f07b8d22f134a2263",
+    "q9-router-evaluation.json": "fe035890c74b9e2270fd3d1539874f1394fa37b763e764f5966330226e17260c",
+    "hunter-confirmed-p1.json": "51cffc3642ca3f97d95014934bb629537fceff7473279f840f4d0aff75cd414e",
+    "hunter-confirmed-single.json": "4dad2ab79d748360bdf6e8cc7fd7c293efecca2fa8bcd956359dec8d00319254",
+    "hunter-confirmed-consensus.json": "09e7cc43a2ce465e5c9a28c1fd2d3b9c2aeb2ddf34b612b3cabeadc0b76e16ca",
+    "confirmed-precision-consensus.json": "1b6e3811848c62f64c30a366c27f41de781d31f0b036214d6c7da5d05746cc15",
+    "confirm-p2-verdicts.json": "f20c8b4c408ea4b8e44252785dd91fa7057c832a6e13fc572c356116737af2cf",
+    "model-provenance.json": "08d601c222f14b739be9f169f6e17ce44b8dc9129388d92de211e55bc0e8a68c",
+    "claude-q9-handoff-result.md": "1ba6a642f986b0ffd1f976c0689013d61e2e764be3f43a154135fd580b9b247c"
+  },
+  "local_evidence_access": "Only the hosted receipt and this aggregate addendum are included in the repository. Other filenames identify retained run evidence by digest.",
+  "recall": {
+    "union_leads": {
+      "hits": 85,
+      "of": 102,
+      "rate": 0.8333,
+      "wilson95": [
+        0.7492,
+        0.8933
+      ]
+    },
+    "hunter_first_pass": {
+      "hits": 36,
+      "of": 102,
+      "rate": 0.3529,
+      "wilson95": [
+        0.2671,
+        0.4495
+      ]
+    },
+    "hunter_after_caller_pass": {
+      "hits": 38,
+      "of": 102,
+      "rate": 0.3725,
+      "wilson95": [
+        0.2849,
+        0.4694
+      ]
+    },
+    "hunter_consensus": {
+      "hits": 24,
+      "of": 102,
+      "rate": 0.2353,
+      "wilson95": [
+        0.1635,
+        0.3263
+      ]
+    },
+    "router_confirmed": {
+      "hits": 4,
+      "of": 102,
+      "rate": 0.0392,
+      "wilson95": [
+        0.0154,
+        0.0965
+      ]
+    }
+  },
+  "workload": {
+    "hunter_v5_answered_items": 523,
+    "hunter_review_lines": 995,
+    "first_pass": {
+      "tp": 172,
+      "fp": 562,
+      "unclear": 261
+    },
+    "caller_pass": {
+      "tp": 28,
+      "fp": 38,
+      "unclear": 195
+    },
+    "single_tier_lines": 200,
+    "falsifier": {
+      "tp": 88,
+      "fp": 12,
+      "unclear": 100
+    },
+    "hunter_consensus_lines": 88,
+    "router_confirmed_lines": 12,
+    "hunter_router_overlap_lines": 7,
+    "combined_unique_lines": 93,
+    "combined_unique_lines_per_registered_case": 0.9118
+  },
+  "precision": {
+    "combined_adjudicated": {
+      "hits": 92,
+      "of": 93,
+      "rate": 0.9892,
+      "wilson95": [
+        0.9416,
+        0.9981
+      ]
+    },
+    "labels_drawn": 93,
+    "labels_adjudicated": 26,
+    "both_labellers_tp": 66,
+    "human_audit_completed": 0,
+    "human_audit_required": 60
+  },
+  "provenance": {
+    "provider": "Anthropic Claude",
+    "model_versions_pinned": false,
+    "hunter_v5": "Opus",
+    "router_elephant": "Sonnet",
+    "hunter_first_and_caller_pass": "Sonnet",
+    "falsifier": "Opus",
+    "labeller_a": "Opus",
+    "labeller_b": "Sonnet",
+    "adjudicator": "Opus",
+    "router_goldfish_model": null,
+    "precision_seed_registered": false,
+    "second_pass_bound_in_original_confirmation_receipts": false,
+    "identical_scope_v4_control": "missing",
+    "signed_worker": false
+  },
+  "qualification": {
+    "status": "unverified",
+    "recall_target": 0.8,
+    "precision_target": 0.98,
+    "billed_cost": null,
+    "time_savings": null,
+    "limits": [
+      "Consensus recall missed the registered recall target. The union lead recall point estimate cleared it.",
+      "The adjudicated precision point estimate cleared the target. Its Wilson lower bound is below the target and human calibration is pending.",
+      "The adjudicator shares a model family with labeller A. Falsifier disputes include cases affected by missing caller context.",
+      "The original single-tier and consensus receipts omit the caller verdict digest. The addendum records the retained verdict file digest without changing those receipts."
+    ]
+  }
+}

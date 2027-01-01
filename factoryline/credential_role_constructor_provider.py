@@ -1,23 +1,55 @@
 """Check captured constructor and selector providers without executing code."""
 
 import ast
+from concurrent.futures import as_completed
+from .database_context_audit import (
+    database_project_exports as database_project_exports,
+    _db_python_imported_bindings as _db_python_imported_bindings,
+    _db_python_flask_model_bases as _db_python_flask_model_bases,
+    _db_python_flask_mutation_closure as _db_python_flask_mutation_closure,
+    _db_python_flask_model_class as _db_python_flask_model_class,
+    _db_python_flask_mutated as _db_python_flask_mutated,
+    _db_python_receiver_escape as _db_python_receiver_escape,
+    _db_python_has_model_base as _db_python_has_model_base,
+    _db_python_model_assumptions as _db_python_model_assumptions,
+)
 import hashlib
+import zlib
+from .type_intent_hollow import (
+    _index_source_tree,
+    record_fresh_ast,
+    snapshot_tree_matches,
+)
 import copy
 from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path
 from types import FunctionType, MethodType, SimpleNamespace
 from contextlib import contextmanager
 from .finite_capture import finite_provider_mutation_index
-from .provenance import _ast_matches_source
-from .review_audits import _resolved_ast_name
+from .source_provenance import _ast_matches_source
+from .worker_budget import _SCAN_STATS, pack_scan_sources
+from .review_audits import _name, _resolved_ast_name
 from .review_integrity import bind_source_call
 from urllib.parse import urlsplit
-from functools import partial
+from functools import cached_property, partial
 from . import (
     finite_capture,
+    import_context,
     credential_role_constructor_provider as _constructor_provider,
     finite_capture as _finite_capture,
 )
+import json
+from .finite_capture import _provider_call_argument, _provider_paths
+from importlib import import_module
+from . import intent_quality as iq
+from . import review_audits as audit
+from .import_context import binding_walker_epoch
+from .import_context import captured_source_ast_fingerprint
+from .import_context import epoch_binding_occurrences
+from .import_context import flush_captured_ast_fingerprint_cache
+from .import_context import provider_walk
+from .runtime_audit_integrity import _conditional_module_name
+from .security_configuration import _canonical
 
 DYNAMIC_HOOKS = set(
     "__getattr__ __getattribute__ __setattr__ __delattr__ __dict__ __mro__ __bases__".split()
@@ -468,6 +500,15 @@ _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
+_BINDING_NODES = _SCOPES + (
+    ast.Name,
+    ast.Import,
+    ast.ImportFrom,
+    ast.ExceptHandler,
+    ast.pattern,
+)
+
+
 def _binds(node, name):
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         return node.name == name
@@ -484,7 +525,6 @@ def _binds(node, name):
 
 def binding_occurrences(statements, name, *, per_pass_facts=None):
     """Collect name bindings while respecting nested scopes and named-expression targets in comprehensions."""
-    from .import_context import epoch_binding_occurrences
 
     statements, rows = epoch_binding_occurrences(statements, name, per_pass_facts)
     if rows is not None:
@@ -494,7 +534,6 @@ def binding_occurrences(statements, name, *, per_pass_facts=None):
 
 def _binding_occurrence_events(statements, name, *, per_pass_facts=None):
     """Retain raw traversal and the explicit per-pass structural event cache."""
-    from .import_context import binding_walker_epoch
 
     match per_pass_facts:
         case dict() as cache:
@@ -517,9 +556,10 @@ def _binding_occurrence_events(statements, name, *, per_pass_facts=None):
     found, pending = [], list(statement_nodes)
     while pending:
         node = pending.pop()
-        if events is not None:
+        candidate = isinstance(node, _BINDING_NODES)
+        if candidate and events is not None:
             events.append(node)
-        if _binds(node, name):
+        if candidate and _binds(node, name):
             found.append(node)
         match node:
             case ast.AST() if isinstance(node, _SCOPES):
@@ -541,14 +581,14 @@ def _binding_occurrence_events(statements, name, *, per_pass_facts=None):
     return found
 
 
-def function_bindings(function, name, audit):
-    """Return local binding statements unless a function parameter already shadows the requested name."""
+def function_bindings(function, name, audit, *, grouped=True):
+    """Return statements or raw occurrences, with None for parameter shadowing."""
     args = [*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs]
     args.extend(item for item in (function.args.vararg, function.args.kwarg) if item)
     if any(argument.arg == name for argument in args):
         return None
-
-    return binding_statements(function.body, name)
+    query = binding_statements if grouped else binding_occurrences
+    return query(function.body, name)
 
 
 def module_literal_binding(fact, path, index, node, audit):
@@ -987,14 +1027,12 @@ class SourceSnapshotIndex:
 
     def __init__(self, root, snapshots, source_bytes, inventory):
         self.root = Path(root)
-        self.snapshots, self.source_bytes, self.inventory = (
-            snapshots,
-            source_bytes,
-            inventory,
-        )
+        self.snapshots = snapshots
+        self.source_bytes, self.inventory = source_bytes, inventory
         self.validated, self.parents = {}, {}
         self._validation_inputs = {}
         self._relative_root, self._relative_paths = self.root, {}
+        self._module_paths_cache = None
         self.bounded = (
             isinstance(inventory, dict)
             and set(snapshots) == set(source_bytes) == set(inventory)
@@ -1020,10 +1058,8 @@ class SourceSnapshotIndex:
     def validate(self, path):
         """Validate captured source bytes against the snapshot digest and AST, enforcing the one-megabyte source limit."""
         tree, raw = self.snapshots.get(path), self.source_bytes.get(path)
-        signature = (
-            self.inventory.get(path),
-            getattr(tree, "_oracle_source_sha256", None),
-        )
+        declared = getattr(tree, "_oracle_source_sha256", None)
+        signature = self.inventory.get(path), declared
         cached = self._validation_inputs.get(path)
         if cached and cached[0] is tree and cached[1] is raw and cached[2] == signature:
             return self.validated[path]
@@ -1033,24 +1069,25 @@ class SourceSnapshotIndex:
         self._validation_inputs[path] = tree, raw, signature
         self.parents.pop(path, None)
         if valid:
-            self.parents[path] = {
-                id(child): node
-                for node in ast.walk(tree)
-                for child in ast.iter_child_nodes(node)
-            }
+            self._index_valid_tree(path, tree)
         return valid
 
+    def _index_valid_tree(self, path, tree):
+        _index_source_tree(self, path, tree, import_context._FINGERPRINT_EPOCH.get())
+
     def _matches_snapshot(self, path, tree, raw, digest):
-        if not (
-            self.bounded
-            and isinstance(tree, ast.Module)
-            and isinstance(raw, bytes)
-            and len(raw) <= 1_000_000
-            and self.inventory.get(path) == digest
-            and getattr(tree, "_oracle_source_sha256", None) == digest
-        ):
-            return False
-        return _ast_matches_source(raw, tree)
+        return snapshot_tree_matches(
+            self,
+            path,
+            tree,
+            raw,
+            digest,
+            _STOCK_AST_PARSE,
+            _ast_matches_source,
+            _STOCK_AST_MATCHES_SOURCE,
+            import_context,
+            _STOCK_STRUCTURAL_FP,
+        )
 
     def relative(self, path):
         """Return a source-relative POSIX path only when the path is inside the snapshot root."""
@@ -1067,34 +1104,55 @@ class SourceSnapshotIndex:
         except (ValueError, TypeError):
             return None
 
+    _stock_relative = relative
+
+    def _package_root_for(self, path, checked_inits):
+        directory, package_root = path.parent, None
+        while directory != self.root and (directory / "__init__.py") in self.snapshots:
+            init_p = directory / "__init__.py"
+            if init_p not in checked_inits:
+                if not self.validate(init_p):
+                    return False
+                checked_inits[init_p] = None
+            package_root = directory = directory.parent
+        return package_root
+
     def module_paths(self):
         """Index regular-package roots; ambiguous aliases stay unresolved locally."""
-        paths = {self.relative(path): path for path in self.snapshots}
-        if None in paths or not self.bounded:
+        if not self.bounded:
             return None
+        cached = self._module_paths_cache
+        keys = tuple(self.snapshots)
+        stock_rel = getattr(
+            self.relative, "__func__", None
+        ) is SourceSnapshotIndex._stock_relative and "relative" not in vars(self)
+        if cached and stock_rel and cached[:2] == (self.root, keys):
+            return dict(cached[3]) if all(self.validate(p) for p in cached[2]) else None
+        paths = {self.relative(path): path for path in self.snapshots}
+        if None in paths:
+            return None
+        checked_inits = {}
+        if not self._add_package_aliases(paths, checked_inits):
+            return None
+        if stock_rel:
+            pins = tuple(checked_inits)
+            self._module_paths_cache = self.root, keys, pins, paths.copy()
+        return paths
+
+    def _add_package_aliases(self, paths, checked_inits):
         for path in self.snapshots:
-            directory = path.parent
-            package_root = None
-            while (
-                directory != self.root and (directory / "__init__.py") in self.snapshots
-            ):
-                if not self.validate(directory / "__init__.py"):
-                    return None
-                package_root = directory.parent
-                directory = directory.parent
+            package_root = self._package_root_for(path, checked_inits)
+            if package_root is False:
+                return False
             if package_root is None:
                 continue
             alias = path.relative_to(package_root).as_posix()
-            if alias in paths and paths[alias] != path:
-                paths[alias] = None
-            else:
-                paths[alias] = path
-        return paths
+            paths[alias] = None if (alias in paths and paths[alias] != path) else path
+        return True
 
 
 def source_session_factories(tree, aliases):
     """Find top-level functions that create and return the same requests.Session local name."""
-    from .security_configuration import _canonical
 
     rows = {}
     for function in tree.body:
@@ -1287,7 +1345,7 @@ def _presentation_provider_shadow(expression, name, source, path, audit):
     while (current := parents.get(id(current))) is not None:
         if (
             isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and function_bindings(current, name, audit) != []
+            and function_bindings(current, name, audit, grouped=False) != []
         ):
             return True
         if isinstance(current, ast.ClassDef) and binding_occurrences(
@@ -1320,9 +1378,20 @@ class PresentationRoleIndex:
             for node in tree.body
             if isinstance(node, ast.ClassDef)
         }
-        self.complete = source.bounded and all(
-            source.validate(path) for path in source.snapshots
+        self._uses_ready = False
+
+    @cached_property
+    def complete(self):
+        """Require a bounded inventory and valid source bytes for every snapshot."""
+        return self.source.bounded and all(
+            map(self.source.validate, self.source.snapshots)
         )
+
+    def _index_uses(self):
+        """Validation-only consumers need no project-wide reference graph."""
+        if self._uses_ready:
+            return
+        source, audit = self.source, self.audit
         self.references, self.reflected_members = {}, set()
         self.reflective_paths, self.calls = set(), []
         reflection_names = set(
@@ -1347,17 +1416,10 @@ class PresentationRoleIndex:
                     name = node.id if isinstance(node, ast.Name) else node.attr
                     self.references.setdefault(name, []).append((path, node))
                     if name == "compile":
-                        head = (
-                            node.id
-                            if isinstance(node, ast.Name)
-                            else getattr(node.value, "id", None)
-                        )
-                        name = (
-                            "compile"
-                            if aliases.get(head)
-                            in {None, "builtins", "builtins.compile"}
-                            else ""
-                        )
+                        head = node if isinstance(node, ast.Name) else node.value
+                        alias = aliases.get(getattr(head, "id", None))
+                        builtin = alias in {None, "builtins", "builtins.compile"}
+                        name = name if builtin else ""
                     if name in reflection_names:
                         self.reflective_paths.add(path)
                 if isinstance(node, ast.ImportFrom) and any(
@@ -1377,25 +1439,26 @@ class PresentationRoleIndex:
                     and isinstance(node.args[1].value, str)
                 ):
                     self.reflected_members.add(node.args[1].value)
+        self._uses_ready = True
 
     def evidence(self, path, node):
         """Classify a declaration as presentation metadata only when source-linked schema or masking uses are proven; runtime and downstream security remain unassessed."""
-        fact = declaration_fact(self.source, path, node) if self.complete else None
-        if fact is None:
+        fact = declaration_fact(self.source, path, node)
+        missing = {
+            "eligible": False,
+            "reason": "missing or conflicting demanded value uses",
+        }
+        if fact and fact.source_role == "local_literal":
+            aliases = self.audit._module_security_aliases(self.source.snapshots[path])
+            if not {"responses", "responses.add"}.intersection(aliases.values()):
+                return missing
+        if fact is None or not self.complete:
             return {"eligible": False, "reason": "unbound or incomplete declaration"}
         if fact.source_role == "class_literal":
             uses = self._schema_uses(fact)
             profile = "JSON_SCHEMA_ANNOTATION"
         elif fact.source_role == "module_literal":
-            uses = self._mask_uses(fact)
-            profile = "MASKING_SENTINEL"
-            if not uses:
-                uses = (
-                    None
-                    if self._data_reflection_conflict(fact)
-                    else self._module_uses(fact, self._data_role)
-                )
-                profile = "STATIC_API_DATA_ROLE"
+            uses, profile = self._module_profile(fact)
         elif fact.source_role == "local_literal":
             from .credential_role_paths import _presentation_local_api_url_uses
 
@@ -1404,10 +1467,7 @@ class PresentationRoleIndex:
         else:
             uses, profile = None, None
         if not uses:
-            return {
-                "eligible": False,
-                "reason": "missing or conflicting demanded value uses",
-            }
+            return missing
         return {
             "eligible": True,
             "classification": "PRESENTATION_METADATA_ROLE",
@@ -1426,6 +1486,7 @@ class PresentationRoleIndex:
         )
 
     def _schema_uses(self, fact):
+        self._index_uses()
         selected = self._chain(self.source.root / fact.path, fact.owner)
         if not selected or not _presentation_literal_matches(
             selected, fact, self.source.root
@@ -1516,7 +1577,7 @@ class PresentationRoleIndex:
 
     def _module_uses(self, fact, classify):
         """Share exact import/rebinding closure across modeled scalar roles."""
-
+        self._index_uses()
         uses = []
         if fact.member in self.reflected_members or self._reflection_conflict(fact):
             return None
@@ -1557,8 +1618,16 @@ class PresentationRoleIndex:
             uses.append(self._witness(path, node, role))
         return uses
 
+    def _module_profile(self, fact):
+        if uses := self._mask_uses(fact):
+            return uses, "MASKING_SENTINEL"
+        if self._data_reflection_conflict(fact):
+            return None, None
+        return self._module_uses(fact, self._data_role), "STATIC_API_DATA_ROLE"
+
     def _data_reflection_conflict(self, fact):
         """Dynamic namespace access cannot establish complete scalar-use closure."""
+        self._index_uses()
         origin = self.source.root / fact.path
         return (
             self.star_imports
@@ -2158,6 +2227,11 @@ def _provider_snapshot(provider):
 
 
 def _helper_identity(value):
+    vt = type(value)
+    if vt is FunctionType:
+        return (_FUNCTION, value, value.__code__)
+    if vt is MethodType:
+        return (_BOUND_METHOD, value.__self__, value.__func__, value.__func__.__code__)
     if isinstance(value, MethodType):
         return (_BOUND_METHOD, value.__self__, value.__func__, value.__func__.__code__)
     if isinstance(value, FunctionType):
@@ -2166,12 +2240,31 @@ def _helper_identity(value):
 
 
 def _same_helper_epoch(left, right):
+    # A single object and a (tag, function, code) triple dominate each scan.
+    # Compare identities only. Equal-looking replacements must invalidate reuse.
     if left is None or right is None or len(left) != len(right):
         return False
-    return left is right or all(
-        len(a) == len(b) and all(x is y for x, y in zip(a, b))
-        for a, b in zip(left, right)
-    )
+    if left is right:
+        return True
+    for a, b in zip(left, right):
+        if len(a) != len(b):
+            return False
+        if len(a) == 1:
+            same = a[0] is b[0]
+        elif len(a) == 3:
+            same = a[0] is b[0] and a[1] is b[1] and a[2] is b[2]
+        else:
+            same = all(x is y for x, y in zip(a, b))
+        if not same:
+            return False
+    return True
+
+
+_REGISTRY_PATH_HELPERS = (
+    *map(_helper_identity, (_name, _resolved_ast_name)),
+    _helper_identity(finite_capture._provider_paths),
+    _helper_identity(finite_capture._provider_alias_bindings),
+)
 
 
 def helper_epochs_valid(epochs):
@@ -2184,6 +2277,15 @@ def helper_epochs_valid(epochs):
 
 def _view(imports, classes):
     return (copy.deepcopy(imports), {key: id(value) for key, value in classes.items()})
+
+
+def _receiver_calls(tree):
+    """Index candidates in walk order without binding a receiver or accepting a use."""
+    calls = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            calls.setdefault(node.func.attr, []).append(node)
+    return calls
 
 
 class ClassChainMemo:
@@ -2204,6 +2306,14 @@ class ClassChainMemo:
         self._analysis_batch = None
         self.getter_role_checks = {}
         self.source_models = {}
+
+    def receiver_calls(self, path, tree, collect, epoch):
+        """Share an ordered method-call index only within the verified source model."""
+        return self.source_model(
+            ("receiver-calls", path, id(tree)),
+            lambda: collect(tree),
+            helper_epoch=epoch,
+        )
 
     def getter_role(self, node, path, audit, derive):
         """Memoize candidate-independent consumer checks within this derivation."""
@@ -2242,12 +2352,18 @@ class ClassChainMemo:
                 completed = True
         finally:
             self._analysis_batch = None
-            fresh = self.valid()
-            state.accepted = (
-                completed and fresh and helper_epochs_valid(state.helper_epoch)
-            )
-            if not state.accepted:
-                self.source_models.clear()
+            # Revalidation itself traverses the snapshot. Reject stale helpers
+            # before calling them and check for changes during validation.
+            try:
+                state.accepted = (
+                    completed
+                    and helper_epochs_valid(state.helper_epoch)
+                    and self.valid()
+                    and helper_epochs_valid(state.helper_epoch)
+                )
+            finally:
+                if not state.accepted:
+                    self.source_models.clear()
 
     def defers_validation(self, index, imports, classes, audit):
         """Allow batched analysis to defer validation only for the memo's matching index and current source views."""
@@ -2289,9 +2405,16 @@ class ClassChainMemo:
             self.index.source_bytes,
             self.index.inventory,
         )
-        return bool(
-            fresh.bounded and all(fresh.validate(path) for path in self.index.validated)
-        )
+        # This index only verifies freshness. No caller consumes its parent maps.
+        if not fresh.bounded:
+            return False
+        for path in self.index.validated:
+            raw = fresh.source_bytes.get(path)
+            if raw is None or not fresh._matches_snapshot(
+                path, fresh.snapshots.get(path), raw, hashlib.sha256(raw).hexdigest()
+            ):
+                return False
+        return True
 
 
 def resolve_class_chain(index, path, name, imports, classes, audit):
@@ -2590,8 +2713,6 @@ def _captured_terminal_provider_mutation(
     additional_bindings=(),
     readonly_nodes=(),
 ):
-    from .runtime_audit_integrity import _conditional_module_name
-
     providers = ((canonical, local_binding), *additional_bindings)
     covered_contexts = set()
     for path, tree in index.snapshots.items():
@@ -2599,7 +2720,7 @@ def _captured_terminal_provider_mutation(
             return True
         if not _terminal_source_context_valid(index, tree, covered_contexts):
             return True
-        nodes = [node for node in ast.walk(tree) if node not in readonly_nodes]
+        nodes = provider_walk(index, tree, readonly_nodes, readonly_argument)
         relative = index.relative(path)
         module = _conditional_module_name(relative)
         package = (
@@ -2633,14 +2754,12 @@ def _terminal_source_context_valid(index, tree, covered):
     if id(sources) in covered:
         return True
     covered.add(id(sources))
-    return not any(
-        str(path).lower().endswith(".py")
-        and (
-            Path(path) not in index.source_bytes
-            or index.source_bytes[Path(path)] != raw
-        )
-        for path, raw in sources.items()
-    )
+    for path, raw in sources.items():
+        if str(path).lower().endswith(".py"):
+            key = path if type(path) is type(index.root) else Path(path)
+            if key not in index.source_bytes or index.source_bytes[key] != raw:
+                return False
+    return True
 
 
 def _terminal_provider_mutated(
@@ -2660,44 +2779,46 @@ def _terminal_provider_mutated(
         for value in aliases.values()
     ):
         return False
-    parents = {
-        id(child): node for node in nodes for child in ast.iter_child_nodes(node)
-    }
+    from .credential_role_paths import terminal_events
+
+    parents, bindings = import_context.provider_inputs(nodes)
     mutations = set()
     receiver_facts = {} if readonly_argument is None else None
     # The validated outer inventory owns the full closure; avoid rewalking foreign sources.
     finite_capture._provider_mutation_facts(
-        nodes,
+        terminal_events(nodes, parents),
         aliases,
         audit,
         parents,
-        finite_capture._provider_alias_bindings(nodes),
+        bindings,
         mutations,
         None,
         lambda node, current_aliases, current_parents: not (
             _terminal_imported_module_receiver(
-                node, current_parents, audit, canonical, facts=receiver_facts
+                node,
+                current_parents,
+                audit,
+                canonical,
+                facts=receiver_facts,
+                share_owned_bindings=type(nodes) is tuple,
             )
             or readonly_argument is not None
             and readonly_argument(node, current_aliases, current_parents)
         ),
     )
-    if receiver_facts is not None and receiver_facts.get(
-        "terminal-shadowed-provider-use"
-    ):
-        return True
-    return any(
+    return bool(
+        receiver_facts and receiver_facts.get("terminal-shadowed-provider-use")
+    ) or any(
         _terminal_mutation_overlaps(provider, attribute, canonical)
         for provider, attribute in mutations
     )
 
 
-def _terminal_imported_module_receiver(node, parents, audit, canonical, *, facts=None):
-    """A proven import namespace receiver is not the value passed to a call.
-
-    Keep actual module arguments, bound object/class receivers and reflective
-    namespace access conservative. Only explicit, unshadowed import prefixes
-    qualify; this does not establish the safety of the leaf argument.
+def _terminal_imported_module_receiver(
+    node, parents, audit, canonical, *, facts=None, share_owned_bindings=False
+):
+    """Only explicit, unshadowed import prefixes qualify. Module arguments, object or
+    class receivers, reflective accesses, and leaf arguments remain conservative.
     """
     parent = parents.get(id(node))
     namespace_receiver = isinstance(parent, ast.Attribute) and parent.value is node
@@ -2711,6 +2832,8 @@ def _terminal_imported_module_receiver(node, parents, audit, canonical, *, facts
     if root is None:
         return False
     per_pass_facts = facts if isinstance(facts, dict) else None
+    # Exact owned walks can reuse syntax queries. Receiver decisions stay per pass.
+    binding_facts = None if share_owned_bindings else per_pass_facts
     facts = {} if facts is None else facts
     module = _terminal_receiver_module_scope(
         node,
@@ -2719,7 +2842,7 @@ def _terminal_imported_module_receiver(node, parents, audit, canonical, *, facts
         audit,
         facts,
         canonical=canonical,
-        per_pass_facts=per_pass_facts,
+        per_pass_facts=binding_facts,
     )
     if not isinstance(module, ast.Module) or not namespace_receiver:
         return False
@@ -2746,14 +2869,15 @@ def _terminal_imported_module_receiver(node, parents, audit, canonical, *, facts
             binding_occurrences(
                 module.body,
                 root.id,
-                per_pass_facts=per_pass_facts,
+                per_pass_facts=binding_facts,
             ),
         )
     unmodified, argument_shadow, bindings = facts[key]
-    if not unmodified or argument_shadow:
-        return False
-    if not bindings or any(
-        not isinstance(item, (ast.Import, ast.ImportFrom)) for item in bindings
+    if (
+        not unmodified
+        or argument_shadow
+        or not bindings
+        or any(not isinstance(item, (ast.Import, ast.ImportFrom)) for item in bindings)
     ):
         return False
     prefix = _terminal_namespace_import_prefix(bindings, root.id, canonical)
@@ -2786,11 +2910,12 @@ def _terminal_receiver_module_scope(
                     while parents.get(id(module_scope)) is not None:
                         module_scope = parents[id(module_scope)]
                     if isinstance(module_scope, ast.Module):
-                        top_bindings = binding_occurrences(
-                            module_scope.body,
-                            name,
-                            per_pass_facts=per_pass_facts,
-                        )
+                        key = ("terminal-top", module_scope, name)
+                        if key not in facts:
+                            facts[key] = binding_occurrences(
+                                module_scope.body, name, per_pass_facts=per_pass_facts
+                            )
+                        top_bindings = facts[key]
                         if _terminal_namespace_import_prefix(
                             top_bindings, name, canonical
                         ):
@@ -2854,25 +2979,20 @@ def _terminal_namespace_import_prefix(bindings, name, canonical):
 
 
 def _terminal_registry_mutation(nodes, aliases, audit, canonical):
-    from .finite_capture import _provider_alias_bindings
-    from .finite_capture import _provider_paths
+    from .credential_role_paths import registry_query_nodes
+    from .import_context import provider_registry_possible
 
-    if not any(
-        isinstance(value, str)
-        and (
-            value == "sys" or value == "sys.modules" or value.startswith("sys.modules.")
-        )
-        for value in aliases.values()
-    ):
+    if not provider_registry_possible(nodes, aliases, audit, _REGISTRY_PATH_HELPERS):
         return False
-    bindings = _provider_alias_bindings(nodes)
-    parents = {
-        id(child): node for node in nodes for child in ast.iter_child_nodes(node)
-    }
-    for node in nodes:
-        if _terminal_registry_augmented_alias(node, aliases, audit, bindings):
+    parents, bindings = import_context.provider_inputs(nodes)
+    for node in registry_query_nodes(nodes, aliases, audit, bindings):
+        if isinstance(node, ast.AugAssign) and _terminal_registry_augmented_alias(
+            node, aliases, audit, bindings
+        ):
             return True
-        if _terminal_registry_node_targets(node, aliases, audit, bindings, canonical):
+        if ("target" in node._fields or "targets" in node._fields) and (
+            _terminal_registry_node_targets(node, aliases, audit, bindings, canonical)
+        ):
             return True
         if isinstance(node, ast.Call) and _terminal_registry_call(
             node, aliases, audit, bindings, canonical
@@ -2892,7 +3012,6 @@ def django_user_identifier_contract(index):
     This contract never validates an arbitrary object or downstream consumer.
     Source-visible model hooks or provider changes decline this bounded profile.
     """
-    from . import review_audits as audit
 
     source = index["source"]
     dependencies = (
@@ -3084,8 +3203,6 @@ def _terminal_registry_target(target, aliases, audit, bindings, canonical):
 
 
 def _terminal_registry_target_paths(target, aliases, audit, bindings, canonical):
-    from .finite_capture import _provider_paths
-
     target_paths, _ = _provider_paths(target, aliases, audit, bindings)
     if isinstance(target, ast.Attribute) and _terminal_registry_paths(target_paths):
         return True
@@ -3110,8 +3227,6 @@ def _terminal_registry_paths(paths):
 
 
 def _terminal_registry_call(call, aliases, audit, bindings, canonical):
-    from .finite_capture import _provider_paths
-
     if not isinstance(call.func, ast.Attribute):
         return False
     paths, unresolved = _provider_paths(call.func.value, aliases, audit, bindings)
@@ -3178,8 +3293,6 @@ def _terminal_registry_update_items(call):
 
 
 def _terminal_registry_values_escape(values, aliases, audit, bindings, canonical):
-    from .finite_capture import _provider_paths
-
     for value in values:
         for item in ast.walk(value):
             if not isinstance(item, (ast.Name, ast.Attribute)):
@@ -4081,7 +4194,6 @@ def _literal_target(node):
 
 def auth_constructor_password(call, path, aliases):
     """Return the password expression only for the supported requests or httpx basic-auth constructor forms."""
-    from .security_configuration import _canonical
 
     if _canonical(call, aliases[path]) not in {
         "requests.auth.HTTPBasicAuth",
@@ -4151,8 +4263,6 @@ def constructor_provider_bindings_inert(chain, index, imports):
 def _captured_mutations_inert(
     index, roots, aliases_by_path, filtered, shared, field_aliases, consumers
 ):
-    from .review_audits import _resolved_ast_name
-
     audit = SimpleNamespace(_resolved_ast_name=_resolved_ast_name)
     for path, tree in index.snapshots.items():
         aliases = aliases_by_path[path]
@@ -4221,8 +4331,6 @@ def _source_module(path):
 
 
 def _resolved_name(node, aliases):
-    from .review_audits import _resolved_ast_name
-
     return _resolved_ast_name(node, aliases)
 
 
@@ -4287,16 +4395,9 @@ def _owner_container_paths(nodes, aliases, audit, parents, mutations):
 def constructor_provider_helper_epoch():
     """Return semantic helper identities for batch-cache freshness checks."""
     from .mock_fixture_provenance import _django_import_rows
-    from .runtime_audit_integrity import _conditional_module_name
-    from .finite_capture import _provider_alias_bindings
-    from .finite_capture import _provider_paths
-    from .import_context import import_source_bases
-    from .finite_capture import _provider_mutation_for_node
-    from .finite_capture import _provider_call_argument
-    from .review_audits import _resolved_ast_name
-    from .review_audits import _module_security_aliases
-    from .review_audits import _security_aliases
-    from .review_audits import _name
+    from .import_context import import_source_bases, provider_registry_possible
+    from .finite_capture import _provider_alias_bindings, _provider_mutation_for_node
+    from . import review_audits
 
     model_helpers = constructor_provider_model_helper_epoch()
     source_workspace_helpers = (
@@ -4340,6 +4441,7 @@ def constructor_provider_helper_epoch():
         _terminal_provider_related,
         _terminal_mutation_overlaps,
         _terminal_registry_mutation,
+        provider_registry_possible,
         _terminal_registry_node_targets,
         _terminal_registry_augmented_alias,
         _terminal_registry_target,
@@ -4359,8 +4461,9 @@ def constructor_provider_helper_epoch():
         _provider_paths,
         import_source_bases,
         _resolved_ast_name,
-        _module_security_aliases,
-        _security_aliases,
+        review_audits._module_security_aliases,
+        review_audits._security_aliases,
+        review_audits._name,
         _name,
         _overlaps,
         _mutation_overlaps,
@@ -4519,8 +4622,6 @@ def _owner_call_argument(
     ordinary_type,
     aliases_by_path,
 ):
-    from .finite_capture import _provider_call_argument
-
     if (
         owner_path(node, aliases, fields) not in owners
         or not _provider_call_argument(node, parents)
@@ -4600,7 +4701,6 @@ def _safe_isinstance_type(node, tree, parents, builtin_stable, ordinary_type=Non
 
 def constructor_provider_model(selected, index, imports, source_aliases, capture_guard):
     """Construct the provider model only when every source snapshot and selector, inheritance, alias, and capture guard is complete."""
-    from .review_audits import _resolved_ast_name
 
     roots, owners, shared = set(selected), set(), set()
     filtered, aliases_by_path, field_aliases, consumers = {}, {}, {}, set()
@@ -4750,7 +4850,6 @@ def _instance_aliases(
 
 def constructor_provider_model_helper_epoch():
     """Return the helper functions that determine constructor-provider model cache epochs."""
-    from .review_audits import _resolved_ast_name
 
     return (
         constructor_provider_model,
@@ -4783,8 +4882,6 @@ def constructor_bindings_inert(chain, index, imports):
 
 
 def _constructor_provider_epoch():
-    from importlib import import_module
-
     modules = (
         _finite_capture,
         *(
@@ -5195,13 +5292,224 @@ def build_hops(
 
 def security_snapshot_model(root, snapshots, sources, fingerprints, *, existing=None):
     """Own the producer maps; reject trees whose captured structure changed."""
-    from .review_audits import _oracle_tree_fingerprint
+    from .import_context import _uncached_structural_ast_fingerprint
 
     selected = {path: sources.get(path) for path in snapshots}
-    if not _security_snapshot_inputs_valid(
-        snapshots, selected, fingerprints, _oracle_tree_fingerprint
+    check = audit._oracle_tree_fingerprint
+    code = getattr(check, "__code__", None)
+    if existing is not None and code is _STOCK_ORACLE_TREE_FP_CODE:
+        check = _uncached_structural_ast_fingerprint
+    if not _security_snapshot_inputs_valid(snapshots, selected, fingerprints, check):
+        return None
+    return _own_security_snapshot(root, snapshots, selected, fingerprints, existing)
+
+
+_DEFAULT_SNAPSHOT_MODEL = security_snapshot_model
+_STOCK_AST_PARSE = ast.parse
+_STOCK_AST_MATCHES_SOURCE = _ast_matches_source
+_STOCK_STRUCTURAL_FP = import_context.structural_ast_fingerprint
+_STOCK_ORACLE_TREE_FP_CODE = audit._oracle_tree_fingerprint.__code__
+_STOCK_MEASURE_PARSE = audit._measure_parse
+
+
+def _captured_security_snapshot_model(
+    audit, root, snapshots, sources, *, own, fresh_capture=False, verified_hashes=None
+):
+    """Fingerprint a just-captured generation once; own the model from those digests."""
+    use_cache = (
+        fresh_capture
+        and ast.parse is _STOCK_AST_PARSE
+        and getattr(audit._oracle_tree_fingerprint, "__code__", None)
+        is _STOCK_ORACLE_TREE_FP_CODE
+        and getattr(audit, "_measure_parse", None) is _STOCK_MEASURE_PARSE
+    )
+    if use_cache:
+        fingerprints = {}
+        for path, tree in snapshots.items():
+            raw = sources.get(path)
+            digest = getattr(tree, "_oracle_source_sha256", None)
+            verified = isinstance(raw, bytes) or (
+                verified_hashes is not None and digest == verified_hashes.get(path)
+            )
+            if verified and isinstance(digest, str):
+                fp = captured_source_ast_fingerprint(
+                    tree, raw if isinstance(raw, bytes) else True, digest, flush=False
+                )
+                fingerprints[path] = fp
+                if import_context.structural_ast_fingerprint is _STOCK_STRUCTURAL_FP:
+                    record_fresh_ast(tree, digest, fp)
+            else:
+                fingerprints[path] = audit._oracle_tree_fingerprint(tree)
+        flush_captured_ast_fingerprint_cache()
+    else:
+        fingerprints = {
+            path: audit._oracle_tree_fingerprint(tree)
+            for path, tree in snapshots.items()
+        }
+    selected = {path: sources.get(path) for path in snapshots}
+    if not own or not all(isinstance(raw, bytes) for raw in selected.values()):
+        return fingerprints, None
+    if security_snapshot_model is not _DEFAULT_SNAPSHOT_MODEL:
+        return fingerprints, security_snapshot_model(
+            root, snapshots, sources, fingerprints
+        )
+    return fingerprints, _own_security_snapshot(root, snapshots, selected, fingerprints)
+
+
+_SPAWN_LOCAL_KEYS = frozenset(
+    {
+        "_callback_source_trees",
+        "_security_source_context",
+        "_security_launch_configs",
+        "_security_provider_mutation_cache",
+        "_security_provider_batch_index",
+        "_security_source_model",
+    }
+)
+
+
+_SPAWN_WIRE_BYTES = 8 * 1024 * 1024
+
+
+def _spawn_sources(retained, workers, parent=False):
+    """Keep the wire limit per worker and bound total expanded bytes across workers."""
+    size = sum(map(len, retained.values()))
+    if size <= _SPAWN_WIRE_BYTES:
+        return workers, dict(retained)
+    slots = workers * _SPAWN_WIRE_BYTES // size
+    large = size > 32 * 1024 * 1024
+    if slots < (1 if parent else 2) or large:
+        (_SCAN_STATS.get() or {})["_spawn_miss"] = "decoded" if large else "slots"
+        return 0, None
+    bindings, packed = pack_scan_sources(retained, workers)
+    if sum(map(len, packed.values())) > _SPAWN_WIRE_BYTES:
+        (_SCAN_STATS.get() or {})["_spawn_miss"] = "wire limit"
+        return 0, None
+    return slots, (bindings, packed)
+
+
+def _restore_scan_sources(payload):
+    if isinstance(payload, dict):
+        return payload
+    bindings, packed = payload
+    if (
+        bindings.keys() != packed.keys()
+        or len(bindings) > 1024
+        or sum(map(len, packed.values())) > _SPAWN_WIRE_BYTES
+        or any(type(n) is not int or n < 0 for n, _ in bindings.values())
+        or sum(n for n, _ in bindings.values()) > 32 * 1024 * 1024
     ):
         return None
+    restored = {}
+    for path, (size, digest) in bindings.items():
+        stream = zlib.decompressobj()
+        try:
+            raw = stream.decompress(packed[path], size + 1)
+        except zlib.error:
+            return None
+        if not stream.eof or stream.unused_data or len(raw) != size:
+            return None
+        if hashlib.sha256(raw).digest() != digest:
+            return None
+        restored[path] = raw
+    return restored
+
+
+def _rebind_worker_callbacks(context, snapshots, fingerprints):
+    """Recreate callback context from the worker's verified model or fall back."""
+    callbacks = {}
+    for name, expected in context.pop("_spawn_callback_pins", {}).items():
+        path = Path(name)
+        if path not in snapshots or fingerprints.get(path) != expected:
+            return False
+        callbacks[name] = (snapshots[path], expected)
+    if callbacks:
+        context["_callback_source_trees"] = callbacks
+    return True
+
+
+def _spawn_scan_context(ctx, retained):
+    """Send callback identities, never the parent process's ASTs."""
+    kept = {k: v for k, v in ctx.items() if k not in _SPAWN_LOCAL_KEYS}
+    callbacks = ctx.get("_callback_source_trees", {})
+    if not isinstance(callbacks, dict):
+        return None
+    pins = {}
+    for name, entry in callbacks.items():
+        if not isinstance(name, str) or Path(name) not in retained:
+            return None
+        if not isinstance(entry, tuple) or len(entry) != 2:
+            return None
+        tree, fingerprint = entry
+        if not isinstance(tree, ast.Module) or not isinstance(fingerprint, str):
+            return None
+        pins[name] = fingerprint
+    if pins:
+        kept["_spawn_callback_pins"] = pins
+    return kept
+
+
+def _scan_bucket_cap(retained, resident, replicas, use_parent):
+    """Limit full-model resets when one child shares a large scan with the parent."""
+    if replicas == 1 and use_parent:
+        if sum(map(len, retained.values())) > _SPAWN_WIRE_BYTES:
+            return 6
+    return 32 if resident else 16
+
+
+def _spawn_scan_chunks(
+    jobs,
+    workers,
+    workspace,
+    retained,
+    *settings,
+    precomputed=None,
+    parent=False,
+    resident=None,
+    replica_cap=None,
+):
+    """Snapshot the bounded source map once and LPT-balance chunks by byte size."""
+    if len(retained) > 1024:
+        return None
+    share = parent and len(jobs) >= 4
+    replicas, sources = (
+        (1, resident) if resident else _spawn_sources(retained, workers, share)
+    )
+    if sources is None:
+        return None
+    replicas = replicas if replica_cap is None else min(replicas, replica_cap)
+    use_parent = parent and replicas < workers and len(jobs) >= 2 * (replicas + 1)
+    workers = replicas + int(use_parent)
+    cleaned = []
+    for path, calls, bindings, ctx, _tree in jobs:
+        kept = _spawn_scan_context(ctx, retained)
+        if kept is None:
+            return None
+        cleaned.append((path, calls, bindings, kept))
+    bucket_count = max(1, min(workers, len(cleaned)))
+    if (resident or len(cleaned) >= 64) and workers > 1:
+        cap = _scan_bucket_cap(retained, resident, replicas, use_parent)
+        bucket_count = max(bucket_count, min(len(cleaned) // 12, workers * 6, cap))
+    buckets, loads = [[] for _ in range(bucket_count)], [0] * bucket_count
+    ranked = sorted(cleaned, key=lambda item: -len(retained.get(item[0]) or b""))
+    for item in ranked:
+        slot = min(range(bucket_count), key=loads.__getitem__)
+        buckets[slot].append(item)
+        loads[slot] += len(retained.get(item[0]) or b"") or 1
+    head = (workspace, sources, *settings)
+    tail = (precomputed,) if precomputed is not None else ()
+    return [(*head, bucket, *tail) for bucket in buckets if bucket]
+
+
+def _collect_scan_batches(pool, chunks, local, run_chunk, progress, settle):
+    from .runtime_audit_stateful import _collect_scan_batches_impl
+
+    return _collect_scan_batches_impl(
+        pool, chunks, local, run_chunk, progress, settle, as_completed
+    )
+
+
+def _own_security_snapshot(root, snapshots, selected, fingerprints, existing=None):
     inventory = {
         path: hashlib.sha256(raw).hexdigest() for path, raw in selected.items()
     }
@@ -5224,39 +5532,29 @@ def _security_snapshot_inputs_valid(snapshots, sources, fingerprints, fingerprin
 def _reuse_security_snapshot(
     existing, root, snapshots, sources, inventory, fingerprints
 ):
-    if not _security_snapshot_matches(
-        existing, root, snapshots, sources, inventory, fingerprints
-    ):
-        return None
-    return existing if existing.bounded else None
-
-
-def _security_snapshot_matches(
-    existing, root, snapshots, sources, inventory, fingerprints
-):
-    return (
+    if (
         type(existing) is SourceSnapshotIndex
+        and existing.bounded
         and existing.root == root
         and existing.source_bytes == sources
         and existing.inventory == inventory
         and set(existing.snapshots) == set(snapshots)
         and all(existing.snapshots[path] is tree for path, tree in snapshots.items())
         and getattr(existing, "producer_fingerprints", None) == dict(fingerprints)
-    )
+    ):
+        return existing
+    return None
 
 
 def application_snapshot_index(root, modules, source_bytes, inventory, source_index):
     """Create a fresh capture or match the exact producer generation before reuse."""
     if source_index is None:
         return SourceSnapshotIndex(root, modules, source_bytes, inventory)
-    from .review_audits import _oracle_tree_fingerprint
-
+    fingerprints = getattr(source_index, "producer_fingerprints", None)
+    if type(fingerprints) is not dict or fingerprints.keys() != modules.keys():
+        return None
     source = security_snapshot_model(
-        root,
-        modules,
-        source_bytes,
-        {path: _oracle_tree_fingerprint(tree) for path, tree in modules.items()},
-        existing=source_index,
+        root, modules, source_bytes, fingerprints.copy(), existing=source_index
     )
     return source if source is not None and source.inventory == inventory else None
 
@@ -5277,18 +5575,21 @@ def verified_security_tree(
         audit.contracts._clear_analysis_sidecars(tree)
     tree._oracle_source_sha256 = binding["sha256"]
     if (source_context or {}).get("_security_source_model") is None:
-        model = SourceSnapshotIndex
-        digest = binding["sha256"]
-        if fingerprint is not None:
-            model = security_snapshot_model
-            digest = audit._oracle_tree_fingerprint(tree)
-        tree._security_source_model = model(
-            workspace, {path: tree}, {path: data}, {path: digest}
-        )
+        if fingerprint is None:
+            tree._security_source_model = SourceSnapshotIndex(
+                workspace, {path: tree}, {path: data}, {path: binding["sha256"]}
+            )
+        else:
+            # Transport validation above is independent of this local capture.
+            _, tree._security_source_model = _captured_security_snapshot_model(
+                audit, workspace, {path: tree}, {path: data}, own=True
+            )
     return tree
 
 
-def security_source_snapshots(audit, root, files, source_bytes, source_bindings):
+def security_source_snapshots(
+    audit, root, files, source_bytes, source_bindings, *, model_out=None
+):
     """Validate one source-owned AST generation for cold scans and cached contexts."""
     snapshots = audit.contracts.bound_snapshots(
         root, files, source_bytes, source_bindings
@@ -5317,9 +5618,22 @@ def security_source_snapshots(audit, root, files, source_bytes, source_bindings)
                 audit.MAX_BYTES,
             )
         )
-    snapshot_fingerprints = {
-        path: audit._oracle_tree_fingerprint(tree) for path, tree in snapshots.items()
-    }
+    native_parse = (
+        getattr(audit.contracts, "bound_snapshots", None) is iq.bound_snapshots
+        and getattr(audit.contracts, "_oracle_source_snapshots", None)
+        is iq._oracle_source_snapshots
+    )
+    snapshot_fingerprints, model = _captured_security_snapshot_model(
+        audit,
+        root,
+        snapshots,
+        source_bytes,
+        own=model_out is not None,
+        fresh_capture=native_parse,
+        verified_hashes=source_hashes,
+    )
+    if model_out is not None:
+        model_out["source"] = model
     return snapshots, snapshot_fingerprints
 
 
@@ -5328,12 +5642,8 @@ def consume_cached_security_snapshots(
 ):
     """Reuse cached context data while deriving current scan-local source facts."""
     snapshots, fingerprints = security_source_snapshots(
-        audit, root, files, source_bytes, bindings
+        audit, root, files, source_bytes, bindings, model_out=model_out
     )
-    if model_out is not None:
-        model_out["source"] = security_snapshot_model(
-            root, snapshots, source_bytes, fingerprints
-        )
     try:
         consumer(snapshots, fingerprints, contexts, source_bytes)
     finally:
@@ -5342,7 +5652,6 @@ def consume_cached_security_snapshots(
 
 def model_field_identities(source_index):
     """Return source-bound declared model fields from a validated captured index."""
-    from . import intent_quality as iq
 
     if not isinstance(source_index, SourceSnapshotIndex) or not source_index.bounded:
         return {}
@@ -5375,7 +5684,6 @@ def _db_python_captured_index(source_index):
 
 
 def _db_python_model_field_rows(source_index, parsed, exports, path_lookup, contracted):
-    from . import intent_quality as iq
     from .mock_fixture_provenance import _app_source_symbol
 
     app_index = {
@@ -5455,8 +5763,6 @@ def _db_python_model_field_rows(source_index, parsed, exports, path_lookup, cont
 
 
 def _db_python_flask_contract_classes(source_index):
-    from . import intent_quality as iq
-    from types import SimpleNamespace
     from .review_audits import (
         _module_security_aliases,
         _security_aliases,
@@ -5536,7 +5842,6 @@ def _db_python_exact_model_source(app_index, source_path, node, model_bases, res
 
 def bind_flask_model_exports(unique):
     """Add only source-bound default Flask-SQLAlchemy member exports."""
-    from . import intent_quality as iq
 
     for module, row in unique.items():
         row[3].update(
@@ -5547,299 +5852,6 @@ def bind_flask_model_exports(unique):
     iq._db_python_local_reexports(unique)
     _db_python_flask_mutation_closure(unique, iq._db_python_import_module)
     iq._db_python_local_reexports(unique)
-
-
-def database_project_exports(paths, unique, import_module):
-    """Resolve captured local imports to source-owned exported schema/provider facts."""
-    result = {}
-    for path, module in paths.items():
-        _, tree, shadowed, _ = unique.get(module, (None, None, set(), {}))
-        result[path] = (
-            _db_python_imported_bindings(module, tree, shadowed, unique, import_module)
-            if tree is not None
-            else {}
-        )
-    return result
-
-
-def _db_python_imported_bindings(module, tree, shadowed, unique, import_module):
-    symbols, bases, metadatas, model_bases = {}, set(), set(), {}
-    bound = {
-        node.id
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del))
-    }
-    for node in tree.body:
-        if not isinstance(node, ast.ImportFrom):
-            continue
-        provider = unique.get(import_module(module, node))
-        if provider is None:
-            continue
-        for alias in node.names:
-            local = alias.asname or alias.name
-            if local in shadowed or local in bound:
-                continue
-            kind, value = provider[3].get(alias.name, (None, None))
-            if kind == "symbol":
-                symbols[local] = value
-            elif kind == "base":
-                bases.add(local)
-            elif kind == "metadata":
-                metadatas.add(local)
-            elif kind == "model_base":
-                model_bases[local] = value
-    return {
-        "symbols": symbols,
-        "bases": bases,
-        "metadatas": metadatas,
-        "model_bases": model_bases,
-    }
-
-
-def _db_python_flask_model_bases(module, row, unique, symbols_for, resolve):
-    path, tree, shadowed, _ = row
-    symbols, _ = symbols_for(tree)
-    result = {}
-    for statement in tree.body:
-        if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
-            continue
-        targets = (
-            statement.targets
-            if isinstance(statement, ast.Assign)
-            else [statement.target]
-        )
-        value = statement.value
-        if (
-            not isinstance(value, ast.Call)
-            or len(targets) != 1
-            or not isinstance(targets[0], ast.Name)
-        ):
-            continue
-        if (
-            len(value.args) != 1
-            or not isinstance(value.args[0], ast.Name)
-            or value.args[0].id != "app"
-            or value.keywords
-            or _db_python_flask_mutated(tree, targets[0].id)
-        ):
-            continue
-        class_name = value.func.id if isinstance(value.func, ast.Name) else None
-        selected = _db_python_flask_model_class(
-            class_name, path, tree, symbols, shadowed, unique, resolve
-        )
-        if selected is None:
-            continue
-        result[targets[0].id] = (
-            "model_base",
-            {
-                **selected,
-                "source_path": path,
-                "binding": statement,
-                "receiver": targets[0].id,
-            },
-        )
-    return result
-
-
-def _db_python_flask_mutation_closure(unique, import_module):
-    mutated = set()
-    for module, (_, tree, _, _) in unique.items():
-        for statement in tree.body:
-            if not isinstance(statement, ast.ImportFrom):
-                continue
-            provider = unique.get(import_module(module, statement))
-            if provider is None:
-                continue
-            for alias in statement.names:
-                local = alias.asname or alias.name
-                kind, value = provider[3].get(alias.name, (None, None))
-                if kind == "model_base" and _db_python_flask_mutated(tree, local):
-                    mutated.add((value["source_path"], value["receiver"]))
-    for _, (_, _, _, exports) in unique.items():
-        for name, (kind, value) in list(exports.items()):
-            if (
-                kind == "model_base"
-                and (value["source_path"], value["receiver"]) in mutated
-            ):
-                exports.pop(name)
-
-
-def _db_python_flask_model_class(name, path, tree, symbols, shadowed, unique, resolve):
-    if not name or name in shadowed:
-        return None
-    if any(
-        module.split(".")[0] == "flask_sqlalchemy"
-        for module, rows in unique.items()
-        if rows[0][0] == "flask_sqlalchemy.py"
-        or rows[0][0].endswith("/flask_sqlalchemy/__init__.py")
-    ):
-        return None
-    classes = [
-        node
-        for node in tree.body
-        if isinstance(node, ast.ClassDef) and node.name == name
-    ]
-    if len(classes) > 1:
-        return None
-    if classes:
-        owner = classes[0]
-        terminal = any(
-            resolve(base, symbols, shadowed) == "flask_sqlalchemy.SQLAlchemy"
-            for base in owner.bases
-        )
-        if (
-            not terminal
-            or _db_python_flask_mutated(tree, name)
-            or any(
-                isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and item.name
-                in {
-                    "__init__",
-                    "__new__",
-                    "__getattr__",
-                    "__getattribute__",
-                    "__setattr__",
-                    "Model",
-                    "model_class",
-                    "make_declarative_base",
-                }
-                for item in owner.body
-            )
-        ):
-            return None
-        for method in (
-            item
-            for item in owner.body
-            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-        ):
-            if any(
-                isinstance(node, ast.Attribute)
-                and isinstance(node.ctx, (ast.Store, ast.Del))
-                and isinstance(node.value, ast.Name)
-                and node.value.id == "self"
-                and node.attr != "session"
-                for node in ast.walk(method)
-            ):
-                return None
-            if any(
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == "setattr"
-                and len(node.args) >= 2
-                and isinstance(node.args[0], ast.Name)
-                and node.args[0].id == "self"
-                and isinstance(node.args[1], ast.Constant)
-                and node.args[1].value in {"Model", "model_class", "__dict__"}
-                for node in ast.walk(method)
-            ) or any(
-                isinstance(node, ast.Attribute)
-                and node.attr in {"Model", "model_class", "__dict__"}
-                and isinstance(node.value, ast.Name)
-                and node.value.id == "self"
-                for node in ast.walk(method)
-            ):
-                return None
-        return {
-            "class": name,
-            "path": path,
-            "line": owner.lineno,
-            "api_contract_assumptions": [
-                "flask_sqlalchemy.SQLAlchemy default Model semantics"
-            ],
-        }
-    if (
-        resolve(ast.Name(id=name, ctx=ast.Load()), symbols, shadowed)
-        == "flask_sqlalchemy.SQLAlchemy"
-    ):
-        return {
-            "class": "flask_sqlalchemy.SQLAlchemy",
-            "path": path,
-            "api_contract_assumptions": [
-                "flask_sqlalchemy.SQLAlchemy default Model semantics"
-            ],
-        }
-    return None
-
-
-def _db_python_flask_mutated(tree, receiver):
-    receivers = {receiver}
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, (ast.Assign, ast.AnnAssign))
-            and isinstance(node.value, ast.Name)
-            and node.value.id in receivers
-        ):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            receivers.update(
-                target.id for target in targets if isinstance(target, ast.Name)
-            )
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and isinstance(
-            node.ctx, (ast.Store, ast.Del)
-        ):
-            root = node.value
-            while isinstance(root, ast.Attribute):
-                root = root.value
-            if (
-                isinstance(root, ast.Name)
-                and root.id in receivers
-                and node.attr in {"Model", "model_class", "__dict__"}
-            ):
-                return True
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "setattr"
-            and len(node.args) >= 2
-        ):
-            if (
-                isinstance(node.args[0], ast.Name)
-                and node.args[0].id in receivers
-                and isinstance(node.args[1], ast.Constant)
-                and node.args[1].value in {"Model", "model_class"}
-            ):
-                return True
-        if _db_python_receiver_escape(node, receivers):
-            return True
-    return False
-
-
-def _db_python_receiver_escape(node, receivers):
-    children = (
-        [*node.args, *(keyword.value for keyword in node.keywords)]
-        if isinstance(node, ast.Call)
-        else list(ast.iter_child_nodes(node))
-    )
-    return isinstance(node, (ast.Call, ast.List, ast.Tuple, ast.Set, ast.Dict)) and any(
-        isinstance(item, ast.Name) and item.id in receivers
-        for child in children
-        for item in ast.walk(child)
-    )
-
-
-def _db_python_has_model_base(node, bases, model_bases):
-    return any(
-        isinstance(base, ast.Name) and base.id in bases for base in node.bases
-    ) or any(
-        isinstance(base, ast.Attribute)
-        and base.attr == "Model"
-        and isinstance(base.value, ast.Name)
-        and base.value.id in model_bases
-        for base in node.bases
-    )
-
-
-def _db_python_model_assumptions(node, model_bases):
-    return (
-        ["flask_sqlalchemy.SQLAlchemy default Model semantics"]
-        if any(
-            isinstance(base, ast.Attribute)
-            and isinstance(base.value, ast.Name)
-            and base.value.id in model_bases
-            for base in node.bases
-        )
-        else []
-    )
 
 
 def _db_python_model(
@@ -5856,8 +5868,6 @@ def _db_python_model(
     *,
     model_bases,
 ):
-    import json
-
     """Project a source-owned ORM class, its model identity, and declared fields."""
     from .intent_quality import (
         _db_empty_table,

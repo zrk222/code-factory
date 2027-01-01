@@ -8,6 +8,9 @@ from functools import lru_cache
 from importlib import import_module
 from pathlib import Path
 from typing import Any
+import hashlib
+import re
+from . import CodedError
 
 COMMAND_GROUP = "domain"
 OWNER = "domain-control-maintainers"
@@ -51,21 +54,25 @@ def add_parser(sub: Any) -> None:
         "status", help="read local mission-control facts without granting authority"
     )
     status.add_argument("--root", default=".")
-    status.add_argument("--json", action="store_true")
+    status.add_argument(
+        "--json",
+        action="store_true",
+        help="accepted for compatibility; output is always JSON",
+    )
     profile = mission_sub.add_parser(
         "profile", help="measure local evidence readers with body-free fingerprints"
     )
     profile.add_argument("--root", default=".")
     profile.add_argument("--json", action="store_true")
 
+    current = sub.add_parser(
+        "status", help="show local activity, Assembly progress and the next action"
+    )
+    current.add_argument("--root", default=".")
+    current.add_argument("--json", action="store_true")
+
 
 def _run_ontology(args: Any) -> int:
-    from .domain_ontology import (
-        DomainOntologyError,
-        domain_ontology_template,
-        validate_domain_ontology,
-    )
-
     root = Path(getattr(args, "root", ".")).resolve()
     try:
         result = (
@@ -100,6 +107,77 @@ def _run_ontology(args: Any) -> int:
     return code
 
 
+# Live already ranks these first; the daily action cannot see them.
+_URGENT_STEPS = {
+    "ASK_HUMAN": "A build is waiting for your decision",
+    "REVIEW_FAILURE": "Review the last failed run",
+    "REVIEW_ASSEMBLY": "Review the stopped build",
+    "CHECK_RUN_STATE": "Check a run that stopped early",
+    "INSPECT_LAST_CHECK": "Inspect the gaps in the last check",
+}
+
+
+def workspace_status(root: Path) -> dict[str, Any]:
+    """Join the save audit, Assembly and next action. Reads only; approves nothing."""
+    live = import_module(".live_activity", __package__)
+    audit = import_module(".receipt_index", __package__)
+    control = import_module(".mission_control_status", __package__)
+    return {
+        "schema": "factory.status.v1",
+        "root": str(root),
+        "activity": live.workspace_focus(root),
+        "auto_audit": audit.auto_audit_status(root),
+        "assembly": live._assembly_view(root) or {"available": False, "status": "NONE"},
+        "daily_action": control.read_daily_action(root),
+        "authority": "read only; status is not a check, approval or release decision",
+    }
+
+
+def _run_status(args: Any) -> int:
+    root = Path(args.root)
+    if not root.is_dir():
+        print(f"factory status: {root} is not a folder.", file=sys.stderr)
+        return 2
+    view = workspace_status(root.resolve())
+    if args.json:
+        billing = import_module(".enterprise_enforcement", __package__)
+        package = import_module(__package__)
+        try:
+            view["commercial"] = billing.commercial_status(
+                now=package.utc_now(), version=package.__version__
+            )
+        except (
+            OSError,
+            ValueError,
+            billing.CommercialUsageError,
+            billing.CommercialEntitlementError,
+        ) as exc:
+            view["commercial"] = {"state": "UNAVAILABLE", "error": type(exc).__name__}
+        print(json.dumps(view, indent=2, sort_keys=True))
+        return 0
+    assembly, action = view["assembly"], view["daily_action"]
+    step = action["primary_action"]
+    build = str(assembly.get("status") or "unknown").replace("_", " ").lower()
+    if assembly.get("feature"):
+        build = f"{assembly['feature']} {build}"
+    evidence = (
+        action["evidence_state"].removeprefix("evidence_").replace("_", " ").lower()
+    )
+    audit = action["audit_state"].replace("_", " ").lower()
+    print(f"Code Factory: {root.resolve().name}")
+    print(f"activity : {view['activity']['situation'].replace('_', ' ').lower()}")
+    print(f"save audit: {view['auto_audit']['state'].lower()}")
+    print(f"assembly : {build}")
+    print(f"evidence : {evidence}; audit {audit}")
+    urgent = _URGENT_STEPS.get(view["activity"]["next_action"])
+    print(f"next     : {urgent or step['label']}")
+    if urgent:
+        print("run      : factory live --attach --root .")
+    elif step.get("command"):
+        print(f"run      : {step['command']}")
+    return 0
+
+
 def _run_mission(args: Any) -> int:
     from .mission_control_status import mission_control_profile, mission_control_status
 
@@ -124,7 +202,137 @@ def _lazy_import(module: str, symbol: str):
     return getattr(import_module(relative, __package__), symbol)
 
 
+def add_intake_parsers(sub, always_json: str) -> None:
+    """Register intake previews, plan handoff and source-bound decision commands."""
+    intake = sub.add_parser(
+        "intake",
+        help="resolve framework, intent, and acceptance evidence before mission creation",
+    )
+    intake_sub = intake.add_subparsers(dest="intake_cmd", required=True)
+    intake_plan = intake_sub.add_parser(
+        "plan",
+        allow_abbrev=False,
+        help="preview Intake Grill or hand an explicitly approved Codex plan to CF",
+    )
+    intake_plan.add_argument("prd")
+    intake_plan.add_argument("--root", default=".")
+    intake_plan.add_argument(
+        "--packet", help="workspace JSON draft or - for standard input"
+    )
+    intake_plan.add_argument(
+        "--approved-by", help="named human who confirmed this exact packet"
+    )
+    intake_plan.add_argument(
+        "--approve-sha256", help="reviewed packet digest, required to record"
+    )
+    intake_plan.add_argument("--json", action="store_true", help=always_json)
+    intake_grill = intake_sub.add_parser(
+        "grill", help="write a source-bound framework and intent decision worksheet"
+    )
+    intake_grill.add_argument("prd")
+    intake_grill.add_argument("--root", default=".")
+    intake_grill.add_argument("--project")
+    intake_grill.add_argument("--out")
+    intake_grill.add_argument("--force", action="store_true")
+    intake_grill.add_argument("--json", action="store_true")
+    intake_confirm = intake_sub.add_parser(
+        "confirm", help="bind named human framework, intent, and acceptance decisions"
+    )
+    intake_confirm.add_argument("intake")
+    intake_confirm.add_argument("--root", default=".")
+    intake_confirm.add_argument("--framework", required=True)
+    intake_confirm.add_argument("--intent", required=True)
+    intake_confirm.add_argument("--acceptance", required=True)
+    intake_confirm.add_argument(
+        "--external-effects", required=True, choices=("local_only", "human_controlled")
+    )
+    intake_confirm.add_argument("--approved-by", required=True)
+    intake_confirm.add_argument("--rationale", required=True)
+    intake_confirm.add_argument("--re-evaluate-when")
+    intake_confirm.add_argument("--out")
+    intake_confirm.add_argument("--force", action="store_true")
+    intake_confirm.add_argument("--json", action="store_true")
+    intake_verify = intake_sub.add_parser(
+        "verify", help="verify an intake worksheet or confirmation"
+    )
+    intake_verify.add_argument("receipt")
+    intake_verify.add_argument("--root", default=".")
+    intake_verify.add_argument("--confirmation", action="store_true")
+    intake_verify.add_argument("--json", action="store_true")
+    intake_read = intake_sub.add_parser(
+        "status", help="read local intake confirmation status"
+    )
+    intake_read.add_argument("--root", default=".")
+    intake_read.add_argument("--prd")
+    intake_read.add_argument("--json", action="store_true", help=always_json)
+    intake_parameters = intake_sub.add_parser(
+        "parameters",
+        aliases=("params",),
+        help="seal or verify bounded intake operating parameters",
+    )
+    intake_parameters_sub = intake_parameters.add_subparsers(
+        dest="intake_parameters_cmd", required=True
+    )
+    intake_parameters_seal = intake_parameters_sub.add_parser(
+        "seal", help="seal a confirmation-bound intake parameter envelope"
+    )
+    intake_parameters_seal.add_argument("request")
+    intake_parameters_seal.add_argument("--root", default=".")
+    intake_parameters_seal.add_argument("--out")
+    intake_parameters_seal.add_argument("--force", action="store_true")
+    intake_parameters_seal.add_argument("--json", action="store_true")
+    intake_parameters_verify = intake_parameters_sub.add_parser(
+        "verify", help="verify a sealed intake parameter envelope"
+    )
+    intake_parameters_verify.add_argument("receipt")
+    intake_parameters_verify.add_argument("--root", default=".")
+    intake_parameters_verify.add_argument("--json", action="store_true")
+    intake_parameters_read = intake_parameters_sub.add_parser(
+        "status", help="read intake parameter envelope status"
+    )
+    intake_parameters_read.add_argument("--root", default=".")
+    intake_parameters_read.add_argument("--json", action="store_true")
+
+
+def add_prd_intent_parsers(sub) -> None:
+    """Register explicit PRD compilation and signed sealing commands."""
+    draft = sub.add_parser("intent", help="compile named PRD assertions")
+    draft.add_argument("prd")
+    draft.add_argument("--assertions", required=True)
+    draft.add_argument("--previous")
+    seal = sub.add_parser("seal-intent", help="seal a PRD with a signed human approval")
+    seal.add_argument("draft")
+    seal.add_argument("--approval", required=True)
+    seal.add_argument("--signer", required=True)
+    seal.add_argument("--issuer", required=True)
+    seal.add_argument("--out", required=True)
+    for parser in (draft, seal):
+        parser.add_argument("--root", default=".")
+        parser.add_argument("--json", action="store_true")
+
+
+def _prd_intent_action(args):
+    root = Path(args.root)
+    if args.prd_cmd == "intent":
+        return _lazy_import("prd_grill", "write_prd_intent")(
+            root,
+            Path(args.prd),
+            Path(args.assertions),
+            Path(args.previous) if args.previous else None,
+        )
+    return _lazy_import("oracle_firewall", "seal_prd_intent")(
+        root,
+        Path(args.draft),
+        Path(args.approval),
+        Path(args.out),
+        signer=args.signer,
+        issuer=args.issuer,
+    )
+
+
 def _workflow_action_01(a):
+    if a.cmd == "prd" and a.prd_cmd in {"intent", "seal-intent"}:
+        return _prd_intent_action(a)
     if a.cmd == "prd" and a.prd_cmd == "grill":
         result = _lazy_import("prd_grill", "grill_prd")(
             Path(a.prd),
@@ -232,6 +440,10 @@ def _workflow_action_08(a):
 
 
 def _workflow_action_09(a):
+    if a.cmd == "intake" and a.intake_cmd == "plan":
+        return _lazy_import("plan_proof_review", "codex_intake")(
+            Path(a.root), Path(a.prd), a.packet, a.approved_by, a.approve_sha256
+        )
     if a.cmd == "intake":
         result = _lazy_import("intake_grill", "intake_status")(
             Path(a.root), Path(a.prd) if a.prd else None
@@ -917,19 +1129,20 @@ def _workflow_result(a):
 
 
 def _workflow_domain_error(exc):
+    message = getattr(exc, "message", str(exc))
     print(
         json.dumps(
             {
                 "schema": "factory.workflow_error.v1",
                 "status": "failed",
                 "code": exc.code,
-                "message": exc.message,
+                "message": message,
                 "marker": getattr(exc, "marker", "WORKFLOW_REJECTED"),
                 "failure": getattr(
                     exc,
                     "guidance",
                     _lazy_import("failure_guidance", "explain_failure")(
-                        exc.code, exc.message
+                        exc.code, message
                     ),
                 ),
             },
@@ -993,6 +1206,8 @@ def _is_intake_verification(a) -> bool:
 
 
 def _workflow_verification(a) -> bool:
+    if a.cmd == "prd" and a.prd_cmd == "intent":
+        return True
     checks = (
         _is_product_verification,
         _is_mission_verification,
@@ -1023,6 +1238,7 @@ def run_workflow_family(a):
         result = _workflow_result(a)
     except (
         _lazy_import("product_missions", "ProductMissionError"),
+        _lazy_import("oracle_firewall", "OracleFirewallError"),
         _lazy_import("intake_parameters", "IntakeParametersError"),
         _lazy_import("signal_loop", "SignalLoopError"),
         _lazy_import("learning_loop", "LearningLoopError"),
@@ -1043,4 +1259,249 @@ def run_workflow_family(a):
 
 def run(args: Any) -> int:
     """Dispatch domain commands with lazy imports."""
+    if args.cmd == "status":
+        return _run_status(args)
     return _run_ontology(args) if args.cmd == "ontology" else _run_mission(args)
+
+
+# Consolidated from factoryline/domain_ontology.py
+SCHEMA = "factory.domain-ontology.v1"
+REPORT_SCHEMA = "factory.domain-ontology-report.v1"
+_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,95}$")
+_RELATIONS = {"depends_on", "forbids", "maps_to", "produces", "requires"}
+AUTHORITY = {
+    "execution": False,
+    "approval": False,
+    "repair": False,
+    "merge": False,
+    "publication": False,
+    "deployment": False,
+    "signing": False,
+    "messaging": False,
+    "credential": False,
+    "connector": False,
+}
+
+
+class DomainOntologyError(CodedError):
+    pass
+
+
+def _sha(value: object) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def _read_ontology_value(root: Path, source: Path) -> dict[str, Any]:
+    relative = str(source).replace("\\", "/")
+    candidate = (root / relative).resolve()
+    try:
+        candidate.relative_to(root.resolve())
+        value = json.loads(candidate.read_text(encoding="utf-8"))
+    except (ValueError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise DomainOntologyError(
+            "E_ONTOLOGY_SCHEMA",
+            "ontology must be readable UTF-8 JSON below the workspace",
+        ) from exc
+    return value
+
+
+def _valid_concept_identity(item: object, identifiers: set[str]) -> bool:
+    if not isinstance(item, dict) or set(item) != {
+        "id",
+        "definition",
+        "owner",
+        "invariants",
+    }:
+        return False
+    identifier = item["id"]
+    owner = item["owner"]
+    return (
+        isinstance(identifier, str)
+        and _ID.fullmatch(identifier) is not None
+        and identifier not in identifiers
+        and isinstance(owner, str)
+        and _ID.fullmatch(owner) is not None
+    )
+
+
+def _valid_concept_definition(item: dict[str, Any]) -> bool:
+    definition = item["definition"]
+    return (
+        isinstance(definition, str)
+        and bool(definition.strip())
+        and len(definition) <= 400
+    )
+
+
+def _valid_concept_invariants(item: dict[str, Any]) -> bool:
+    invariants = item["invariants"]
+    return (
+        isinstance(invariants, list)
+        and len(invariants) <= 16
+        and all(
+            isinstance(rule, str) and bool(rule.strip()) and len(rule) <= 240
+            for rule in invariants
+        )
+    )
+
+
+def _normalize_concept(
+    item: object, index: int, identifiers: set[str]
+) -> dict[str, Any]:
+    if (
+        not _valid_concept_identity(item, identifiers)
+        or not _valid_concept_definition(item)
+        or not _valid_concept_invariants(item)
+    ):
+        raise DomainOntologyError("E_ONTOLOGY_SCHEMA", f"concepts[{index}] is invalid")
+    assert isinstance(item, dict)
+    identifiers.add(item["id"])
+    return {
+        "id": item["id"],
+        "definition": item["definition"].strip(),
+        "owner": item["owner"],
+        "invariants": sorted(item["invariants"]),
+    }
+
+
+def _normalize_relationship(
+    item: object, index: int, identifiers: set[str]
+) -> dict[str, str]:
+    if not isinstance(item, dict) or set(item) != {"subject", "predicate", "object"}:
+        raise DomainOntologyError(
+            "E_ONTOLOGY_SCHEMA", f"relationships[{index}] is invalid"
+        )
+    if item["subject"] not in identifiers or item["object"] not in identifiers:
+        raise DomainOntologyError(
+            "E_ONTOLOGY_SCHEMA", f"relationships[{index}] is invalid"
+        )
+    if item["predicate"] not in _RELATIONS:
+        raise DomainOntologyError(
+            "E_ONTOLOGY_SCHEMA", f"relationships[{index}] is invalid"
+        )
+    return {
+        "subject": item["subject"],
+        "predicate": item["predicate"],
+        "object": item["object"],
+    }
+
+
+def _ontology_parts(value: object) -> tuple[str, list[Any], list[Any]]:
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"schema", "id", "concepts", "relationships"}
+        or value.get("schema") != SCHEMA
+    ):
+        raise DomainOntologyError(
+            "E_ONTOLOGY_SCHEMA", f"ontology must use exact {SCHEMA} fields"
+        )
+    ontology_id = value["id"]
+    if not isinstance(ontology_id, str) or not _ID.fullmatch(ontology_id):
+        raise DomainOntologyError("E_ONTOLOGY_SCHEMA", "ontology id must be safe")
+    concepts = value["concepts"]
+    if not isinstance(concepts, list) or not 1 <= len(concepts) <= 128:
+        raise DomainOntologyError(
+            "E_ONTOLOGY_SCHEMA", "concepts must contain 1-128 entries"
+        )
+    relationships = value["relationships"]
+    if not isinstance(relationships, list) or len(relationships) > 256:
+        raise DomainOntologyError(
+            "E_ONTOLOGY_SCHEMA", "relationships must contain at most 256 entries"
+        )
+    return ontology_id, concepts, relationships
+
+
+def _load(root: Path, source: Path) -> dict[str, Any]:
+    ontology_id, concepts, relations = _ontology_parts(
+        _read_ontology_value(root, source)
+    )
+    normalized = []
+    identifiers = set()
+    for index, item in enumerate(concepts):
+        normalized.append(_normalize_concept(item, index, identifiers))
+    normalized_relations = []
+    for index, item in enumerate(relations):
+        normalized_relations.append(_normalize_relationship(item, index, identifiers))
+    return {
+        "id": ontology_id,
+        "concepts": sorted(normalized, key=lambda item: item["id"]),
+        "relationships": sorted(
+            normalized_relations,
+            key=lambda item: (item["subject"], item["predicate"], item["object"]),
+        ),
+    }
+
+
+def validate_domain_ontology(
+    root: Path, source: Path, referenced_concepts: list[str]
+) -> dict[str, Any]:
+    """Validate only explicitly human-approved concepts referenced by a workflow."""
+    ontology = _load(Path(root).resolve(), source)
+    if (
+        not referenced_concepts
+        or len(referenced_concepts) > 64
+        or any(
+            not isinstance(item, str) or not _ID.fullmatch(item)
+            for item in referenced_concepts
+        )
+    ):
+        raise DomainOntologyError(
+            "E_ONTOLOGY_SCHEMA", "referenced concepts must contain 1-64 safe ids"
+        )
+    known = {item["id"] for item in ontology["concepts"]}
+    unknown = sorted(set(referenced_concepts) - known)
+    core = {
+        "schema": REPORT_SCHEMA,
+        "marker": "ONTOLOGY_READY"
+        if not unknown
+        else "ONTOLOGY_UNKNOWN_CONCEPT_BLOCKED",
+        "ontology": {"id": ontology["id"], "sha256": _sha(ontology)},
+        "referenced_concepts": sorted(set(referenced_concepts)),
+        "unknown_concepts": unknown,
+        "authority": dict(AUTHORITY),
+        "claim_boundary": "A reviewed vocabulary check only. It does not infer a domain model, change an intent contract, or authorize work.",
+    }
+    return {**core, "report_sha256": _sha(core)}
+
+
+def domain_ontology_template() -> dict[str, Any]:
+    """Return a secret-free template for a small human-owned domain vocabulary."""
+    return {
+        "schema": "factory.domain-ontology-template.v1",
+        "ontology_schema": SCHEMA,
+        "authority": dict(AUTHORITY),
+        "claim_boundary": "Template only. A human must define and approve every concept and invariant before it constrains review.",
+        "ontology": {
+            "schema": SCHEMA,
+            "id": "replace-with-domain",
+            "concepts": [
+                {
+                    "id": "entitlement",
+                    "definition": "The currently permitted product capability for one subject and tenant.",
+                    "owner": "billing",
+                    "invariants": [
+                        "A revoked entitlement must not allow paid capability access."
+                    ],
+                },
+                {
+                    "id": "refund",
+                    "definition": "A financial reversal that may require entitlement revocation.",
+                    "owner": "billing",
+                    "invariants": [
+                        "A refund is not itself proof that access was revoked."
+                    ],
+                },
+            ],
+            "relationships": [
+                {"subject": "refund", "predicate": "requires", "object": "entitlement"}
+            ],
+        },
+    }

@@ -2,10 +2,15 @@
 
 from itertools import islice
 import ast
+import sys
+from .context_protocol_audit import _merge_structural_maps
 from .import_context import (
     security_literal_branch_blocks as security_literal_branch_blocks,
 )
+from . import _fresh_tree_index, fast_ast_nodes, import_context
+from .type_intent_hollow import provider_event_nodes
 from .import_context import _SecurityFlowState as _SecurityFlowState
+from .import_context import _security_structural_bounded
 import copy
 import hashlib
 import re
@@ -59,296 +64,164 @@ from .semantic_credential_sensor import (
 )
 
 
-from .pickle_model_audit import _PROVIDER_ASSUMPTIONS as _PROVIDER_ASSUMPTIONS
-from .pickle_model_audit import _PROVIDER_MODEL as _PROVIDER_MODEL
-from .pickle_model_audit import _PROVIDER_MODEL_V2 as _PROVIDER_MODEL_V2
-from .pickle_model_audit import _PROVIDER_MODEL_V3 as _PROVIDER_MODEL_V3
-from .pickle_model_audit import _PROVIDER_MODEL_V4 as _PROVIDER_MODEL_V4
-from .pickle_model_audit import _PROVIDER_MODELS as _PROVIDER_MODELS
-from .pickle_model_audit import _ProviderV3EnumMember as _ProviderV3EnumMember
-from .pickle_model_audit import _ProviderV4SourceObject as _ProviderV4SourceObject
-from .pickle_model_audit import _ProviderV4Iterator as _ProviderV4Iterator
-from .pickle_model_audit import _ProviderV4OrderedDict as _ProviderV4OrderedDict
-from .pickle_model_audit import _ProviderV4AbstractScalar as _ProviderV4AbstractScalar
-from .pickle_model_audit import _ProviderV4Return as _ProviderV4Return
-from .pickle_model_audit import _ProviderV4Graph as _ProviderV4Graph
-from .pickle_model_audit import _provider_v4_scalar as _provider_v4_scalar
 from .pickle_model_audit import (
+    _PROVIDER_ASSUMPTIONS as _PROVIDER_ASSUMPTIONS,
+    _PROVIDER_MODEL as _PROVIDER_MODEL,
+    _PROVIDER_MODEL_V2 as _PROVIDER_MODEL_V2,
+    _PROVIDER_MODEL_V3 as _PROVIDER_MODEL_V3,
+    _PROVIDER_MODEL_V4 as _PROVIDER_MODEL_V4,
+    _PROVIDER_MODELS as _PROVIDER_MODELS,
+    _ProviderV3EnumMember as _ProviderV3EnumMember,
+    _ProviderV4SourceObject as _ProviderV4SourceObject,
+    _ProviderV4Iterator as _ProviderV4Iterator,
+    _ProviderV4OrderedDict as _ProviderV4OrderedDict,
+    _ProviderV4AbstractScalar as _ProviderV4AbstractScalar,
+    _ProviderV4Return as _ProviderV4Return,
+    _ProviderV4Graph as _ProviderV4Graph,
+    _provider_v4_scalar as _provider_v4_scalar,
     _provider_v4_protocol_recipes as _provider_v4_protocol_recipes,
-)
-from .pickle_model_audit import (
     _ProviderV4SourceInterpreter as _ProviderV4SourceInterpreter,
-)
-from .pickle_model_audit import _provider_v4_mapping_key as _provider_v4_mapping_key
-from .pickle_model_audit import (
+    _provider_v4_mapping_key as _provider_v4_mapping_key,
     _provider_v4_super_call_shape as _provider_v4_super_call_shape,
-)
-from .pickle_model_audit import _provider_v4_ast_digest as _provider_v4_ast_digest
-from .pickle_model_audit import _provider_v4_method_use as _provider_v4_method_use
-from .pickle_model_audit import (
+    _provider_v4_ast_digest as _provider_v4_ast_digest,
+    _provider_v4_method_use as _provider_v4_method_use,
     _provider_v4_replayed_state_matches as _provider_v4_replayed_state_matches,
-)
-from .pickle_model_audit import (
     _provider_v4_source_classes as _provider_v4_source_classes,
-)
-from .pickle_model_audit import _provider_v4_class_model as _provider_v4_class_model
-from .pickle_model_audit import (
+    _provider_v4_class_model as _provider_v4_class_model,
     _provider_v4_class_constant as _provider_v4_class_constant,
-)
-from .pickle_model_audit import _provider_v4_base_symbol as _provider_v4_base_symbol
-from .pickle_model_audit import _provider_v4_resolve_mro as _provider_v4_resolve_mro
-from .pickle_model_audit import _provider_v4_c3_merge as _provider_v4_c3_merge
-from .pickle_model_audit import _provider_v4_apply_mro as _provider_v4_apply_mro
-from .pickle_model_audit import (
+    _provider_v4_base_symbol as _provider_v4_base_symbol,
+    _provider_v4_resolve_mro as _provider_v4_resolve_mro,
+    _provider_v4_c3_merge as _provider_v4_c3_merge,
+    _provider_v4_apply_mro as _provider_v4_apply_mro,
     _provider_v4_forbidden_methods as _provider_v4_forbidden_methods,
-)
-from .pickle_model_audit import (
     _provider_v4_inert_class_member as _provider_v4_inert_class_member,
-)
-from .pickle_model_audit import _provider_v4_class_slots as _provider_v4_class_slots
-from .pickle_model_audit import (
+    _provider_v4_class_slots as _provider_v4_class_slots,
     _provider_v4_class_slots_value as _provider_v4_class_slots_value,
-)
-from .pickle_model_audit import (
     _provider_v4_reduce_delegation as _provider_v4_reduce_delegation,
-)
-from .pickle_model_audit import (
     _provider_v4_resolve_symbol as _provider_v4_resolve_symbol,
-)
-from .pickle_model_audit import _provider_v4_bind_values as _provider_v4_bind_values
-from .pickle_model_audit import _provider_v4_builtin_call as _provider_v4_builtin_call
-from .pickle_model_audit import (
+    _provider_v4_bind_values as _provider_v4_bind_values,
+    _provider_v4_builtin_call as _provider_v4_builtin_call,
     _provider_v4_builtin_method as _provider_v4_builtin_method,
-)
-from .pickle_model_audit import (
     provider_pickle_graph_record as provider_pickle_graph_record,
-)
-from .pickle_model_audit import (
     _provider_v4_caller_expression as _provider_v4_caller_expression,
-)
-from .pickle_model_audit import (
     _provider_v4_builtins_source_closed as _provider_v4_builtins_source_closed,
-)
-from .pickle_model_audit import _provider_v4_source_root as _provider_v4_source_root
-from .pickle_model_audit import _provider_v4_graph_record as _provider_v4_graph_record
-from .pickle_model_audit import _provider_profile_error as _provider_profile_error
-from .pickle_model_audit import _provider_runtime_identity as _provider_runtime_identity
-from .pickle_model_audit import (
+    _provider_v4_source_root as _provider_v4_source_root,
+    _provider_v4_graph_record as _provider_v4_graph_record,
+    _provider_profile_error as _provider_profile_error,
+    _provider_runtime_identity as _provider_runtime_identity,
     provider_runtime_identity_v3 as provider_runtime_identity_v3,
-)
-from .pickle_model_audit import (
     provider_runtime_identity_v4 as provider_runtime_identity_v4,
-)
-from .pickle_model_audit import (
     _provider_runtime_for_model as _provider_runtime_for_model,
-)
-from .pickle_model_audit import _provider_digest as _provider_digest
-from .pickle_model_audit import (
+    _provider_digest as _provider_digest,
     _provider_artifact_module_identity as _provider_artifact_module_identity,
-)
-from .pickle_model_audit import _provider_artifacts_valid as _provider_artifacts_valid
-from .pickle_model_audit import _provider_class_rows_valid as _provider_class_rows_valid
-from .pickle_model_audit import _provider_contract_valid as _provider_contract_valid
-from .pickle_model_audit import provider_analysis_profile as provider_analysis_profile
-from .pickle_model_audit import (
+    _provider_artifacts_valid as _provider_artifacts_valid,
+    _provider_class_rows_valid as _provider_class_rows_valid,
+    _provider_contract_valid as _provider_contract_valid,
+    provider_analysis_profile as provider_analysis_profile,
     _provider_analysis_profile_v2 as _provider_analysis_profile_v2,
-)
-from .pickle_model_audit import (
     _provider_contract_sort_key as _provider_contract_sort_key,
-)
-from .pickle_model_audit import (
     _provider_contract_set_unambiguous as _provider_contract_set_unambiguous,
-)
-from .pickle_model_audit import _provider_model_descriptor as _provider_model_descriptor
-from .pickle_model_audit import provider_contract_view as provider_contract_view
-from .pickle_model_audit import (
+    _provider_model_descriptor as _provider_model_descriptor,
+    provider_contract_view as provider_contract_view,
     _provider_v2_selected_contract as _provider_v2_selected_contract,
-)
-from .pickle_model_audit import _provider_record_classes as _provider_record_classes
-from .pickle_model_audit import _provider_annotation_names as _provider_annotation_names
-from .pickle_model_audit import _provider_annotation_kind as _provider_annotation_kind
-from .pickle_model_audit import (
+    _provider_record_classes as _provider_record_classes,
+    _provider_annotation_names as _provider_annotation_names,
+    _provider_annotation_kind as _provider_annotation_kind,
     _provider_annotation_supported as _provider_annotation_supported,
-)
-from .pickle_model_audit import (
     _provider_record_constructor as _provider_record_constructor,
-)
-from .pickle_model_audit import _provider_record_export as _provider_record_export
-from .pickle_model_audit import _provider_v3_record_export as _provider_v3_record_export
-from .pickle_model_audit import provider_export_chain_v3 as provider_export_chain_v3
-from .pickle_model_audit import _provider_v3_export_chain as _provider_v3_export_chain
-from .pickle_model_audit import (
+    _provider_record_export as _provider_record_export,
+    _provider_v3_record_export as _provider_v3_record_export,
+    provider_export_chain_v3 as provider_export_chain_v3,
+    _provider_v3_export_chain as _provider_v3_export_chain,
     _provider_v3_export_chain_step as _provider_v3_export_chain_step,
-)
-from .pickle_model_audit import (
     _provider_v3_final_export_class as _provider_v3_final_export_class,
-)
-from .pickle_model_audit import (
     _provider_v3_export_packages_closed as _provider_v3_export_packages_closed,
-)
-from .pickle_model_audit import (
     _provider_v3_package_initializers_present as _provider_v3_package_initializers_present,
-)
-from .pickle_model_audit import (
     _provider_v3_package_initializer_closed as _provider_v3_package_initializer_closed,
-)
-from .pickle_model_audit import (
     _provider_v3_reexport_module_closed as _provider_v3_reexport_module_closed,
-)
-from .pickle_model_audit import (
     _provider_v3_import_from_path as _provider_v3_import_from_path,
-)
-from .pickle_model_audit import _provider_import_target as _provider_import_target
-from .pickle_model_audit import _provider_source_trees as _provider_source_trees
-from .pickle_model_audit import _provider_global_callable as _provider_global_callable
-from .pickle_model_audit import (
+    _provider_import_target as _provider_import_target,
+    _provider_source_trees as _provider_source_trees,
+    _provider_global_callable as _provider_global_callable,
     provider_constructor_binding as provider_constructor_binding,
-)
-from .pickle_model_audit import _provider_binding_contract as _provider_binding_contract
-from .pickle_model_audit import (
+    _provider_binding_contract as _provider_binding_contract,
     _provider_constructor_binding_source as _provider_constructor_binding_source,
-)
-from .pickle_model_audit import (
     _provider_constructor_scope as _provider_constructor_scope,
-)
-from .pickle_model_audit import (
     _provider_constructor_import_is_closed as _provider_constructor_import_is_closed,
-)
-from .pickle_model_audit import _provider_import_target_v2 as _provider_import_target_v2
-from .pickle_model_audit import (
+    _provider_import_target_v2 as _provider_import_target_v2,
     _provider_import_name_matches as _provider_import_name_matches,
-)
-from .pickle_model_audit import _provider_v2_preload_path as _provider_v2_preload_path
-from .pickle_model_audit import (
+    _provider_v2_preload_path as _provider_v2_preload_path,
     _provider_v2_top_level_imports as _provider_v2_top_level_imports,
-)
-from .pickle_model_audit import (
     _provider_v2_child_binding_stable as _provider_v2_child_binding_stable,
-)
-from .pickle_model_audit import (
     _provider_v2_child_name_stable as _provider_v2_child_name_stable,
-)
-from .pickle_model_audit import (
     _provider_v2_target_binding_stable as _provider_v2_target_binding_stable,
-)
-from .pickle_model_audit import _provider_record_value as _provider_record_value
-from .pickle_model_audit import _provider_record_block as _provider_record_block
-from .pickle_model_audit import _provider_record_state as _provider_record_state
-from .pickle_model_audit import _provider_v2_class_chain as _provider_v2_class_chain
-from .pickle_model_audit import _provider_v2_class_row as _provider_v2_class_row
-from .pickle_model_audit import _provider_v2_class_members as _provider_v2_class_members
-from .pickle_model_audit import (
+    _provider_record_value as _provider_record_value,
+    _provider_record_block as _provider_record_block,
+    _provider_record_state as _provider_record_state,
+    _provider_v2_class_chain as _provider_v2_class_chain,
+    _provider_v2_class_row as _provider_v2_class_row,
+    _provider_v2_class_members as _provider_v2_class_members,
     _provider_v2_method_header_supported as _provider_v2_method_header_supported,
-)
-from .pickle_model_audit import _provider_v2_class_value as _provider_v2_class_value
-from .pickle_model_audit import (
+    _provider_v2_class_value as _provider_v2_class_value,
     _provider_v2_immutable_value as _provider_v2_immutable_value,
-)
-from .pickle_model_audit import _provider_v2_header_effect as _provider_v2_header_effect
-from .pickle_model_audit import _provider_v2_value as _provider_v2_value
-from .pickle_model_audit import _provider_v2_text_size as _provider_v2_text_size
-from .pickle_model_audit import _provider_v2_fstring as _provider_v2_fstring
-from .pickle_model_audit import _provider_v2_ast_value as _provider_v2_ast_value
-from .pickle_model_audit import (
+    _provider_v2_header_effect as _provider_v2_header_effect,
+    _provider_v2_value as _provider_v2_value,
+    _provider_v2_text_size as _provider_v2_text_size,
+    _provider_v2_fstring as _provider_v2_fstring,
+    _provider_v2_ast_value as _provider_v2_ast_value,
     _provider_v2_initializer_call as _provider_v2_initializer_call,
-)
-from .pickle_model_audit import _provider_v2_super_call as _provider_v2_super_call
-from .pickle_model_audit import _provider_v2_call_values as _provider_v2_call_values
-from .pickle_model_audit import _provider_v2_run_block as _provider_v2_run_block
-from .pickle_model_audit import _provider_v2_run_statement as _provider_v2_run_statement
-from .pickle_model_audit import (
+    _provider_v2_super_call as _provider_v2_super_call,
+    _provider_v2_call_values as _provider_v2_call_values,
+    _provider_v2_run_block as _provider_v2_run_block,
+    _provider_v2_run_statement as _provider_v2_run_statement,
     _provider_v2_selected_branch as _provider_v2_selected_branch,
-)
-from .pickle_model_audit import _provider_v2_assignment as _provider_v2_assignment
-from .pickle_model_audit import _provider_v2_run_parent as _provider_v2_run_parent
-from .pickle_model_audit import _provider_v2_construct as _provider_v2_construct
-from .pickle_model_audit import (
+    _provider_v2_assignment as _provider_v2_assignment,
+    _provider_v2_run_parent as _provider_v2_run_parent,
+    _provider_v2_construct as _provider_v2_construct,
     _provider_v2_instance_state_walk as _provider_v2_instance_state_walk,
-)
-from .pickle_model_audit import _provider_record_state_v2 as _provider_record_state_v2
-from .pickle_model_audit import provider_exception_record as provider_exception_record
-from .pickle_model_audit import (
+    _provider_record_state_v2 as _provider_record_state_v2,
+    provider_exception_record as provider_exception_record,
     _provider_exception_record_v1 as _provider_exception_record_v1,
-)
-from .pickle_model_audit import (
     _provider_exception_record_v2 as _provider_exception_record_v2,
-)
-from .pickle_model_audit import _provider_v2_model_record as _provider_v2_model_record
-from .pickle_model_audit import _provider_v3_model_record as _provider_v3_model_record
-from .pickle_model_audit import _provider_v3_model_context as _provider_v3_model_context
-from .pickle_model_audit import (
+    _provider_v2_model_record as _provider_v2_model_record,
+    _provider_v3_model_record as _provider_v3_model_record,
+    _provider_v3_model_context as _provider_v3_model_context,
     _provider_v3_constructed_state as _provider_v3_constructed_state,
-)
-from .pickle_model_audit import _provider_v3_graph_record as _provider_v3_graph_record
-from .pickle_model_audit import _provider_v3_source_call as _provider_v3_source_call
-from .pickle_model_audit import (
+    _provider_v3_graph_record as _provider_v3_graph_record,
+    _provider_v3_source_call as _provider_v3_source_call,
     _provider_v3_source_name_call as _provider_v3_source_name_call,
-)
-from .pickle_model_audit import (
     _provider_v3_source_call_matches as _provider_v3_source_call_matches,
-)
-from .pickle_model_audit import _provider_v3_scope_nodes as _provider_v3_scope_nodes
-from .pickle_model_audit import _provider_v3_span as _provider_v3_span
-from .pickle_model_audit import _provider_v3_class_models as _provider_v3_class_models
-from .pickle_model_audit import _provider_v3_class_model as _provider_v3_class_model
-from .pickle_model_audit import (
+    _provider_v3_scope_nodes as _provider_v3_scope_nodes,
+    _provider_v3_span as _provider_v3_span,
+    _provider_v3_class_models as _provider_v3_class_models,
+    _provider_v3_class_model as _provider_v3_class_model,
     _provider_v3_exception_class as _provider_v3_exception_class,
-)
-from .pickle_model_audit import (
     _provider_v3_display_method as _provider_v3_display_method,
-)
-from .pickle_model_audit import (
     _provider_v3_cast_return_shape as _provider_v3_cast_return_shape,
-)
-from .pickle_model_audit import (
     _provider_v3_typing_cast_source_closed as _provider_v3_typing_cast_source_closed,
-)
-from .pickle_model_audit import (
     _provider_v3_method_header_supported as _provider_v3_method_header_supported,
-)
-from .pickle_model_audit import (
     _provider_v3_int_enum_class as _provider_v3_int_enum_class,
-)
-from .pickle_model_audit import (
     _provider_v3_caller_enum_aliases as _provider_v3_caller_enum_aliases,
-)
-from .pickle_model_audit import _provider_v3_value as _provider_v3_value
-from .pickle_model_audit import (
+    _provider_v3_value as _provider_v3_value,
     _provider_v3_container_value as _provider_v3_container_value,
-)
-from .pickle_model_audit import (
     _provider_v3_validate_scalar as _provider_v3_validate_scalar,
-)
-from .pickle_model_audit import (
     _provider_v3_run_initializer as _provider_v3_run_initializer,
-)
-from .pickle_model_audit import (
     _provider_v3_external_instance_state as _provider_v3_external_instance_state,
-)
-from .pickle_model_audit import (
     _provider_v3_python_literal as _provider_v3_python_literal,
-)
-from .pickle_model_audit import (
     _provider_v3_instance_aliases as _provider_v3_instance_aliases,
-)
-from .pickle_model_audit import _provider_v3_graph_node as _provider_v3_graph_node
-from .pickle_model_audit import _provider_v3_graph_scalar as _provider_v3_graph_scalar
-from .pickle_model_audit import (
+    _provider_v3_graph_node as _provider_v3_graph_node,
+    _provider_v3_graph_scalar as _provider_v3_graph_scalar,
     _provider_v3_graph_enum_member as _provider_v3_graph_enum_member,
-)
-from .pickle_model_audit import (
     _provider_v3_graph_container as _provider_v3_graph_container,
-)
-from .pickle_model_audit import (
     _provider_v3_deduplicate_enum_uses as _provider_v3_deduplicate_enum_uses,
-)
-from .pickle_model_audit import (
     _provider_v2_instance_state_map as _provider_v2_instance_state_map,
-)
-from .pickle_model_audit import (
     _provider_v2_instance_state_cost as _provider_v2_instance_state_cost,
 )
 from . import node_span as _finite_source_span
+from functools import lru_cache
+from pathlib import PurePosixPath
+import json
+import keyword
 
 _AST_TRY_NODES = (ast.Try, getattr(ast, "TryStar", ast.Try))
 
@@ -402,9 +275,12 @@ def _security_helper_binding(call, function):
     module = flow._security_module_scope(function)
     if module is None or getattr(module, "_security_helper_flow_depth", 0) >= 8:
         return None
-    if next(islice(ast.walk(function), 512, None), None) is not None:
-        return None
-    if not _security_helper_definition_supported(function):
+    cache = module.__dict__.setdefault("_security_sanitizer_provider_cache", {})
+    key = ("native-helper-supported", id(function))
+    if key not in cache:
+        under = next(islice(ast.walk(function), 512, None), None) is None
+        cache[key] = under and _security_helper_definition_supported(function)
+    if not cache[key]:
         return None
     try:
         actuals = flow.bind_source_call(call, function, apply_defaults=True)
@@ -445,16 +321,8 @@ def _security_merge_structural_states(target, branches):
     target.bound = set.intersection(
         *(getattr(branch, "bound", set()) for branch in branches)
     )
-    names = set().union(*(getattr(branch, "values", {}) for branch in branches))
-    target.values = {
-        name: security_structural_join(
-            [
-                getattr(branch, "values", {}).get(name, _Value(unknown=True))
-                for branch in branches
-            ]
-        )
-        for name in names
-    }
+    maps = [getattr(branch, "values", {}) for branch in branches]
+    target.values = _merge_structural_maps(maps, _Value, security_structural_join)
 
 
 def _security_structural_expression(node, requests, aliases):
@@ -469,44 +337,59 @@ def _security_store_structural_targets(statement, environment, value):
     ]
     for target in targets:
         if isinstance(target, ast.Name):
-            environment[target.id] = value
+            environment[target.id] = _security_structural_bounded(value)
+
+
+def _effects_mod():
+    mod = sys.modules.get("factoryline.credential_role_identity_effects")
+    return (
+        __import__("factoryline.credential_role_identity_effects", fromlist=("_Value",))
+        if mod is None
+        else mod
+    )
+
+
+def _normalize_structural_env(environment, value_cls):
+    if not environment:
+        return {}
+    if all(type(v) is value_cls and type(k) is str for k, v in environment.items()):
+        return environment
+    return {
+        n: v if type(v) is value_cls else _structural_compat_value(v, n)
+        for n, v in environment.items()
+        if isinstance(n, str)
+    }
 
 
 def security_structural_value(
     expression, environment, aliases=None, *, request_aliases=None
 ):
-    """Project an expression into the shared source-origin value domain.
-
-    Environment entries may already be `_Value`s. Legacy scalar tags are
-    accepted as compatibility inputs but are marked UNKNOWN because their
-    source identity was not retained.
-    """
-    from .credential_role_identity_effects import _Value, identity_value
-
+    """Project an expression into the shared source-origin value domain."""
+    eff = _effects_mod()
+    _Value, identity_value = eff._Value, eff.identity_value
     if not isinstance(expression, ast.expr) or not isinstance(environment, dict):
         return _Value(unknown=True)
-    request_aliases = dict(
-        request_aliases if request_aliases is not None else aliases or {}
-    )
-    aliases = {
-        name: _structural_compat_value(value, name)
-        for name, value in environment.items()
-        if isinstance(name, str)
-    }
-    builtin = _security_structural_builtin_value(expression, aliases, request_aliases)
-    if builtin is not None:
-        return builtin
-    if isinstance(expression, ast.Call):
-        result = _security_structural_helper_call(expression, aliases, request_aliases)
-        if result is not None:
-            return result
+    if isinstance(expression, ast.Constant):
+        return identity_value(expression, {}, strict_calls=True, material_values=True)
+    request_aliases = (aliases or {}) if request_aliases is None else request_aliases
+    aliases = _normalize_structural_env(environment, _Value)
+    if (
+        b := _security_structural_builtin_value(expression, aliases, request_aliases)
+    ) is not None:
+        return b
+    if (
+        isinstance(expression, ast.Call)
+        and (
+            r := _security_structural_helper_call(expression, aliases, request_aliases)
+        )
+        is not None
+    ):
+        return r
     leaf_known, leaf = _security_flow_request_leaf(
         expression, environment, request_aliases
     )
     if leaf_known:
-        from .credential_role_identity_effects import _security_structural_request_value
-
-        return _security_structural_request_value(expression, leaf, _Value)
+        return eff._security_structural_request_value(expression, leaf, _Value)
     value = identity_value(expression, aliases, strict_calls=True, material_values=True)
     return _security_structural_receiver_value(expression, aliases, value)
 
@@ -515,34 +398,57 @@ def _security_structural_receiver_value(expression, aliases, value):
     """Preserve proven values; bind receiver fields only for uncertain expressions."""
     scope = getattr(expression, "_security_lexical_scope", None)
     if (
-        not (value.unknown or value.content_unknown)
+        isinstance(expression, (ast.Name, ast.Constant))
+        or not (value.unknown or value.content_unknown)
         or getattr(scope, "_security_class_scope", None) is None
     ):
         return value
-    from .credential_role_identity_effects import identity_value
-    from .credential_role_method_use_getter_audit import selected_receiver_field_value
+    getter = (
+        sys.modules.get("factoryline.credential_role_method_use_getter_audit")
+        or __import__(
+            "factoryline.credential_role_method_use_getter_audit", fromlist=("x",)
+        )
+    ).selected_receiver_field_value
+    walk = (
+        sys.modules.get("factoryline.security_effect_audit")
+        or __import__("factoryline.security_effect_audit", fromlist=("x",))
+    ).walk_load_attributes
+    updated = None
+    for field in walk(expression):
+        _module, index, path = _security_helper_source_context(field, None)
+        projected = getter(field, index, path)
+        if projected is not None:
+            updated = dict(aliases) if updated is None else updated
+            updated[("expression", id(field))] = projected
+    if updated is None:
+        return value
+    return _effects_mod().identity_value(
+        expression, updated, strict_calls=True, material_values=True
+    )
 
-    for field in ast.walk(expression):
-        if isinstance(field, ast.Attribute) and isinstance(field.ctx, ast.Load):
-            _module, index, path = _security_helper_source_context(field, None)
-            projected = selected_receiver_field_value(field, index, path)
-            if projected is not None:
-                aliases[("expression", id(field))] = projected
-    return identity_value(expression, aliases, strict_calls=True, material_values=True)
+
+def _builtin_child_exprs(expression):
+    ndict = expression.__dict__
+    for fname in expression._fields:
+        raw = ndict.get(fname)
+        for child in raw if type(raw) is list else (raw,):
+            if isinstance(child, ast.FormattedValue):
+                child = child.value
+            if isinstance(child, ast.expr):
+                yield child
 
 
 def _security_structural_builtin_value(expression, environment, request_aliases):
     """Share proven scalar composition and codecs without bypassing source guards."""
-    from .credential_role_identity_effects import _Value, identity_value
+    eff = _effects_mod()
+    _Value, identity_value = eff._Value, eff.identity_value
 
     if isinstance(expression, (ast.BinOp, ast.JoinedStr)):
         values = dict(environment)
-        for child in ast.iter_child_nodes(expression):
-            child = child.value if isinstance(child, ast.FormattedValue) else child
-            if isinstance(child, ast.expr):
-                values[("expression", id(child))] = security_structural_value(
-                    child, environment, request_aliases
-                )
+        for child in _builtin_child_exprs(expression):
+            values[("expression", id(child))] = security_structural_value(
+                child, environment, request_aliases
+            )
         return identity_value(
             expression, values, strict_calls=True, material_values=True
         )
@@ -592,49 +498,37 @@ def _security_structural_builtin_value(expression, environment, request_aliases)
 
 
 def _security_structural_helper_call(expression, aliases, request_aliases):
-    from .credential_role_identity_effects import _Value, resolve_source_identity_call
-    from . import review_integrity as flow
-
-    function = flow._security_local_helper_definition(expression)
-    module, source_index, source_path = _security_helper_source_context(
-        expression, function
+    eff = _effects_mod()
+    _Value, resolve = eff._Value, eff.resolve_source_identity_call
+    flow = sys.modules.get("factoryline.review_integrity") or __import__(
+        "factoryline.review_integrity", fromlist=("x",)
     )
-    if function is not None and source_index is not None and source_path is not None:
-        summary = security_structural_helper_summary(
-            expression,
-            function,
-            aliases,
-            path=source_path,
-            index=source_index,
-            request_aliases=request_aliases,
+    fn = flow._security_local_helper_definition(expression)
+    _, idx, sp = _security_helper_source_context(expression, fn)
+    if idx is None or sp is None:
+        return None
+    if fn is not None:
+        s = security_structural_helper_summary(
+            expression, fn, aliases, path=sp, index=idx, request_aliases=request_aliases
         )
-        return _security_summary_value(summary, _Value)
-    if source_index is None or source_path is None:
+        return _security_summary_value(s, _Value)
+    res = resolve(expression, sp, idx, defer_negative_binding=True)
+    if res is None:
         return None
-    resolved = resolve_source_identity_call(
-        expression, source_path, source_index, defer_negative_binding=True
-    )
-    if resolved is None:
-        return None
-    summary = security_structural_helper_summary(
+    s = security_structural_helper_summary(
         expression,
-        resolved.function,
+        res.function,
         aliases,
-        path=source_path,
-        index=source_index,
-        callee_path=resolved.path,
+        path=sp,
+        index=idx,
+        callee_path=res.path,
         source_resolved=True,
-        negative_binding_closed=resolved.negative_binding_closed,
-        negative_binding_check=resolved.negative_binding_check,
+        negative_binding_closed=res.negative_binding_closed,
+        negative_binding_check=res.negative_binding_check,
         request_aliases=request_aliases,
-        resolve_call=lambda candidate, candidate_path: resolve_source_identity_call(
-            candidate,
-            candidate_path,
-            source_index,
-            defer_negative_binding=True,
-        ),
+        resolve_call=lambda c, p: resolve(c, p, idx, defer_negative_binding=True),
     )
-    return _security_summary_value(summary, _Value)
+    return _security_summary_value(s, _Value)
 
 
 def _security_summary_value(summary, value_type):
@@ -646,7 +540,7 @@ def _security_summary_value(summary, value_type):
 
 
 def _structural_compat_value(value, name):
-    from .credential_role_identity_effects import _Value
+    _Value = _effects_mod()._Value
 
     if isinstance(value, _Value):
         return value
@@ -711,16 +605,15 @@ def security_structural_helper_summary(
         summarize_identity_call,
     )
 
-    empty = IdentityEffectSummary(
-        "UNKNOWN",
-        unknowns=("invalid structural helper context",),
-        return_status="UNKNOWN",
-    )
     context = _security_structural_summary_context(
         call, function, roots, path, index, source_resolved, callee_path
     )
     if context is None:
-        return empty
+        return IdentityEffectSummary(
+            "UNKNOWN",
+            unknowns=("invalid structural helper context",),
+            return_status="UNKNOWN",
+        )
     if isinstance(context, str):
         return IdentityEffectSummary(
             "UNKNOWN", unknowns=(context,), return_status="UNKNOWN"
@@ -781,7 +674,7 @@ def _structural_helper_invalid_reason(source_index, index, path, callee_path, fu
         return "mixed source snapshot generation"
     if (
         not index.validate(path)
-        or not index.validate(callee_path)
+        or (callee_path != path and not index.validate(callee_path))
         or id(function) not in index.parents[callee_path]
     ):
         return "helper is outside validated source snapshot"
@@ -813,14 +706,34 @@ def _structural_unknown_return(summary, call, path, value_type, projection_type)
     )
 
 
-def security_helper_return_tainted(call, function, requests, parameters, aliases):
+def assignment_return_reader(call, requests, aliases):
+    """Share a captured return only until the current assignment changes its inputs."""
+    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+        return None
+    _, index, path = _security_helper_source_context(call, None)
+    if index is None or path is None:
+        # The legacy reader also depends on the caller's parameter set.
+        return None
+
+    @lru_cache(maxsize=1)
+    def read(function):
+        return security_helper_return_value(call, function, requests, set(), aliases)
+
+    return read
+
+
+def security_helper_return_tainted(
+    call, function, requests, parameters, aliases, reader=None
+):
     """Boolean compatibility view of the one native helper summary."""
     return _security_flow_tainted(
-        security_helper_return_value(call, function, requests, parameters, aliases)
+        reader(function)
+        if reader is not None
+        else security_helper_return_value(call, function, requests, parameters, aliases)
     )
 
 
-def security_helper_return_kind(call, requests, aliases):
+def security_helper_return_kind(call, requests, aliases, reader=None):
     """Return the exact scalar kind only when a helper result is source-traced."""
     from . import review_integrity as flow
 
@@ -829,20 +742,26 @@ def security_helper_return_kind(call, requests, aliases):
         if isinstance(call, ast.Call)
         else None
     )
-    value = security_helper_return_value(call, function, requests, set(), aliases)
+    value = (
+        reader(function)
+        if reader is not None
+        else security_helper_return_value(call, function, requests, set(), aliases)
+    )
     return (
         value.kind if isinstance(value, _SecurityFlowValue) and value.tainted else None
     )
 
 
 def _security_forward_helper_candidate(call, requests, aliases, flow):
+    function = flow._security_local_helper_definition(call)
+    if function is None:
+        return None
     actual_values = [*call.args, *(keyword.value for keyword in call.keywords)]
     if not any(
         flow._security_expr_tainted(value, requests, set(), aliases)
         for value in actual_values
     ):
         return None
-    function = flow._security_local_helper_definition(call)
     binding = _security_helper_binding(call, function)
     if binding is None:
         return None
@@ -1166,7 +1085,6 @@ def _captured_field_successors(
     successors = field_successors(function, value, parents)
     if successors is None:
         return None
-    from itertools import islice
 
     try:
         edges = tuple(islice(iter(successors), budget + 1))
@@ -2168,7 +2086,6 @@ def _shell_explicit_vars_read(node, call, provider):
 
 def closed_shell_workspace(sources, provider):
     """Hash the complete consulted source inventory after provider checks."""
-    import json
 
     if not sources or any(
         path.rsplit("/", 1)[-1] in {provider + ".py", "__init__.py"}
@@ -2803,7 +2720,6 @@ def _finite_eval_closed_domain(tree, call):
 
 def _finite_eval_witness_facts(source_bytes, source_path, call, comprehension, domain):
     domain_node, programs = domain
-    import json
 
     return {
         "schema": "factory.finite-eval-input.v1",
@@ -2841,8 +2757,6 @@ def finite_literal_eval_input_witness(node, call_name, *, source_bytes, source_p
 
 
 def _finite_template_program_hash(program, value):
-    import keyword
-
     if (
         not isinstance(value, str)
         or not value.isidentifier()
@@ -3173,7 +3087,6 @@ def _literal_caller_report(finding, inventory, path, sink, programs):
 class _CapturedFileProgramTrace:
     def __init__(self, path, tree, sink, parents, scopes, aliases, binding_occurrences):
         """Store one captured file-input context for bounded path resolution."""
-        from pathlib import PurePosixPath
 
         self.path = path
         self.tree = tree
@@ -3290,7 +3203,6 @@ class _CapturedFileProgramTrace:
 
 def captured_file_program_role(finding, inventory):
     """Trace captured source-file input; never claim runtime file or code safety."""
-    from pathlib import PurePosixPath
     import posixpath
     from .credential_role_constructor_provider import binding_occurrences
 
@@ -4337,6 +4249,18 @@ def finite_template_program_hashes(template, parameter, values):
     return _finite_template_hash_rows(pieces, values)
 
 
+def _provider_argument_escapes(paths, predicate, node, aliases, parents):
+    """Keep conservative escapes outside a caller's explicitly restricted root."""
+    root = getattr(predicate, "_only_provider_root", None)
+    if (
+        type(root) is str
+        and root
+        and all(path.partition(".")[0] != root for path in paths)
+    ):
+        return True
+    return predicate is None or predicate(node, aliases, parents)
+
+
 def _provider_mutation_for_node(
     node,
     aliases,
@@ -4359,8 +4283,11 @@ def _provider_mutation_for_node(
     elif isinstance(node, (ast.Name, ast.Attribute)) and _provider_call_argument(
         node, parents
     ):
-        if argument_predicate is None or argument_predicate(node, aliases, parents):
-            _record_provider_paths(node, "*", aliases, audit, bindings, facts)
+        paths, _ = _provider_paths(node, aliases, audit, bindings)
+        if paths and _provider_argument_escapes(
+            paths, argument_predicate, node, aliases, parents
+        ):
+            facts.update((path, "*") for path in paths)
     elif isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom)):
         _record_provider_paths(node.value, "*", aliases, audit, bindings, facts)
 
@@ -4375,23 +4302,16 @@ def finite_provider_mutation_index(
     argument_predicate=None,
     inventory_projector=None,
     inventory_dependencies=(),
+    foreign_root=None,
 ):
-    """Collect provider mutation facts from writes, reflective calls, captured assignments, passed aliases, and returned aliases."""
+    """Collect provider mutations. Limit foreign files only for single-root queries."""
     nodes = tuple(nodes)
     events, bindings = _local_provider_events(
         nodes, parents, aliases, audit, capture_predicate, argument_predicate
     )
     facts = set()
-    _provider_mutation_facts(
-        events,
-        aliases,
-        audit,
-        parents,
-        bindings,
-        facts,
-        capture_predicate,
-        argument_predicate,
-    )
+    inputs = events, aliases, audit, parents, bindings, facts
+    _provider_mutation_facts(*inputs, capture_predicate, argument_predicate)
     facts.update(
         _foreign_provider_mutation_facts(
             nodes,
@@ -4401,6 +4321,7 @@ def finite_provider_mutation_index(
             argument_predicate,
             inventory_projector,
             inventory_dependencies,
+            foreign_root,
         )
     )
     return facts
@@ -4419,23 +4340,51 @@ _PROVIDER_EVENT_TYPES = (
 
 def _provider_events(nodes, parents):
     """The nodes _provider_mutation_for_node can record from, in order; the rest are inert."""
-    return tuple(
-        node
-        for node in nodes
-        if isinstance(node, _PROVIDER_EVENT_TYPES)
-        or isinstance(node, (ast.Attribute, ast.Subscript))
-        and isinstance(node.ctx, (ast.Store, ast.Del))
-        or isinstance(node, (ast.Name, ast.Attribute))
-        and _provider_call_argument(node, parents)
+    return provider_event_nodes(
+        nodes,
+        parents,
+        _PROVIDER_EVENT_TYPES,
+        _provider_call_argument,
+        _STOCK_PROVIDER_CALL_ARGUMENT,
     )
 
 
-def _local_provider_events(nodes, parents, aliases, audit, capture=None, argument=None):
-    """Alias-reachable events and the bindings for one node tuple (see provider_reachable_events)."""
+def _local_provider_events(
+    nodes, parents, aliases, audit, capture=None, argument=None, *, pure_capture=False
+):
+    """Alias-reachable events and bindings (see provider_reachable_events)."""
     from .audit_action_refs import provider_reachable_events
 
-    return provider_reachable_events(
-        nodes, parents, aliases, audit, capture is not None, argument is not None
+    args = (nodes, parents, aliases, audit, capture is not None, argument is not None)
+    return provider_reachable_events(*args, pure_capture=pure_capture)
+
+
+def _foreign_provider_batch_aggregate(
+    module,
+    sources,
+    current_hash,
+    audit,
+    aliases,
+    alias_reader,
+    capture_predicate,
+    argument_predicate,
+    inventory_projector,
+    inventory_dependencies,
+    foreign_root=None,
+):
+    from .audit_action_refs import foreign_provider_batch_aggregate
+
+    source = sys.modules[__name__], module, sources, current_hash
+    predicates = capture_predicate, argument_predicate
+    return foreign_provider_batch_aggregate(
+        *source,
+        audit,
+        aliases,
+        alias_reader,
+        *predicates,
+        inventory_projector,
+        inventory_dependencies,
+        foreign_root,
     )
 
 
@@ -4447,6 +4396,7 @@ def _foreign_provider_mutation_facts(
     argument_predicate,
     inventory_projector,
     inventory_dependencies,
+    foreign_root=None,
 ):
     facts = set()
     module = next((node for node in nodes if isinstance(node, ast.Module)), None)
@@ -4457,6 +4407,21 @@ def _foreign_provider_mutation_facts(
         if isinstance(sources, dict):
             from .review_audits import _security_aliases
 
+            fast = _foreign_provider_batch_aggregate(
+                module,
+                sources,
+                current_hash,
+                audit,
+                aliases,
+                _security_aliases,
+                capture_predicate,
+                argument_predicate,
+                inventory_projector,
+                inventory_dependencies,
+                foreign_root,
+            )
+            if fast is not None:
+                return fast
             if len(sources) > 2048:
                 facts.update((path.partition(".")[0], "*") for path in aliases.values())
             total = 0
@@ -4475,8 +4440,10 @@ def _foreign_provider_mutation_facts(
                         (path.partition(".")[0], "*") for path in aliases.values()
                     )
                     break
-                source_hash = hashlib.sha256(data).hexdigest()
-                if source_hash == current_hash:
+                source_hash = import_context._provider_source_digest(module, data)
+                if source_hash == current_hash or import_context._foreign_source_silent(
+                    module, source_path, data, source_hash, foreign_root
+                ):
                     continue
                 facts.update(
                     _foreign_provider_source_mutations(
@@ -4604,14 +4571,56 @@ def _project_provider_inventory(nodes, aliases, parents, bindings, projector):
     return nodes, _provider_alias_bindings(nodes)
 
 
+def _provider_helper_identity(helpers):
+    return tuple(
+        (fn, getattr(fn, "__code__", None), id(getattr(fn, "__defaults__", None)))
+        for fn in helpers
+    )
+
+
+def _provider_cache(module):
+    ctx = getattr(module, "_security_oracle_context", None)
+    if isinstance(ctx, dict):
+        return ctx.get("_security_provider_mutation_cache")
+    return None
+
+
+def _verified_foreign_snapshot_tree(module, data, source_hash, cache=None):
+    """Reuse a verified snapshot tree only when object identity, bytes, digest, and AST fingerprint match."""
+    model = getattr(module, "_security_source_model", None)
+    if ast.parse is not import_context._STOCK_AST_PARSE or not getattr(
+        model, "bounded", False
+    ):
+        return None
+    inventory = getattr(model, "inventory", None)
+    snapshots = getattr(model, "snapshots", None)
+    source_bytes = getattr(model, "source_bytes", None)
+    fps = getattr(model, "producer_fingerprints", None)
+    if not all(isinstance(m, dict) for m in (inventory, snapshots, source_bytes, fps)):
+        return None
+    key = ("foreign_tree_by_sha", id(model))
+    owner, index = cache.get(key, (None, {})) if isinstance(cache, dict) else (None, {})
+    if owner is not model:
+        index = {sha: p for p, sha in inventory.items() if p in snapshots}
+        if isinstance(cache, dict) and len(cache) < 4096:
+            cache[key] = (model, index)
+    path = index.get(source_hash)
+    tree = snapshots.get(path)
+    if (
+        type(tree) is ast.Module
+        and inventory.get(path) == source_hash
+        and getattr(tree, "_oracle_source_sha256", None) == source_hash
+        and source_bytes.get(path) == data
+        and path in fps
+        and import_context.structural_ast_fingerprint(tree) == fps[path]
+    ):
+        return tree
+    return None
+
+
 def _foreign_provider_inputs(module, data, source_hash, aliases):
     """Reuse native parse inputs; predicates and mutation interpretation still run."""
-    context = getattr(module, "_security_oracle_context", {})
-    cache = (
-        context.get("_security_provider_mutation_cache")
-        if isinstance(context, dict)
-        else None
-    )
+    cache = _provider_cache(module)
     helpers = (
         ast.parse,
         ast.walk,
@@ -4620,23 +4629,24 @@ def _foreign_provider_inputs(module, data, source_hash, aliases):
         _provider_alias_bindings,
         _provider_call_argument,
     )
-    key = (
-        "parsed",
-        source_hash,
-        tuple(
-            (fn, getattr(fn, "__code__", None), id(getattr(fn, "__defaults__", None)))
-            for fn in helpers
-        ),
-    )
+    key = ("parsed", source_hash, _provider_helper_identity(helpers))
     if isinstance(cache, dict) and key in cache:
         return cache[key]
-    nodes = tuple(ast.walk(ast.parse(data.decode("utf-8"))))
-    parents = {
-        id(child): node for node in nodes for child in ast.iter_child_nodes(node)
-    }
+    tree = _verified_foreign_snapshot_tree(module, data, source_hash, cache)
+    epoch = import_context._FINGERPRINT_EPOCH.get()
+    nodes = epoch.provider_walks.get(tree) if epoch and epoch.active else None
+    if nodes is not None and tree in epoch.fingerprints:
+        parents, bindings = import_context.provider_inputs(nodes)
+    else:
+        if tree is None:
+            tree = ast.parse(data.decode("utf-8"))
+        nodes, parents = _fresh_tree_index(tree)
+        bindings = _provider_alias_bindings(nodes)
     # Keep source order and reevaluate every predicate; only inert nodes are omitted.
-    events = _provider_events(nodes, parents)
-    result = (events, aliases(nodes), parents, _provider_alias_bindings(nodes))
+    from .audit_action_refs import _provider_event_index
+
+    events, bindings = _provider_event_index(nodes, parents)[:2]
+    result = (events, aliases(nodes), parents, bindings)
     if isinstance(cache, dict) and len(cache) < 4096:
         cache[key] = result
     return result
@@ -4653,12 +4663,7 @@ def _foreign_provider_mutation_cache(
     inventory_dependencies=(),
 ):
     """Reuse only unpredicated, content-bound facts inside one native scan."""
-    context = getattr(module, "_security_oracle_context", {})
-    cache = (
-        context.get("_security_provider_mutation_cache")
-        if isinstance(context, dict)
-        else None
-    )
+    cache = _provider_cache(module)
     if capture is not None or argument is not None or not isinstance(cache, dict):
         return None, None
     helpers = (
@@ -4678,14 +4683,7 @@ def _foreign_provider_mutation_cache(
         _foreign_provider_inputs,
         _project_provider_inventory,
     )
-    identity = tuple(
-        (
-            helper,
-            getattr(helper, "__code__", None),
-            id(getattr(helper, "__defaults__", None)),
-        )
-        for helper in helpers
-    )
+    identity = _provider_helper_identity(helpers)
     projector_identity = (
         inventory_projector,
         getattr(inventory_projector, "__code__", None),
@@ -4736,38 +4734,49 @@ def _provider_alias_bindings(nodes):
     return bindings
 
 
-def _provider_paths(node, aliases, audit, bindings, seen=frozenset(), depth=0):
+def _provider_paths(
+    node, aliases, audit, bindings, seen=frozenset(), depth=0, _memo=None
+):
+    """Resolve each branch once per query, retaining cycle and depth semantics."""
     if depth > 16 or not isinstance(node, (ast.Name, ast.Attribute)):
         if isinstance(node, ast.Subscript):
             paths, _ = _provider_paths(
-                node.value, aliases, audit, bindings, seen, depth + 1
+                node.value, aliases, audit, bindings, seen, depth + 1, _memo
             )
             return paths, True
         return set(), True
     if isinstance(node, ast.Attribute):
         paths, uncertain = _provider_paths(
-            node.value, aliases, audit, bindings, seen, depth + 1
+            node.value, aliases, audit, bindings, seen, depth + 1, _memo
         )
         return {path + "." + node.attr for path in paths}, uncertain
     canonical = audit._resolved_ast_name(node, aliases)
-    if "." in canonical:
-        return {canonical}, False
-    if aliases.get(node.id) == canonical and canonical:
+    if "." in canonical or (canonical and aliases.get(node.id) == canonical):
         return {canonical}, False
     if node.id in seen:
         return set(), True
     values = bindings.get(node.id)
     if not values:
         return set(), True
+    # Binding values can converge on the same name many times. Never cache a
+    # result across independent walks, different ancestors or depth cutoffs.
+    memo = {} if _memo is None else _memo
+    key = node.id, frozenset(seen), depth
+    if key in memo:
+        return memo[key]
+    branch = seen | {node.id}
     paths = set()
     uncertain = False
     for value in values:
         found, unknown = _provider_paths(
-            value, aliases, audit, bindings, seen | {node.id}, depth + 1
+            value, aliases, audit, bindings, branch, depth + 1, memo
         )
         paths.update(found)
         uncertain = uncertain or unknown or not found
-    return paths, uncertain and bool(paths)
+    result = paths, uncertain and bool(paths)
+    if len(memo) < 1024:
+        memo[key] = result
+    return result
 
 
 def _provider_call_argument(node, parents):
@@ -4792,6 +4801,11 @@ def _provider_call_argument(node, parents):
             )
         )
     )
+
+
+_STOCK_PROVIDER_CALL_ARGUMENT = _provider_call_argument
+_STOCK_PROVIDER_PATHS = _provider_paths
+_STOCK_PROVIDER_ESCAPES = _provider_argument_escapes
 
 
 def _reflective_provider_write(call, aliases, audit, bindings, facts):
@@ -4878,10 +4892,10 @@ def _fixed_eval_builtin_source_clear(tree, selected_call):
     )
 
 
-def _fixed_eval_builtin_aliases(tree):
+def _fixed_eval_builtin_aliases(tree, nodes=None):
     builtins_aliases, importlib_aliases, sys_aliases = set(), set(), set()
     importer_aliases = {"__import__"}
-    for item in ast.walk(tree):
+    for item in nodes if nodes is not None else ast.walk(tree):
         if isinstance(item, ast.Import):
             destinations = {
                 "builtins": builtins_aliases,
@@ -4952,52 +4966,45 @@ def _fixed_eval_provider_capability(
     )
 
 
-def _fixed_eval_provider_alias_escape(
-    tree, builtins_aliases, importer_aliases, sys_aliases
-):
-    for node in ast.walk(tree):
+def _fixed_eval_provider_alias_escape(tree, b_al, im_al, s_al, nodes=None):
+    has_al = bool(b_al or im_al or s_al)
+    mods = {"builtins", "sys", "importlib", "importlib.util"}
+    attrs = {"__dict__", "__getattribute__", "__setattr__", "__getattr__"}
+    for node in nodes if nodes is not None else fast_ast_nodes(tree):
+        if isinstance(node, ast.ImportFrom):
+            if (node.module in mods and any(a.name in attrs for a in node.names)) or (
+                node.module == "sys" and any(a.name == "modules" for a in node.names)
+            ):
+                return True
+            continue
+        if not has_al:
+            continue
         if isinstance(node, ast.Call) and any(
-            _fixed_eval_provider_capability(
-                child, builtins_aliases, importer_aliases, sys_aliases
-            )
-            for arg in [*node.args, *(keyword.value for keyword in node.keywords)]
-            for child in ast.walk(arg)
+            _fixed_eval_provider_capability(c, b_al, im_al, s_al)
+            for arg in (*node.args, *(kw.value for kw in node.keywords))
+            for c in fast_ast_nodes(arg)
         ):
             return True
-        if isinstance(node, ast.ImportFrom):
-            if node.module in {
-                "builtins",
-                "sys",
-                "importlib",
-                "importlib.util",
-            } and any(
-                alias.name
-                in {"__dict__", "__getattribute__", "__setattr__", "__getattr__"}
-                for alias in node.names
-            ):
-                return True
-            if node.module == "sys" and any(
-                alias.name == "modules" for alias in node.names
-            ):
-                return True
-        value = None
-        targets = []
-        if isinstance(node, ast.Assign):
-            value, targets = node.value, node.targets
-        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
-            value, targets = node.value, [node.target]
-        if value is None:
-            continue
-        binds_name = any(
-            isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store)
-            for target in targets
-            for child in ast.walk(target)
+        val = getattr(node, "value", None)
+        tgts = (
+            node.targets
+            if isinstance(node, ast.Assign)
+            else (node.target,)
+            if isinstance(node, (ast.AnnAssign, ast.NamedExpr))
+            else ()
         )
-        if binds_name and any(
-            _fixed_eval_provider_capability(
-                child, builtins_aliases, importer_aliases, sys_aliases
+        if (
+            val is not None
+            and tgts
+            and any(
+                isinstance(c, ast.Name) and isinstance(c.ctx, ast.Store)
+                for t in tgts
+                for c in fast_ast_nodes(t)
             )
-            for child in ast.walk(value)
+            and any(
+                _fixed_eval_provider_capability(c, b_al, im_al, s_al)
+                for c in fast_ast_nodes(val)
+            )
         ):
             return True
     return False
@@ -5101,12 +5108,8 @@ def _fixed_eval_dynamic_import_risk(node, importlib_aliases, importer_aliases):
 def _fixed_eval_module_alias_escape(tree, aliases):
     if not aliases:
         return False
-    parents = {
-        id(child): node
-        for node in ast.walk(tree)
-        for child in ast.iter_child_nodes(node)
-    }
-    for node in ast.walk(tree):
+    nodes, parents = _fresh_tree_index(tree)
+    for node in nodes:
         if not (
             isinstance(node, ast.Name)
             and node.id in aliases
@@ -5125,39 +5128,53 @@ def _fixed_eval_module_alias_escape(tree, aliases):
     return False
 
 
+_EVAL_DEFERRED_BODY = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+
+def _fixed_eval_module_init_nodes(tree):
+    out, pending = [], [tree]
+    while pending:
+        node = pending.pop()
+        out.append(node)
+        skip = "body" if isinstance(node, _EVAL_DEFERRED_BODY) else None
+        for f, v in ast.iter_fields(node):
+            if f != skip:
+                if isinstance(v, ast.AST):
+                    pending.append(v)
+                elif isinstance(v, list):
+                    pending.extend(x for x in v if isinstance(x, ast.AST))
+    return out
+
+
 def _fixed_eval_module_scope(tree, target, parents=None):
-    if parents is None:
-        parents = {}
+    parents = {} if parents is None else parents
     if not parents:
-        parents.update(
-            {
-                id(child): node
-                for node in ast.walk(tree)
-                for child in ast.iter_child_nodes(node)
-            }
-        )
-    current = target
-    while id(current) in parents:
-        parent = parents[id(current)]
-        if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if current in parent.body:
-                return False
-        elif isinstance(parent, ast.Lambda) and current is parent.body:
+        parents.update(_fresh_tree_index(tree)[1])
+    cur = target
+    while id(cur) in parents:
+        p = parents[id(cur)]
+        if (
+            isinstance(p, (ast.FunctionDef, ast.AsyncFunctionDef)) and cur in p.body
+        ) or (isinstance(p, ast.Lambda) and cur is p.body):
             return False
-        current = parent
+        cur = p
     return True
 
 
-def _fixed_eval_interpreter_aliases(tree):
+def _fixed_eval_interpreter_aliases(tree, nodes=None):
     aliases = {"eval", "exec"}
     aliases.update(
         alias.asname or alias.name
-        for item in ast.walk(tree)
+        for item in (nodes if nodes is not None else fast_ast_nodes(tree))
         if isinstance(item, ast.ImportFrom) and item.module == "builtins"
         for alias in item.names
         if alias.name in {"eval", "exec"}
     )
-    assignments = [item for item in ast.walk(tree) if isinstance(item, ast.Assign)]
+    assignments = [
+        item
+        for item in (nodes if nodes is not None else fast_ast_nodes(tree))
+        if isinstance(item, ast.Assign)
+    ]
     for _ in range(len(assignments) + 1):
         before = set(aliases)
         for item in assignments:
@@ -5180,96 +5197,88 @@ def _fixed_eval_interpreter_call(node, aliases):
     return name if name in aliases else None
 
 
+def _fixed_eval_callable_summary(node, aliases):
+    direct, called = False, set()
+    for item in fast_ast_nodes(node):
+        if isinstance(item, ast.Call):
+            if _fixed_eval_interpreter_call(item, aliases) is not None:
+                direct = True
+            elif isinstance(item.func, ast.Name):
+                called.add(item.func.id)
+    return direct, called
+
+
 def _fixed_eval_callable_reaches_risk(node, aliases, risky, unresolved_classes):
-    for item in ast.walk(node):
-        if _fixed_eval_interpreter_call(item, aliases) is not None:
-            return True
-        if (
-            isinstance(item, ast.Call)
-            and isinstance(item.func, ast.Name)
-            and item.func.id in risky | unresolved_classes
-        ):
-            return True
-    return False
+    d, c = _fixed_eval_callable_summary(node, aliases)
+    return d or bool(c & (risky | unresolved_classes))
 
 
 def _fixed_eval_class_init_hooks(node):
     hooks = [
-        item
-        for item in node.body
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and item.name in {"__new__", "__init__"}
+        n
+        for n in node.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and n.name in {"__new__", "__init__"}
     ]
-    unresolved = bool(node.bases or node.keywords or node.decorator_list)
-    return hooks, unresolved
+    return hooks, bool(node.bases or node.keywords or node.decorator_list)
 
 
 def _fixed_eval_local_class_aliases(tree, class_names):
     aliases = set()
     for _ in range(len(tree.body) + 1):
-        added = False
+        before = len(aliases)
+        known = class_names | aliases
         for node in tree.body:
-            if isinstance(node, ast.Assign) and len(node.targets) == 1:
-                target, value = node.targets[0], node.value
-            elif isinstance(node, ast.AnnAssign):
-                target, value = node.target, node.value
-            else:
-                continue
-            if (
-                isinstance(target, ast.Name)
-                and isinstance(value, ast.Name)
-                and value.id in class_names | aliases
-                and target.id not in class_names | aliases
-            ):
-                aliases.add(target.id)
-                added = True
-        if not added:
+            t, v = (
+                (node.targets[0], node.value)
+                if isinstance(node, ast.Assign) and len(node.targets) == 1
+                else (node.target, node.value)
+                if isinstance(node, ast.AnnAssign)
+                else (None, None)
+            )
+            if isinstance(t, ast.Name) and isinstance(v, ast.Name) and v.id in known:
+                aliases.add(t.id)
+        if len(aliases) == before:
             break
-    return aliases
+    return aliases - class_names
 
 
 def _fixed_eval_local_function_risks(functions, aliases, risky, constructors):
-    added = False
-    for name, function in functions.items():
-        if name not in risky and _fixed_eval_callable_reaches_risk(
-            function, aliases, risky, constructors
-        ):
-            risky.add(name)
-            added = True
-    return added
+    added = {
+        n
+        for n, fn in functions.items()
+        if n not in risky
+        and _fixed_eval_callable_reaches_risk(fn, aliases, risky, constructors)
+    }
+    risky.update(added)
+    return bool(added)
 
 
 def _fixed_eval_local_class_risks(classes, aliases, risky, constructors):
-    added = False
-    for name, (hooks, _) in classes.items():
-        if name in risky:
-            continue
-        if any(
-            _fixed_eval_callable_reaches_risk(hook, aliases, risky, constructors)
-            for hook in hooks
-        ):
-            risky.add(name)
-            added = True
-    return added
+    added = {
+        n
+        for n, (hs, _) in classes.items()
+        if n not in risky
+        and any(
+            _fixed_eval_callable_reaches_risk(h, aliases, risky, constructors)
+            for h in hs
+        )
+    }
+    risky.update(added)
+    return bool(added)
 
 
-def _fixed_eval_module_init_constructor_call(tree, constructor_names, parents):
-    return any(
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id in constructor_names
-        and _fixed_eval_module_scope(tree, node, parents)
-        for node in ast.walk(tree)
+def _fixed_eval_module_init_constructor_call(tree, names, parents, nodes=None):
+    return bool(names) and any(
+        isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in names
+        for n in _fixed_eval_module_init_nodes(tree)
     )
 
 
-def _fixed_eval_module_init_risky_reference(tree, risky, parents):
-    return any(
-        isinstance(node, ast.Name)
-        and node.id in risky
-        and isinstance(node.ctx, ast.Load)
-        and _fixed_eval_module_scope(tree, node, parents)
-        for node in ast.walk(tree)
+def _fixed_eval_module_init_risky_reference(tree, risky, parents, nodes=None):
+    return bool(risky) and any(
+        isinstance(n, ast.Name) and n.id in risky and isinstance(n.ctx, ast.Load)
+        for n in _fixed_eval_module_init_nodes(tree)
     )
 
 
@@ -5282,17 +5291,21 @@ def _fixed_eval_interpreter_payload(node, name):
     try:
         if len(code.encode("utf-8")) > 16 * 1024:
             return None
-    except UnicodeEncodeError:
-        return None
-    try:
         return ast.parse(code, mode="eval" if name == "eval" else "exec")
-    except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
+    except (
+        UnicodeEncodeError,
+        SyntaxError,
+        ValueError,
+        TypeError,
+        MemoryError,
+        RecursionError,
+    ):
         return None
 
 
-def _fixed_eval_nested_interpreter_risk(tree, depth, parents):
-    aliases = _fixed_eval_interpreter_aliases(tree)
-    for node in ast.walk(tree):
+def _fixed_eval_nested_interpreter_risk(tree, depth, parents, nodes=None):
+    aliases = _fixed_eval_interpreter_aliases(tree, nodes)
+    for node in nodes if nodes is not None else fast_ast_nodes(tree):
         name = _fixed_eval_interpreter_call(node, aliases)
         if name is None:
             continue
@@ -5302,79 +5315,76 @@ def _fixed_eval_nested_interpreter_risk(tree, depth, parents):
                 return True
             continue
         if isinstance(nested, ast.Expression):
-            expression = ast.copy_location(ast.Expr(value=nested.body), nested.body)
-            nested = ast.Module(body=[expression], type_ignores=[])
+            nested = ast.Module(
+                body=[ast.copy_location(ast.Expr(value=nested.body), nested.body)],
+                type_ignores=[],
+            )
         if _fixed_eval_builtin_provider_risk(nested, depth + 1):
             return True
     return False
 
 
-def _fixed_eval_local_init_call_risk(tree, parents):
-    functions = {
-        node.name: node
-        for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+def _fixed_eval_local_init_call_risk(tree, parents, nodes=None):
+    funcs = {
+        n.name: n
+        for n in tree.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
-    classes = {
-        node.name: _fixed_eval_class_init_hooks(node)
-        for node in tree.body
-        if isinstance(node, ast.ClassDef)
+    clss = {
+        n.name: _fixed_eval_class_init_hooks(n)
+        for n in tree.body
+        if isinstance(n, ast.ClassDef)
     }
-    if not functions and not classes:
+    if not funcs and not clss:
         return False
-    aliases = _fixed_eval_interpreter_aliases(tree)
-    unresolved_classes = {
-        name for name, (_, unresolved) in classes.items() if unresolved
-    }
-    class_aliases = _fixed_eval_local_class_aliases(tree, unresolved_classes)
-    constructor_names = unresolved_classes | class_aliases
+    aliases = _fixed_eval_interpreter_aliases(tree, nodes)
+    unresolved = {n for n, (_, u) in clss.items() if u}
+    ctors = unresolved | _fixed_eval_local_class_aliases(tree, unresolved)
+    sums = {n: [_fixed_eval_callable_summary(fn, aliases)] for n, fn in funcs.items()}
+    for n, (hs, _) in clss.items():
+        sums.setdefault(n, []).extend(
+            _fixed_eval_callable_summary(h, aliases) for h in hs
+        )
     risky = set()
-    for _ in range(len(functions) + len(classes) + 1):
-        added = _fixed_eval_local_function_risks(
-            functions, aliases, risky, constructor_names
-        )
-        added |= _fixed_eval_local_class_risks(
-            classes, aliases, risky, constructor_names
-        )
+    for _ in range(len(sums) + 1):
+        targets = risky | ctors
+        added = {
+            n
+            for n, items in sums.items()
+            if n not in risky and any(d or c & targets for d, c in items)
+        }
         if not added:
             break
-    return _fixed_eval_module_init_constructor_call(
-        tree, constructor_names, parents
-    ) or _fixed_eval_module_init_risky_reference(tree, risky, parents)
+        risky |= added
+    return _fixed_eval_module_init_constructor_call(tree, ctors, parents, nodes) or (
+        _fixed_eval_module_init_risky_reference(tree, risky, parents, nodes)
+    )
 
 
 def _fixed_eval_builtin_provider_risk(tree, depth=0):
-    """Reject source-visible provider writes and opaque module-init eval/exec effects.
-
-    Dynamic sinks inside function bodies remain separate alerts; this source
-    profile does not establish runtime isolation or order across invocations.
-    """
+    """Reject source-visible provider writes and opaque module-init eval/exec effects."""
     if depth > 4:
         return True
-    builtins_aliases, importlib_aliases, sys_aliases, importer_aliases = (
-        _fixed_eval_builtin_aliases(tree)
-    )
-    if _fixed_eval_module_alias_escape(
-        tree, builtins_aliases | importlib_aliases | sys_aliases
-    ) or _fixed_eval_provider_alias_escape(
-        tree, builtins_aliases, importer_aliases, sys_aliases
-    ):
+    nodes = fast_ast_nodes(tree)
+    b_al, imp_al, s_al, im_al = _fixed_eval_builtin_aliases(tree, nodes)
+    if (
+        (b_al or imp_al or s_al)
+        and _fixed_eval_module_alias_escape(tree, b_al | imp_al | s_al)
+    ) or _fixed_eval_provider_alias_escape(tree, b_al, im_al, s_al, nodes):
         return True
-    for node in ast.walk(tree):
-        if _fixed_eval_builtin_write(
-            node, builtins_aliases, importer_aliases, sys_aliases
+    for n in nodes:
+        if not isinstance(n, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)):
+            continue
+        if (
+            _fixed_eval_builtin_write(n, b_al, im_al, s_al)
+            or _fixed_eval_builtin_reflection(n, b_al, imp_al, im_al, s_al)
+            or _fixed_eval_dynamic_import_risk(n, imp_al, im_al)
         ):
-            return True
-        if _fixed_eval_builtin_reflection(
-            node, builtins_aliases, importlib_aliases, importer_aliases, sys_aliases
-        ):
-            return True
-        if _fixed_eval_dynamic_import_risk(node, importlib_aliases, importer_aliases):
             return True
     parents = {}
-    if _fixed_eval_local_init_call_risk(tree, parents):
-        return True
-    return _fixed_eval_nested_interpreter_risk(tree, depth, parents)
+    return _fixed_eval_local_init_call_risk(
+        tree, parents, nodes
+    ) or _fixed_eval_nested_interpreter_risk(tree, depth, parents, nodes)
 
 
 def _fixed_eval_workspace_python_rows(source_rows):
@@ -5432,7 +5442,6 @@ def captured_sink_evidence(
     max_output_bytes=64000,
 ):
     """Capture a bounded source-linked sink ledger; never certify safety."""
-    import json
 
     schema = "factory.captured-sink-evidence.v1"
     ctx = _captured_sink_source(
@@ -5835,8 +5844,6 @@ def _fixed_eval_definition_rows(final_state, history):
 
 
 def _fixed_eval_proof(sink, call_span, source_bytes, source_path, states, history):
-    import json
-
     final = states.get(sink.args[0].id)
     if final is None or final["kind"] != "IMMUTABLE_STRING":
         return {}

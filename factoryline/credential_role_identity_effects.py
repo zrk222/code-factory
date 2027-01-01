@@ -1,12 +1,15 @@
 """Bounded source-only identity-effect summaries for selected object roots."""
 
 import ast
+import sys
 import hashlib
 from collections import deque
 from itertools import islice
 from collections.abc import Callable, Mapping
 
 from dataclasses import dataclass, field as _dataclass_field
+from . import _fresh_tree_index
+from .security_effect_audit import has_mutable_env
 from .credential_role_constructor_provider import (
     SourceSnapshotIndex,
     binding_occurrences,
@@ -17,6 +20,26 @@ from . import credential_role_constructor_provider as _class_binding
 from . import credential_role_identity_effects as _identity_effects
 from . import credential_role_constructor_provider as _scope_bindings
 from .import_context import bind_fingerprint_epoch
+from . import credential_role_constructor_provider as provider
+from . import credential_role_identity_effects as effects
+from . import finite_capture
+from . import review_audits
+from . import review_audits as audit
+from . import review_integrity
+from . import review_integrity as flow
+from . import semantic_credential_sensor
+from . import semantic_credential_sensor as sensor
+from .credential_role_constructor_provider import _presentation_provider_shadow
+from .credential_role_constructor_provider import _scope_scope_bindings
+from .credential_role_constructor_provider import class_chain
+from .credential_role_constructor_provider import django_user_identifier_contract
+from .finite_capture import captured_scalar_guard
+from .finite_capture import captured_value_use_closure
+from .finite_capture import evaluate_helper_flow
+from .import_context import import_resolution_helpers
+from .pytest_collection_audit import captured_pytest_configuration
+from string import Formatter
+from types import FunctionType
 
 
 @dataclass(frozen=True)
@@ -305,10 +328,6 @@ def resolve_source_identity_call(
     if wrapper is None:
         return None
     from .mock_fixture_provenance import _app_source_symbol
-    from .credential_role_constructor_provider import (
-        _scope_scope_bindings,
-    )
-    from . import review_audits as audit
 
     lexical_scope = lexical_scope or _scope_scope_bindings(
         call, index.parents[path], None
@@ -365,8 +384,6 @@ def resolve_source_identity_call(
 def _source_identity_binding_check(
     index, call, path, callee_path, function, providers, audit, deferred
 ):
-    from . import credential_role_constructor_provider as provider
-
     terminal_provider_mutation = provider._captured_terminal_provider_mutation
 
     def generation():
@@ -387,10 +404,10 @@ def _source_identity_binding_check(
         )
 
     captured_generation = generation() if deferred else None
-    captured_trees = {
-        p: audit._oracle_tree_fingerprint(index.snapshots[p])
-        for p in {path, callee_path}
-    }
+    captured_trees = {}
+    if deferred:
+        for p in {path, callee_path}:
+            captured_trees[p] = audit._oracle_tree_fingerprint(index.snapshots[p])
 
     def check_binding():
         if captured_generation is not None and _source_identity_generation_changed(
@@ -472,8 +489,6 @@ def _bind_source_identity_call(call, index, callee_path, function):
 
 
 def _source_call_head_shadowed(call, index, path, audit):
-    from .credential_role_constructor_provider import _presentation_provider_shadow
-
     head = call.func
     while isinstance(head, ast.Attribute):
         head = head.value
@@ -566,53 +581,47 @@ def _known_scalar_add(node, aliases):
     )
 
 
+_SCALAR_KINDS = {str: "text", bytes: "bytes", bool: "boolean", int: "integer"}
+_GUARD_SCALAR_TYPES = frozenset({str, bytes, bool, int, float, type(None)})
+
+
 def _dispatch_identity_value(node, aliases, strict_calls, material_values):
-    handlers = (
-        (ast.Constant, _constant_identity_value),
-        (ast.Name, _name_identity_value),
-        (ast.Attribute, _attribute_value),
-        ((ast.List, ast.Tuple, ast.Dict), _container_value),
-        (ast.Subscript, _subscript_value),
-        (ast.Call, _identity_call_value),
-        (ast.JoinedStr, _joined_string_identity_value),
-    )
-    handler = next((item for kind, item in handlers if isinstance(node, kind)), None)
+    kind = type(node)
+    if kind is ast.Constant:
+        return _constant_identity_value(node)
+    if kind is ast.Name:
+        return _name_identity_value(node, aliases, material_values)
+    handler = _IDENTITY_DISPATCH.get(kind)
     if handler is None:
         return _unknown_expression(
             node, aliases, strict_calls=strict_calls, material_values=material_values
         )
-    if handler is _constant_identity_value:
-        return handler(node)
-    if handler is _name_identity_value:
-        return handler(node, aliases, material_values)
     return handler(
         node, aliases, strict_calls=strict_calls, material_values=material_values
     )
 
 
 def _constant_identity_value(node):
-    scalar = {str: "text", bytes: "bytes", bool: "boolean", int: "integer"}.get(
-        type(node.value), "none" if node.value is None else "scalar"
-    )
+    val = node.value
+    scalar = _SCALAR_KINDS.get(type(val), "none" if val is None else "scalar")
     return _Value(
         inert_kind="scalar",
         scalar_kind=scalar,
         trace=(_value_trace(node, "CONSTANT"),),
-        _exact_scalar=(node.value,) if _bounded_guard_scalar(node.value) else (),
+        _exact_scalar=(val,) if _bounded_guard_scalar(val) else (),
     )
 
 
 def _bounded_guard_scalar(value):
-    if type(value) not in {str, bytes, bool, int, float, type(None)}:
+    kind = type(value)
+    if kind not in _GUARD_SCALAR_TYPES:
         return False
-    if isinstance(value, (str, bytes)):
+    if kind is str or kind is bytes:
         return len(value) <= 4096
-    if type(value) is int:
+    if kind is int:
         return value.bit_length() <= 4096
-    if type(value) is float:
-        from math import isfinite
-
-        return isfinite(value)
+    if kind is float:
+        return value == value and value != float("inf") and value != float("-inf")
     return True
 
 
@@ -747,7 +756,6 @@ def _structural_scalar_format(node, aliases):
         and not node.keywords
     ):
         return None
-    from string import Formatter
 
     try:
         fields = list(Formatter().parse(node.func.value.value))
@@ -848,9 +856,10 @@ def _unknown_expression(node, aliases, *, strict_calls=False, material_values=Fa
 
 
 def _value_trace(node, operation):
-    from .audit_action_refs import ast_dump_digest
-
-    digest = ast_dump_digest(node)
+    mod = sys.modules.get("factoryline.audit_action_refs")
+    if mod is None:
+        from . import audit_action_refs as mod
+    digest = mod.ast_dump_digest(node)
     return (
         operation,
         (
@@ -1059,13 +1068,12 @@ def _joined_identity_value(selected, roots, classes, items):
 
 def invalidate_structural_statement(statement, environment):
     """Invalidate every source-visible mutable alias touched or escaped by a statement."""
-    if not isinstance(environment, dict):
+    if not isinstance(environment, dict) or (
+        type(environment) is dict and not has_mutable_env(environment, _Value)
+    ):
         return False
 
-    nodes = tuple(ast.walk(statement))
-    parents = {
-        id(child): parent for parent in nodes for child in ast.iter_child_nodes(parent)
-    }
+    nodes, parents = _fresh_tree_index(statement)
     changed_values = _structural_mutation_facts(statement, environment, parents, nodes)
     if not any(changed_values):
         return False
@@ -2225,7 +2233,10 @@ def captured_function_valid(function, path, index):
     return bool(
         isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
         and index.validate(path)
-        and any(node is function for node in ast.walk(index.snapshots[path]))
+        and (
+            any(node is function for node in index.snapshots[path].body)
+            or any(node is function for node in ast.walk(index.snapshots[path]))
+        )
     )
 
 
@@ -2260,7 +2271,6 @@ def own_function_nodes(function, path, index, known_scalars=None):
 def _selected_scalar_children(node, known_scalars):
     if not known_scalars or not isinstance(node, (ast.If, ast.IfExp)):
         return None
-    from .finite_capture import captured_scalar_guard
 
     truth = captured_scalar_guard(node.test, known_scalars, lambda _node: False)
     if truth is None:
@@ -2435,8 +2445,6 @@ def _module_binding_is_exact(class_ref, expression, path, index, imports, classe
 
 
 def _class_chain(index, class_ref, imports, classes, audit):
-    from .credential_role_constructor_provider import class_chain
-
     return class_chain(index, class_ref[0], class_ref[1], imports, classes, audit)
 
 
@@ -2864,7 +2872,6 @@ class _Analyzer:
                 else "NO_RETURN"
             )
             return
-        from .finite_capture import evaluate_helper_flow
 
         initial = {
             name: value
@@ -3387,8 +3394,6 @@ def _fixture_class_maps(index):
 
 
 def _fixture_chain(index, path, owner, maps, terminal, contract, *, protected=()):
-    from . import review_audits as audit
-
     chain = _class_binding.resolve_class_chain_with_terminals(
         index["source"],
         path,
@@ -3416,7 +3421,6 @@ def _fixture_chain(index, path, owner, maps, terminal, contract, *, protected=()
 def _fixture_identity_decorators(index, path, owner, *, require_execution=False):
     """Conditional unittest skip markers preserve C3 identity; opaque decorators do not."""
     from . import mock_fixture_provenance as fixture
-    from . import review_audits as audit
 
     source = index["source"]
     for marker in owner.decorator_list:
@@ -3490,7 +3494,6 @@ def _fixture_literal_setting(tree, name):
 
 def _django_test_collected_methods(index, path, roots, patterns, maps):
     from . import mock_fixture_provenance as fixture
-    from . import review_audits as audit
     from .pytest_collection_audit import (
         _pytest_collection_hook_names,
         _pytest_file_matches,
@@ -3798,7 +3801,6 @@ def _django_test_consumer_record(index, path, function, call, model):
 
 def _fixture_settings(index):
     from . import mock_fixture_provenance as fixture
-    from .pytest_collection_audit import captured_pytest_configuration
 
     selection = captured_pytest_configuration(index["configuration_bytes"])
     if selection is None:
@@ -4412,7 +4414,6 @@ def django_testcase_helper_secret_evidence(index, path, literal, assignment, sec
     if credential is None:
         return None
     creation, client, login, password = credential
-    from .credential_role_constructor_provider import django_user_identifier_contract
 
     identifier_contract = django_user_identifier_contract(index)
     if identifier_contract is None:
@@ -4878,7 +4879,6 @@ def _fixture_keywords(call):
 
 def _fixture_owned_field_closure(index, path, owner, creation, methods, consumer):
     from . import mock_fixture_provenance as fixture
-    from .finite_capture import captured_value_use_closure
 
     assignment = index["source"].parents[path].get(id(creation))
     target = (
@@ -5275,11 +5275,7 @@ def module_fixture_credential_evidence(index, path, statement, secret):
 def module_fixture_helper_epoch():
     """Bind every captured module-role predicate and its reused source resolver."""
     from . import mock_fixture_provenance as fixture
-    from . import credential_role_constructor_provider as provider
     from . import credential_role_method_use_getter_audit as getter
-    from . import review_integrity
-    from . import finite_capture
-    from . import review_audits
     from . import credential_identity_audit as application_audit
     from .django_class_fixture_audit import class_fixture_helpers
 
@@ -5627,7 +5623,6 @@ def _structural_closed_consumer_uses(
     function, name, roots, parents, scope_of, transform
 ):
     """Share one complete use graph; family contracts supply permitted terminals."""
-    from .finite_capture import captured_value_use_closure
 
     origin = binding_occurrences(function.body, name)
     if len(origin) != 1 or not isinstance(origin[0], ast.Name):
@@ -5734,7 +5729,6 @@ def _structural_consumer_writes_closed(function, name, origin, assignments):
 
 def _module_function_binding_epoch(module):
     """Capture module bindings and code for functions and owned class methods."""
-    from types import FunctionType
 
     namespace = vars(module)
     bindings = []
@@ -5783,8 +5777,6 @@ def _security_structural_request_value(expression, leaf, value_type):
 def _security_structural_summary_context(
     call, function, roots, path, index, source_resolved, callee_path
 ):
-    from . import finite_capture
-
     if (
         not isinstance(call, ast.Call)
         or not isinstance(function, ast.FunctionDef)
@@ -5833,10 +5825,19 @@ def _source_index_request_leaf_values(function, path, index):
     """Project request leaves only from the validated source node and its lexical bindings."""
     if not index.validate(path) or id(function) not in index.parents[path]:
         return {}
-    from . import review_audits as audit
-    from . import review_integrity as flow
-    from . import semantic_credential_sensor as sensor
 
+    memo = flow._mod("intent_quality")._SECURITY_REQUEST_ALIAS_MEMO.get()
+    if memo is None:
+        return _request_leaf_values(function, path, index)
+    # The memo lives for one file scan and keeps its key objects alive.
+    key = (function, path, id(index))
+    leaves = memo.setdefault("request_leaves", {})
+    if key not in leaves:
+        leaves[key] = index, _request_leaf_values(function, path, index)
+    return dict(leaves[key][1])
+
+
+def _request_leaf_values(function, path, index):
     tree = index.snapshots[path]
     aliases = audit._security_aliases(tree.body)
     parents = index.parents[path]
@@ -5893,12 +5894,7 @@ def _source_request_parent_statement(expression, function, parents):
 def security_value_helper_epoch():
     """Bind cached proofs to the shared value, effect, binding and transfer kernel."""
     from . import credential_identity_audit
-    from . import finite_capture
-    from . import semantic_credential_sensor
-    from . import credential_role_identity_effects as effects
     from . import credential_role_method_use_getter_audit as getter
-    from . import review_audits as audit
-    from .import_context import import_resolution_helpers
     from .credential_role_constructor_provider import (
         _presentation_provider_shadow,
         constructor_provider_helper_epoch,
@@ -5988,3 +5984,14 @@ def security_value_helper_epoch():
             and callable(value)
         ),
     )
+
+
+_IDENTITY_DISPATCH = {
+    ast.Attribute: _attribute_value,
+    ast.List: _container_value,
+    ast.Tuple: _container_value,
+    ast.Dict: _container_value,
+    ast.Subscript: _subscript_value,
+    ast.Call: _identity_call_value,
+    ast.JoinedStr: _joined_string_identity_value,
+}

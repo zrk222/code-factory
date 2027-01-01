@@ -41,3 +41,14 @@ confirms Linear token revocation before deleting the local credential record.
 Issue-provider HTTPS uses a per-connection native trust-store context when the
 `issues` extra is installed. Certificate and hostname validation stay enabled;
 there is no process-wide SSL override or plaintext credential fallback.
+
+## Code Factory Review
+
+The optional skills-only directory edition interprets the redacted receipts
+you share in a conversation. It has no server, hooks, repository access or
+external tools. Code Factory receives no copy of those prompts or receipts
+from this skill. The host platform processes your conversation under its own
+privacy and retention settings. Leave out credentials, private source, names
+and customer records. To remove a conversation, use the platform's data
+controls. For plugin privacy questions contact rick@sudhi.app without
+including private records.

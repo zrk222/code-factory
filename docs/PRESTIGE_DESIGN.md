@@ -1,5 +1,10 @@
 # Prestige Design Review
 
+[Read a worked design review (3-page PDF)](assets/prestige-design-review.pdf).
+Compare a mobile page before and after its entrance animation, then check
+whether a higher score corresponds to any visible change. The report
+separates observations from proposed acceptance tests.
+
 **Design is part of the review, not a promise that an interface is done.**
 
 Prestige is Code Factory's optional design-quality companion for UI-scoped

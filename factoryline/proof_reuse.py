@@ -5,10 +5,12 @@ from __future__ import annotations
 from . import canonical_ascii_json_compat_bytes as _canonical
 
 from datetime import datetime, timezone
+import ast
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from collections import defaultdict, deque
 import re
 import shutil
 import stat
@@ -16,10 +18,27 @@ import tempfile
 import time
 from typing import Any, Iterable
 
+from .service_boundaries import _db_adapter_owners, _db_adapter_sources
+from .contract import Receipt
+from .hybrid_retrieval import (
+    _body_literal_spans,
+    _mask_spans,
+    _print_is_shadowed as _print_is_shadowed,
+    _repo_mutates_print_builtin,
+    _tree_has_safe_edit_candidate,
+)
+from .ops_telemetry import _measure_phase
 from .run_metrics import _atomic_json
 from .savings import record_savings_pair
 from . import sha256_hex as _sha_bytes
-from . import CodedError
+from . import CodedError, PrefixedCodedError, fast_ast_nodes
+from .runtime_audit_common import (
+    canonical_bytes,
+    exact_keys,
+    reject_secret_material,
+    require_str,
+    require_unique_strings,
+)
 
 
 REQUEST_SCHEMA = "factory.proof-request.v1"
@@ -28,6 +47,72 @@ PLAN_SCHEMA = "factory.proof-plan.v1"
 READ_CHUNK_BYTES = 1_048_576
 PAIR_NONCE_MODULUS = 1_000_000_000
 SNAPSHOT_CACHE_ENTRY_LIMIT = 512
+
+
+def _safe_input(name):
+    return (
+        isinstance(name, str)
+        and name.isprintable()
+        and not any(part in {"", ".", ".."} for part in name.split("/"))
+        and ":" not in name
+        and "\\" not in name
+    )
+
+
+def _db_stage_paths(names):
+    folded = set(map(str.casefold, names))
+    if sum(map(len, names)) > 23_000 or len(folded) != len(names):
+        raise ValueError("Duplicate database migration path")
+    for name in names:
+        if not (
+            _safe_input(name)
+            and name.lower().endswith(".sql")
+            and all(
+                re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", p) and not p.endswith(".")
+                for p in name.split("/")
+            )
+            and not any(PureWindowsPath(part).is_reserved() for part in name.split("/"))
+        ):
+            raise ValueError("Unsafe database migration path")
+    return names
+
+
+def _db_adapter_support(paths):
+    """Return only reviewed provider paths required by these exact consumers."""
+    groups = _db_adapter_owners()
+    owners = {module: name for name, modules in groups.items() for module in modules}
+    owners.update(
+        {
+            "factoryline.meta_connector_api": "connector",
+            "tests.test_hosted_postgres": "hosted",
+            "tests.test_commercial_packaging": "billing",
+        }
+    )
+    consumers = {
+        module.replace(".", "/") + ".py": key for module, key in owners.items()
+    }
+    required = {
+        provider.replace(".", "/") + ".py"
+        for path in paths
+        if path in consumers
+        for provider in groups[consumers[path]]
+    }
+    return sorted(required.difference(paths))
+
+
+def _db_adapter_rows(root, commits, names, load_rows):
+    """Withhold off-diff providers if the same Git snapshot shadows a binding."""
+
+    providers = _db_adapter_support(names)
+    rows = load_rows(root, commits, providers)
+    if not rows:
+        return []
+    shadows = {"psycopg.py", "psycopg/__init__.py", "sqlite3.py", "sqlite3/__init__.py"}
+    for module in _db_adapter_sources():
+        base = module.replace(".", "/")
+        if base + ".py" in names or base + ".py" in providers:
+            shadows.add(base + "/__init__.py")
+    return [] if load_rows(root, commits, sorted(shadows - names)) else rows
 
 
 class ProofReuseError(CodedError):
@@ -438,7 +523,52 @@ def _load_receipt(receipt_path: Path) -> tuple[dict[str, Any] | None, list[str]]
     return payload, []
 
 
-def _verify_rows(root: Path, payload: dict[str, Any], field: str) -> list[str]:
+class _ReceiptBatch:
+    """Share reads inside one plan only. Rehash shared rows before returning it."""
+
+    def __init__(self):
+        self.index = 0
+        self.files = {}
+
+    def read(self, path, field, relative):
+        key = field, relative
+        if key in self.files:
+            identity, digest, consumers = self.files[key]
+            consumers.add(self.index)
+            _verify_file_after_read(path, identity, identity, field)
+            return identity, digest
+        identity, digest = _stable_file_read(path, label=field)
+        if len(self.files) < SNAPSHOT_CACHE_ENTRY_LIMIT:
+            self.files[key] = identity, digest, {self.index}
+        return identity, digest
+
+    def recheck(self, root, items):
+        for (field, relative), (identity, digest, consumers) in self.files.items():
+            row = dict(path=relative, sha256=digest, identity=identity)
+            try:
+                if len(consumers) == 1:
+                    _verify_file_after_read(root / relative, identity, identity, field)
+                    continue
+                changed = _verify_row(root, row, field)
+            except (OSError, RuntimeError, ProofReuseError):
+                changed = True
+            if changed:
+                for index in consumers:
+                    _invalidate_shared_proof(items[index])
+
+
+def _invalidate_shared_proof(item):
+    if item["disposition"] == "REUSE":
+        item.update(
+            disposition="RUN", receipt_sha256=None, reason="shared artifact changed"
+        )
+        markers = set(item["markers"]) - {"PROOF_RECEIPT_REUSED"}
+        item["markers"] = sorted(markers | {"PROOF_EXECUTION_REQUIRED"})
+
+
+def _verify_rows(
+    root: Path, payload: dict[str, Any], field: str, batch=None
+) -> list[str]:
     rows = payload.get(field)
     if not isinstance(rows, list) or not rows:
         return [f"{field} are missing"]
@@ -447,7 +577,7 @@ def _verify_rows(root: Path, payload: dict[str, Any], field: str) -> list[str]:
         if not isinstance(row, dict):
             errors.append(f"{field}: artifact row must be an object")
             continue
-        error = _verify_row(Path(root), row, field)
+        error = _verify_row(Path(root), row, field, batch)
         if error:
             errors.append(error)
     return errors
@@ -474,7 +604,7 @@ def _declared_output_paths(root: Path, paths: object) -> list[str]:
     return sorted(seen)
 
 
-def _verify_row(root: Path, row: dict[str, Any], field: str) -> str | None:
+def _verify_row(root: Path, row: dict[str, Any], field: str, batch=None) -> str | None:
     if field == "inputs" and row.get("absent") is True:
         return _verify_absent_input(root, row)
     try:
@@ -489,7 +619,11 @@ def _verify_row(root: Path, row: dict[str, Any], field: str) -> str | None:
             raise ProofReuseError(
                 "PROOF_REUSE_BLOCKED", f"{field} identity is missing: {relative}"
             )
-        identity, digest = _stable_file_read(candidate, label=field)
+        identity, digest = (
+            batch.read(candidate, field, relative)
+            if batch is not None
+            else _stable_file_read(candidate, label=field)
+        )
         if identity != expected_identity:
             raise ProofReuseError(
                 "PROOF_REUSE_BLOCKED", f"{field} file identity changed: {relative}"
@@ -537,6 +671,7 @@ def _verify_proof_receipt(
     receipt_path: Path,
     *,
     expected_outputs: list[str] | None = None,
+    batch=None,
 ) -> dict[str, Any]:
     """Verify receipt integrity and, when supplied, its output declaration."""
     payload, errors = _load_receipt(receipt_path)
@@ -553,8 +688,8 @@ def _verify_proof_receipt(
         errors.append("receipt hash mismatch")
     if payload.get("read_only") is not True or payload.get("status") != "green":
         errors.append("receipt is not a green read-only proof")
-    errors.extend(_verify_rows(Path(root), payload, "inputs"))
-    errors.extend(_verify_rows(Path(root), payload, "outputs"))
+    errors.extend(_verify_rows(Path(root), payload, "inputs", batch))
+    errors.extend(_verify_rows(Path(root), payload, "outputs", batch))
     if expected_outputs is not None:
         rows = payload.get("outputs")
         receipt_outputs = (
@@ -592,37 +727,40 @@ def verify_proof_receipt(root: Path, receipt_path: Path) -> dict[str, Any]:
 
 
 def _normalize_changed(paths: Iterable[str]) -> list[str]:
-    return sorted(
-        {
-            str(path).replace("\\", "/").lstrip("./")
-            for path in paths
-            if str(path).strip()
-        }
-    )
+    """Normalize path segments without stripping leading dots from real names."""
+    if isinstance(paths, str):
+        paths = [paths]
+    result = set()
+    for raw in paths:
+        if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+            raise ProofReuseError(
+                "PROOF_PATH_INVALID", "Expected a relative changed path"
+            )
+        path = PureWindowsPath(raw)
+        if path.anchor or not path.parts or ".." in path.parts:
+            raise ProofReuseError("PROOF_PATH_INVALID", "Unsafe changed path")
+        result.add(path.as_posix())
+    return sorted(result)
 
 
-def _relevant(gate: dict[str, Any], changed: list[str]) -> bool | None:
-    if not changed:
-        return None
+def _relevant(gate, changes, inputs, outputs) -> bool | None:
+    """A relevance filter may widen, but never hide, declared artifact scope."""
     relevant = gate.get("relevant_paths")
     if (
-        gate.get("safe_to_skip") is not True
+        not changes
+        or gate.get("safe_to_skip") is not True
         or not isinstance(relevant, list)
-        or not relevant
     ):
         return None
-    normalized = [
-        str(path).replace("\\", "/").strip("/")
-        for path in relevant
-        if isinstance(path, str) and path.strip()
-    ]
-    if not normalized:
+    try:
+        paths = _normalize_changed(relevant)
+    except ProofReuseError:
         return None
-    return any(
-        path == prefix or path.startswith(prefix + "/")
-        for path in changed
-        for prefix in normalized
-    )
+    if not paths or any(re.search(r"[*?\[\]]", p) for p in paths):
+        return None
+    paths.extend(row["path"] for row in inputs)
+    paths.extend(outputs)
+    return any(_overlaps_change(changes, path) for path in paths)
 
 
 def _reuse_savings(
@@ -663,10 +801,11 @@ def _reuse_savings(
 def _route_gate(
     root: Path,
     gate: object,
-    changed: list[str],
+    changes: dict,
     auto_savings: bool,
     *,
     snapshot_cache: dict[tuple[str, str], dict[str, Any]] | None = None,
+    batch=None,
 ) -> dict[str, Any]:
     started = time.perf_counter_ns()
     name = gate.get("name") if isinstance(gate, dict) else None
@@ -682,14 +821,15 @@ def _route_gate(
         markers.append("PROOF_SIDE_EFFECT_REUSE_REFUSED")
         return _finish_route(item, markers, started)
     try:
-        proof = _proof_key(_proof_facts(root, gate, snapshot_cache=snapshot_cache))
+        facts = _proof_facts(root, gate, snapshot_cache=snapshot_cache)
+        proof = _proof_key(facts)
         expected_outputs = _declared_output_paths(root, gate.get("outputs"))
     except ProofReuseError as error:
         item.update(disposition="BLOCK", reason=error.code)
         markers.append("PROOF_INPUT_INTEGRITY_REQUIRED")
         return _finish_route(item, markers, started)
     item["proof_key"] = proof
-    relevance = _relevant(gate, changed)
+    relevance = _relevant(gate, changes, facts["inputs"], expected_outputs)
     if relevance is False:
         item.update(
             disposition="SKIP", reason="reviewed relevance matcher returned unaffected"
@@ -705,6 +845,7 @@ def _route_gate(
         markers,
         started,
         expected_outputs=expected_outputs,
+        batch=batch,
     )
 
 
@@ -718,10 +859,13 @@ def _route_receipt(
     started: int,
     *,
     expected_outputs: list[str],
+    batch=None,
 ) -> dict[str, Any]:
     receipt_path = _proof_directory(root) / f"{proof}.json"
     verification = (
-        _verify_proof_receipt(root, receipt_path, expected_outputs=expected_outputs)
+        _verify_proof_receipt(
+            root, receipt_path, expected_outputs=expected_outputs, batch=batch
+        )
         if receipt_path.exists()
         else None
     )
@@ -803,18 +947,20 @@ def plan_proofs(
 def _evaluate_gate_safely(
     root: Path,
     gate: object,
-    changed: list[str],
+    changes: dict,
     auto_savings: bool,
     snapshot_cache: dict[tuple[str, str], dict[str, Any]],
+    batch=None,
 ) -> dict[str, Any]:
     started = time.perf_counter_ns()
     try:
         return _route_gate(
             root,
             gate,
-            changed,
+            changes,
             auto_savings,
             snapshot_cache=snapshot_cache,
+            batch=batch,
         )
     except Exception as error:
         name = gate.get("name") if isinstance(gate, dict) else None
@@ -845,17 +991,25 @@ def evaluate_proofs(
     auto_savings: bool = False,
 ) -> dict[str, Any]:
     """Evaluate without saving the plan; auto_savings may save a separate pair."""
-    from .ops_telemetry import _measure_phase
-
     with _measure_phase("proof_evaluation"):
         gates = _validated_gates(manifest)
         changed = _normalize_changed(changed_paths)
+        changes = _changed_path_index(changed)
         root = Path(root).resolve()
         snapshot_cache: dict[tuple[str, str], dict[str, Any]] = {}
-        items = [
-            _evaluate_gate_safely(root, gate, changed, auto_savings, snapshot_cache)
-            for gate in gates
-        ]
+        # Auto-savings can persist a pair immediately and needs independent reads.
+        batch = _ReceiptBatch() if not auto_savings and len(gates) > 1 else None
+        items = []
+        for index, gate in enumerate(gates):
+            if batch is not None:
+                batch.index = index
+            items.append(
+                _evaluate_gate_safely(
+                    root, gate, changes, auto_savings, snapshot_cache, batch
+                )
+            )
+        if batch is not None:
+            batch.recheck(root, items)
         counts = {
             name: sum(item["disposition"] == name for item in items)
             for name in ("RUN", "REUSE", "SKIP", "BLOCK")
@@ -880,8 +1034,7 @@ def evaluate_proofs(
             ],
         }
         plan_sha = _sha_bytes(_canonical(core))
-        plan = {**core, "plan_sha256": plan_sha}
-        return {**plan, "plan_sha256": plan_sha}
+        return {**core, "plan_sha256": plan_sha}
 
 
 def load_manifest(path: Path) -> dict[str, Any]:
@@ -1059,8 +1212,6 @@ def ingest_harness_heal(
     root: Path, heal_path: Path, *, feature: str | None = None
 ) -> dict[str, Any]:
     """Import historical heal evidence. The supported schemas lack execution-time proof fingerprints."""
-    from .contract import Receipt
-
     root = Path(root).resolve()
     relative, receipt, digest = _load_heal_receipt(root, heal_path)
     name = feature if feature is not None else receipt.get("harness", "harness")
@@ -1104,3 +1255,733 @@ def ingest_harness_heal(
         "proofs": [],
         "already_ingested": False,
     }
+
+
+# Read-only dependency planning shares the same proof evaluator as direct reuse.
+SCHEDULE_SCHEMA = "factory.incremental-plan.v1"
+ASSURANCE_LEVELS = ("supervised_local", "isolated_worker", "hardened_vm")
+
+
+class SchedulerError(PrefixedCodedError):
+    """Stable, fail-closed schedule manifest error."""
+
+
+def _paths(
+    value: object, field: str, *, minimum: int = 1, maximum: int = 500
+) -> list[str]:
+    try:
+        paths = require_unique_strings(value, field, minimum=minimum, maximum=maximum)
+    except Exception as exc:
+        raise SchedulerError(
+            getattr(exc, "code", "E_SCHEDULE_PATHS"), str(exc)
+        ) from exc
+    normalized = []
+    for raw in paths:
+        path = raw.replace("\\", "/").strip()
+        windows_path = PureWindowsPath(path)
+        parts = path.split("/")
+        if (
+            not path
+            or "\x00" in path
+            or windows_path.drive
+            or windows_path.root
+            or all(part in {"", "."} for part in parts)
+            or any(part == ".." for part in parts)
+        ):
+            raise SchedulerError(
+                "E_SCHEDULE_PATHS", f"{field} contains an unsafe path: {raw}"
+            )
+        normalized.append("/".join(part for part in parts if part not in {"", "."}))
+    return sorted(set(normalized))
+
+
+def paths_intersect(left: str, right: str) -> bool:
+    """Conservatively match equal/ancestor paths across Windows and POSIX.
+
+    Comparison is case-insensitive to avoid stale proof reuse when a manifest
+    moves between case-sensitive and case-insensitive filesystems. This may
+    rerun extra gates for case-distinct POSIX names, never skip them.
+    """
+    a = tuple(
+        part.casefold()
+        for part in left.replace("\\", "/").strip("/").split("/")
+        if part and part != "."
+    )
+    b = tuple(
+        part.casefold()
+        for part in right.replace("\\", "/").strip("/").split("/")
+        if part and part != "."
+    )
+    return bool(a and b) and (
+        a == b
+        or (len(a) < len(b) and b[: len(a)] == a)
+        or (len(b) < len(a) and a[: len(b)] == b)
+    )
+
+
+def _validate_gate(gate: object, index: int, ids: set[str]) -> dict[str, Any]:
+    value = _gate_object(gate, index)
+    gate_id = _unique_gate_id(value, index, ids)
+    dependencies = _gate_dependencies(value, gate_id)
+    side_effects = _gate_side_effects(value, gate_id)
+    proof = _gate_proof(value, gate_id)
+    ids.add(gate_id)
+    return {
+        "id": gate_id,
+        "depends_on": dependencies,
+        "side_effects": side_effects,
+        "proof": proof,
+    }
+
+
+def _gate_object(gate: object, index: int) -> dict[str, Any]:
+    if not isinstance(gate, dict):
+        raise SchedulerError("E_SCHEDULE_CONTRACT", f"gate {index} must be an object")
+    try:
+        exact_keys(gate, {"id", "depends_on", "side_effects", "proof"})
+    except Exception as exc:
+        raise SchedulerError("E_SCHEDULE_CONTRACT", f"gate {index}: {exc}") from exc
+    return gate
+
+
+def _unique_gate_id(gate: dict[str, Any], index: int, ids: set[str]) -> str:
+    gate_id = require_str(gate.get("id"), f"gates[{index}].id", maximum=160)
+    if gate_id in ids:
+        raise SchedulerError("E_SCHEDULE_CONTRACT", f"duplicate gate id: {gate_id}")
+    return gate_id
+
+
+def _gate_dependencies(gate: dict[str, Any], gate_id: str) -> list[str]:
+    deps = gate.get("depends_on")
+    if (
+        not isinstance(deps, list)
+        or any(not isinstance(dep, str) or not dep.strip() for dep in deps)
+        or len(deps) > 500
+        or len(set(deps)) != len(deps)
+    ):
+        raise SchedulerError(
+            "E_SCHEDULE_DEPENDENCY", f"{gate_id}.depends_on must be a unique list"
+        )
+    if gate_id in deps:
+        raise SchedulerError("E_SCHEDULE_CYCLE", f"gate {gate_id} depends on itself")
+    return sorted(deps)
+
+
+def _gate_side_effects(gate: dict[str, Any], gate_id: str) -> bool:
+    side_effects = gate.get("side_effects")
+    if type(side_effects) is not bool:
+        raise SchedulerError(
+            "E_SCHEDULE_SIDE_EFFECTS", f"{gate_id}.side_effects must be boolean"
+        )
+    return side_effects
+
+
+def _gate_proof(gate: dict[str, Any], gate_id: str) -> dict[str, Any] | None:
+    proof = gate.get("proof")
+    if proof is not None and not isinstance(proof, dict):
+        raise SchedulerError(
+            "E_SCHEDULE_PROOF", f"{gate_id}.proof must be an object or null"
+        )
+    return proof
+
+
+def _validate_closure(value: object) -> dict[str, list[str]]:
+    if not isinstance(value, dict):
+        raise SchedulerError(
+            "E_SCHEDULE_CONTRACT", "dependency_closure must be an object"
+        )
+    normalized = {}
+    for key, paths in value.items():
+        if not isinstance(key, str) or not key.strip():
+            raise SchedulerError(
+                "E_SCHEDULE_CONTRACT", "dependency closure ids must be non-empty"
+            )
+        normalized[key] = _paths(paths, f"dependency_closure.{key}")
+    return normalized
+
+
+def validate_schedule_manifest(value: dict[str, Any]) -> dict[str, Any]:
+    """Validate a bounded DAG and normalize all path and gate identifiers."""
+    if not isinstance(value, dict):
+        raise SchedulerError("E_SCHEDULE_CONTRACT", "manifest must be an object")
+    reject_secret_material(value, path="schedule")
+    try:
+        exact_keys(
+            value,
+            {
+                "schema",
+                "plan_id",
+                "assurance_level",
+                "changed_paths",
+                "dependency_closure",
+                "gates",
+            },
+        )
+    except Exception as exc:
+        raise SchedulerError("E_SCHEDULE_CONTRACT", str(exc)) from exc
+    if value.get("schema") != SCHEDULE_SCHEMA:
+        raise SchedulerError("E_SCHEDULE_CONTRACT", f"schema must be {SCHEDULE_SCHEMA}")
+    assurance = value.get("assurance_level")
+    if assurance not in ASSURANCE_LEVELS:
+        raise SchedulerError("E_SCHEDULE_ASSURANCE", "unsupported assurance level")
+    gates = value.get("gates")
+    if not isinstance(gates, list) or not 1 <= len(gates) <= 500:
+        raise SchedulerError("E_SCHEDULE_CONTRACT", "gates must contain 1..500 entries")
+    ids: set[str] = set()
+    normalized_gates = [
+        _validate_gate(gate, index, ids) for index, gate in enumerate(gates)
+    ]
+    unknown = sorted(
+        {
+            dep
+            for gate in normalized_gates
+            for dep in gate["depends_on"]
+            if dep not in ids
+        }
+    )
+    if unknown:
+        raise SchedulerError(
+            "E_SCHEDULE_DEPENDENCY", f"unknown dependencies: {unknown}"
+        )
+    return {
+        "schema": SCHEDULE_SCHEMA,
+        "plan_id": require_str(value.get("plan_id"), "plan_id", maximum=160),
+        "assurance_level": assurance,
+        "changed_paths": _paths(value.get("changed_paths"), "changed_paths"),
+        "dependency_closure": _validate_closure(value.get("dependency_closure")),
+        "gates": normalized_gates,
+    }
+
+
+def _topological(gates: list[dict[str, Any]]) -> list[str]:
+    indegree = {gate["id"]: len(gate["depends_on"]) for gate in gates}
+    dependents: dict[str, list[str]] = defaultdict(list)
+    for gate in gates:
+        for dep in gate["depends_on"]:
+            dependents[dep].append(gate["id"])
+    ready = deque(sorted(item for item, degree in indegree.items() if degree == 0))
+    order = []
+    while ready:
+        current = ready.popleft()
+        order.append(current)
+        for child in sorted(dependents[current]):
+            indegree[child] -= 1
+            if indegree[child] == 0:
+                ready.append(child)
+    if len(order) != len(gates):
+        raise SchedulerError("E_SCHEDULE_CYCLE", "dependency graph contains a cycle")
+    return order
+
+
+def _changed_path_index(paths: list[str]) -> dict:
+    """Index validated paths by folded segments. Empty keys mark whole subtrees."""
+    tree: dict = {}
+    for path in paths:
+        node = tree
+        for part in path.casefold().split("/"):
+            node = node.setdefault(part, {})
+        node[""] = True
+    return tree
+
+
+def _overlaps_change(tree: dict, path: str) -> bool:
+    """A terminal ancestor or a surviving prefix means the dependency changed."""
+    for part in path.casefold().split("/"):
+        if "" in tree:
+            return True
+        if part not in tree:
+            return False
+        tree = tree[part]
+    return bool(tree)
+
+
+def _schedule_reason(gate, closure, changes, assurance):
+    if gate["side_effects"]:
+        return "PROOF_SIDE_EFFECT_REUSE_REFUSED"
+    if not closure:
+        return "PROOF_RELEVANCE_FAIL_CLOSED"
+    if any(_overlaps_change(changes, path) for path in closure):
+        return "DEPENDENCY_CLOSURE_CHANGED"
+    proof = gate.get("proof")
+    if not proof:
+        return "PROOF_EXECUTION_REQUIRED"
+    if proof.get("assurance_level") not in (None, assurance):
+        return "PROOF_ASSURANCE_MISMATCH"
+    return None
+
+
+def _schedule_items(root, contract, order, by_id):
+    changes = _changed_path_index(contract["changed_paths"])
+    items = {}
+    pending = []
+    for gate_id in order:
+        gate = by_id[gate_id]
+        closure = contract["dependency_closure"].get(gate_id, [])
+        reason = _schedule_reason(gate, closure, changes, contract["assurance_level"])
+        if reason is None:
+            pending.append(gate_id)
+        items[gate_id] = {
+            "id": gate_id,
+            "depends_on": gate["depends_on"],
+            "dependency_paths": closure,
+            "disposition": "BLOCK"
+            if reason == "PROOF_SIDE_EFFECT_REUSE_REFUSED"
+            else "RUN",
+            "reason": reason,
+            "proof": None,
+        }
+    if pending:
+        batch = evaluate_proofs(
+            root,
+            {"schema": REQUEST_SCHEMA, "gates": [by_id[k]["proof"] for k in pending]},
+            changed_paths=contract["changed_paths"],
+        )
+        for gate_id, row in zip(pending, batch["items"], strict=True):
+            items[gate_id].update(
+                disposition=row["disposition"],
+                reason=row["reason"],
+                proof={
+                    "proof_key": row.get("proof_key"),
+                    "receipt_sha256": row.get("receipt_sha256"),
+                },
+            )
+    return items
+
+
+def reconcile_schedule(plan, run_reason):
+    """Apply upstream changes to topologically ordered rows after every refinement."""
+    rows = plan["items"]
+    by_id = {row["id"]: row for row in rows}
+    for item in rows:
+        states = {by_id[dep]["disposition"] for dep in item["depends_on"]}
+        if "BLOCK" in states:
+            item.update(
+                disposition="BLOCK", reason="SCHEDULER_DEPENDENCY_BLOCKED", proof=None
+            )
+        elif "RUN" in states and item["disposition"] in {"REUSE", "SKIP"}:
+            item.update(disposition="RUN", reason=run_reason, proof=None)
+    plan["counts"] = {
+        name: sum(row["disposition"] == name for row in rows)
+        for name in ("RUN", "REUSE", "SKIP", "BLOCK")
+    }
+    plan["findings"] = {
+        row["id"]: {"disposition": row["disposition"], "reason": row["reason"]}
+        for row in rows
+    }
+
+
+def plan_incremental(
+    root: Path, manifest: dict[str, Any], *, out: Path | None = None
+) -> dict[str, Any]:
+    """Produce a topological RUN/REUSE/SKIP/BLOCK plan without executing gates."""
+    contract = validate_schedule_manifest(manifest)
+    root = Path(root).resolve()
+    order = _topological(contract["gates"])
+    by_id = {gate["id"]: gate for gate in contract["gates"]}
+    items = _schedule_items(root, contract, order, by_id)
+    rows = [items[gate_id] for gate_id in order]
+    core = {
+        "schema": SCHEDULE_SCHEMA,
+        "marker": "INCREMENTAL_PLAN_COMPACT",
+        "plan_id": contract["plan_id"],
+        "assurance_level": contract["assurance_level"],
+        "changed_paths_sha256": hashlib.sha256(
+            canonical_bytes(contract["changed_paths"])
+        ).hexdigest(),
+        "order": order,
+        "items": rows,
+        "obligations": order,
+        "authority": "none",
+        "release_approval": False,
+        "claim_boundary": "Plans dependency-aware proof routing; never executes gates or grants publication authority.",
+    }
+    reconcile_schedule(core, "SCHEDULER_DEPENDENCY_RUN")
+    result = {**core, "plan_sha256": hashlib.sha256(canonical_bytes(core)).hexdigest()}
+    if out is not None:
+        destination = Path(out)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(canonical_bytes(result) + b"\n")
+    return result
+
+
+_LOCAL_ARITHMETIC = (
+    ast.Assign,
+    ast.If,
+    ast.Name,
+    ast.Load,
+    ast.Store,
+    ast.Constant,
+    ast.BinOp,
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.Compare,
+    ast.Gt,
+    ast.Lt,
+    ast.GtE,
+    ast.LtE,
+)
+
+
+def _local_arithmetic(fn, result):
+    """Permit local arithmetic only, with no calls, external names or extra exits."""
+    args = {a.arg for a in fn.args.args}
+    assigned = set()
+    reads = set()
+    for stmt in fn.body[:-1]:
+        for node in fast_ast_nodes(stmt):
+            if not isinstance(node, _LOCAL_ARITHMETIC):
+                return False
+            if isinstance(node, ast.Constant) and type(node.value) is not int:
+                return False
+            if isinstance(node, ast.Name):
+                (assigned if isinstance(node.ctx, ast.Store) else reads).add(node.id)
+    return result in assigned - args and reads <= args | assigned
+
+
+def _arithmetic_body_digest(tree, data):
+    """Mask only a single local computation, preserving the exact signature and return."""
+    if len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef):
+        return None
+    fn = tree.body[0]
+    if fn.decorator_list or fn.name.startswith(("__", "test_", "pytest_")):
+        return None
+    if len(fn.body) < 2 or not isinstance(fn.body[-1], ast.Return):
+        return None
+    result = fn.body[-1].value
+    if not isinstance(result, ast.Name) or not _local_arithmetic(fn, result.id):
+        return None
+    first, last = fn.body[0].lineno, fn.body[-1].lineno
+    lines = data.split(b"\n")
+    if (
+        first <= fn.lineno
+        or first >= last
+        or any(b"#" in line or b";" in line for line in lines[first - 1 : last - 1])
+    ):
+        return None
+    return hashlib.sha256(
+        b"\n".join(lines[: first - 1] + lines[last - 1 :])
+    ).hexdigest()[:32]
+
+
+def _verified_edit_source(root, rel, tree, reader):
+    if reader is None or not _tree_has_safe_edit_candidate(tree):
+        return None
+    data = reader(root, rel)
+    expected = getattr(tree, "_oracle_source_sha256", None)
+    if (
+        isinstance(data, bytes)
+        and expected
+        and hashlib.sha256(data).hexdigest() == expected
+    ):
+        return data
+    return None
+
+
+def _edit_sources(root, retained, snapshots, reader):
+    if not snapshots:
+        return
+    items = retained.items() if retained else snapshots.items()
+    for path, item in items:
+        tree = snapshots.get(path) if retained else item
+        if tree is None or path.name == "__init__.py":
+            continue
+        rel = path.relative_to(root).as_posix()
+        data = item if retained else _verified_edit_source(root, rel, tree, reader)
+        if retained or data is not None:
+            yield rel, tree, data
+
+
+def safe_edit_shapes(root, retained, snapshots, reader=None):
+    """Bind return digits, unshadowed print strings or restricted local arithmetic."""
+    shapes = {}
+    allow_prt = None
+    for rel, tree, data in _edit_sources(root, retained, snapshots, reader):
+        spans = _body_literal_spans(tree, data)
+        body_h = _arithmetic_body_digest(tree, data)
+        ret_spans = [s for s in spans if s[3] == b"?"]
+        prt_spans = [s for s in spans if s[3] == b'""']
+        if prt_spans and allow_prt is None:
+            allow_prt = not _repo_mutates_print_builtin(snapshots)
+        if prt_spans and allow_prt and not _print_is_shadowed(tree):
+            prt_h = _mask_spans(data, prt_spans)
+        else:
+            prt_h = None
+        ret_h = _mask_spans(data, ret_spans) if ret_spans else None
+        if any((ret_h, prt_h, body_h)):
+            shapes[rel] = (ret_h, prt_h, body_h)
+    return shapes
+
+
+def _context_value(value, remaining, depth=0):
+    """Freeze supported evidence without losing types, source positions or nested data."""
+    remaining[0] -= 1
+    if remaining[0] < 0 or depth > 48:
+        raise ValueError("context exceeds reuse budget")
+
+    def visit(item):
+        return _context_value(item, remaining, depth + 1)
+
+    kind = type(value)
+    if value is None or kind in (str, int, bool, float):
+        return value
+    if isinstance(value, Path):
+        return ("path", value.as_posix())
+    if isinstance(value, ast.AST) and getattr(ast, kind.__name__, None) is kind:
+        names = (*value._fields, *value._attributes, "_oracle_source_sha256")
+        return (
+            "ast",
+            kind.__name__,
+            [(k, visit(getattr(value, k))) for k in names if hasattr(value, k)],
+        )
+    if kind is dict:
+        return (
+            "map",
+            sorted(((visit(k), visit(v)) for k, v in value.items()), key=repr),
+        )
+    if kind in (set, frozenset):
+        return (kind.__name__, sorted(map(visit, value), key=repr))
+    if kind in (list, tuple):
+        return (kind.__name__, list(map(visit, value)))
+    raise TypeError("unknown context value")
+
+
+def _inventory_pins(sources, contexts):
+    """Compute the shared inventory once, requiring identical provider capabilities."""
+    if not contexts or not sources:
+        return None
+    paths = next(iter(contexts.values())).get("mock_provider_capability_paths")
+    if (
+        type(paths) is not list
+        or paths != sorted(set(paths))
+        or not sources.keys() >= set(paths)
+    ):
+        return None
+    capable = set(paths)
+    rows = [
+        dict(
+            path=name,
+            state="read",
+            retained=True,
+            sha256=digest,
+            mock_provider_capability=name in capable,
+        )
+        for name, digest in sources.items()
+    ]
+    source_bytes = json.dumps(sorted(sources.items()), separators=(",", ":")).encode()
+    provider_bytes = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()
+    return (
+        paths,
+        hashlib.sha256(source_bytes).hexdigest(),
+        hashlib.sha256(provider_bytes).hexdigest(),
+    )
+
+
+def _verified_context(evidence, pins):
+    """Normalize only redundant inventory fields verified against captured bytes."""
+    paths, source_digest, provider_digest = pins
+    profile = evidence.get("fixed_program_workspace")
+    if type(profile) is not dict or profile.get("complete") is not True:
+        raise ValueError("incomplete workspace profile")
+    if profile.get("sources_sha256") != source_digest:
+        raise ValueError("workspace inventory mismatch")
+    count = profile.get("nodes_examined")
+    if type(count) is not int or not 0 < count <= 200_000:
+        raise ValueError("invalid node count")
+    if (
+        evidence.get("provider_source_inventory_complete") is not True
+        or evidence.get("mock_provider_capability_paths") != paths
+        or evidence.get("mock_provider_inventory_sha256") != provider_digest
+    ):
+        raise ValueError("provider inventory mismatch")
+    clean = dict(evidence)
+    del clean["mock_provider_inventory_sha256"]
+    clean["fixed_program_workspace"] = {
+        k: v
+        for k, v in profile.items()
+        if k not in ("sources_sha256", "nodes_examined")
+    }
+    return clean
+
+
+def _context_digests(root, contexts, sources=None):
+    """Leave a module unpinned if its evidence cannot be represented exactly."""
+    out = {}
+    if type(contexts) is not dict:
+        return out
+    if sources is not None:
+        try:
+            pins = _inventory_pins(sources, contexts)
+        except (AttributeError, TypeError, ValueError):
+            return out
+        if pins is None:
+            return out
+    for path, evidence in contexts.items():
+        if not isinstance(path, Path) or type(evidence) is not dict:
+            continue
+        try:
+            key = path.relative_to(root).as_posix()
+            if sources is not None:
+                evidence = _verified_context(evidence, pins)
+            frozen = _context_value(evidence, [65536])
+            blob = json.dumps(frozen, allow_nan=False, separators=(",", ":"))
+            out[key] = hashlib.sha256(blob.encode("ascii")).hexdigest()
+        except (AttributeError, TypeError, ValueError, RecursionError, OverflowError):
+            continue
+    return out
+
+
+def stale_contexts(peers, old, new):
+    """Invalidate peers lacking identical SHA-256 context pins in both inventories.
+
+    Preserve peer order and invalidate every peer when either inventory is unavailable.
+    """
+    if type(old) is not dict or type(new) is not dict:
+        return peers
+    return [
+        p
+        for p in peers
+        if type(old.get(p)) is not str
+        or old[p] != new.get(p)
+        or not re.fullmatch("[0-9a-f]{64}", old[p])
+    ]
+
+
+def _merge_structural_maps(maps, value_cls, join_fn):
+    missing = value_cls(unknown=True)
+    if len(maps) == 2:
+        m0, m1 = maps
+        out = {}
+        for name in m0.keys() | m1.keys():
+            a, b = m0.get(name, missing), m1.get(name, missing)
+            if (
+                (a is b or a == b)
+                and type(a) is type(b) is value_cls
+                and not a._exact_scalar
+                and len(a.trace) <= 64
+            ):
+                out[name] = a
+            else:
+                out[name] = join_fn([a, b])
+        return out
+    out = {}
+    for name in set().union(*maps):
+        vals = [m.get(name, missing) for m in maps]
+        first = vals[0]
+        if (
+            len(vals) <= 2
+            and type(first) is type(vals[-1]) is value_cls
+            and not first._exact_scalar
+            and len(first.trace) <= 64
+            and (first is vals[-1] or first == vals[-1])
+        ):
+            out[name] = first
+        else:
+            out[name] = join_fn(vals)
+    return out
+
+
+def _scope_has_relative_import(owner, head, body_fn):
+    cached = getattr(owner, "_security_rel_import_names", None)
+    if cached is None:
+        names = set()
+        for stmt in body_fn(owner):
+            if isinstance(stmt, ast.ImportFrom) and getattr(stmt, "level", 0):
+                for alias in stmt.names:
+                    names.add(alias.asname or alias.name.partition(".")[0])
+        cached = frozenset(names)
+        if isinstance(owner, ast.AST):
+            owner._security_rel_import_names = cached
+    return head in cached or "*" in cached
+
+
+def _relative_binding_impl(node, head, module_scope_fn, body_fn, bound_names_fn):
+    scope = getattr(node, "_security_lexical_scope", None)
+    module = module_scope_fn(scope)
+    if not any(
+        o is not None and _scope_has_relative_import(o, head, body_fn)
+        for o in (scope, module)
+    ):
+        return False
+    for owner in (scope, module):
+        relative = None
+        for statement in body_fn(owner):
+            if owner is scope and statement is getattr(
+                node, "_security_flow_statement", None
+            ):
+                break
+            if isinstance(
+                statement, (ast.Import, ast.ImportFrom)
+            ) and head in bound_names_fn(statement):
+                relative = bool(getattr(statement, "level", 0))
+        if relative is not None:
+            return relative
+    return False
+
+
+def _reset_scan_tree_sidecars(tree, nodes, sidecars):
+    """Reset transient state and retain security dispatch order, including shared nodes."""
+    tree._oracle_layout = None
+    tree.__dict__.pop("_security_rel_import_names", None)
+    stmt_cls, call_cls = ast.stmt, ast.Call
+    scope_cls = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    assign_cls, handler_cls = (ast.Assign, ast.AnnAssign), ast.ExceptHandler
+    targets = []
+    for node in nodes:
+        if isinstance(node, call_cls):
+            targets.append(node)
+            nd = node.__dict__
+            nd.pop("_security_supported_precondition", None)
+            nd.pop("_security_structural_values", None)
+        elif isinstance(node, stmt_cls):
+            if sidecars or "_scan_bound_names" in node.__dict__:
+                node._scan_bound_names = None
+            if isinstance(node, assign_cls):
+                targets.append(node)
+            elif isinstance(node, scope_cls):
+                node._oracle_layout = None
+                node._oracle_module = tree
+                node.__dict__.pop("_security_rel_import_names", None)
+        elif isinstance(node, handler_cls):
+            targets.append(node)
+    return targets
+
+
+def _db_verified_trees(
+    root, python_sources, oracle_snapshots, streamed_trees, released
+):
+    if oracle_snapshots is None and not released:
+        return None
+    return streamed_trees | {
+        p.relative_to(root).as_posix(): tree
+        for p, raw in python_sources.items()
+        if isinstance((tree := (oracle_snapshots or {}).get(p)), ast.Module)
+        and getattr(tree, "_oracle_source_sha256", None)
+        == hashlib.sha256(raw).hexdigest()
+    }
+
+
+def _enroll_stmt_bound_names(tree):
+    for node in fast_ast_nodes(tree):
+        if isinstance(node, ast.stmt):
+            node.__dict__["_scan_bound_names"] = None
+
+
+def _sqlite_tree_status(tree, drivers, safe_fn):
+    imports, calls = set(), []
+    for node in fast_ast_nodes(tree):
+        if isinstance(node, ast.alias):
+            imports.add(node.name)
+        elif isinstance(node, ast.ImportFrom):
+            imports.add(node.module)
+        elif isinstance(node, ast.Call):
+            calls.append(node)
+    if any(name and name.startswith(drivers) for name in imports):
+        return None
+    has_sqlite, has_exec = "sqlite3" in imports, False
+    for node in calls:
+        if not safe_fn(node, imports, drivers):
+            return None
+        if has_sqlite and getattr(node.func, "attr", "") == "execute":
+            has_exec = True
+    return has_exec

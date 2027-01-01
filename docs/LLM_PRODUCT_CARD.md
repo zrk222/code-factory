@@ -61,9 +61,9 @@ Junie while keeping execution and identity limits visible.
 
 ## What it does
 
-**6 mandatory audit lanes. 199 coded rejection conditions. One human-owned release decision.**
+**6 mandatory audit lanes. 200 coded rejection conditions. One human-owned release decision.**
 These source-inventoried counts describe the senior runtime
-assurance path: 88 lane-specific and 111 cross-cutting conditions. They do not
+assurance path: 88 lane-specific and 112 cross-cutting conditions. They do not
 mean every project executes that many tests; observations scale with approved scope.
 
 Code Factory is an engineering audit and orchestration system for human and

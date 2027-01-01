@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
 
 import factoryline.architecture_health as architecture_health
 import factoryline.architecture_guard as architecture_guard
@@ -1217,8 +1221,6 @@ def test_release_cadence_excludes_only_bound_candidate(tmp_path, monkeypatch):
     assert result["admission"]
     assert result["recent_count"] == 1
     assert result["excluded_candidate_tag"] == "v0.46.9"
-    import pytest
-
     with pytest.raises(ValueError, match="checked-out commit"):
         release_cadence_status(tmp_path, now, candidate_tag="v0.46.8")
     with pytest.raises(ValueError, match="vMAJOR"):
@@ -1486,3 +1488,841 @@ def test_implementation_audit_budget_uses_owner_approved_inventory_ceilings():
     drift["required_paths"].remove(name)
     drift["files"].pop(name)
     assert not file_size_guard_is_pinned(drift)
+
+
+def test_import_coupling_oversized_guard_changelog_and_precommit_hooks(tmp_path):
+    import yaml
+    from factoryline.architecture_guard import (
+        find_oversized_tracked_files,
+        measure_import_coupling,
+    )
+    from factoryline.release_candidate import verify_changelog_prs_in_commit
+
+    root = Path(__file__).resolve().parents[1]
+    hooks = yaml.safe_load(
+        (root / ".pre-commit-hooks.yaml").read_text(encoding="utf-8")
+    )
+    assert {h["id"] for h in hooks} >= {
+        "code-factory-scan",
+        "code-factory-janitor",
+        "code-factory-first-proof",
+        "code-factory-check",
+    }
+
+    report = {}
+    coupling = measure_import_coupling(root / "factoryline", report=report)
+    # A regression from D to F must not look like an improvement.
+    assert report["counts"]["D"] + report["counts"]["F"] <= 60
+    assert coupling["module_count"] > 100
+    assert coupling["function_local_imports"] > 0
+    assert 1 <= coupling["largest_import_cycle"] <= 40
+
+    big = tmp_path / "scratch.json"
+    big.write_bytes(b"x" * 6_000_000)
+    assert (
+        find_oversized_tracked_files(tmp_path, [big], max_bytes=5_000_000)[0]["path"]
+        == "scratch.json"
+    )
+    img = tmp_path / "shot.png"
+    img.write_bytes(b"x" * 6_000_000)
+    assert find_oversized_tracked_files(tmp_path, [img], max_bytes=5_000_000) == []
+
+    cl_res = verify_changelog_prs_in_commit(root, "0.52.6", "HEAD")
+    assert cl_res["version"] == "0.52.6"
+    assert cl_res["referenced_prs"]
+
+
+def test_coupling_includes_subpackages_and_keys_cache_by_import_context(tmp_path):
+    package = tmp_path / "pkg"
+    for part in ("left", "right"):
+        folder = package / part
+        folder.mkdir(parents=True)
+        (folder / "__init__.py").write_text("from . import worker\n")
+        (folder / "worker.py").write_text("def f():\n    from . import local\n")
+    (package / "left/generated.py").mkdir()  # A suffix alone does not make a module.
+    (package / "left/local.py").write_text("from .. import api\n")
+    (package / "right/local.py").write_text("import pkg.right.worker\n")
+    (package / "api.py").write_text("from pkg.left.worker import f\n")
+    report = {}
+    stats = architecture_guard.measure_import_coupling(package, report=report)
+    assert stats == {
+        "module_count": 7,
+        "largest_import_cycle": 3,
+        "function_local_imports": 2,
+    }
+    assert report["modules"]["left.worker"]["cycle_size"] == 3
+    assert report["modules"]["right.worker"]["cycle_size"] == 2
+    assert architecture_guard.measure_import_coupling(package) == stats
+
+
+def test_coupling_counts_nested_import_statements_once_and_detects_alias_edges(
+    tmp_path,
+):
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "a.py").write_text(
+        "async def outer():\n"
+        "    def inner():\n"
+        "        try:\n"
+        "            import pkg.b.child as child, os\n"
+        "        except ImportError:\n"
+        "            from . import b as fallback\n"
+        "        finally:\n"
+        "            import unrelated\n"
+        "    match 0:\n"
+        "        case 0: from pkg import b\n"
+    )
+    (package / "b.py").write_text("from pkg import c as sibling\n")
+    (package / "c.py").write_text("from . import a\n")
+    assert architecture_guard.measure_import_coupling(package) == {
+        "module_count": 3,
+        "largest_import_cycle": 3,
+        "function_local_imports": 4,
+    }
+    (package / "a.py").write_text("import pkg.b.child as child\n")
+    assert (
+        architecture_guard.measure_import_coupling(package)["largest_import_cycle"] == 3
+    )
+    (package / "a.py").write_text("from ..b import unrelated\nimport pkg2.b\n")
+    assert (
+        architecture_guard.measure_import_coupling(package)["largest_import_cycle"] == 1
+    )
+
+
+_WRAPPER = "from importlib import import_module\ndef _late(name):\n    return import_module(f'pkg.{name}')\n"
+_IMPORTER = "from importlib import import_module\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "helper", "cycle"),
+    [
+        # Entry-only code never runs on import; its import-time branches do.
+        ("if __name__ == '__main__':\n    from . import a\n", "", 1),
+        ("if '__main__' == __name__:\n    import pkg.a\n", "", 1),
+        ("if __name__ != '__main__':\n    from . import a\n", "", 2),
+        ("if __name__ == '__main__':\n    pass\nelse:\n    from . import a\n", "", 2),
+        # Literal dynamic imports, however the importer is reached or called.
+        ("import importlib\nX = importlib.import_module('pkg.a')\n", "", 2),
+        (
+            "import importlib\nX = importlib.import_module('.a', package=__package__)\n",
+            "",
+            2,
+        ),
+        (
+            "from importlib import import_module\nX = import_module('.a', __package__)\n",
+            "",
+            2,
+        ),
+        ("from importlib import import_module as load\nX = load('pkg.a')\n", "", 2),
+        ("import importlib\nX = importlib.import_module(name='pkg.a')\n", "", 2),
+        ("import importlib as il\nload = il.import_module\nX = load('pkg.a')\n", "", 2),
+        ("def f():\n    return __import__('pkg.a', fromlist=['x'])\n", "", 2),
+        # Not imports of this package.
+        ("import importlib\nX = importlib.import_module('pkg2.a')\n", "", 1),
+        (
+            "from importlib import import_module\nX = import_module('.a', 'other')\n",
+            "",
+            1,
+        ),
+        (
+            "from importlib import import_module\ndef f(n):\n    return import_module(n)\n",
+            "",
+            1,
+        ),
+        (
+            "def import_module(name):\n    return name\nX = import_module('pkg.a')\n",
+            "",
+            1,
+        ),
+        (
+            "import importlib\nimport_module = print\nX = import_module('pkg.a')\n",
+            "",
+            1,
+        ),
+        (
+            "from importlib import import_module\n"
+            "if __name__ == '__main__':\n"
+            "    import_module('pkg.a')\n",
+            "",
+            1,
+        ),
+        # Both branches of != : its body runs on import, its else only as a program.
+        ("if __name__ != '__main__':\n    pass\nelse:\n    from . import a\n", "", 1),
+        ("if __name__ != '__main__':\n    import pkg.a\nelse:\n    pass\n", "", 2),
+        # A literal package= counts only when it names this package.
+        ("import importlib\nX = importlib.import_module('.a', package='pkg')\n", "", 2),
+        (
+            "import importlib\nX = importlib.import_module('.a', package='pkg2')\n",
+            "",
+            1,
+        ),
+        # Names resolve lexically: shadowing is per scope, not per module.
+        (
+            "from importlib import import_module as load\ndef f(load):\n    return load('pkg.a')\n",
+            "",
+            1,
+        ),
+        ("import importlib as il\nil = object()\nil.import_module('pkg.a')\n", "", 1),
+        (
+            "from importlib import import_module as load\n"
+            "def f():\n    return load('pkg.a')\n"
+            "def g():\n    load = 1\n",
+            "",
+            2,
+        ),
+        (
+            "def f():\n    from importlib import import_module as go\n    return go('pkg.a')\n",
+            "",
+            2,
+        ),
+        ("from other import import_module\nimport_module('pkg.a')\n", "", 1),
+        (
+            "import importlib\nX = [importlib for importlib in ()]\nimportlib.import_module('pkg.a')\n",
+            "",
+            2,
+        ),
+        (
+            "import importlib\ndef f(importlib):\n    return [importlib.import_module('pkg.a') for _ in ()]\n",
+            "",
+            1,
+        ),
+        ("import importlib.util\nX = importlib.import_module('pkg.a')\n", "", 2),
+        (
+            "import importlib\nclass C:\n    importlib = None\n    def m(self):\n        return importlib.import_module('pkg.a')\n",
+            "",
+            2,
+        ),
+        (
+            "load = None\ndef f():\n    global load\n    from importlib import import_module as load\nload('pkg.a')\n",
+            "",
+            1,
+        ),
+        # Helpers that wrap a dynamic import count where they are bound.
+        (_WRAPPER + "X = _late('a')\n", "", 2),
+        ("from .c import _late\nX = _late('a')\n", _WRAPPER, 2),
+        ("from . import c\nX = c._late('a')\n", _WRAPPER, 2),
+        ("def _late(name):\n    return name\nX = _late('a')\n", _WRAPPER, 1),
+        (
+            "def outer():\n    "
+            + _WRAPPER.replace("\n", "\n    ")
+            + "return _late\nX = outer()('a')\n",
+            "",
+            1,
+        ),
+        (
+            "from .c import other\nX = other('a')\n",
+            _WRAPPER + "def other(n):\n    return n\n",
+            1,
+        ),
+        # An unaliased dotted import binds the package root on both scan paths.
+        ("import pkg.c\nX = pkg.c._late('a')\n", _WRAPPER, 2),
+        ("import pkg.c\ndef f():\n    return pkg.c._late('a')\n", _WRAPPER, 2),
+        ("import pkg.c as w\nX = w._late('a')\n", _WRAPPER, 2),
+        ("import pkg\nimport pkg.c\nX = pkg.c._late('a')\n", _WRAPPER, 2),
+        (_IMPORTER + "import pkg.c\nX = pkg.c._late('a')\n", _WRAPPER, 2),
+        (_IMPORTER + "import pkg.c as w\nX = w._late('a')\n", _WRAPPER, 2),
+        # Parenthesised, spaced and rebound module references reach the wrapper.
+        ("import pkg.c\nX = (pkg.c._late)('a')\n", _WRAPPER, 2),
+        ("from . import c as w\nX = (w._late)('a')\n", _WRAPPER, 2),
+        ("from . import c\nX = c ._late('a')\n", _WRAPPER, 2),
+        ("from . import c\nm = c\nX = m._late('a')\n", _WRAPPER, 2),
+        ("import pkg.c\nm = pkg.c\nX = m._late('a')\n", _WRAPPER, 2),
+        ("from . import c\nm = c\nm = None\nX = m._late('a')\n", _WRAPPER, 1),
+        # One statement binds left to right; a nested import keeps its own scope.
+        ("import pkg.c, os as pkg\nX = pkg.c._late('a')\n", _WRAPPER, 1),
+        ("import os as pkg, pkg.c\nX = pkg.c._late('a')\n", _WRAPPER, 2),
+        ("from . import c as w, x as w\nX = w._late('a')\n", _WRAPPER, 1),
+        ("from . import x as w, c as w\nX = w._late('a')\n", _WRAPPER, 2),
+        (
+            "import pkg.c\ndef f():\n    import pkg.d as pkg\nX = pkg.c._late('a')\n",
+            _WRAPPER,
+            2,
+        ),
+        (
+            "import pkg.c\ndef f():\n    import pkg.d as pkg\n    return pkg.c._late('a')\n",
+            _WRAPPER,
+            1,
+        ),
+        # Shadowing the root name, or an unrelated function, adds no edge.
+        ("import pkg.c\npkg = None\nX = pkg.c._late('a')\n", _WRAPPER, 1),
+        ("import pkg.c\ndef f(pkg):\n    return pkg.c._late('a')\n", _WRAPPER, 1),
+        (_IMPORTER + "import pkg.c\npkg = None\nX = pkg.c._late('a')\n", _WRAPPER, 1),
+        (
+            "import pkg.c\nX = pkg.c.other('a')\n",
+            _WRAPPER + "def other(n):\n    return n\n",
+            1,
+        ),
+    ],
+)
+def test_coupling_counts_dynamic_imports_and_wrappers_but_not_entry_code(
+    tmp_path, body, helper, cycle
+):
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "a.py").write_text("from . import b\n")
+    (package / "b.py").write_text(body)
+    if helper:
+        (package / "c.py").write_text(helper)
+    measured = architecture_guard.measure_import_coupling(package)
+    assert measured["largest_import_cycle"] == cycle
+
+
+@pytest.mark.parametrize(
+    ("body", "cycle"),
+    [
+        ("from . import _late\nX = _late('a')\n", 2),
+        ("import pkg\nX = pkg._late('a')\n", 2),
+        ("from pkg import _late\nX = _late('a')\n", 2),
+        ("from . import _late\n_late = None\nX = _late('a')\n", 1),
+    ],
+)
+def test_coupling_counts_wrappers_in_the_package_initializer(tmp_path, body, cycle):
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text(_WRAPPER)
+    (package / "a.py").write_text("from . import b\n")
+    (package / "b.py").write_text(body)
+    measured = architecture_guard.measure_import_coupling(package)
+    assert measured["largest_import_cycle"] == cycle
+
+
+@pytest.mark.parametrize(("helper", "cycle"), [(_WRAPPER, 2), ("", 1)])
+def test_alias_chains_resolve_each_name_once_per_depth(
+    tmp_path, monkeypatch, helper, cycle
+):
+    chain = "".join(
+        f"{target} = {source}\n" * 8 for source, target in zip("spqrt", "pqrtu")
+    )
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "a.py").write_text("from . import b\n")
+    (package / "b.py").write_text(f"from . import c as s\n{chain}X = u._late('a')\n")
+    (package / "c.py").write_text(helper)
+    calls = []
+    meaning = architecture_guard._meaning
+
+    def counted(*args):
+        calls.append(args)
+        return meaning(*args)
+
+    monkeypatch.setattr(architecture_guard, "_meaning", counted)
+    source = (package / "b.py").read_bytes()
+    architecture_guard._parse_module_imports(source, package / "b.py", "pkg")
+    assert len(calls) < 200  # 8 bindings per name over 5 links, not 8 ** 5
+    monkeypatch.setattr(architecture_guard, "_meaning", meaning)
+    measured = architecture_guard.measure_import_coupling(package)
+    assert measured["largest_import_cycle"] == cycle
+
+
+def test_module_comparison_blocks_grade_trades_and_new_debt(tmp_path):
+    base = tmp_path / "old" / "demo"
+    new = tmp_path / "new" / "demo"
+    for root in (base, new):
+        root.mkdir(parents=True)
+        for name in ("first", "second"):
+            large = (name == "first") == (root == base)
+            (root / f"{name}.py").write_bytes(b"#\n" * (1000 + large))
+    current = {}
+    architecture_guard.measure_import_coupling(new, report=current)
+    assert architecture_guard.module_regressions(new, current) == []
+    assert architecture_guard.module_regressions(base, current) == [
+        "second.lines A -> B (1000 -> 1001)"
+    ]
+    (new / "extra.py").write_bytes(b"#\n" * 4001)
+    architecture_guard.measure_import_coupling(new, report=current)
+    assert "extra introduced at grade D" in architecture_guard.module_regressions(
+        base, current
+    )
+    with pytest.raises(ValueError, match="both package"):
+        architecture_guard.module_regressions(tmp_path / "absent", current)
+
+
+def test_function_local_imports_cannot_grow(tmp_path):
+    base, new = tmp_path / "old", tmp_path / "new"
+    for root, count in ((base, 1), (new, 2)):
+        root.mkdir()
+        body = "def run():\n" + "    import os\n" * count
+        (root / "m.py").write_text(body, encoding="utf-8")
+    current = {}
+    architecture_guard.measure_import_coupling(new, report=current)
+    assert architecture_guard.module_regressions(new, current) == []
+    assert architecture_guard.module_regressions(base, current) == [
+        "function-local imports grew 1 -> 2"
+    ]
+    policy = Path(__file__).resolve().parents[1] / "architecture-policy.json"
+    budgets = json.loads(policy.read_bytes())["budgets"]
+    limit = budgets["max_function_local_imports"]
+    for value, codes in (
+        (limit, []),
+        (limit + 1, ["E_ARCH_FUNCTION_LOCAL_IMPORTS_GROWTH"]),
+    ):
+        reasons = architecture_health._budget_regressions(
+            {"function_local_imports": value, "markdown_python_ratio": 0}, budgets
+        )
+        assert [item["code"] for item in reasons] == codes
+
+
+def test_coupling_refuses_unparseable_input(tmp_path):
+    (tmp_path / "broken.py").write_text("def broken(:\n")
+    with pytest.raises(ValueError, match="broken.py"):
+        architecture_guard.measure_import_coupling(tmp_path)
+
+
+def test_import_cache_tracks_exact_content_and_live_membership(tmp_path, monkeypatch):
+    import os
+    from collections import OrderedDict
+    from unittest.mock import Mock
+
+    guard = architecture_guard
+    parse = Mock(wraps=guard._parse_module_imports)
+    monkeypatch.setattr(guard, "_parse_module_imports", parse)
+    monkeypatch.setattr(guard, "_IMPORT_CACHE", OrderedDict())
+    root = tmp_path / "demo"
+    root.mkdir()
+    a = root / "a.py"
+    b = root / "b.py"
+    a.write_bytes(b"import demo.b\n")
+    b.write_bytes(b"from . import a\n")
+    stamp = a.stat()
+    expected = guard.measure_import_coupling(root)
+    assert expected["largest_import_cycle"] == 2
+    assert guard.measure_import_coupling(root) == expected
+    assert parse.call_count == 2
+
+    a.write_bytes(b"import demo.c\n")
+    os.utime(a, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert guard.measure_import_coupling(root)["largest_import_cycle"] == 1
+    b.rename(root / "c.py")
+    assert guard.measure_import_coupling(root) == expected
+    assert parse.call_count == 3
+    renamed = root.rename(tmp_path / "other")
+    assert guard.measure_import_coupling(renamed)["largest_import_cycle"] == 1
+    assert parse.call_count == 5
+
+    broken = renamed / "a.py"
+    for source, error in [(b"import (", ValueError), (b"\xff", UnicodeDecodeError)]:
+        broken.write_bytes(source)
+        with pytest.raises(error):
+            guard.measure_import_coupling(renamed)
+    broken.write_bytes(b"import other.c\n")
+    assert guard.measure_import_coupling(renamed) == expected
+
+
+def test_import_cache_is_bounded_under_parallel_reads(tmp_path, monkeypatch):
+    from collections import OrderedDict
+    from concurrent.futures import ThreadPoolExecutor
+
+    guard = architecture_guard
+    monkeypatch.setattr(guard, "_IMPORT_CACHE_LIMIT", 2)
+    monkeypatch.setattr(guard, "_IMPORT_CACHE", OrderedDict())
+    paths = [tmp_path / f"m{i}.py" for i in range(8)]
+    for path in paths:
+        path.write_text(f"def f(): from . import {path.stem}\n")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(
+            pool.map(lambda p: guard._module_imports_and_locals(p, "demo"), paths * 4)
+        )
+    assert results == [(frozenset({p.stem}), 1) for p in paths] * 4
+    assert len(guard._IMPORT_CACHE) == 2
+
+
+def test_legacy_native_provenance_names_remain_discoverable():
+    from factoryline import provenance, source_provenance
+
+    exported = {name for name in vars(source_provenance) if not name.startswith("_")}
+    assert exported <= set(dir(provenance))
+    assert exported <= set(provenance.__all__)
+    assert provenance.NativeOraclePayload is source_provenance.NativeOraclePayload
+
+
+def test_modularity_grades_cycle_boundaries_and_incomplete_package(tmp_path):
+    report = {}
+    architecture_guard.measure_import_coupling(tmp_path, report=report)
+    assert report["grade"] == "INCOMPLETE"
+    (tmp_path / "a.py").write_text("def run():\n    from . import b\n")
+    (tmp_path / "b.py").write_text("from . import a")
+    (tmp_path / "c.py").write_text("#\n" * 2001)
+    architecture_guard.measure_import_coupling(tmp_path, report=report)
+    rows = report["modules"]
+    assert rows["a"]["grade"] == rows["b"]["grade"] == "B"
+    assert rows["a"]["cycle_size"] == 2 and rows["a"]["local_imports"] == 1
+    assert rows["b"]["fan_in"] == rows["a"]["fan_out"] == 1
+    assert rows["c"]["drivers"] == ["lines"]
+    assert report["grade"] == "C" and report["counts"]["C"] == 1
+    policy = json.loads(
+        (Path(__file__).resolve().parents[1] / "architecture-policy.json").read_bytes()
+    )
+    assert policy["budgets"]["max_import_cycle"] == 40
+    for name, bounds in report["limits"].items():
+        for grade, bound in bounds.items():
+            sample = dict(lines=1, cycle_size=1, fan_out=0)
+            sample[name] = bound
+            assert architecture_guard._dimension_grades(sample)[name] == grade
+            sample[name] += 1
+            assert architecture_guard._dimension_grades(sample)[name] > grade
+    for size, grade in [(1, "A"), (5, "B"), (25, "C"), (40, "D"), (41, "F")]:
+        assert (
+            architecture_guard._dimension_grades(
+                dict(lines=1, cycle_size=size, fan_out=0)
+            )["cycle_size"]
+            == grade
+        )
+        reasons = architecture_health._budget_regressions(
+            {"largest_import_cycle": size, "markdown_python_ratio": 0},
+            policy["budgets"],
+        )
+        assert bool(reasons) == (size > 40)
+
+
+@pytest.mark.parametrize("size, blocked", [(40, False), (41, True)])
+def test_local_import_ring_respects_cycle_limit(tmp_path, size, blocked):
+    for i in range(size):
+        (tmp_path / f"m{i}.py").write_text(
+            f"def run():\n    from . import m{(i + 1) % size}\n", encoding="utf-8"
+        )
+    policy = Path(__file__).resolve().parents[1] / "architecture-policy.json"
+    metrics = architecture_guard.measure_import_coupling(tmp_path)
+    assert metrics["largest_import_cycle"] == metrics["function_local_imports"] == size
+    reasons = architecture_health._budget_regressions(
+        {**metrics, "markdown_python_ratio": 0},
+        json.loads(policy.read_bytes())["budgets"],
+    )
+    expected = [("E_ARCH_LARGEST_IMPORT_CYCLE_GROWTH", True)] if blocked else []
+    assert [(item["code"], item["blocking"]) for item in reasons] == expected
+
+
+def test_read_only_evidence_does_not_import_its_executors():
+    """Catch reverse edges even when they move inside a function."""
+    from factoryline.architecture_guard import _parse_module_imports
+
+    root = Path(__file__).resolve().parents[1] / "factoryline"
+    excluded = {
+        "analysis_evidence": {"audit_trace", "graph_ops"},
+        "operations": {"benchmark_lab"},
+        "senior_assurance": {"benchmark_lab", "deep_audit_io"},
+        "run_metrics": {"review_audits", "benchmark_lab", "deep_audit_io"},
+        "ops_telemetry": {"run_metrics"},
+        "telemetry": {"ops_telemetry", "run_metrics"},
+        "runtime_audit_common": {"deep_audit_io", "senior_assurance"},
+        "review_integrity": {"change_review", "graph_ops"},
+        "review_audits": {"audit_rule_search", "jev_classifier"},
+        "context_efficiency": {"audit_rule_search", "jev_classifier"},
+        "audit_action_refs": {"mission_control_status"},
+        "runtime_audit_runner": {"pytest_readiness"},
+        "deep_audit_contract": {"deep_audit_attestation", "deep_audit"},
+        "intake_parameters": {"product_missions"},
+        "intake_grill": {"product_missions", "intent_quality"},
+        "prd_grill": {"intent_quality", "review_audits", "intake_grill"},
+        "counterexample": {"intent_quality"},
+        "reality_check": {"intent_quality"},
+        "gauntlet": {"intent_quality"},
+        "intent_ledger": {"intent_quality"},
+        "verification": {"assembly"},
+        "release_contract": {"cli_ops"},
+        "e2e_proof": {"cli_ops", "adoption", "repo_scan_lanes"},
+    }
+    for name, forbidden in excluded.items():
+        path = root / f"{name}.py"
+        edges, _ = _parse_module_imports(path.read_bytes(), path, "factoryline")
+        assert edges and not edges.intersection(forbidden), (name, edges & forbidden)
+
+
+@pytest.mark.parametrize("limit,description", [(1, "AT LIMIT"), (2, "WITHIN LIMITS")])
+def test_architecture_summary_separates_grade_from_limits(
+    tmp_path, capsys, limit, description
+):
+    package = tmp_path / "factoryline"
+    package.mkdir()
+    (package / "tiny.py").write_text("value = 1\n", encoding="utf-8")
+    _policy(tmp_path / "architecture-policy.json", core=limit)
+    (tmp_path / "architecture-boundaries.json").write_text(
+        json.dumps(
+            {
+                "schema": "factory.module-boundaries.v1",
+                "defaultDomain": "core",
+                "domains": {"tools": ["factoryline/tool_*.py"]},
+                "owners": {"tools": "tools-team"},
+                "experimental": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    argv = ["architecture", "health", "--root", str(tmp_path), "--strict"]
+    assert main(argv) == 0
+    headline = capsys.readouterr().out.splitlines()[0]
+    assert f"Budget decision {description}" in headline
+    assert "Package grade" in headline and "HEALTHY" not in headline
+    assert main([*argv, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["decision"] == "HEALTHY"
+
+
+def test_architecture_summary_and_d_share_budget(tmp_path, capsys):
+    package = tmp_path / "factoryline"
+    package.mkdir()
+    (package / "large.py").write_text("# line\n" * 4001, encoding="utf-8")
+    path = _policy(tmp_path / "architecture-policy.json")
+    policy = json.loads(path.read_bytes())
+    policy["budgets"].update(max_d_module_ratio=0.142, max_core_modules=1)
+    path.write_text(json.dumps(policy), encoding="utf-8")
+    argv = ["architecture", "health", "--root", str(tmp_path), "--strict"]
+    assert main(argv) == 1
+    text = capsys.readouterr().out
+    assert "Budget decision BLOCKED" in text and "Package grade D" in text
+    assert "A 0  B 0  C 0  D 1  F 0" in text and "large  lines=4001" in text
+    assert "core_modules  1/1  AT LIMIT" in text
+    assert main([*argv, "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["metrics"]["d_module_ratio"] == 1
+    assert "max_core_modules" in report["metrics"]["at_capacity"]
+    assert "E_ARCH_D_MODULE_RATIO" in {i["code"] for i in report["regressions"]}
+
+
+def test_architecture_summary_never_reports_healthy_over_grade_f_package():
+    from factoryline.cli_foundations import _architecture_summary
+
+    base_report = {
+        "decision": "HEALTHY",
+        "metrics": {
+            "at_capacity": [],
+            "d_module_ratio": 0.05,
+            "core_modules": 134,
+            "modularity": {
+                "grade": "F",
+                "counts": {"A": 10, "B": 0, "C": 0, "D": 0, "F": 1},
+                "modules": {
+                    "cli": {
+                        "grade": "F",
+                        "lines": 4829,
+                        "fan_out": 73,
+                        "drivers": ["lines", "fan_out"],
+                    }
+                },
+            },
+        },
+        "policy": {"budgets": {"max_core_modules": 140, "max_d_module_ratio": 0.142}},
+        "regressions": [],
+        "baseline_debt": [],
+        "next_action": "Architecture budgets are within policy.",
+    }
+    headline_degraded = _architecture_summary(base_report).splitlines()[0]
+    assert "Budget decision DEGRADED (GRADE F)" in headline_degraded
+    assert (
+        "HEALTHY" not in headline_degraded and "WITHIN LIMITS" not in headline_degraded
+    )
+
+    base_report["metrics"]["at_capacity"] = ["max_core_modules"]
+    headline_limit = _architecture_summary(base_report).splitlines()[0]
+    assert "Budget decision AT LIMIT (GRADE F)" in headline_limit
+    assert "HEALTHY" not in headline_limit
+
+
+def test_repository_evidence_specialists_have_owned_contracts():
+    root = Path(__file__).resolve().parents[1]
+    manifest = json.loads((root / "architecture-boundaries.json").read_bytes())
+    expected = {
+        "source_provenance": "verification",
+        "database_context_audit": "verification",
+        "security_effect_audit": "verification",
+        "graph_lineage": "graph_ops",
+    }
+    paths = {f"factoryline/{name}.py": domain for name, domain in expected.items()}
+    counts, assignments = architecture_health._module_classification(root, list(paths))
+    assert assignments == paths and not counts["core"]
+    assert all(
+        (root / path).is_file() and manifest["owners"][domain]
+        for path, domain in paths.items()
+    )
+
+
+def test_import_cache_rejects_malformed_keys_edges_and_counts():
+    from factoryline.architecture_guard import _parse_disk_import_entry as parse
+
+    key = "pkg:" + "ab" * 32
+    good = [["child"], 1]
+    assert parse(key, good) == (
+        ("pkg", bytes.fromhex("ab" * 32)),
+        (frozenset({"child"}), 1),
+    )
+    for bad in ("pkg:00", "pkg:" + "gg" * 32, "pkg:" + "  " * 32, key[3:]):
+        assert parse(bad, good) is None
+    for bad_row in ([[None], 1], [[""], 0], [[], -1], [[], True]):
+        assert parse(key, bad_row) is None
+
+
+def test_import_coupling_disk_cache_reuses_and_invalidates_on_edit(
+    tmp_path, monkeypatch
+):
+    from factoryline import architecture_guard as ag
+
+    pkg = tmp_path / "demo_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "alpha.py").write_text("from . import beta\n", encoding="utf-8")
+    (pkg / "beta.py").write_text("X = 1\n", encoding="utf-8")
+    cache_file = tmp_path / "imports-cache.json"
+    monkeypatch.setattr(ag, "_import_disk_cache_path", lambda: cache_file)
+    monkeypatch.setattr(ag, "_DISK_CACHE_LOADED", False)
+    monkeypatch.setattr(ag, "_DISK_CACHE_DIRTY", False)
+    with ag._IMPORT_LOCK:
+        ag._IMPORT_CACHE.clear()
+
+    first = ag.measure_import_coupling(pkg)
+    assert first["largest_import_cycle"] == 1 and cache_file.is_file()
+
+    # Simulate fresh process reading from disk cache without re-parsing unchanged files.
+    monkeypatch.setattr(ag, "_DISK_CACHE_LOADED", False)
+    with ag._IMPORT_LOCK:
+        ag._IMPORT_CACHE.clear()
+    second = ag.measure_import_coupling(pkg)
+    assert second == first
+
+    # Editing 1 byte to form a cycle must invalidate by SHA-256 and detect cycle_size == 2.
+    (pkg / "beta.py").write_text("from . import alpha\n", encoding="utf-8")
+    third = ag.measure_import_coupling(pkg)
+    assert third["largest_import_cycle"] == 2
+
+
+def test_tracked_file_sizes_is_the_single_stat_pass(tmp_path, monkeypatch):
+    from factoryline import architecture_health as health
+    from factoryline.architecture_guard import (
+        find_oversized_tracked_files,
+        tracked_file_sizes,
+    )
+
+    present = tmp_path / "a.py"
+    present.write_bytes(b"x" * 7)
+    missing = tmp_path / "gone.py"
+    sizes = tracked_file_sizes([present, missing])
+    assert sizes == {present: 7}
+
+    # Given sizes, neither consumer touches the disk again.
+    real_stat, real_exists = Path.stat, Path.exists
+
+    def guarded(real):
+        def inner(self, *args, **kwargs):
+            if tmp_path in self.parents:
+                raise AssertionError(f"unexpected disk access: {self}")
+            return real(self, *args, **kwargs)
+
+        return inner
+
+    monkeypatch.setattr(Path, "stat", guarded(real_stat))
+    monkeypatch.setattr(Path, "exists", guarded(real_exists))
+    assert health._relative_tracked_paths(tmp_path, [present, missing], sizes) == [
+        "a.py"
+    ]
+    assert find_oversized_tracked_files(
+        tmp_path, [present, missing], max_bytes=5, sizes=sizes
+    ) == [{"path": "a.py", "bytes": 7, "max_bytes": 5}]
+
+
+def test_hot_yaml_readers_use_the_libyaml_loaders():
+    root = Path(__file__).resolve().parents[1] / "factoryline"
+    for name in (
+        "appforge_eas",
+        "revenueforge",
+        "studio_evidence",
+        "workflow_audit",
+        "full_stack_ux_spec",
+    ):
+        source = (root / f"{name}.py").read_text(encoding="utf-8")
+        assert "yaml.safe_load(" not in source, name
+        assert "Loader=yaml.BaseLoader" not in source, name
+        assert "(yaml.SafeLoader)" not in source, name
+
+
+_YAML_READER_PROBE = r"""
+import json, sys
+
+if sys.argv[1] == "python":
+    sys.modules["yaml._yaml"] = None  # PyYAML then loads without its C parser
+import yaml
+from factoryline import full_stack_ux_spec as spec, read_yaml
+
+fast = yaml.__with_libyaml__
+base = yaml.CSafeLoader if fast else yaml.SafeLoader
+plain = yaml.CBaseLoader if fast else yaml.BaseLoader
+
+
+class Replaced(base):
+    pass
+
+
+Replaced.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, spec._construct_unique_mapping
+)
+
+
+def outcome(read, raw):
+    try:
+        return repr(read(raw))
+    except Exception as error:
+        return f"{type(error).__name__}: {error}"
+
+
+cases = json.load(sys.stdin)
+rows = [
+    [
+        outcome(lambda raw: yaml.load(raw, Loader=Replaced), raw),
+        outcome(spec.read_unique_yaml, raw),
+        outcome(lambda raw: yaml.load(raw, Loader=base), raw),
+        outcome(read_yaml, raw),
+        outcome(lambda raw: yaml.load(raw, Loader=plain), raw),
+        outcome(lambda raw: read_yaml(raw, strings_only=True), raw),
+    ]
+    for raw in cases
+]
+used = []
+yaml.load = yaml.compose = lambda raw, Loader: used.append(Loader.__name__)
+read_yaml("a: 1")
+read_yaml("a: 1", strings_only=True)
+spec.read_unique_yaml("a: 1")
+print(json.dumps({"fast": fast, "rows": rows, "used": used}))
+"""
+
+
+@pytest.mark.parametrize("parser", ["libyaml", "python"])
+def test_yaml_readers_match_the_loaders_they_replaced(parser):
+    cases = [
+        "a: [1, 2.5, true, null, 2026-12-23]\nb: {c: 'x'}\n",
+        "",
+        "- &x {a: 1}\n- *x\n",
+        "&x [*x]\n",
+        "a: 1\na: 2\n",
+        "1: a\n0x1: b\n",
+        "a: {b: 1, b: 2}\n",
+        "base: &b {a: 1}\nuse:\n  <<: *b\n",
+        "? [a]\n: 1\n",
+        "a: 1\n---\nb: 2\n",
+        "a: [\n",
+        "!!python/object/apply:os.getcwd []\n",
+        "!custom {a: 1}\n",
+    ]
+    result = subprocess.run(
+        [sys.executable, "-c", _YAML_READER_PROBE, parser],
+        input=json.dumps(cases),
+        capture_output=True,
+        text=True,
+        cwd=Path(__file__).resolve().parents[1],
+        timeout=60,
+        check=True,
+    )
+    probe = json.loads(result.stdout)
+    if parser == "libyaml" and not probe["fast"]:
+        pytest.skip("PyYAML was built without libyaml")
+    prefix = "C" if parser == "libyaml" else ""
+    assert probe["fast"] is (parser == "libyaml")
+    assert probe["used"] == [f"{prefix}{n}Loader" for n in ("Safe", "Base", "Safe")]
+    for raw, (unique, unique_now, safe, safe_now, text, text_now) in zip(
+        cases, probe["rows"], strict=True
+    ):
+        assert unique_now == unique, raw
+        assert safe_now == safe, raw
+        assert text_now == text, raw
+    by_case = dict(zip(cases, probe["rows"], strict=True))
+    assert "DUPLICATE_KEY" in str(by_case["a: 1\na: 2\n"][1]) or "duplicate" in str(
+        by_case["a: 1\na: 2\n"][1]
+    )
+    unsafe = by_case["!!python/object/apply:os.getcwd []\n"]
+    assert unsafe[1].startswith("ConstructorError")
+    assert unsafe[3].startswith("ConstructorError")

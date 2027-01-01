@@ -1,0 +1,7 @@
+interface:
+  display_name: "Code Factory Plan Intake"
+  short_description: "Carry a Codex plan into Code Factory review"
+  default_prompt: "Use $cf-plan-intake to plan with Intake Grill and prepare the handoff for my review."
+
+policy:
+  allow_implicit_invocation: true

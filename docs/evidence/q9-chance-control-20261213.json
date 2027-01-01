@@ -1,0 +1,187 @@
+{
+  "schema": "factory.q9-chance-control.v1",
+  "date": "2026-12-13",
+  "status": "derived diagnostic; not part of the registered result",
+  "scope": "Chance control for the Q9 lead lanes, read from the retained hunter evaluation. No scans, model calls, source checkouts or labels.",
+  "source": {
+    "file": "q9-hunter-v5-evaluation.json",
+    "sha256": "ce4930ffd3a93d93ecb08667876eed18f467414edcd2a37f07b8d22f134a2263",
+    "bound_by": "heldout-recall-results-20261212-q9-model.json",
+    "in_repository": false,
+    "hunter_version": "hunter.v5",
+    "scope": "source",
+    "manifest_cases_sha256": "08b7e7ff4a28c0cfa7ef5e917563232cf6b3bd91c549f0dd382194f3bfb0e412",
+    "registered": 102,
+    "evaluation_rows": 99,
+    "rows_without_evaluation": 3,
+    "missing_rows_counted_as": "miss with zero chance"
+  },
+  "chance_model": "For each case, the chance that the arm's family-matching leads, placed uniformly at random over the same hunted files, land on an old-side -U5 fix-hunk line (hunk rule) or a line the fix deleted (deleted-line rule): lead_hunter.mjs chanceOfHit at the registered commit. The hunted files are the files the fix changed, so the null is conditional on that selection.",
+  "method": {
+    "chance_expected": "Sum of per-case chance, as recorded by the evaluation (one decimal).",
+    "chance_corrected_rate": "(hits - expected) / (registered - expected).",
+    "p_one_sided": "Exact Poisson-binomial upper tail P(X >= hits) over the per-case chances, assuming independent cases.",
+    "bootstrap": {
+      "resamples": 10000,
+      "unit": "registered case",
+      "rng": "Python random.Random",
+      "seed": 20261213,
+      "interval": "percentile 2.5-97.5"
+    }
+  },
+  "arms": {
+    "baseline": {
+      "hunk": {
+        "hits": 10,
+        "of": 102,
+        "chance_expected": 4.4,
+        "above_chance": 5.6,
+        "share_of_hits_above_chance": 0.558,
+        "chance_corrected_rate": 0.0572,
+        "chance_corrected_bootstrap95": [
+          0.0207,
+          0.1004
+        ],
+        "p_one_sided": 0.000783
+      },
+      "deleted_line": {
+        "hits": 8,
+        "of": 102,
+        "chance_expected": 1.4,
+        "above_chance": 6.6,
+        "share_of_hits_above_chance": 0.8265,
+        "chance_corrected_rate": 0.0657,
+        "chance_corrected_bootstrap95": [
+          0.0227,
+          0.1161
+        ],
+        "p_one_sided": 9.77e-07
+      }
+    },
+    "sink_coverage": {
+      "hunk": {
+        "hits": 57,
+        "of": 102,
+        "chance_expected": 36.7,
+        "above_chance": 20.3,
+        "share_of_hits_above_chance": 0.3558,
+        "chance_corrected_rate": 0.3107,
+        "chance_corrected_bootstrap95": [
+          0.1874,
+          0.4366
+        ],
+        "p_one_sided": 3.08e-09
+      },
+      "deleted_line": {
+        "hits": 42,
+        "of": 102,
+        "chance_expected": 11.7,
+        "above_chance": 30.3,
+        "share_of_hits_above_chance": 0.7205,
+        "chance_corrected_rate": 0.3353,
+        "chance_corrected_bootstrap95": [
+          0.2392,
+          0.4366
+        ],
+        "p_one_sided": 1.08e-23
+      }
+    },
+    "hunter": {
+      "hunk": {
+        "hits": 79,
+        "of": 102,
+        "chance_expected": 38.1,
+        "above_chance": 40.9,
+        "share_of_hits_above_chance": 0.5179,
+        "chance_corrected_rate": 0.6402,
+        "chance_corrected_bootstrap95": [
+          0.5258,
+          0.7566
+        ],
+        "p_one_sided": 4.32e-25
+      },
+      "deleted_line": {
+        "hits": 64,
+        "of": 102,
+        "chance_expected": 10.6,
+        "above_chance": 53.4,
+        "share_of_hits_above_chance": 0.8348,
+        "chance_corrected_rate": 0.5844,
+        "chance_corrected_bootstrap95": [
+          0.4884,
+          0.6851
+        ],
+        "p_one_sided": 1.16e-56
+      }
+    },
+    "static_union": {
+      "hunk": {
+        "hits": 57,
+        "of": 102,
+        "chance_expected": 37.8,
+        "above_chance": 19.2,
+        "share_of_hits_above_chance": 0.3371,
+        "chance_corrected_rate": 0.2993,
+        "chance_corrected_bootstrap95": [
+          0.177,
+          0.4259
+        ],
+        "p_one_sided": 1.38e-08
+      },
+      "deleted_line": {
+        "hits": 42,
+        "of": 102,
+        "chance_expected": 12.5,
+        "above_chance": 29.5,
+        "share_of_hits_above_chance": 0.7016,
+        "chance_corrected_rate": 0.3294,
+        "chance_corrected_bootstrap95": [
+          0.2331,
+          0.4309
+        ],
+        "p_one_sided": 1.15e-22
+      }
+    },
+    "union": {
+      "hunk": {
+        "hits": 85,
+        "of": 102,
+        "chance_expected": 55.9,
+        "above_chance": 29.1,
+        "share_of_hits_above_chance": 0.3427,
+        "chance_corrected_rate": 0.6315,
+        "chance_corrected_bootstrap95": [
+          0.492,
+          0.7713
+        ],
+        "p_one_sided": 1.01e-15
+      },
+      "deleted_line": {
+        "hits": 70,
+        "of": 102,
+        "chance_expected": 19.6,
+        "above_chance": 50.4,
+        "share_of_hits_above_chance": 0.7194,
+        "chance_corrected_rate": 0.6115,
+        "chance_corrected_bootstrap95": [
+          0.5096,
+          0.7149
+        ],
+        "p_one_sided": 6.14e-46
+      }
+    }
+  },
+  "reading": [
+    "On the registered hunk rule, 55.9 of the 85 union lead hits are expected by chance; 29.1 are above chance.",
+    "Hunter leads hit 79 cases with 38.1 expected by chance. On the deleted-line rule they hit 64 with 10.6 expected.",
+    "Every lane is above chance (one-sided p below 0.001), but union lead recall of 83.3% overstates detection: the chance-corrected union rate is about 63% on the hunk rule (bootstrap 49-77%) and about 61% on the deleted-line rule (51-71%)."
+  ],
+  "limits": [
+    "Lead recall is conditional on reading only the files the fix changed; it is not repository or pull-request recall.",
+    "The random-placement null ignores code structure. A reviewer who reads only sinks and entry points may land in a hunk more often than random placement predicts, so above-chance counts may overstate detection.",
+    "The source file is retained outside the repository; its digest is the only binding.",
+    "Confirmed recall is not chance-corrected here; each confirmed stage keeps about one line per case."
+  ],
+  "authority": "none",
+  "qualification": "unverified"
+}

@@ -8,17 +8,40 @@ authority.  The module records only bounded hashes and declared facts.
 
 from __future__ import annotations
 
-from . import canonical_json_bytes as _canonical
-
-from datetime import datetime, timezone
+import argparse
+import contextlib
+import ctypes
+import io
+import sys
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from typing import Any, Iterable
+from . import canonical_json_bytes as _canonical
 from . import canonical_or_bytes_sha as _sha
 from . import file_sha256 as _file_sha
+from . import assembly_process
+from .assembly_process import _pinned_staged_node, _run_staged_node
 from . import CodedMessageError
+from .proof_delta_telemetry import (
+    _declaration_rename as _declaration_rename,
+    _enclosing_python_symbol as _enclosing_python_symbol,
+    _finding_coordinate as _finding_coordinate,
+    _finding_scan_order as _finding_scan_order,
+    _legacy_static_finding_id as _legacy_static_finding_id,
+    _normalized_code_span as _normalized_code_span,
+)
+from itertools import islice
+
+try:
+    import resource
+except ImportError:  # Windows has no resource module.
+    resource = None
 
 
 SCHEMA = "factory.first-lap.v1"
@@ -1176,3 +1199,799 @@ def verify_activation_receipt(
             "authority": "none",
         }
     return {**receipt, "path": path.relative_to(workspace).as_posix(), "verified": True}
+
+
+SCAN_BASELINE_PATH = ".factory/scan-baseline.json"
+SCAN_BASELINE_SCHEMA = "factory.scan-baseline.v1"
+_SEVERITY_RANK = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+_BASELINE_DEFAULT_DAYS = 90
+_BASELINE_MAX_DAYS = 366
+_BASELINE_MAX_BYTES = 2 * 1024 * 1024
+_BASELINE_MAX_ENTRIES = 5000
+_BASELINE_ENTRY_KEYS = frozenset(
+    {"finding_id", "rule", "path", "severity", "owner", "reason", "expires"}
+)
+# Waiver accountability a factory.policy.toml [waivers] table may require.
+_BASELINE_WAIVER_KEYS = ("ticket", "approver")
+# CRITICAL and actual credential findings are never accepted as risk. A reviewed false
+# positive may be disputed for at most 30 days; acceptances recorded before
+# disputes existed keep counting until the sunset, then lapse.
+_DISPUTE = "false_positive"
+_DISPUTE_MAX_DAYS = 30
+_LEGACY_UNWAIVABLE_SUNSET = "2027-01-20"
+# These findings say the audit itself could not run. They are never a risk to accept.
+_UNACCEPTABLE_FINDINGS = frozenset({"SECURITY_AUDIT_INCOMPLETE"})
+
+
+def _utc_today():
+    return datetime.now(timezone.utc).date()
+
+
+def _severity_rank(severity: object) -> int:
+    # Unknown labels count as MEDIUM: visible to stricter gates, never blocking by default.
+    return _SEVERITY_RANK.get(str(severity or "").upper(), 2)
+
+
+def _finding_rule(row: dict[str, Any]) -> str:
+    return str(row.get("code") or row.get("rule_id") or "FINDING")
+
+
+def _static_findings(result: dict[str, Any]) -> list[dict[str, Any]]:
+    findings = (result.get("static_security") or {}).get("findings")
+    if not isinstance(findings, list):
+        return []
+    return [row for row in findings if isinstance(row, dict)]
+
+
+def _iso_day(value: object):
+    # Only calendar dates: week dates such as 2026-W01-1 would sort as strings
+    # after any YYYY-MM-DD and never expire.
+    try:
+        if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            return date.fromisoformat(value)
+    except ValueError:
+        pass
+    raise ValueError("expiry dates must be YYYY-MM-DD")
+
+
+def scan_baseline_expiry(
+    value: str | None, today=None, max_days: int = _BASELINE_MAX_DAYS
+) -> str:
+    """Return the acceptance expiry: 90 days by default, never more than 366.
+
+    A waiver policy may lower the ceiling (and so the default) further.
+    """
+
+    day = today or _utc_today()
+    if value is None:
+        days = min(_BASELINE_DEFAULT_DAYS, max_days)
+        return (day + timedelta(days=days)).isoformat()
+    expires = _iso_day(value)
+    if not 0 < (expires - day).days <= max_days:
+        raise ValueError(
+            f"--expires must be after today and at most {max_days} days ahead"
+        )
+    return expires.isoformat()
+
+
+def _scan_baseline_file(root: Path, relative: str, label: str = "scan baseline"):
+    name = Path(relative)
+    if not relative or name.is_absolute() or name.anchor or ".." in name.parts:
+        raise ValueError(f"{label} {relative!r} must be a path inside the workspace")
+    workspace = Path(root).resolve()
+    path = workspace / name
+    if path.is_symlink() or not path.resolve().is_relative_to(workspace):
+        raise ValueError(f"{label} {relative} must be a regular workspace file")
+    return path
+
+
+_WAIVABLE_SIGNING_ROLES = frozenset({"test_signing_value", "example_signing_default"})
+
+
+def _unwaivable(rule: str, severity: str, source_role: str | None = None) -> bool:
+    """Only reviewed MEDIUM signing defaults may be accepted as credential risk."""
+    if (
+        rule == "SECURITY_HARDCODED_SECRET"
+        and severity == "MEDIUM"
+        and isinstance(source_role, str)
+        and source_role in _WAIVABLE_SIGNING_ROLES
+    ):
+        return False
+    return severity == "CRITICAL" or any(
+        word in rule.upper() for word in ("SECRET", "CREDENTIAL")
+    )
+
+
+def _waiver_fields(entry: dict, today, policy: dict | None) -> None:
+    for key in _BASELINE_WAIVER_KEYS:
+        value = entry.get(key)
+        if key in entry and (
+            not isinstance(value, str) or not value.strip() or len(value) > 200
+        ):
+            raise ValueError(f"{key} must be 1-200 characters")
+        if policy and policy.get(f"require_{key}") and key not in entry:
+            raise ValueError(f"waiver policy {policy['path']} needs a {key} per entry")
+    limit = policy["max_days"] if policy else _BASELINE_MAX_DAYS
+    if (_iso_day(entry["expires"]) - today).days > limit:
+        raise ValueError(
+            f"expires {entry['expires']} is more than {limit} days "
+            "ahead; renew acceptances instead of extending them"
+        )
+
+
+def _check_disposition(entry: dict, today, policy: dict | None) -> None:
+    """Disputes need a distinct approver and lapse within 30 days."""
+    if "disposition" not in entry:
+        if policy and _unwaivable(
+            entry["rule"], entry["severity"], entry.get("source_role")
+        ):
+            raise ValueError(
+                f"{entry['rule']} {entry['severity']} findings cannot be waived; "
+                "fix or dispute them"
+            )
+        return
+    if entry["disposition"] != _DISPUTE:
+        raise ValueError(f"disposition must be {_DISPUTE}")
+    if policy and not policy.get("allow_disputes", True):
+        raise ValueError(f"waiver policy {policy['path']} forbids disputes")
+    approver = entry.get("approver")
+    if not isinstance(approver, str) or not approver.strip():
+        raise ValueError("a dispute needs an approver")
+    if approver.strip().casefold() == str(entry["owner"]).strip().casefold():
+        raise ValueError("a dispute needs an approver who is a different person")
+    if (_iso_day(entry["expires"]) - today).days > _DISPUTE_MAX_DAYS:
+        raise ValueError(f"disputes lapse within {_DISPUTE_MAX_DAYS} days; renew them")
+
+
+def _dispute_limit(owner, approver, policy: dict | None, limit: int) -> int:
+    """A `scan --dispute` needs a second person and lapses within 30 days."""
+    if policy and not policy.get("allow_disputes", True):
+        raise ValueError(f"waiver policy {policy['path']} forbids --dispute")
+    if not approver or approver.casefold() == str(owner).casefold():
+        raise ValueError(
+            "--dispute needs an --approver who is a different person from --owner"
+        )
+    return min(limit, _DISPUTE_MAX_DAYS)
+
+
+def _honoured(entry: dict, day: str) -> bool:
+    """A pre-dispute acceptance of a CRITICAL or secret finding lapses at the sunset."""
+    return (
+        "disposition" in entry
+        or not _unwaivable(entry["rule"], entry["severity"], entry.get("source_role"))
+        or day <= _LEGACY_UNWAIVABLE_SUNSET
+    )
+
+
+def _baseline_entry(entry: object, today, policy: dict | None = None) -> dict:
+    keys = set(entry) if isinstance(entry, dict) else set()
+    if (
+        not _BASELINE_ENTRY_KEYS
+        <= keys
+        <= _BASELINE_ENTRY_KEYS.union(
+            _BASELINE_WAIVER_KEYS, {"disposition", "source_role"}
+        )
+    ):
+        raise ValueError(
+            "each entry needs exactly " + ", ".join(sorted(_BASELINE_ENTRY_KEYS))
+        )
+    if not re.fullmatch(r"[0-9a-f]{64}", str(entry["finding_id"])):
+        raise ValueError("finding_id must be a 64-character lowercase hex digest")
+    for key, limit in (("rule", 200), ("path", 1000), ("owner", 200), ("reason", 500)):
+        value = entry[key]
+        if not isinstance(value, str) or not value.strip() or len(value) > limit:
+            raise ValueError(f"{key} must be 1-{limit} characters")
+    if entry["rule"] in _UNACCEPTABLE_FINDINGS:
+        raise ValueError(
+            f"{entry['rule']} means the scan could not judge; it cannot be accepted"
+        )
+    if (
+        not isinstance(entry["severity"], str)
+        or entry["severity"] not in _SEVERITY_RANK
+    ):
+        raise ValueError("severity must be one of " + ", ".join(_SEVERITY_RANK))
+    if "source_role" in entry and (
+        not isinstance(entry["source_role"], str)
+        or entry["source_role"] not in _WAIVABLE_SIGNING_ROLES
+        or _unwaivable(entry["rule"], entry["severity"], entry["source_role"])
+        or entry["rule"] != "SECURITY_HARDCODED_SECRET"
+    ):
+        raise ValueError("source_role requires a MEDIUM test/example signing finding")
+    _check_disposition(entry, today, policy)
+    _waiver_fields(entry, today, policy)
+    return dict(entry)
+
+
+def _baseline_entries(raw: bytes, today, policy: dict | None = None) -> dict:
+    if len(raw) > _BASELINE_MAX_BYTES:
+        raise ValueError("file is larger than 2 MiB")
+    document = json.loads(raw.decode("utf-8"))
+    if (
+        not isinstance(document, dict)
+        or document.get("schema") != SCAN_BASELINE_SCHEMA
+        or not isinstance(document.get("entries"), list)
+        or len(document["entries"]) > _BASELINE_MAX_ENTRIES
+    ):
+        raise ValueError(
+            f"needs schema {SCAN_BASELINE_SCHEMA} and at most "
+            f"{_BASELINE_MAX_ENTRIES} entries"
+        )
+    entries = [_baseline_entry(entry, today, policy) for entry in document["entries"]]
+    ids = {entry["finding_id"] for entry in entries}
+    if len(ids) != len(entries):
+        raise ValueError("finding_id values must be unique")
+    renames = document.get("rename_sha256", {})
+    if (
+        not isinstance(renames, dict)
+        or not renames.keys() <= ids
+        or any(
+            not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value)
+            for value in renames.values()
+        )
+    ):
+        raise ValueError("rename_sha256 must map known finding IDs to SHA-256 digests")
+    return {"entries": entries, "rename_sha256": renames}
+
+
+def reviewed_scan_inputs(args, policy):
+    """Never renew a waiver or apply baseline suppression on a repair recheck."""
+    if getattr(args, "no_baseline", False):
+        if getattr(args, "recheck_review", False):
+            raise ValueError("Review rechecks require a baseline.")
+        return None
+    baseline = load_scan_baseline(
+        Path(args.root), getattr(args, "baseline", None), policy=policy
+    )
+    if not getattr(args, "recheck_review", False):
+        return baseline
+    if not args.update_baseline or args.deep or not args.json or args.sarif_out:
+        raise ValueError(
+            "--recheck-review needs the original review flags, --static-only and --json"
+        )
+    if not baseline or not _matches_prior_review(args, baseline["entries"]):
+        raise ValueError(
+            "No matching baseline review. Check owner, reason, ticket and disputed IDs."
+        )
+    args.update_baseline = False
+    args.fail_on = "low"
+    return None
+
+
+def _matches_prior_review(args, entries):
+    disputed = set(args.dispute or ())
+    bound = {
+        row["finding_id"]
+        for row in entries
+        if all(
+            row.get(k) == getattr(args, k)
+            for k in ("owner", "reason", "ticket", "approver")
+        )
+        and (row.get("disposition") == "false_positive") == bool(disputed)
+    }
+    return disputed <= bound if disputed else bool(bound)
+
+
+def load_scan_baseline(
+    root: Path, relative: str | None = None, *, today=None, policy=None
+):
+    """Read a committed scan baseline, or None when the default file is absent.
+
+    Every entry names an owner, a reason and an expiry at most a year ahead.
+    A malformed or unsafe file raises instead of silently accepting nothing.
+    """
+    name = relative or SCAN_BASELINE_PATH
+    path = _scan_baseline_file(root, name)
+    if relative is None and not path.exists():
+        return None
+    try:
+        if not path.is_file():
+            raise ValueError("file not found")
+        raw = path.read_bytes()
+        validated = _baseline_entries(raw, today or _utc_today(), policy)
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        # Any unreadable baseline refuses the scan; it never crashes into exit 1.
+        raise ValueError(f"scan baseline {name}: {exc}") from exc
+    digest = sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+    waiver = {"waiver_policy": policy} if policy else {}
+    return {"path": name, "sha256": digest, **validated, **waiver}
+
+
+def _baseline_candidates(rows, entries, renames):
+    """An exact ID reserves its entry. Neither side of a rename may be ambiguous."""
+    ids = Counter(row.get("finding_id") for row in rows)
+    previous = Counter(renames.values())
+    current = Counter(row.get("rename_sha256") for row in rows)
+    aliases = {
+        digest: fid
+        for fid, digest in renames.items()
+        if previous[digest] == current[digest] == 1 and fid not in ids
+    }
+    for row in rows:
+        fid = row.get("finding_id")
+        digest = row.get("rename_sha256")
+        candidate = fid if fid in entries else aliases.get(digest)
+        if candidate in renames and renames[candidate] != digest:
+            candidate = None
+        yield row, entries.get(candidate) if fid and ids[fid] == 1 else None
+
+
+def _match_baseline(rows, entries: dict, day: str, renames: dict):
+    """Split findings into accepted entries and new counts by severity."""
+    accepted, matched, expired, fresh = [], set(), 0, Counter()
+    for row, entry in _baseline_candidates(rows, entries, renames):
+        severity = str(row.get("severity") or "UNKNOWN").upper()
+        if (
+            entry
+            and entry.get("source_role") == _waivable_signing_role(row)
+            and (entry["rule"], entry["path"], entry["severity"])
+            == (
+                _finding_rule(row),
+                row.get("path"),
+                severity,
+            )
+        ):
+            matched.add(entry["finding_id"])
+            if entry["expires"] >= day and _honoured(entry, day):
+                accepted.append({**entry, "finding_id": row["finding_id"]})
+                continue
+            expired += 1
+        fresh[severity] += 1
+    return accepted, matched, expired, fresh
+
+
+def _baseline_summary(baseline: dict[str, Any] | None, entries: int):
+    if baseline is None:
+        return None
+    summary = {"path": baseline["path"], "sha256": baseline["sha256"]}
+    if policy := baseline.get("waiver_policy"):
+        summary["waiver_policy"] = policy
+    return {**summary, "entries": entries}
+
+
+def _require_judged_scan(result: dict[str, Any], reasons: list[str]) -> None:
+    """Refuse to accept anything from a scan that could not judge every finding."""
+    static = result.get("static_security") or {}
+    python = static.get("python_ast_security", static)
+    if (
+        reasons
+        or result.get("source_partition")
+        or python.get("marker") != "SECURITY_AUDIT_COMPLETE"
+    ):
+        raise ValueError(
+            "this scan could not judge every finding; resolve "
+            f"{', '.join(reasons) or 'the incomplete audit'} and rerun"
+        )
+
+
+def _accepted_entry(row: dict[str, Any], **acceptance: str) -> dict[str, str]:
+    finding_id = row.get("finding_id")
+    if not isinstance(finding_id, str):
+        raise ValueError(
+            f"{_finding_rule(row)} at {row.get('path')} has no stable finding id "
+            "and cannot be accepted"
+        )
+    severity = str(row.get("severity") or "").upper()
+    role = _waivable_signing_role(row)
+    return {
+        "finding_id": finding_id,
+        "rule": _finding_rule(row),
+        "path": str(row.get("path") or ""),
+        "severity": severity if severity in _SEVERITY_RANK else "MEDIUM",
+        **({"source_role": role} if role else {}),
+        **acceptance,
+    }
+
+
+def _waivable_signing_role(row):
+    """Return the scanner-bound role eligible for normal risk acceptance."""
+    facts = row.get("facts") or {}
+    if not isinstance(facts, dict):
+        return None
+    role = facts.get("source_role")
+    if (
+        _finding_rule(row) == "SECURITY_HARDCODED_SECRET"
+        and row.get("severity") == "MEDIUM"
+        and isinstance(role, str)
+        and role in _WAIVABLE_SIGNING_ROLES
+        and facts.get("severity_downgrade_from") == "CRITICAL"
+        and facts.get("value_evidence") == "configuration_slot"
+    ):
+        return role
+    return None
+
+
+def write_scan_baseline(
+    root: Path, relative: str | None, document: dict[str, Any]
+) -> Path:
+    """Replace the baseline atomically so a reviewer sees one complete diff."""
+    path = _scan_baseline_file(root, relative or SCAN_BASELINE_PATH)
+    raw = (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    if len(raw) > _BASELINE_MAX_BYTES:
+        raise ValueError("scan baseline would exceed 2 MiB; existing file unchanged")
+    _atomic_text(path, raw.decode("utf-8"), overwrite=True)
+    return path
+
+
+def write_scan_sarif(root: Path, relative: str, document: dict[str, Any]) -> Path:
+    """Write the scan's SARIF document through a unique, fsynced temporary."""
+    path = _scan_baseline_file(root, relative, "SARIF output")
+    _atomic_text(path, json.dumps(document, indent=2, sort_keys=True), overwrite=True)
+    return path
+
+
+# TypeScript 5.9.3. SHA-256 over sorted filename:sha256 lines (LF), pinned from
+# the npm artifact in editors/vscode/package-lock.json. Never load project plugins.
+_TS_LIB_DIGEST = "d4243a638a7c78fc4639b3e137d8188614ac86bff506fe3981fece31e70890c7"
+_TS_PROGRAM = """
+const ts=require('./typescript.js'), fs=require('node:fs');
+const names=JSON.parse(fs.readFileSync('inputs.json','utf8'));
+const declarations=names.some(name=>name.endsWith('.d.ts'));
+const opts={strict:true, noEmit:true, noResolve:true, types:[], skipLibCheck:!declarations,
+    target:ts.ScriptTarget.ES2022, lib:['lib.es2022.d.ts'], module:ts.ModuleKind.ESNext};
+if(declarations) opts.lib.push('lib.dom.d.ts');
+const program=ts.createProgram(names,opts);
+let checked=0;
+for(const name of names){
+    const source=program.getSourceFile(name);
+    if(!source || !ts.isExternalModule(source)) process.exit(2);
+    if(source.isDeclarationFile && source.statements.some(ts.isModuleDeclaration)) process.exit(2);
+    const refs=ts.preProcessFile(source.text, true, true);
+    if(refs.importedFiles.length || refs.referencedFiles.length ||
+       refs.libReferenceDirectives.length || refs.typeReferenceDirectives.length) process.exit(2);
+    checked++;
+}
+const errors=ts.getPreEmitDiagnostics(program);
+if(errors.length) process.exit(1);
+process.stdout.write('CHECKED:'+checked);
+"""
+
+
+_JS_SUFFIXES = (".js", ".mjs", ".cjs")
+
+
+def _isolated_ts_source(name, data):
+    return (
+        name.endswith(".ts")
+        and (not name.endswith(".d.ts") or re.search(rb"(?m)^\s*export\b", data))
+        and 0 < len(data) <= 262144
+        and b"\0" not in data
+        and b"@ts-" not in data.lower()
+    )
+
+
+def _isolated_js_source(name, data):
+    return (
+        Path(name).suffix.lower() in _JS_SUFFIXES
+        and 0 < len(data) <= 262144
+        and b"\0" not in data
+    )
+
+
+def _copy_ts_lib(lib, target):
+    """Execute only an authenticated copy in the private session directory."""
+
+    sources = [lib / "typescript.js", *islice(lib.glob("lib*.d.ts"), 101)]
+    if len(sources) != 101:
+        raise ValueError("Expected the complete TypeScript 5.9.3 library.")
+    manifest = []
+    for path in sorted(sources, key=lambda p: p.name):
+        if (
+            not re.fullmatch(r"typescript\.js|lib[a-z0-9.]*\.d\.ts", path.name)
+            or not path.is_file()
+        ):
+            raise ValueError("Invalid TypeScript library member.")
+        with path.open("rb") as stream:
+            data = stream.read(10000000 if path.name == "typescript.js" else 2500000)
+            if stream.read(1):
+                raise ValueError("TypeScript library file exceeds bounds.")
+        manifest.append(f"{path.name}:{sha256(data).hexdigest()}\n")
+        (target / path.name).write_bytes(data)
+    if sha256("".join(manifest).encode()).hexdigest() != _TS_LIB_DIGEST:
+        raise ValueError("TypeScript library digest mismatch. Restore 5.9.3.")
+
+
+def _staged_node_result(blobs, pin, profile, **metadata):
+    inputs = {p: sha256(data).hexdigest() for p, data in blobs.items()}
+    metadata.update(node_sha256=pin, profile=profile, worker_credit=False)
+    return dict(state="PASS", checked=len(blobs), inputs=inputs, **metadata)
+
+
+def _compile_staged_typescript(blobs, root, deadline):
+    lib = Path(os.environ["FACTORY_STAGED_TS_LIB"])
+    node, pin = _pinned_staged_node(root, lib)
+    with tempfile.TemporaryDirectory(prefix="cf-ts-") as folder:
+        target = Path(folder).resolve()
+        _copy_ts_lib(lib, target)
+        names = []
+        for i, (name, raw) in enumerate(blobs.items()):
+            suffix = ".d.ts" if name.endswith(".d.ts") else ".ts"
+            names.append(f"unit{i}{suffix}")
+            (target / names[-1]).write_bytes(raw)
+        (target / "inputs.json").write_text(json.dumps(names), encoding="utf8")
+        error = "Staged TypeScript verification failed. Check Node permissions, imports and strict type diagnostics."
+        expected = f"CHECKED:{len(blobs)}".encode()
+        _run_staged_node(
+            node, pin, target, deadline, ["-e", _TS_PROGRAM], error, expected
+        )
+    return _staged_node_result(
+        blobs,
+        pin,
+        "isolated-strict-es2022-dom"
+        if any(n.endswith(".d.ts") for n in blobs)
+        else "isolated-strict-es2022",
+        compiler_sha256=_TS_LIB_DIGEST,
+    )
+
+
+def _check_staged_javascript(blobs, root, deadline):
+    node, pin = _pinned_staged_node(root)
+    with tempfile.TemporaryDirectory(prefix="cf-js-") as folder:
+        target = Path(folder).resolve()
+        for i, name, suffix, raw in assembly_process._syntax_units(
+            blobs, node, pin, deadline
+        ):
+            unit = target / f"unit{i}{suffix}"
+            unit.write_bytes(raw)
+            error = f"Staged JavaScript syntax check failed for {name}. Check Node permissions and syntax."
+            _run_staged_node(node, pin, target, deadline, ["--check", str(unit)], error)
+    return _staged_node_result(blobs, pin, "isolated-syntax-check")
+
+
+def _prior_regular_blobs(root, deadline, raw, names):
+    """Read old objects only from the same pinned index diff, never a moving HEAD."""
+    from .repo_coordination import _check_git
+
+    fields = raw.split(b"\0")
+    prior = {}
+    for meta, path in zip(fields[:-1:2], fields[1::2], strict=True):
+        name = path.decode("utf-8", "surrogateescape")
+        if name not in names:
+            continue
+        mode, current, oid, _, status = meta.split()
+        if mode != b":100644" or current != b"100644" or status != b"M":
+            continue
+        obj = oid.decode("ascii")
+        if int(_check_git(root, deadline, "cat-file", "-s", obj)) <= 1_048_576:
+            prior[name] = _check_git(root, deadline, "cat-file", "blob", obj)
+    return prior
+
+
+def _staged_source_blobs(root, deadline, paths, scope, predicate, label, *, prior=None):
+    from .repo_coordination import _check_git, _index_changes, _INDEX_DIFF
+
+    raw = _check_git(root, deadline, *_INDEX_DIFF)
+    if sha256(raw).hexdigest() != scope.get("change_sha256"):
+        raise ValueError(f"Staged {label} snapshot changed.")
+    if prior is not None:
+        return _prior_regular_blobs(root, deadline, raw, prior)
+    _, entries = _index_changes(raw)
+    objects = dict(entries)
+    expected = {p["path"]: p["sha256"] for p in scope["captured"]}
+    blobs = {}
+    for name in paths:
+        if name not in objects or name not in expected:
+            raise ValueError(f"Staged {label} capture changed.")
+        data = _check_git(root, deadline, "cat-file", "blob", objects[name])
+        if sha256(data).hexdigest() != expected[name]:
+            raise ValueError(f"Staged {label} content changed.")
+        if predicate is not None and not predicate(name, data):
+            raise ValueError(
+                f"Review unsupported declarations, suppressed diagnostics or oversized {label} inputs separately."
+            )
+        data.decode("utf8")
+        blobs[name] = data
+    return blobs
+
+
+def _checked_php(paths, row, scope, compiler, capture, fully_checked):
+    """Bind every PHP lint to the literal-policy report and regular index blobs."""
+    if not all(map(os.getenv, ("FACTORY_STAGED_PHP", "FACTORY_STAGED_PHP_SHA256"))):
+        return False
+    names = [p for p in paths if Path(p).suffix.lower() == ".php"]
+    policy = row.get("file_policy", {})
+    integrity = row.get("text_integrity", {})
+    # Source integrity and literal-policy totals span all staged source languages.
+    total = sum(f.get("handling") == "literal_policy" for f in policy.get("files", []))
+    if (
+        not scope
+        or not 0 < len(names) <= 32
+        or integrity.get("coverage", {}).get("source", {}).get("matched") != total
+        or not fully_checked(row, total, "source", "literal_policy")
+    ):
+        return False
+    if policy.get("state") != "OBSERVED" or integrity.get("findings") != []:
+        return False
+    files = {f["path"]: f for f in policy["files"]}
+    if len(files) != len(policy["files"]) or set(files) != set(paths):
+        return False
+    blobs = capture(*compiler, names, scope, None, "PHP")
+    if set(blobs) != set(names) or not all(
+        _php_input(files[n], raw) for n, raw in blobs.items()
+    ):
+        return False
+    pins = {assembly_process._lint_staged_php(raw, *compiler) for raw in blobs.values()}
+    if len(pins) != 1:
+        return False
+    row["php"] = {
+        "files": {name: files[name]["sha256"] for name in names},
+        "php_sha256": pins.pop(),
+        "executed": False,
+    }
+    return True
+
+
+def _php_input(item, raw):
+    return (
+        item.get("language") == "php"
+        and item.get("handling") == "literal_policy"
+        and item.get("bytes") == len(raw)
+        and b"\0" not in raw
+        and raw.lstrip().startswith(b"<?php")
+        and sha256(raw).hexdigest() == item.get("sha256")
+    )
+
+
+def document_and_language_gaps(
+    other, paths, row, policy, scan, compiler, validate, review=None
+):
+    """Return staged coverage gaps after checking documents and language-specific evidence."""
+    if "(no extension)" in other and (metadata := row.get("metadata_checks")):
+        if {p for p in paths if not Path(p).suffix} == metadata["files"].keys():
+            other = [ext for ext in other if ext != "(no extension)"]
+    other = discharge_checked_markdown(
+        other, paths, row, policy, scan, compiler, validate, review
+    )
+    return staged_language_gaps(other, paths, row, scan, compiler, policy)
+
+
+def discharge_checked_markdown(
+    other, paths, row, policy, scan=None, compiler=None, validate=None, review=None
+):
+    """Check Markdown coverage against the staged bytes before clearing its warning."""
+    from .workflow_audit import checked_markdown, remaining_php
+
+    capture = _staged_source_blobs
+    other = remaining_php(
+        other, paths, row, policy, scan, compiler, capture, _checked_php
+    )
+    return checked_markdown(
+        other, paths, row, policy, scan, compiler, capture, validate, review
+    )
+
+
+def _checked_workflows(names, row, scope, compiler):
+    """Bind syntax, file policy, job shapes and pinned actions to the same index."""
+    from .workflow_audit import staged_workflow_valid
+
+    integrity = row.get("text_integrity") or {}
+    policy = row.get("file_policy") or {}
+    count = len(names)
+    if (
+        not 0 < count <= 8
+        or not scope
+        or row.get("omitted") != 0
+        or policy.get("state") != "OBSERVED"
+        or policy.get("gaps") != 0
+        or policy.get("leads") != []
+        or integrity.get("omitted_count") != 0
+        or integrity.get("coverage", {}).get("workflow")
+        != dict(matched=count, checked=count, failed=0)
+        or not all(re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", n) for n in names)
+    ):
+        return False
+    expected = {
+        f["path"]: f["sha256"]
+        for f in policy.get("files", [])
+        if f.get("handling") == "yaml"
+    }
+    if set(expected) != set(names):
+        return False
+    blobs = _staged_source_blobs(*compiler, names, scope, None, "workflow")
+    if any(
+        sha256(raw).hexdigest() != expected[n] or not staged_workflow_valid(raw)
+        for n, raw in blobs.items()
+    ):
+        return False
+    row["workflow_checks"] = {
+        "files": expected,
+        "checks": ["syntax", "job_structure", "action_pins"],
+        "executed": False,
+    }
+    return True
+
+
+def _remaining_workflow_gaps(other, paths, row, scan, compiler, policy):
+    yaml = {".yaml", ".yml"}
+    if compiler and policy in ("warn", "observe") and yaml.intersection(other):
+        names = [p for p in paths if Path(p).suffix.lower() in yaml]
+        if _checked_workflows(names, row, scan.get("staged_scope"), compiler):
+            other = [ext for ext in other if ext not in yaml]
+    return other
+
+
+def _staged_node_configured(key):
+    if key == "typescript":
+        return os.getenv("FACTORY_STAGED_TS_LIB")
+    env = "FACTORY_STAGED_BASH" if key == "shell" else "FACTORY_STAGED_NODE"
+    return os.getenv(env) and os.getenv(env + "_SHA256")
+
+
+def _staged_language_scope(compiler, row, scan):
+    if compiler and row.get("omitted") == 0 and row.get("pattern_state") == "OK":
+        return scan.get("staged_scope")
+    return None
+
+
+def staged_language_gaps(other, paths, row, scan, compiler, policy="block"):
+    """Discharge only the matching language check. All other gates remain independent."""
+    other = _remaining_workflow_gaps(other, paths, row, scan, compiler, policy)
+    if scope := _staged_language_scope(compiler, row, scan):
+        lanes = (
+            ("typescript", {".ts"}, _isolated_ts_source, _compile_staged_typescript),
+            ("javascript", _JS_SUFFIXES, _isolated_js_source, _check_staged_javascript),
+            ("shell", {".sh", ".bash"}, None, assembly_process._check_staged_bash),
+        )
+        for key, suffixes, predicate, check in lanes:
+            if set(suffixes).isdisjoint(other) or not _staged_node_configured(key):
+                continue
+            names = [p for p in paths if Path(p).suffix.lower() in suffixes]
+            if not 0 < len(names) <= min(32, row.get("pattern_files", 0)):
+                continue
+            blobs = _staged_source_blobs(*compiler, names, scope, predicate, key)
+            result = check(blobs, *compiler)
+            if assembly_process.staged_lane_matches(names, blobs, result):
+                row[key] = result
+                other = [ext for ext in other if ext not in suffixes]
+    if other:
+        return [
+            "Python static coverage excludes "
+            + ", ".join(other)
+            + ". Run the matching language checks."
+        ]
+    return []
+
+
+# The daily worker runs in an isolated interpreter. The parent supplies only the
+# pinned package path. Per-request state must never spill into the next reply.
+def _worker_peak_bytes() -> int | None:
+    try:
+        if sys.platform == "win32":
+            counters = (ctypes.c_uint32 * 20)()
+            if ctypes.windll.psapi.GetProcessMemoryInfo(
+                ctypes.c_void_p(-1), ctypes.byref(counters), ctypes.sizeof(counters)
+            ):
+                return ctypes.c_size_t.from_buffer(counters, 8).value
+        elif resource is not None:
+            size = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            return size if sys.platform == "darwin" else size * 1024
+    except (OSError, AttributeError):
+        pass
+    return None
+
+
+def _staged_reply(parser, run_scan, root: str) -> dict:
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            args = parser.parse_args(["scan", "--root", root, "--json", "--staged"])
+            rc = int(run_scan(args) or 0)
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
+    except Exception as exc:
+        rc = 1
+        err.write(f"{type(exc).__name__}: {exc}\n")
+    return {
+        "exit_code": rc,
+        "stdout": out.getvalue(),
+        "stderr": err.getvalue(),
+        "peak": _worker_peak_bytes(),
+    }
+
+
+def _serve_staged_scan(add_scan_parser, run_scan) -> None:
+    parser = argparse.ArgumentParser()
+    add_scan_parser(parser.add_subparsers(dest="cmd"))
+    output = sys.stdout
+    for line in sys.stdin:
+        reply = _staged_reply(parser, run_scan, json.loads(line)["root"])
+        print(json.dumps(reply), file=output, flush=True)

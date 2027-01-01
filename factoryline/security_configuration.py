@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+from . import file_role as file_role
+from .context_protocol_audit import _relative_binding_impl
 
 
 _SCOPE_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
@@ -45,22 +47,9 @@ def _relative_binding(node, head):
     from .review_integrity import _security_module_scope, _security_scope_body
     from .review_audits import _bound_names
 
-    scope = getattr(node, "_security_lexical_scope", None)
-    module = _security_module_scope(scope)
-    for owner in (scope, module):
-        relative = None
-        for statement in _security_scope_body(owner):
-            if owner is scope and statement is getattr(
-                node, "_security_flow_statement", None
-            ):
-                break
-            if isinstance(
-                statement, (ast.Import, ast.ImportFrom)
-            ) and head in _bound_names(statement):
-                relative = bool(getattr(statement, "level", 0))
-        if relative is not None:
-            return relative
-    return False
+    return _relative_binding_impl(
+        node, head, _security_module_scope, _security_scope_body, _bound_names
+    )
 
 
 def _expanded(node):

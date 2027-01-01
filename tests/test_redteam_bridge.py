@@ -465,7 +465,8 @@ def test_redteam_cli_call_submit_jobs_report_and_drop_zone_end_to_end(tmp_path, 
         assert sub_out["result"]["job_id"] == "job-42"
 
         direct_sub = rb.submit_job(
-            tmp_path, "recon_surface", {"target": "x"}, key_hint="k1"
+            tmp_path, "recon_surface", {"target": "http://127.0.0.1:3000"},
+            key_hint="k1",
         )
         assert (
             direct_sub["state"] == "OK" and direct_sub["result"]["job_id"] == "job-42"

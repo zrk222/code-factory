@@ -2,23 +2,53 @@
   "$schema": "https://t3.codes/schema/t3.json",
   "scripts": [
     {
+      "name": "Open current mission",
+      "command": "factory live --root . -- factory first-proof --root . --current-mission",
+      "icon": "play"
+    },
+    {
+      "name": "Repair missed assertion · send to T3 and recheck",
+      "command": "factory live --root . -- factory first-proof --root . --repair-thread",
+      "icon": "test"
+    },
+    {
+      "name": "Daily check · staged",
+      "command": "factory live --root . -- factory check --root . --staged",
+      "icon": "lint"
+    },
+    {
+      "name": "Daily check · branch",
+      "command": "factory live --root . -- factory check --root . --since origin/main",
+      "icon": "test"
+    },
+    {
       "name": "First Proof on this branch",
-      "command": "factory first-proof --root . --since origin/main",
+      "command": "factory live --root . -- factory first-proof --root . --since origin/main",
       "icon": "test"
     },
     {
       "name": "Scan staged changes",
-      "command": "factory scan --root . --staged",
+      "command": "factory live --root . -- factory scan --root . --staged",
       "icon": "lint"
     },
     {
       "name": "Janitor guard",
-      "command": "factory ops janitor guard --root . --staged",
+      "command": "factory live --root . -- factory ops janitor guard --root . --staged",
       "icon": "lint"
     },
     {
+      "name": "Check AppForge delivery",
+      "command": "factory live --root . -- factory appforge next --root .",
+      "icon": "test"
+    },
+    {
+      "name": "Open AppForge designs",
+      "command": "factory live --root . --attach --page appforge",
+      "icon": "play"
+    },
+    {
       "name": "Open Code Factory activity",
-      "command": "factory studio --activity --no-browser --root .",
+      "command": "factory live --root . --attach",
       "icon": "play",
       "stopOnSettle": false
     }

@@ -37,8 +37,8 @@
         "currency": "USD",
         "monthly": 9,
         "annual": 90,
-        "founding_monthly": 5.95,
-        "founding_annual": 60,
+        "founding_monthly": 12.95,
+        "founding_annual": 139.95,
         "founding_status": "grandfathered_early_adopter_offer"
       },
       "intended_outcome": "Advanced local proof, governed memory, IDE workflows, and supervised repair while the developer retains approval and release authority."

@@ -20,26 +20,91 @@ from factoryline.enterprise_receipts import (  # noqa: E402
     sign_policy_bundle,
     sign_revocations,
     verify_receipt_v2,
+    verify_receipt_v2_envelope,
 )
 
 
 IDENTITY = (
     "https://github.com/example/factory/.github/workflows/proof.yml@refs/heads/main"
 )
+
+
+def test_differential_review_agreement_and_hash_binding():
+    from factoryline.run_metrics import differential_review
+    from factoryline.runtime_audit_common import canonical_bytes
+
+    receipt = differential_review(
+        {"vectors": [{"b": [1, None], "a": {"x": "é"}}, False]}
+    )
+    assert receipt["decision"] == "AGREEMENT"
+    assert receipt["release_approval"] is False
+    assert all(row["local_properties_and_replay"] for row in receipt["rows"])
+    assert all(prop["auto_seal"] is False for prop in receipt["property_proposals"])
+    digest = receipt.pop("receipt_sha256")
+    assert hashlib.sha256(canonical_bytes(receipt)).hexdigest() == digest
+
+
+def test_differential_review_records_smallest_external_disagreement():
+    from factoryline.run_metrics import differential_review
+
+    receipt = differential_review(
+        {
+            "vectors": [{"a": "large"}, 0],
+            "external": {"reviewed-machine": ["wrong", "wrong"]},
+        }
+    )
+    assert receipt["decision"] == "DISAGREEMENT"
+    assert receipt["smallest_supplied_counterexample"] == 0
+    observation = receipt["rows"][0]["observations"]["reviewed-machine"]
+    assert observation == {"output": "wrong", "origin": "external-unverified"}
+
+
+def test_differential_review_rejects_unapproved_implementation_and_nonfinite():
+    from factoryline.run_metrics import BenchmarkError, differential_review
+
+    with pytest.raises(BenchmarkError):
+        differential_review({"implementations": ["powershell"], "vectors": [1]})
+    with pytest.raises(BenchmarkError):
+        differential_review({"vectors": [float("nan")]})
+
+
 ISSUER = "https://token.actions.githubusercontent.com"
 
 
-def test_pinned_trust_root_digest_uses_trimmed_override_and_default(monkeypatch):
-    from factoryline.enterprise_receipts import (
-        PINNED_COMMERCIAL_TRUST_DIGEST,
-        pinned_trust_root_digest,
+def test_require_commercial_issuer_binds_nested_content_not_key_order(monkeypatch):
+    root = {"issuer": "sample", "keys": [{"id": "a", "public": "fixture"}]}
+    canonical = b'{"issuer":"sample","keys":[{"id":"a","public":"fixture"}]}'
+    monkeypatch.setattr(
+        enterprise,
+        "PINNED_COMMERCIAL_TRUST_DIGEST",
+        hashlib.sha256(canonical).hexdigest(),
     )
+    enterprise.require_commercial_issuer(
+        {"keys": [{"public": "fixture", "id": "a"}], "issuer": "sample"}
+    )
+    root["keys"][0]["public"] = "different"
+    for invalid in (root, None, [], "sample"):
+        with pytest.raises(enterprise.CommercialEntitlementError) as error:
+            enterprise.require_commercial_issuer(invalid)
+        assert error.value.code == "E_TRUST_ROOT_UNPINNED"
 
-    monkeypatch.setenv("FACTORY_COMMERCIAL_TRUST_PIN", "  operator-pin\n")
-    assert pinned_trust_root_digest() == "operator-pin"
 
-    monkeypatch.delenv("FACTORY_COMMERCIAL_TRUST_PIN")
-    assert pinned_trust_root_digest() == PINNED_COMMERCIAL_TRUST_DIGEST
+def test_commercial_pin_matches_delivery_and_ignores_environment(monkeypatch):
+    import re
+
+    script = (
+        Path(__file__).parents[1] / "deploy/entitlements/public/delivery.js"
+    ).read_text(encoding="utf8")
+    expected = re.search(r'const pin = "([0-9a-f]{64})";', script)[1]
+    assert expected != "0" * 64
+    monkeypatch.delenv("FACTORY_COMMERCIAL_TRUST_PIN", raising=False)
+    monkeypatch.delenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", raising=False)
+    assert enterprise.pinned_trust_root_digest() == expected
+    monkeypatch.setenv("FACTORY_COMMERCIAL_TRUST_PIN", "1" * 64)
+    monkeypatch.setenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", "1")
+    assert enterprise.pinned_trust_root_digest() == expected
+    monkeypatch.setattr(enterprise, "PINNED_COMMERCIAL_TRUST_DIGEST", "")
+    assert not enterprise.pinned_trust_root_digest()
 
 
 def _keys(tmp_path: Path) -> dict:
@@ -499,6 +564,17 @@ def test_v1_is_readable_but_not_enterprise_verified(tmp_path):
     assert result["verdict"] == "LEGACY_UNVERIFIED"
 
 
+def test_only_exact_v1_schema_is_treated_as_a_legacy_receipt(tmp_path):
+    path = tmp_path / "future.json"
+    path.write_text(json.dumps({"schema": "factory.receipt.v10"}), encoding="utf-8")
+    keys = _keys(tmp_path)
+
+    with pytest.raises(EnterpriseReceiptError) as exc:
+        verify_receipt_v2(path, trust_root_path=Path(keys["trust_root"]))
+
+    assert exc.value.code == "E_INVALID_ENVELOPE"
+
+
 def test_v1_conversion_binds_tenant(tmp_path):
     value = receipt_v2_from_v1(
         {
@@ -823,3 +899,30 @@ def test_cli_revocations_sign_keeps_json_array_input(tmp_path, capsys):
     )
     assert json.loads(capsys.readouterr().out)["verdict"] == "SIGNED"
     assert json.loads(out.read_text())["payloadType"] == REVOCATIONS_PAYLOAD_TYPE
+
+
+def test_mcp_receipt_uses_host_trust_root(tmp_path, monkeypatch):
+    from factoryline.mcp_replay import verify_workspace_receipt
+
+    path, keys = _seal(tmp_path)
+    monkeypatch.delenv("FACTORY_MCP_RECEIPT_TRUST_ROOT", raising=False)
+    assert verify_workspace_receipt(tmp_path, path.name)["status"] == "UNTRUSTED"
+    monkeypatch.setenv("FACTORY_MCP_RECEIPT_TRUST_ROOT", keys["trust_root"])
+    result = verify_workspace_receipt(tmp_path, path.name)
+    assert result["status"] == "VERIFIED" and result["verified"]
+    envelope = json.loads(path.read_text(encoding="utf-8"))
+    envelope["signatures"][0]["sig"] = "A" * 86
+    path.write_text(json.dumps(envelope), encoding="utf-8")
+    assert verify_workspace_receipt(tmp_path, path.name)["status"] == "INVALID"
+
+
+def test_verify_receipt_v2_envelope_rechecks_already_read_bytes(tmp_path):
+    path, keys = _seal(tmp_path)
+    trust = Path(keys["trust_root"])
+    expected = verify_receipt_v2(path, trust_root_path=trust)
+    envelope = json.loads(path.read_text(encoding="utf-8"))
+    path.unlink()
+    assert verify_receipt_v2_envelope(envelope, trust) == expected
+    envelope["signatures"][0]["sig"] = "A" * 86
+    with pytest.raises(EnterpriseReceiptError):
+        verify_receipt_v2_envelope(envelope, trust)

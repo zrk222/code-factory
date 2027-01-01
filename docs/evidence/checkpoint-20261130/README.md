@@ -67,7 +67,7 @@ Precision falls with the larger budget because each extra 10,000-line chunk stil
 
 **Haiku confirmation pass with function and caller context (written down before running).** The same 128 fresh findings were rerun with the whole enclosing function and up to 3 call sites found by name search (found for 84 of 128). Keeping only findings Haiku calls TP gave 59.5% precision (44–73%, 58 kept) and kept all 3 TP-backed fix findings, so the test passed. With the short snippet the same rule reached 64.1% but kept none of the 3. Caveats: only 3 fix findings decide the recall bar, and the reference labels came from labelers who saw the short snippet, not the extra context.
 
-**Fresh replication with full-context labels (pre-registered in [fresh2-prereg.md](fresh2-prereg.md)).** On 20 more unused cases from the check cohort, the same pipeline ran end to end: full-repository review (all findings from the first 10,000 lines, the top finding of each later chunk up to 50,000), Haiku confirmation with the enclosing function and call sites, and Opus and Fable labels on that same context (agreement 102/124).
+**Fresh replication with full-context labels (pre-registered in [fresh2-prereg.md](PREREGISTRATIONS.md#docs-evidence-checkpoint-20261130-fresh2-prereg-md)).** On 20 more unused cases from the check cohort, the same pipeline ran end to end: full-repository review (all findings from the first 10,000 lines, the top finding of each later chunk up to 50,000), Haiku confirmation with the enclosing function and call sites, and Opus and Fable labels on that same context (agreement 102/124).
 
 | On the 20 new cases | Findings | Precision | TP-backed fix findings (cases) |
 |---|---|---|---|
@@ -76,7 +76,7 @@ Precision falls with the larger budget because each extra 10,000-line chunk stil
 
 The test passed: precision ≥ 55% and at least 7 of 10 TP-backed fix findings kept. The one case lost had a fix finding Haiku marked UNCLEAR. Fix-hunk hit cases were 7 of 20 for the model review (13 for the changed-files review, 2 for the rules); the chunks past 10,000 lines added none on this set.
 
-**Haiku file-selection skim (pre-registered in [skim-prereg.md](skim-prereg.md)).** Haiku read a compressed outline of each repository (up to 400 candidate files, each with its path, length and up to 6 lines touching risky operations; about 18,000 tokens per repository) and ranked up to 40 files. Its picks fill the 10,000-line review budget first, then the lexical order. No advisory, fix or rule output was shown, and case ids were neutral.
+**Haiku file-selection skim (pre-registered in [skim-prereg.md](PREREGISTRATIONS.md#docs-evidence-checkpoint-20261130-skim-prereg-md)).** Haiku read a compressed outline of each repository (up to 400 candidate files, each with its path, length and up to 6 lines touching risky operations; about 18,000 tokens per repository) and ranked up to 40 files. Its picks fill the 10,000-line review budget first, then the lexical order. No advisory, fix or rule output was shown, and case ids were neutral.
 
 | Fixed file inside the review budget | Lexical | Haiku skim |
 |---|---|---|
@@ -87,7 +87,7 @@ The test passed: precision ≥ 55% and at least 7 of 10 TP-backed fix findings k
 
 The confirmation passed (+9 against a bar of +5). On the check cases, a 10,000-line review after the skim covers more fixed files than a 20,000-line lexical review (33 against 31), for one cheap Haiku call per repository. Not yet measured: whether the review then finds the fix in those extra files.
 
-**Step router, end to end (pre-registered in [router-prereg.md](router-prereg.md)).** The router chooses a model and setting per step:
+**Step router, end to end (pre-registered in [router-prereg.md](PREREGISTRATIONS.md#docs-evidence-checkpoint-20261130-router-prereg-md)).** The router chooses a model and setting per step:
 1. Skim with Haiku only when a repository has more than 10,000 in-scope lines.
 2. Run one Sonnet review.
 3. Confirm with Haiku using the enclosing function and its call sites.
@@ -106,9 +106,9 @@ The router check failed. It passed three gates:
 - confirmed precision at least 70%: 80.0%;
 - at least 15 points above the baseline: +28.8.
 
-It failed the fourth: it kept 3 of the 7 TP-backed fix findings, and the bar was 5. All four dropped findings were Haiku UNCLEAR. The skim reached the fixed file in 11 of 20 cases, the same as lexical order, so the end-to-end skim gate (+2 hit cases) also failed on this set. Measured after the fact, so not a result: Haiku FP findings were 16 FP, 0 TP and 4 UNCLEAR here, and no TP-backed fix finding was Haiku FP on fresh2 or here. Demoting only Haiku-FP findings would have kept all 7 at 88.7% (76.4% counting UNCLEAR as not TP). That rule is pre-registered for the 16 cases left in the cohort in [router-v2-prereg.md](router-v2-prereg.md). For rule alerts with a short snippet, the same demotion lost fix cases (see the router section above), so the result may not carry over.
+It failed the fourth: it kept 3 of the 7 TP-backed fix findings, and the bar was 5. All four dropped findings were Haiku UNCLEAR. The skim reached the fixed file in 11 of 20 cases, the same as lexical order, so the end-to-end skim gate (+2 hit cases) also failed on this set. Measured after the fact, so not a result: Haiku FP findings were 16 FP, 0 TP and 4 UNCLEAR here, and no TP-backed fix finding was Haiku FP on fresh2 or here. Demoting only Haiku-FP findings would have kept all 7 at 88.7% (76.4% counting UNCLEAR as not TP). That rule is pre-registered for the 16 cases left in the cohort in [router-v2-prereg.md](PREREGISTRATIONS.md#docs-evidence-checkpoint-20261130-router-v2-prereg-md). For rule alerts with a short snippet, the same demotion lost fix cases (see the router section above), so the result may not carry over.
 
-**Router v2: demote only Haiku false alarms (pre-registered in [router-v2-prereg.md](router-v2-prereg.md)).**
+**Router v2: demote only Haiku false alarms (pre-registered in [router-v2-prereg.md](PREREGISTRATIONS.md#docs-evidence-checkpoint-20261130-router-v2-prereg-md)).**
 - **What changed:** steps 1–3 stay the same. Findings Haiku calls TP or UNCLEAR form the main tier. Findings Haiku calls FP are demoted to leads and kept.
 - **Cases:** the 16 cases left in the cohort, none reviewed before. The skim put the fixed file in the budget for 15 of them, against 12 for lexical order.
 - **Labels:** blind Opus and Fable labels on the same context, agreeing on 60 of 72.
@@ -127,7 +127,7 @@ All three gates passed:
 
 The second and third margins are thin, and the set is small: 16 cases, 72 findings and 6 fix findings. Fix-hunk hit cases were 5 of 16. Across the three context-labeled sets (fresh2, e2e, these 16), 9 of 80 Haiku-FP findings were TP by agreed labels, and none was a TP-backed fix finding.
 
-**Router v2 replication on 40 Sep–Oct and overflow cases (pre-registered in [router-v2-sepoct-prereg.md](router-v2-sepoct-prereg.md); exploratory).** The rule lane was fitted on this pool, but no case in it had been model-reviewed. Cohort A is the first 40 usable cases in a seeded order. Cohort B, the next 40, is reserved for a later held-out Jev test. The pipeline was unchanged. The gates were the same, except that the fix-retention allowance scales with the number of fix findings. Opus and Fable agreed on 141 of 165 findings.
+**Router v2 replication on 40 Sep–Oct and overflow cases (pre-registered in [router-v2-sepoct-prereg.md](PREREGISTRATIONS.md#docs-evidence-checkpoint-20261130-router-v2-sepoct-prereg-md); exploratory).** The rule lane was fitted on this pool, but no case in it had been model-reviewed. Cohort A is the first 40 usable cases in a seeded order. Cohort B, the next 40, is reserved for a later held-out Jev test. The pipeline was unchanged. The gates were the same, except that the fix-retention allowance scales with the number of fix findings. Opus and Fable agreed on 141 of 165 findings.
 
 | On 40 Sep–Oct/overflow cases | Findings | Precision, agreed labels | Precision, UNCLEAR as not TP | TP-backed fix findings kept |
 |---|---|---|---|---|
@@ -138,7 +138,7 @@ The second and third margins are thin, and the set is small: 16 cases, 72 findin
 
 The replication failed. The main tier again kept every TP-backed fix finding, and the demoted leads stayed at the 25% TP ceiling. The precision gain was 5.3 points, short of the 8-point bar. On both sets, demoting only Haiku false alarms never lost a fix finding, but it bought only 5 to 9 points of precision. The confirmed sub-tier is more precise (76.1% here, 83.7% on the 16 fresh cases) but kept 7 of 9 fix findings here. The skim put the fixed file in the budget for 28 of 40 cases, against 25 for lexical order. Fix-hunk hit cases were 10 of 40.
 
-**Second review pass in reversed file order (pre-registered in [second-pass-prereg.md](second-pass-prereg.md); development evidence).**
+**Second review pass in reversed file order (pre-registered in [second-pass-prereg.md](PREREGISTRATIONS.md#docs-evidence-checkpoint-20261130-second-pass-prereg-md); development evidence).**
 - **Where the misses were:** on the 56 cases above (16 fresh, plus Sep–Oct cohort A), the fixed file was in the review set in 43 cases, but the review hit the fix in only 15. In hits, the fixed file sat at a median position of 2.5 in the review set. In misses, it sat at a median of 9, only about 2,700 lines in.
 - **The second pass:** one more Sonnet review over the same files, in reversed order, so the files the first pass read last are read first.
 - **Labels:** findings at a new line got the same context, Haiku confirmation and blind Opus and Fable labels, which agreed on 128 of 150.
@@ -206,7 +206,7 @@ The second pass moved 4 cases into the fixed file, but 3 of those 4 landed off t
 - Its finding probability ranked true findings below false ones: AUC 0.38 on the development items and 0.18 on cohort B.
 - Gates J2 and J3 are inconclusive with no decided items, and router v3 is not adopted. In this form, Jev should not be wired into the model lane.
 
-**Fresh4: a new hold-out from advisories published 2026-11-25 to 2026-12-04 (pre-registered in [fresh4-prereg.md](fresh4-prereg.md); cases in [fresh4-cases.csv](fresh4-cases.csv)).** These are 40 cases absent from every earlier pool. The test gives repositories over 10,000 lines two more 10,000-line Sonnet reviews over the next files in the same order. Opus and Fable agreed on 213 of 264 labels.
+**Fresh4: a new hold-out from advisories published 2026-11-25 to 2026-12-04 (pre-registered in [fresh4-prereg.md](PREREGISTRATIONS.md#docs-evidence-checkpoint-20261130-fresh4-prereg-md); cases in [fresh4-cases.csv](fresh4-cases.csv)).** These are 40 cases absent from every earlier pool. The test gives repositories over 10,000 lines two more 10,000-line Sonnet reviews over the next files in the same order. Opus and Fable agreed on 213 of 264 labels.
 
 | On fresh4 (40 cases) | Findings | Precision, agreed labels | Precision, UNCLEAR as not TP | Hit cases |
 |---|---|---|---|---|
@@ -221,7 +221,7 @@ The second pass moved 4 cases into the fixed file, but 3 of those 4 landed off t
 - **Selection improved, detection did not:** the fixed file entered review in 31 of 40 cases instead of 25, but none of the 6 newly covered cases gained a fix-line finding. The extended budget is not adopted.
 - **Recall on fresh advisories is much lower** than on the earlier sets: 5 of 40 against 14–15 of 40 on cohort B.
 
-**Advisory match: does any finding describe the advisory's own bug? ([advisory-match.md](advisory-match.md), exploratory).** Opus and Fable read the advisory text and each case's findings, blind to the fix and to pass. They agreed on every case.
+**Advisory match: does any finding describe the advisory's own bug? ([advisory-match.md](PREREGISTRATIONS.md#docs-evidence-checkpoint-20261130-advisory-match-md), exploratory).** Opus and Fable read the advisory text and each case's findings, blind to the fix and to pass. They agreed on every case.
 
 | Set | Fix-hunk hit cases (first → with add-on pass) | Advisory-match cases (first → with add-on pass) |
 |---|---|---|

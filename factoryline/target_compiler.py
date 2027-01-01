@@ -6,18 +6,48 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, cast
 import json
+import os
+import re
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic_ns
 
 from .app_builder import (
     _app_input,
     ScaffoldOutputExists,
     _extract_name,
-    _render_app,
+    _write_app_files,
     _staged_scaffold,
     _purpose_from_text,
 )
 from .capability_packs import target_inventory
 from .app_builder import NO_EVAL, NO_NETWORK, ssat_module, ssat_yaml, write_output_map
-from . import file_sha256 as _file_sha
+from . import (
+    ascii_compat_sha as _verification_digest,
+    compat_sha,
+    file_sha256 as _file_sha,
+)
+from .failure_guidance import explain_failure
+from .security_sensors import (
+    scan_enterprise_tree,
+    _enterprise_inventory,
+    _read_enterprise_file,
+    _MAX_ENTERPRISE_FILE_BYTES,
+    _ENTERPRISE_RULESET_SHA256,
+    scan_python_ast_ffi,
+    scan_polyglot_ffi,
+    scan_prompt_injection_and_bidi,
+    verify_abi_compatibility,
+    verify_ci_evidence_json,
+)
+from .security_sensors.library_breaches import (
+    discover_manifests,
+    evaluate_license_compliance,
+    generate_cyclonedx_sbom,
+    generate_spdx_sbom,
+    _parse_text,
+    _complete_manifest,
+)
 
 
 TARGET_SCHEMA = "factory.target.v1"
@@ -33,7 +63,6 @@ class TargetCompileError(ValueError):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
-        from .failure_guidance import explain_failure
 
         self.guidance = explain_failure(code, message)
 
@@ -75,6 +104,13 @@ def _validate_request(
         raise TargetCompileError(
             "TRIGGER_UNSUPPORTED",
             f"trigger must be one of {', '.join(SUPPORTED_TRIGGERS)}",
+        )
+
+    if hits := scan_prompt_injection_and_bidi(text, "intent"):
+        first = hits[0]
+        raise TargetCompileError(
+            "PROMPT_INJECTION_BLOCKED",
+            f"[{first['rule_id']}] {first['message']} (line {first['line']})",
         )
     _deployment_profile(target, deployment_profile)
 
@@ -170,16 +206,6 @@ def _architecture_mermaid(target: str) -> str:
     class G,C proof
     class H human
 '''
-
-
-def _drop_forge_state(root: Path, name: str) -> None:
-    """ForgeLine owns `.forge/`; a compiled target starts with no Forge run (the app renderer writes one)."""
-    state = root / ".forge" / name / "state.json"
-    if state.is_file():
-        state.unlink()
-        for directory in (state.parent, state.parent.parent):
-            if directory.is_dir() and not any(directory.iterdir()):
-                directory.rmdir()
 
 
 MOBILE_VERSION = "0.1.0"
@@ -1106,8 +1132,7 @@ def _scaffold_app_target(
     blueprint, prd_text = _app_input(
         text, source_ref, name, "nextjs-fastapi-postgres", purpose
     )
-    _render_app(blueprint, out_dir=root, prd_text=prd_text, published_dir=root)
-    _drop_forge_state(root, name)
+    _write_app_files(blueprint, out_dir=root, prd_text=prd_text)
     if target == "agent-ui":
         _write(root / "frontend" / "app" / "page.tsx", _agent_page(name))
         _write(root / "frontend" / "app" / "globals.css", _agent_css())
@@ -1191,69 +1216,27 @@ testpaths = ["tests"]
     return receipt, markers, files
 
 
-def _generate_worker(
-    root: Path,
-    name: str,
-    purpose: str,
-    text: str,
-    source_kind: str,
-    source_ref: Path | None,
-    target: str,
-) -> list[str]:
-    del source_kind, source_ref, target
-    return _scaffold_worker(root, name, purpose, text)
+def _scaffold_adapter(builder):
+    def _generate(
+        root: Path,
+        name: str,
+        purpose: str,
+        text: str,
+        source_kind: str,
+        source_ref: Path | None,
+        target: str,
+    ) -> list[str]:
+        del source_kind, source_ref, target
+        return builder(root, name, purpose, text)
+
+    return _generate
 
 
-def _generate_cli(
-    root: Path,
-    name: str,
-    purpose: str,
-    text: str,
-    source_kind: str,
-    source_ref: Path | None,
-    target: str,
-) -> list[str]:
-    del source_kind, source_ref, target
-    return _scaffold_cli(root, name, purpose, text)
-
-
-def _generate_api(
-    root: Path,
-    name: str,
-    purpose: str,
-    text: str,
-    source_kind: str,
-    source_ref: Path | None,
-    target: str,
-) -> list[str]:
-    del source_kind, source_ref, target
-    return _scaffold_api(root, name, purpose, text)
-
-
-def _generate_mcp(
-    root: Path,
-    name: str,
-    purpose: str,
-    text: str,
-    source_kind: str,
-    source_ref: Path | None,
-    target: str,
-) -> list[str]:
-    del source_kind, source_ref, target
-    return _scaffold_mcp(root, name, purpose, text)
-
-
-def _generate_mobile(
-    root: Path,
-    name: str,
-    purpose: str,
-    text: str,
-    source_kind: str,
-    source_ref: Path | None,
-    target: str,
-) -> list[str]:
-    del source_kind, source_ref, target
-    return _scaffold_mobile(root, name, purpose, text)
+_generate_worker = _scaffold_adapter(_scaffold_worker)
+_generate_cli = _scaffold_adapter(_scaffold_cli)
+_generate_api = _scaffold_adapter(_scaffold_api)
+_generate_mcp = _scaffold_adapter(_scaffold_mcp)
+_generate_mobile = _scaffold_adapter(_scaffold_mobile)
 
 
 def _generate_application(
@@ -1350,6 +1333,7 @@ def _compile(
                 staging, resolved_name, target, manifest, source_sha256
             )
             markers.extend(proof_markers)
+            verified_receipt = _check_staging(staging, text, source_ref, receipt)
     except ScaffoldOutputExists as error:
         raise TargetCompileError(
             "OUTPUT_EXISTS", str(error).partition(": ")[2]
@@ -1362,9 +1346,7 @@ def _compile(
         "out_dir": str(destination),
         "files": files,
         "receipt": str(destination / ".factory" / "target-compile-receipt.json"),
-        "receipt_sha256": _file_sha(
-            destination / ".factory" / "target-compile-receipt.json"
-        ),
+        "receipt_sha256": verified_receipt,
         "output_map": str(destination / str(receipt["output_map"]["path"])),
         "output_map_sha256": receipt["output_map"]["sha256"],
         "markers": markers,
@@ -1434,3 +1416,580 @@ def create_target_from_prd(
         source_sha256=sha256(source_bytes).hexdigest(),
         deployment_profile=deployment_profile,
     )
+
+
+def _target_inventory(root):
+    packages, errors, pins = [], [], {}
+    for manifest in discover_manifests(root, brief=True):
+        relative = manifest.relative_to(root).as_posix()
+        try:
+            data = manifest.read_bytes()
+            name = manifest.name.lower()
+            text = data.decode("utf-8-sig")
+            entries = _parse_text(name, text)
+            if not entries or not _complete_manifest(name, text, len(entries)):
+                raise ValueError("incomplete dependency inventory")
+            pins[relative] = sha256(data).hexdigest()
+            for eco, package, version in entries:
+                packages.append(
+                    {
+                        "ecosystem": eco,
+                        "name": package,
+                        "version": version,
+                        "status": "PINNED" if version else "UNPINNED",
+                    }
+                )
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            errors.append({"manifest": relative, "error": str(exc)})
+    return packages, errors, pins
+
+
+def _target_abi(baseline, candidate, required, built, reasons):
+    if baseline is not None and candidate is None:
+        reasons.append("missing_candidate_abi")
+    if candidate is not None and baseline is None:
+        reasons.append("missing_baseline_abi")
+    if baseline is None or candidate is None:
+        if not required:
+            return None
+        baseline, candidate = {}, {}
+    return verify_abi_compatibility(
+        baseline, candidate, required_targets=required, built_targets=built
+    )
+
+
+def _target_licenses(packages, package_licenses, project_license, manifest_errors):
+    licenses = package_licenses or []
+    licensed = {row.get("name") for row in licenses}
+    missing = sorted({pkg["name"] for pkg in packages} - licensed)
+    license_check = evaluate_license_compliance(
+        licenses, project_license=project_license
+    )
+    if not any((packages, licenses, manifest_errors)):
+        license_check["verdict"] = "NOT_APPLICABLE"
+    elif (missing or manifest_errors) and license_check["verdict"] == "PASS":
+        license_check["verdict"] = "INCOMPLETE"
+    return license_check, missing
+
+
+def _target_verdict(scan, license_check, abi, reasons):
+    results = [scan["verdict"]]
+    if license_check["verdict"] != "NOT_APPLICABLE":
+        results.append(license_check["verdict"])
+    if abi is not None:
+        results.append(abi["verdict"])
+    if "BLOCK" in results or scan["findings"]:
+        return "BLOCK"
+    if reasons or any(result != "PASS" for result in results):
+        return "INCOMPLETE"
+    return "PASS"
+
+
+_RECEIPT = ".factory/target-compile-receipt.json"
+_OUTPUT_MAP = "docs/CODE_FACTORY_OUTPUT_MAP.md"
+_REPLAY_CACHE = {}
+
+
+def _bound_output(root, name):
+    path = root / name
+    relative = path.resolve(strict=True).relative_to(root).as_posix()
+    if relative != name or not path.is_file():
+        raise ValueError("unsafe target artifact")
+    return path
+
+
+def _check_artifacts(root, original=None):
+    """Hash the output map's files independently of the compiler receipt."""
+    root = root.resolve(strict=True)
+    index = _bound_output(root, _OUTPUT_MAP).read_bytes()
+    names = re.findall(r"^- `([^`]+)`\r?$", index.decode("utf-8"), re.M)
+    names.remove(_RECEIPT)
+    files = {n: _file_sha(_bound_output(root, n)) for n in names}
+    data = _bound_output(root, "target_manifest.json").read_bytes()
+    manifest = json.loads(data)
+    source = manifest["intent"]["source_sha256"]
+    raw = _bound_output(root, _RECEIPT).read_bytes()
+    receipt = json.loads(raw)
+    if not all(
+        (
+            len(files) == len(names),
+            files == receipt["files"],
+            sha256(data).hexdigest()
+            == files["target_manifest.json"]
+            == receipt["manifest_sha256"],
+            sha256(index).hexdigest() == files[_OUTPUT_MAP],
+            receipt["output_map"] == dict(path=_OUTPUT_MAP, sha256=files[_OUTPUT_MAP]),
+            receipt["schema"] == COMPILE_RECEIPT_SCHEMA,
+            manifest["schema"] == TARGET_SCHEMA,
+            receipt["target_kind"] == manifest["target_kind"],
+            receipt["name"] == manifest["name"],
+            source == receipt["source_sha256"],
+            re.fullmatch("[a-f0-9]{64}", source),
+            f"Source SHA-256: `{source}`" in index.decode("utf-8"),
+            original is None or source == original,
+        )
+    ):
+        raise ValueError("target artifact mismatch")
+    return sha256(raw).hexdigest()
+
+
+def _receipt_digest(receipt):
+    text = json.dumps(receipt, indent=2, sort_keys=True) + "\n"
+    return sha256(text.replace("\n", os.linesep).encode()).hexdigest()
+
+
+def _check_staging(root, text, source_ref, receipt):
+    try:
+        source = (
+            _file_sha(source_ref) if source_ref else sha256(text.encode()).hexdigest()
+        )
+        pin = _check_artifacts(root, source)
+        found = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+        if found == set(receipt["files"]) | {_RECEIPT} and pin == _receipt_digest(
+            receipt
+        ):
+            return pin
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        pass
+    raise TargetCompileError(
+        "TARGET_EVIDENCE_DRIFT", "Compiled inputs or outputs changed."
+    )
+
+
+def _replay_file(rel, lang, data, digest):
+    """Only private content-bound digests are reusable. Never consult scan results."""
+    key = (_ENTERPRISE_RULESET_SHA256, rel, lang, digest)
+    if (prior := _REPLAY_CACHE.get(key)) is not None:
+        return prior
+    text = data.decode("utf-8-sig")
+    if "\0" in text:
+        raise ValueError("binary source")
+    rows = scan_prompt_injection_and_bidi(text, rel)
+    if lang == "python":
+        rows.extend(scan_python_ast_ffi(text, rel))
+    elif lang in {"rust", "go", "c_cpp", "ts_js"}:
+        rows.extend(scan_polyglot_ffi(text, lang, rel))
+    rows.sort(key=lambda row: (row["line"], row["rule_id"]))
+    result = _verification_digest(rows) if rows else ""
+    if len(_REPLAY_CACHE) >= 4096:
+        _REPLAY_CACHE.pop(next(iter(_REPLAY_CACHE), None), None)
+    _REPLAY_CACHE[key] = result
+    return result
+
+
+def _replay_inputs(root, limit, expected):
+    """Reopen original bytes and run the deterministic rules without a prior verdict."""
+    targets, truncated, links, errors = _enterprise_inventory(root, limit)
+    if not targets or truncated or links or errors:
+        raise ValueError("incomplete inventory")
+    sources, findings = [], {}
+    for rel, lang, path in targets:
+        data = _read_enterprise_file(path)
+        if data is None or len(data) > _MAX_ENTERPRISE_FILE_BYTES:
+            raise ValueError("oversized source")
+        digest = sha256(data).hexdigest()
+        sources.append((rel, digest))
+        if hit := _replay_file(rel, lang, data, digest):
+            findings[rel] = hit
+    manifests = {
+        m.relative_to(root).as_posix(): _file_sha(m)
+        for m in discover_manifests(root, brief=True)
+    }
+    bound = expected is not None or any(
+        os.path.lexists(root / p) for p in (_RECEIPT, "target_manifest.json")
+    )
+    receipt = _check_artifacts(root) if bound else None
+    if expected is not None and expected != receipt:
+        raise ValueError("receipt drift")
+    return compat_sha(sorted(sources)), manifests, findings, receipt
+
+
+def _verify_replay(root, limit, scan, manifests, expected, reasons):
+    try:
+        sources, pins, hits, receipt = _replay_inputs(root, limit, expected)
+        grouped = {}
+        for row in scan["findings"]:
+            grouped.setdefault(row["uri"], []).append(row)
+        original = {k: _verification_digest(v) for k, v in grouped.items()}
+        observed = scan.get("source_inventory_sha256"), manifests, original
+        metadata = "workers disk_cache_hits invalid_cache_entries elapsed_ms files_per_sec scan_sha256".split()
+        digest = compat_sha({k: v for k, v in scan.items() if k not in metadata})
+        if (sources, pins, hits) == observed and scan.get("scan_sha256") == digest:
+            return {
+                "state": "MATCH",
+                "inputs_sha256": _verification_digest([sources, pins, hits, receipt]),
+                "compile_receipt_sha256": receipt,
+            }
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+        pass
+    reasons.append("independent_verification_incomplete")
+    return {"state": "INCOMPLETE"}
+
+
+def verify_compiled_target(
+    out_dir: Path | str,
+    *,
+    baseline_abi: dict[str, str] | None = None,
+    candidate_abi: dict[str, str] | None = None,
+    required_targets: list[str] | None = None,
+    built_targets: list[str] | None = None,
+    project_license: str = "MIT",
+    package_licenses: list[dict[str, str]] | None = None,
+    max_files: int = 50_000,
+    expected_receipt_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Run fast static/FFI/BiDi/prompt-injection, SBOM/license, and ABI checks on a compiled target."""
+    root = Path(out_dir).resolve()
+    if not root.is_dir():
+        raise TargetCompileError(
+            "TARGET_DIR_MISSING", f"target directory not found: {root}"
+        )
+    # A project-supplied cache cannot attest to its own contents.
+    abi_inputs = baseline_abi, candidate_abi, required_targets, built_targets
+    declared = (*abi_inputs, project_license, package_licenses)
+    original_inputs = _verification_digest(declared)
+    tree_scan = scan_enterprise_tree(root, max_files=max_files)
+    findings = tree_scan["findings"]
+    packages, manifest_errors, pins = _target_inventory(root)
+    inventory = {"checked": packages, "breaches": []}
+    sbom_cdx = generate_cyclonedx_sbom(inventory, project_name=root.name)
+    sbom_spdx = generate_spdx_sbom(inventory, project_name=root.name)
+    license_check, missing = _target_licenses(
+        packages, package_licenses, project_license, manifest_errors
+    )
+    reasons = list(tree_scan["incomplete_reasons"])
+    abi_check = _target_abi(*abi_inputs, reasons)
+    if manifest_errors:
+        reasons.append("manifest_parse_errors")
+    if missing:
+        reasons.append("missing_package_licenses")
+    if any(pkg["status"] == "UNPINNED" for pkg in packages):
+        reasons.append("unpinned_dependencies")
+    if license_check["verdict"] == "INCOMPLETE":
+        reasons.append("unknown_licenses")
+    replay = _verify_replay(
+        root, max_files, tree_scan, pins, expected_receipt_sha256, reasons
+    )
+    if _verification_digest(declared) != original_inputs:
+        reasons.append("declared_input_drift")
+        replay["state"] = "INCOMPLETE"
+    verdict = _target_verdict(tree_scan, license_check, abi_check, reasons)
+    core = {
+        "schema": "factory.target-verification.v1",
+        "verdict": verdict,
+        "scan_verdict": tree_scan["verdict"],
+        "files_scanned": tree_scan["files_scanned"],
+        "source_inventory_sha256": tree_scan.get("source_inventory_sha256"),
+        "manifest_sha256": pins,
+        "unlicensed_packages": missing,
+        "scope": "static_source_and_declared_inputs",
+        "build_execution_verified": False,
+        "release_approval": False,
+        "declared_inputs_sha256": original_inputs,
+        "independent_verification": replay,
+        "cyclonedx_sha256": _verification_digest(sbom_cdx),
+        "spdx_sha256": _verification_digest(sbom_spdx),
+        **{
+            k: tree_scan[k]
+            for k in "files_skipped unreadable_files oversized_files binary_files skipped_symlinks".split()
+        },
+        "incomplete_reasons": reasons,
+        "manifest_errors": manifest_errors,
+        "finding_count": len(findings),
+        "findings": findings,
+        "manifests": sorted([*pins, *(error["manifest"] for error in manifest_errors)]),
+        "sbom": {
+            "cyclonedx_components": len(sbom_cdx["components"]),
+            "spdx_packages": len(sbom_spdx["packages"]),
+        },
+        "license_compliance": license_check,
+        "abi": abi_check,
+    }
+    return {
+        **core,
+        "cyclonedx": sbom_cdx,
+        "spdx": sbom_spdx,
+        "verification_sha256": _verification_digest(core),
+    }
+
+
+def _verify_enterprise_ci(root: Path, evidence: Path) -> None:
+    """Read declared licenses, generate both SBOMs and require complete target evidence."""
+    policy = root / ".cf-licenses.json"
+    licenses = None
+
+    def read_policy():
+        if os.path.lexists(policy):
+            return _bound_output(root.resolve(), policy.name).read_bytes()
+
+    previous = read_policy()
+    if previous is not None:
+        licenses = json.loads(previous.decode("utf-8"))
+        if not isinstance(licenses, list) or not all(
+            isinstance(row, dict) for row in licenses
+        ):
+            raise ValueError("expected an array of license declarations")
+    report = verify_compiled_target(root, package_licenses=licenses)
+    if read_policy() != previous:
+        raise ValueError("license declarations changed")
+    payload = json.dumps(report).encode()
+    evidence.write_bytes(payload)
+    actual = evidence.read_bytes()
+    if actual != payload:
+        raise ValueError("enterprise evidence changed")
+    core = json.loads(actual)
+    pin = core.pop("verification_sha256", None)
+    for kind in ("cyclonedx", "spdx"):
+        if _verification_digest(core.pop(kind, None)) != core.get(kind + "_sha256"):
+            raise ValueError("SBOM evidence changed")
+    if pin != _verification_digest(core):
+        raise ValueError("verification evidence changed")
+    verify_ci_evidence_json(evidence, label="enterprise source and SBOM")
+
+
+_BLOOD_OUTPUT = ("wasm", "native")
+_BLOOD_VERSION = "0.0.25"
+
+
+def _blood_project(root, dest=None):
+    """Snapshot a standalone package. No inherited workspace or build products."""
+    from .repo_coordination import is_workspace_link
+
+    def failed(error):
+        raise error
+
+    sources = {}
+    total = 0
+    for base, dirs, files in os.walk(root, onerror=failed):
+        dirs[:] = [d for d in dirs if d not in {".git", ".factory", ".blood"}]
+        if any(is_workspace_link(Path(base) / name) for name in dirs):
+            raise TargetCompileError(
+                "BLOOD_LINK", "Linked directories are unsupported."
+            )
+        for name in files:
+            if not name.endswith(".blood") and name != "package.lock":
+                continue
+            file = Path(base) / name
+            if is_workspace_link(file) or not file.is_file():
+                raise TargetCompileError(
+                    "BLOOD_LINK", "Expected a regular source file."
+                )
+            rel = file.relative_to(root).as_posix()
+            with file.open("rb") as stream:
+                raw = stream.read(8_000_001)
+            total += len(raw)
+            _blood_source_limit(len(sources), len(raw), total)
+            sources[rel] = sha256(raw).hexdigest()
+            if dest:
+                (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+                (dest / rel).write_bytes(raw)
+    if "package.blood" not in sources or "workspace.blood" in sources:
+        raise TargetCompileError(
+            "BLOOD_PACKAGE", "Select a standalone package.blood directory."
+        )
+    return sources
+
+
+def _blood_source_limit(count, size, total):
+    if count >= 4096 or size > 8_000_000 or total > 64_000_000:
+        raise TargetCompileError(
+            "BLOOD_LIMIT", "Package exceeds the source snapshot limits."
+        )
+
+
+def _blood_check_tool(compiler, pin):
+    if not compiler.is_absolute() or not compiler.is_file() or compiler.is_symlink():
+        raise TargetCompileError(
+            "BLOOD_TOOL", "Use an absolute path to a trusted Blood compiler."
+        )
+    if not re.fullmatch("[a-f0-9]{64}", pin) or _file_sha(compiler) != pin:
+        raise TargetCompileError(
+            "BLOOD_PIN", "Compiler digest does not match the supplied SHA-256."
+        )
+
+
+def _blood_invoke(tool, args, work, deadline_ns):
+    from .assembly_process import run_cli_detailed
+
+    remaining_ns = deadline_ns - monotonic_ns()
+    if remaining_ns <= 0:
+        raise TargetCompileError("BLOOD_TIMEOUT", "Compilation deadline reached.")
+    allowed = {
+        "PATH",
+        "SYSTEMROOT",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "HOME",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "PATHEXT",
+        "INCLUDE",
+        "LIB",
+        "LIBPATH",
+        "SDKROOT",
+        "BLOOD_CC",
+        "BLOOD_WASM_LD",
+    }
+    env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
+    result = run_cli_detailed(
+        str(tool),
+        args,
+        work,
+        env={**env, "BLOOD_TOOLCHAIN": "local"},
+        timeout=remaining_ns / 1_000_000_000,
+        max_stream_bytes=1_048_576,
+    )
+    if not (
+        result.get("ok")
+        and result.get("cleanup_confirmed")
+        and result.get("streams_closed")
+        and result.get("exit_code") == 0
+    ):
+        raise TargetCompileError(
+            "BLOOD_COMMAND",
+            f"Step {args[0]} failed or cleanup was incomplete (exit {result.get('exit_code')}).",
+        )
+    return result["stdout"]
+
+
+def _blood_preflight(tool, work, deadline_ns):
+    version = _blood_invoke(tool, ["--version"], work, deadline_ns).decode().strip()
+    if version.split()[:2] != ["blood", _BLOOD_VERSION]:
+        raise TargetCompileError("BLOOD_VERSION", "Use Blood " + _BLOOD_VERSION + ".")
+    try:
+        checked = json.loads(
+            _blood_invoke(tool, ["--json", "check"], work, deadline_ns)
+        )
+    except (ValueError, UnicodeError) as exc:
+        raise TargetCompileError(
+            "BLOOD_DIAGNOSTICS", "Cannot verify compiler response."
+        ) from exc
+    if (
+        not isinstance(checked, dict)
+        or checked.get("ok") is not True
+        or checked.get("diagnostics") != []
+    ):
+        raise TargetCompileError(
+            "BLOOD_DIAGNOSTICS", "Resolve compiler diagnostics first."
+        )
+
+
+def _blood_build(kind, tool, entry, work, stage, deadline_ns):
+    native = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
+    output = stage / ("module.wasm" if kind == "wasm" else "module" + native)
+    flags = (
+        ["--target", "wasm32-unknown-unknown", "--opt", "z"]
+        if kind == "wasm"
+        else ["--opt", "2"]
+    )
+    args = ["build", entry, "--emit", "cdylib", "--release", *flags]
+    _blood_invoke(tool, [*args, "-o", str(output)], work, deadline_ns)
+    if (
+        output.is_symlink()
+        or not output.is_file()
+        or not 8 <= output.stat().st_size <= 128_000_000
+    ):
+        raise TargetCompileError(
+            "BLOOD_ARTIFACT", "Missing or invalid compiler output."
+        )
+    with output.open("rb") as stream:
+        header = stream.read(8)
+    magic = {"win32": b"MZ", "darwin": b"\xcf\xfa\xed\xfe"}.get(
+        sys.platform, b"\x7fELF"
+    )
+    if not header.startswith(b"\0asm\x01\0\0\0" if kind == "wasm" else magic):
+        raise TargetCompileError(
+            "BLOOD_FORMAT", "Artifact header did not match its target."
+        )
+    return {
+        "name": output.name,
+        "sha256": _file_sha(output),
+        "bytes": output.stat().st_size,
+        "argv": args,
+    }
+
+
+def _blood_outputs(target, tool, entry, work, stage, deadline_ns):
+    from concurrent.futures import ThreadPoolExecutor
+
+    kinds = ("native", "wasm") if target == "both" else (target,)
+    if any(kind not in _BLOOD_OUTPUT for kind in kinds):
+        raise TargetCompileError("BLOOD_TARGET", "Use native, wasm or both.")
+    if len(kinds) == 1:
+        return {target: _blood_build(target, tool, entry, work, stage, deadline_ns)}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = {
+            k: pool.submit(_blood_build, k, tool, entry, work, stage, deadline_ns)
+            for k in kinds
+        }
+        return {k: job.result() for k, job in jobs.items()}
+
+
+def compile_blood_target(
+    out_dir,
+    *,
+    project,
+    entry,
+    compiler,
+    compiler_sha256,
+    target="wasm",
+    trust_project=False,
+):
+    """Explicitly compile a trusted standalone Blood package. Never load its output."""
+
+    if trust_project is not True:
+        raise TargetCompileError(
+            "BLOOD_TRUST", "Review the package and pass --trust-project to compile."
+        )
+    if not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", entry, re.ASCII):
+        raise TargetCompileError(
+            "BLOOD_ENTRY", "Use a qualified entry such as app.preview."
+        )
+    tool = Path(compiler)
+    _blood_check_tool(tool, compiler_sha256)
+    root = Path(project).resolve(strict=True)
+    deadline_ns = monotonic_ns() + 90_000_000_000
+    with (
+        _staged_scaffold(Path(out_dir), "blood") as stage,
+        TemporaryDirectory(prefix="cf-blood-") as tmp,
+    ):
+        work = Path(tmp).resolve()
+        sources = _blood_project(root, work)
+        _blood_preflight(tool, work, deadline_ns)
+        artifacts = _blood_outputs(target, tool, entry, work, stage, deadline_ns)
+        _blood_check_tool(tool, compiler_sha256)
+        if sources != _blood_project(root) or sources != _blood_project(work):
+            raise TargetCompileError(
+                "BLOOD_DRIFT", "Package inputs changed during compilation."
+            )
+        report = {
+            "schema": "factory.blood-build.v1",
+            "scope": "compile_only",
+            "compiler_version": _BLOOD_VERSION,
+            "compiler_sha256": compiler_sha256,
+            "sources": sources,
+            "artifacts": artifacts,
+            "entry": entry,
+            "runtime_verified": False,
+            "release_approval": False,
+        }
+        report["receipt_sha256"] = _verification_digest(report)
+        _write_json(stage / "receipt.json", report)
+        _verify_blood_outputs(stage, report)
+    return report
+
+
+def _verify_blood_outputs(stage, report):
+    try:
+        if _file_sha(_bound_output(stage, "receipt.json")) != _receipt_digest(report):
+            raise ValueError
+        for artifact in report["artifacts"].values():
+            path = _bound_output(stage, artifact["name"])
+            actual = _file_sha(path), path.stat().st_size
+            if actual != (artifact["sha256"], artifact["bytes"]):
+                raise ValueError
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        raise TargetCompileError("BLOOD_DRIFT", "Built artifact changed.") from exc

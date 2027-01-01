@@ -585,6 +585,34 @@ to its source and execution evidence.
 Pass the coordinator's `review-envelope.json` to `--attestation` and
 its `invocation-envelope.json` to `--invocation`.
 
+The checked-in keyless coordinator pins `authorize` and `review` to the
+qualification sample. A different workspace needs an independently provisioned
+coordinator and reviewer bound to its exact inventory, manifest and images.
+Do not reuse qualification receipts for a release candidate.
+
+#### Owner dispatch for a Windows static worker
+
+Review the captured candidate, tool manifest, profile, rules and controls on
+the operator machine. The JavaScript positive fixture at
+`tests/fixtures/deep-adapters/javascript-control.js` and negative fixture under
+`deploy/deep-adapters/controls/` stay outside the scanner's default test
+exclusions. Require one positive match and zero negative and disabled-rule
+matches. These controls exercise a single rule.
+
+To authorize one canonical `factory.deep-execution.local-static.v1` manifest,
+pin the three workflow identities above to the protected main SHA. Use one
+lane named `windows-static`. The repository owner can dispatch
+`deep-audit-keyless-coordinator.yml` on main with `operation=authorize-local`
+and `local_pins=MAIN_SHA:CANDIDATE_SHA256:MANIFEST_SHA256:RUNNER_SHA256`.
+Use the SHA-256 of the canonical lane `runner_binding` for the last field.
+Only send those hashes. Keep local paths and the manifest on the operator host.
+
+Download the authorization from that run and compare the pins independently.
+Check it with `factory adopt --verify-workers CONFIG` before execution. The
+grant lasts 59 minutes. Recompute pins and dispatch again after changes or
+expiry. This operation cannot authorize container images, issue review
+evidence, approve release or certify language coverage.
+
 ### Adapter evidence contract
 
 The worker endpoint is implemented in `factoryline.deep_audit_io.adapter_main`.
@@ -646,10 +674,13 @@ Unsupported native output remains incomplete until a reviewed parser supports it
 
 - Scan completion remains `INCOMPLETE` pending specialty review, even if all
   worker bundles are structurally accepted.
-- Review re-normalizes native bundles, verifies signatures/current candidate,
-  reconciles reviewer findings and gaps, and can yield `BLOCKED`, `INCOMPLETE` or
-  `READY_FOR_HUMAN_REVIEW`. It reports `COORDINATOR_ATTESTED`, without claiming a
-  signature from a model provider. High/critical findings block an ACCEPT response.
+- Review verifies the signatures, current candidate and event chain, then
+  reconciles the recorded action counts against the manifest and terminal
+  events. A broken event chain fails integrity verification. Missing actions,
+  stale counts or gaps prevent `READY_FOR_HUMAN_REVIEW`. High or critical
+  native or reviewer findings take precedence and return `BLOCKED` even on
+  an incomplete run. Sink-coverage leads remain separate. The result reports
+  `COORDINATOR_ATTESTED` without claiming a model provider signature.
 - Every outcome retains `authority: none` and `release_approval: false`.
 - Event-chain checks detect local corruption; self-hashes are not authentication.
   MCP `factory.deep_audit_status` accepts an optional `run_id` to expose progress

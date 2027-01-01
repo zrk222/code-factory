@@ -25,9 +25,132 @@ from .runtime_audit_common import (
     validate_production_mutation_origins,
     validate_production_mutation_trial,
 )
+from .runtime_audit_common import require_digest
 
 MAX_OUTPUT = 8 * 1024 * 1024
 _GO_OFFLINE_BINARY = "/usr/local/go/bin/go"
+
+
+LANGUAGES = {
+    "python": ".py .pyi",
+    "javascript": ".js .jsx .mjs .cjs",
+    "typescript": ".ts .tsx .mts .cts",
+    "java": ".java",
+    "kotlin": ".kt .kts",
+    "go": ".go",
+    "rust": ".rs",
+    "swift": ".swift",
+    "c": ".c .h",
+    "cpp": ".cpp .cc .cxx .hpp",
+    "csharp": ".cs",
+    "ruby": ".rb .erb .gemspec",
+    "php": ".php .phtml",
+    "shell": ".sh .bash .zsh",
+    "powershell": ".ps1 .psm1 .psd1",
+    "web": ".html .htm .vue .svelte .css .scss",
+    "configuration": ".json .jsonc .yml .yaml .toml .ini .cfg .xml .gradle .tf .tfvars .properties .csproj .props .targets .sln .slnx .qls",
+    "dependency": ".lock .sum .dll .jar",
+    "archive": ".gz",
+    "batch": ".bat .cmd",
+    "codeql": ".ql .qll",
+    "source-fixture": ".fixture",
+    "patch": ".patch .diff",
+    "notebook": ".ipynb",
+    "data": ".md .rst .txt .adoc .csv .tsv .png .jpg .jpeg .gif .ico .webp .pdf .woff .woff2 .ttf .mp4 .wav .mp3",
+    "document-code": ".svg .mdc",
+    "structured-data": ".jsonl .sarif .cff",
+    "log": ".log",
+}
+LANGUAGE_BY_SUFFIX = {
+    ext: lang for lang, group in LANGUAGES.items() for ext in group.split()
+}
+DATA_BASENAMES = frozenset(
+    "license license-apache license-mit sha256sums notice authors codeowners "
+    ".gitignore .gitattributes .dockerignore .editorconfig".split()
+)
+DEPENDENCY_BASENAMES = frozenset(
+    "requirements.txt poetry.lock uv.lock package-lock.json yarn.lock go.mod go.sum cargo.lock packages.config packages.lock.json".split()
+)
+
+
+_SHEBANG_EXECUTABLE = re.compile(
+    rb"(?P<python>python(?:[23](?:\.[0-9]+)?)?)|(?P<javascript>node(?:js)?)|"
+    rb"(?P<php>php)|(?P<ruby>ruby)|(?P<swift>swift)|(?P<kotlin>kotlinc?)|"
+    rb"(?P<powershell>(?:pwsh|powershell)(?:\.exe)?)|"
+    rb"(?P<shell>sh|bash|dash|ash|ksh|zsh)"
+)
+
+
+def _interpreter_language(first: bytes) -> str:
+    """Recognize the explicit executable in a direct or simple env shebang."""
+    directive = first[2:].removesuffix(b"\r").strip(b" \t")
+    if not directive.startswith(b"/") or b"\0" in directive or b"\r" in directive:
+        return "unknown"
+    command, *args = re.split(rb"[ \t]+", directive, maxsplit=3)
+    if command.rsplit(b"/", 1)[-1] == b"env":
+        if len(args) == 1:
+            command = args[0]
+        elif args and args[0] == b"-S":
+            command = args[1]
+        else:
+            return "unknown"
+        # env -S can change the executable through expansion, quoting or escaping.
+        if not re.fullmatch(rb"[A-Za-z0-9_./+-]+", command):
+            return "unknown"
+    match = _SHEBANG_EXECUTABLE.fullmatch(command.rsplit(b"/", 1)[-1])
+    return match.lastgroup if match else "unknown"
+
+
+def source_language(name: str, raw: bytes) -> str:
+    """Classify a source by path or first bytes."""
+    path = Path(name)
+    suffix, base = path.suffix.lower(), path.name.lower()
+    if base in {"dockerfile", "makefile", "justfile", "procfile"}:
+        return "configuration"
+    if base in DEPENDENCY_BASENAMES:
+        return "dependency"
+    if raw.startswith(b"#!"):
+        line_end = raw.find(b"\n")
+        return _interpreter_language(raw if line_end < 0 else raw[:line_end])
+    if base.endswith(".sqlite.sql") or base in {
+        ".npmrc",
+        ".vscodeignore",
+        "manifest.in",
+        "env.example",
+    }:
+        return "configuration"
+    if base in DATA_BASENAMES:
+        return "data"
+    web = re.match(rb"(?i)[\s\xef\xbb\xbf]*<!doctype html\b", raw[:82])
+    other = "web" if web else "unknown"
+    return LANGUAGE_BY_SUFFIX.get(suffix, "ruby" if base == "gemfile" else other)
+
+
+def git_inventory_names(
+    root: Path, tracked: bool, *, ignored: bool = False, pathspecs: tuple[str, ...] = ()
+) -> set[str]:
+    """List Git paths relative to root, rejecting partial, timed-out or truncated output."""
+    with tempfile.TemporaryDirectory(prefix="factory-inventory-") as scratch:
+        output = Path(scratch) / "paths"
+        argv = ["git", "-c", "core.fsmonitor=false", "ls-files", "-z"]
+        argv += ["--cached"] if tracked else ["--others", "--exclude-standard"]
+        if ignored:
+            argv += ["--ignored"]
+        if pathspecs:
+            argv.extend(["--", *pathspecs])
+        facts = run_bounded_command(
+            argv, root, 5 if pathspecs else 30, Path(scratch), stdout_path=output
+        )
+        if (
+            facts["exit_code"] != 0
+            or facts["timed_out"]
+            or facts["output_limit_exceeded"]
+            or not facts["cleanup_confirmed"]
+        ):
+            raise OSError("Git inventory failed or exceeded bounds")
+        return set(output.read_bytes().decode("utf-8", errors="strict").split("\0")) - {
+            ""
+        }
 
 
 def _offline_go_roots(source: Path) -> list[Path]:
@@ -394,7 +517,10 @@ def _facts() -> dict:
 
 
 def _environment(scratch: Path, *, swift_sdk: Path | None = None) -> dict[str, str]:
+    # PYTEST_DISABLE_PLUGIN_AUTOLOAD is the operator's opt-out of installed
+    # pytest plugins; without it each child imports every one (seconds each).
     allowed = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LANG", "LC_ALL"}
+    allowed.add("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
     environment = {
         key: value for key, value in os.environ.items() if key.upper() in allowed
     }
@@ -413,6 +539,15 @@ def _environment(scratch: Path, *, swift_sdk: Path | None = None) -> dict[str, s
     )
     if swift_sdk is not None:
         environment["SDKROOT"] = str(swift_sdk)
+        if os.name == "nt":
+            # SwiftPM needs the configured MSVC and Windows SDK import libraries.
+            library_paths = [
+                str(path)
+                for path in map(Path, os.environ.get("LIB", "").split(os.pathsep))
+                if path.is_absolute() and path.is_dir()
+            ]
+            if library_paths:
+                environment["LIB"] = os.pathsep.join(library_paths)
     return environment
 
 
@@ -652,6 +787,37 @@ def _stream_facts(facts: dict, streams: dict[str, tuple[str, int]]) -> None:
         facts[f"{name}_bytes"] = size
 
 
+def _add_windows_compiler_paths(environment: dict[str, str]) -> None:
+    for key in (
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+        "ALLUSERSPROFILE",
+    ):
+        directory = Path(os.environ.get(key, ""))
+        if directory.is_absolute() and directory.is_dir():
+            environment[key] = str(directory)
+
+
+def _command_environment(
+    scratch, swift_sdk, argv, windows_compiler_discovery, go_cache, native_environment
+):
+    environment = _environment(scratch, swift_sdk=swift_sdk)
+    if (
+        windows_compiler_discovery
+        and os.name == "nt"
+        and argv
+        and Path(argv[0]).stem.lower() in {"clang", "clang++"}
+    ):
+        _add_windows_compiler_paths(environment)
+    if go_cache is not None:
+        environment["GOCACHE"] = str(go_cache)
+        environment["LOCALAPPDATA"] = environment["HOME"]
+    if native_environment is not None:
+        environment.update(native_environment)
+    return environment
+
+
 def run_bounded_command(
     argv: list[str],
     cwd: Path,
@@ -665,7 +831,9 @@ def run_bounded_command(
     go_cache: Path | None = None,
     artifact_tree: Path | None = None,
     tool_context: dict | None = None,
+    native_barrier: threading.Barrier | None = None,
     swift_sdk: Path | None = None,
+    windows_compiler_discovery: bool = False,
 ) -> dict:
     """Hash streams without retaining logs; terminate on timeout/output overflow."""
     facts = _facts()
@@ -684,6 +852,8 @@ def run_bounded_command(
             tool_context, argv, cwd, scratch, deadline=started + timeout_seconds
         )
         artifact_tree = _native_artifact_tree(tool_context, artifact_tree)
+        if native_barrier is not None:
+            artifact_tree["barrier"] = native_barrier
     capture, stderr_capture = _open_capture_files(stdout_path, stderr_path)
     # Start the budget before process creation and stream setup. Those steps
     # must not create unmeasured runtime outside the signed timeout.
@@ -695,12 +865,14 @@ def run_bounded_command(
             "E_NATIVE_BUDGET", "native preflight exhausted deadline"
         )
     try:
-        environment = _environment(scratch, swift_sdk=swift_sdk)
-        if go_cache is not None:
-            environment["GOCACHE"] = str(go_cache)
-            environment["LOCALAPPDATA"] = environment["HOME"]
-        if native_environment is not None:
-            environment.update(native_environment)
+        environment = _command_environment(
+            scratch,
+            swift_sdk,
+            argv,
+            windows_compiler_discovery,
+            go_cache,
+            native_environment,
+        )
         child = _launch_with_input(argv, cwd, environment, scratch, stdin_data)
     except OSError:
         _close_capture_files(capture, stderr_capture)
@@ -745,7 +917,6 @@ def _native_tool_environment(context, argv, cwd, scratch, *, deadline=None):
         raise RuntimeAuditError(
             "E_NATIVE_CONTEXT", "exact native tool context required"
         )
-    from .runtime_audit_common import require_digest
 
     require_digest(context["manifest_sha256"], "native manifest")
     root, executable = context["bundle_root"], context["executable"]
@@ -923,6 +1094,7 @@ def _run_child_bounded(
         )
         facts["output_limit_exceeded"] = overflow.is_set()
         cleanup_confirmed, streams_closed = _await_cleanup(child, threads)
+        _await_native_quiescence(artifact_tree, deadline)
         _observe_artifact_quota(artifact_tree, overflow, deadline, facts=facts)
         if isinstance(artifact_tree, dict) and time.monotonic() >= deadline:
             facts["timed_out"] = True
@@ -942,6 +1114,17 @@ def _run_child_bounded(
         streams_closed,
         cancelled,
     )
+
+
+def _await_native_quiescence(artifact_tree, deadline):
+    """Finish all sibling writes before the strict shared-tree quota walk."""
+    if isinstance(artifact_tree, dict) and "barrier" in artifact_tree:
+        try:
+            artifact_tree["barrier"].wait(timeout=max(0, deadline - time.monotonic()))
+        except threading.BrokenBarrierError as exc:
+            raise RuntimeAuditError(
+                "E_NATIVE_BUDGET", "native batch interrupted"
+            ) from exc
 
 
 def _completed_child_facts(

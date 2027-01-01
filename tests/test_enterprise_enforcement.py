@@ -1000,9 +1000,46 @@ def test_lane_policy_rejects_unknown_kind_before_execution() -> None:
     assert error.value.code == "E_LANES"
 
 
+def _counterexample_source() -> dict[str, object]:
+    return {
+        "schema": "factory.counterexample-source.v1",
+        "id": "checkout",
+        "requirements": [
+            {
+                "id": "REQ-001",
+                "statement": "Only an approver can release a change.",
+                "risk_tags": ["authorization"],
+            }
+        ],
+    }
+
+
 def test_counterexample_source_requires_exact_schema() -> None:
-    with pytest.raises(CounterexampleError) as error:
-        validate_counterexample_source({"schema": "wrong", "requirements": []})
+    source = _counterexample_source()
+    try:
+        normalized = validate_counterexample_source(source)
+    except CounterexampleError as exc:
+        raise AssertionError("A valid source must be accepted") from exc
+    assert normalized == source
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"id": None}, "exactly schema, id, and requirements"),
+        ({"extra": True}, "exactly schema, id, and requirements"),
+        ({"schema": "wrong"}, "schema must be"),
+        ({"requirements": []}, "requirements must contain 1 through 128 entries"),
+    ],
+)
+def test_counterexample_source_rejects_invalid_fields(
+    change: dict[str, object], message: str
+) -> None:
+    merged = {**_counterexample_source(), **change}
+    source = {key: value for key, value in merged.items() if value is not None}
+
+    with pytest.raises(CounterexampleError, match=message) as error:
+        validate_counterexample_source(source)
 
     assert error.value.code == "COUNTEREXAMPLE_SOURCE_INVALID"
 
@@ -1180,3 +1217,93 @@ def test_quality_audit_projection_returns_empty_read_only_state(tmp_path: Path) 
     assert result["invalid_count"] == 0
     assert result["latest"] is None
     assert all(value is False for value in result["authority"].values())
+
+
+def test_integration_review_shadow_policy_and_exact_provenance():
+    from copy import deepcopy
+    from factoryline import canonical_sha
+    from factoryline.operations_control import (
+        integration_review,
+        OperationsControlError,
+    )
+
+    receipt = dict(
+        schema="factory.integration-window.v1",
+        base="a" * 40,
+        heads=["b" * 40, "c" * 40],
+        tree="d" * 40,
+        changed_paths=["src/format.py"],
+        state="CAUGHT",
+        checks=[
+            dict(
+                nodeid_sha256="e" * 64,
+                marker="CAUGHT",
+                receipt_sha256="f" * 64,
+                module_path="src/format.py",
+                test_path="tests/test_format.py",
+            )
+        ],
+        approval=False,
+        merge=False,
+    )
+    policy = dict(
+        schema="factory.integration-shadow-policy.v1",
+        policy_version="test-v1",
+        sensitive_paths=["src/payroll"],
+        low_risk_max_files=2,
+        require_signed=False,
+    )
+
+    def review(raw=receipt, **kwargs):
+        return integration_review(
+            {**raw, "receipt_sha256": canonical_sha(raw)}, **kwargs
+        )
+
+    default = review()
+    assert default["recommendation"] == "human_review"
+    assert default["reasons"] == ["required_signature_unverified"]
+    ok = review(policy=policy)
+    assert ok["recommendation"] == "ready_for_review" and ok["evidence_qualified"]
+    assert not any(ok["authority"].values())
+    assert (
+        ok["provenance"]["model"] is None and ok["provenance"]["prompt_sha256"] is None
+    )
+    assert not ok["signature_verified"] and not ok["freshness_verified"]
+    assert (
+        ok["portfolio"]["scope_sha256"]
+        == review(policy=policy)["portfolio"]["scope_sha256"]
+    )
+    distinct = review({**receipt, "tree": "0" * 40}, policy=policy)
+    assert distinct["portfolio"]["receipt_sha256"] != ok["portfolio"]["receipt_sha256"]
+    assert distinct["portfolio"]["verdict_reuse"] is False
+    for changes, reason in (
+        ({"state": "MISSED"}, "incomplete_integration_proof"),
+        ({"checks": []}, "incomplete_integration_proof"),
+        ({"changed_paths": ["src/payment.py"]}, "sensitive_paths"),
+        ({"changed_paths": ["src/payroll/report.py"]}, "sensitive_paths"),
+        ({"changed_paths": ["a", "b", "c"]}, "broad_change"),
+    ):
+        assert reason in review({**receipt, **changes}, policy=policy)["reasons"]
+    tampered = deepcopy(receipt)
+    tampered["receipt_sha256"] = canonical_sha(receipt)
+    tampered["state"] = "INCOMPLETE"
+    with pytest.raises(OperationsControlError):
+        integration_review(tampered, policy=policy)
+    declared = {
+        **ok["provenance"],
+        "mode": "model",
+        "model": dict(
+            provider="openai", model="example-2026-01-01", revision="2026-01-01"
+        ),
+        "prompt_sha256": "a" * 64,
+    }
+    assert review(policy=policy, provenance=declared)["reasons"] == [
+        "provider_unattested"
+    ]
+    for altered in (
+        {**declared, "provider_attested": True},
+        {**declared, "artifact_sha256": "1" * 64},
+        {**declared, "model": {**declared["model"], "model": "example-latest"}},
+    ):
+        with pytest.raises(OperationsControlError):
+            review(policy=policy, provenance=altered)

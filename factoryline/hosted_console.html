@@ -81,9 +81,21 @@
     th { color: var(--muted); font-size: .72rem; letter-spacing: .08em; text-transform: uppercase; }
     code { color: var(--amber); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
     .footnote { margin-top: 18px; color: var(--muted); font-size: .78rem; text-align: center; }
+    .hdr-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .seg { display: inline-flex; padding: 3px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); gap: 3px; }
+    .seg button { width: auto; min-height: 34px; margin: 0; padding: 5px 12px; border-radius: 999px; background: transparent; color: var(--muted); font-size: .78rem; font-weight: 800; }
+    .seg button[aria-pressed="true"] { background: var(--amber); color: #17130b; }
+    .launch-panel { display: none; margin-bottom: 28px; padding: 26px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); }
+    .launch-panel.active { display: block; }
+    .launch-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 16px; }
+    .launch-code { margin: 14px 0 0; padding: 14px; border-radius: 12px; border: 1px solid var(--line); background: #0d0f0c; color: var(--green); font: 600 .8rem/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-x: auto; white-space: pre-wrap; }
+    html[data-comfort="compact"] main { padding: 24px 0 60px; }
+    html[data-comfort="compact"] .card { min-height: 120px; padding: 14px; }
+    html[data-comfort="focus"] .links, html[data-comfort="focus"] .lede { opacity: .75; }
     @media (max-width: 860px) {
       .hero { grid-template-columns: 1fr; }
       .grid { grid-template-columns: repeat(2, 1fr); }
+      .launch-grid { grid-template-columns: 1fr; }
       main { padding-top: 36px; }
     }
     @media (max-width: 560px) {
@@ -100,9 +112,34 @@
   <div class="shell">
     <header>
       <div class="brand"><span class="mark">CF</span> Hosted Control</div>
-      <div class="mode">Read only</div>
+      <div class="hdr-right">
+        <div class="seg" role="group" aria-label="Surface mode">
+          <button type="button" id="surface-tenant" aria-pressed="true">Tenant Control</button>
+          <button type="button" id="surface-launch" aria-pressed="false">Launch Check</button>
+        </div>
+        <div class="seg" role="group" aria-label="Comfort density">
+          <button type="button" data-comfort-btn="comfortable" aria-pressed="true">Comfortable</button>
+          <button type="button" data-comfort-btn="compact" aria-pressed="false">Compact</button>
+          <button type="button" data-comfort-btn="focus" aria-pressed="false">Focus</button>
+        </div>
+        <div class="mode">Read only</div>
+      </div>
     </header>
     <main>
+      <section id="launch-frontdoor" class="launch-panel" aria-live="polite">
+        <div class="eyebrow">Zero-terminal Launch Check · Check free, pay to launch safe</div>
+        <h2 style="margin:8px 0 6px;font-size:clamp(1.6rem,3vw,2.4rem);letter-spacing:-.04em;">Is your app safe to launch — even with zero tests?</h2>
+        <p class="lede">Paste a GitHub repository URL to generate a zero-config Launch Check workflow that catches exposed browser API keys, open Supabase/Firebase rules, missing env vars, and mobile layout breaks — and honestly lists what it could not check.</p>
+        <label for="launch-repo">GitHub repository (owner/repo or URL)</label>
+        <input id="launch-repo" autocomplete="off" spellcheck="false" placeholder="https://github.com/your-org/your-app">
+        <button id="launch-gen" type="button">Generate zero-terminal Launch Check workflow</button>
+        <pre id="launch-snippet" class="launch-code" hidden></pre>
+        <div class="launch-grid">
+          <article class="card"><div class="label">1 · No tests required</div><p class="detail">Audits routes, browser secrets, Supabase RLS, Firebase rules, and generates a Playwright 390×844 mobile smoke test preview.</p></article>
+          <article class="card"><div class="label">2 · One-click fix preview</div><p class="detail">Every finding explains what breaks for users in plain English, previews the exact diff, and preserves undo.</p></article>
+          <article class="card"><div class="label">3 · Radical honesty</div><p class="detail">Every report states both what we checked and what we could not check. Never deploys or edits without approval.</p></article>
+        </div>
+      </section>
       <section class="hero">
         <div>
           <div class="eyebrow">Tenant evidence · Verified identity</div>
@@ -230,6 +267,40 @@
         } finally {
           button.disabled = false;
         }
+      });
+      const surfaceTenant = document.getElementById("surface-tenant");
+      const surfaceLaunch = document.getElementById("surface-launch");
+      const launchPanel = document.getElementById("launch-frontdoor");
+      const setSurface = (mode) => {
+        const isLaunch = mode === "launch";
+        launchPanel.classList.toggle("active", isLaunch);
+        surfaceLaunch.setAttribute("aria-pressed", String(isLaunch));
+        surfaceTenant.setAttribute("aria-pressed", String(!isLaunch));
+      };
+      surfaceTenant.addEventListener("click", () => setSurface("tenant"));
+      surfaceLaunch.addEventListener("click", () => setSurface("launch"));
+      document.querySelectorAll("[data-comfort-btn]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const val = btn.dataset.comfortBtn;
+          document.documentElement.dataset.comfort = val;
+          document.querySelectorAll("[data-comfort-btn]").forEach((b) =>
+            b.setAttribute("aria-pressed", String(b.dataset.comfortBtn === val))
+          );
+        });
+      });
+      document.getElementById("launch-gen").addEventListener("click", () => {
+        const raw = document.getElementById("launch-repo").value.trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, "").replace(/^\/+|\/+$/g, "");
+        const repo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw) ? raw : "owner/repo";
+        const snippet = document.getElementById("launch-snippet");
+        snippet.textContent =
+          `# Paste into .github/workflows/launch-check.yml for ${repo}\n` +
+          `name: Code Factory Launch Check\n` +
+          `on: [pull_request]\n` +
+          `permissions: { contents: read, pull-requests: write }\n` +
+          `jobs:\n  launch-check:\n    runs-on: ubuntu-latest\n    steps:\n` +
+          `      - uses: actions/checkout@v4\n` +
+          `      - run: pip install factoryline-code-factory && factory check --root . --json\n`;
+        snippet.hidden = false;
       });
     })();
   </script>

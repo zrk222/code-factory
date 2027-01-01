@@ -6,6 +6,16 @@ const { LANES, audit, auditArgs, parseReport, runCommand, summary, findings } = 
 
 const root = process.cwd();
 
+test("Live tags editor commands without replacing the active app", async () => {
+  const script = "process.stdout.write(JSON.stringify({host:process.env.FACTORY_LIVE_HOST,app:process.env.FACTORY_LIVE_APP}))";
+  for (const liveHost of ["vscode", "cursor", "opencode"]) {
+    const result = await runCommand(process.execPath, ["-e", script], { root, liveHost });
+    const { host, app } = parseReport(result.stdout);
+    assert.equal(host, liveHost);
+    assert.equal(app, liveHost === "opencode" ? "opencode" : process.env.FACTORY_LIVE_APP);
+  }
+});
+
 test("each lane executes a fixed command with an explicit root", () => {
   assert.deepEqual(auditArgs("review", root), ["change", "review", "--root", root, "--json"]);
   assert.deepEqual(auditArgs("forgeline", root), ["qa", "--repo-wide", "--root", root]);
@@ -41,4 +51,18 @@ test("findings are bounded and redact sensitive literals", () => {
   const found = findings({ report: { findings: [{ message: "api_key=secret-value", severity: "high", path: "src/a.py", line: 4 }] } });
   assert.equal(found.length, 1);
   assert.equal(found[0].message, "api_key=[REDACTED]");
+});
+
+test("bounded private stdin reaches the process without appearing in output callbacks", async () => {
+  const input = "private tool input";
+  const seen = [];
+  const script = "process.stdout.write(String(require('node:fs').readFileSync(0).length))";
+  const result = await runCommand(process.execPath, ["-e", script], {
+    root, stdin: input, onOutput: (chunk) => seen.push(chunk),
+  });
+  assert.equal(result.state, "OBSERVED");
+  assert.equal(seen.join(""), String(Buffer.byteLength(input)));
+  await assert.rejects(runCommand(process.execPath, ["-e", script], {
+    root, stdin: "x".repeat(1024 * 1024 + 1),
+  }), /supported bound/);
 });

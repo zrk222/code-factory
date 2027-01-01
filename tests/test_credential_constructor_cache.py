@@ -58,6 +58,91 @@ def test_terminal_namespace_rejects_non_import_binding_shapes(source):
 
 
 @pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("sys.modules['library.client'] = entry", True),
+        ("del sys.modules['library.client']", True),
+        ("sys.modules['library.client']: object = entry", True),
+        ("for sys.modules['library.client'] in entries: pass", True),
+        ("[None for sys.modules['library.client'] in entries]", True),
+        ("registry = sys.modules\nregistry |= entries", True),
+        ("sys.modules['unrelated'] = entry", False),
+        ("'library.client' in sys.modules", False),
+    ],
+)
+def test_terminal_registry_checks_all_assignment_target_shapes(source, expected):
+    nodes = tuple(ast.walk(ast.parse("import sys\n" + source)))
+    assert (
+        provider._terminal_registry_mutation(
+            nodes, {"sys": "sys"}, audit, "library.client.Base"
+        )
+        is expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "mode", "expected", "full_walk"),
+    [
+        ("import sys\nconsume(sys.version)", "owned", False, False),
+        ("import sys\nconsume(sys.version)", "foreign", False, True),
+        ("import sys\nconsume(sys.version)", "callback", False, True),
+        ("import sys\nconsume(sys.version)", "resolver", False, True),
+        (
+            "import sys as runtime\nruntime.modules[key] = replacement",
+            "owned",
+            True,
+            True,
+        ),
+        ("from sys import modules as registry\nconsume(registry)", "owned", True, True),
+        (
+            "import sys\nregistry = sys.modules\nregistry[unknown] = replacement",
+            "owned",
+            True,
+            True,
+        ),
+        ("import sys\nsys.modules['other'] = replacement", "owned", False, True),
+    ],
+)
+def test_terminal_registry_only_skips_complete_owned_registry_free_walks(
+    tmp_path, monkeypatch, source, mode, expected, full_walk
+):
+    from factoryline import import_context
+
+    index, paths = _snapshot(tmp_path, {"source.py": source + "\n"})
+    tree = index.snapshots[paths["source.py"]]
+    calls = []
+    original_inputs = import_context.provider_inputs
+
+    def observed_inputs(nodes):
+        calls.append(nodes)
+        return original_inputs(nodes)
+
+    monkeypatch.setattr(import_context, "provider_inputs", observed_inputs)
+    if mode == "resolver":
+        resolve = audit._resolved_ast_name
+        monkeypatch.setattr(audit, "_resolved_ast_name", lambda *args: resolve(*args))
+    memo = ClassChainMemo(index, {}, {}, audit)
+    with memo.analysis_batch() as batch:
+        callback = bool if mode == "callback" else None
+        nodes = import_context.provider_walk(index, tree, (), callback)
+        if mode == "foreign":
+            nodes = tuple(ast.walk(tree))
+        aliases = finite_capture._shell_import_aliases(
+            nodes, audit, "library.client.Base"
+        )
+        assert (
+            provider._terminal_registry_mutation(
+                nodes, aliases, audit, "library.client.Base"
+            )
+            is expected
+        )
+        assert bool(calls) is full_walk
+    assert batch.accepted
+    # A retained walk loses its shortcut as soon as the owning batch ends.
+    assert import_context.provider_registry_possible(nodes, aliases, audit, ())
+
+
+@pytest.mark.parametrize(
     "helper_name", ["_walk", "_index_source_nodes", "_references", "_provider_uses"]
 )
 @pytest.mark.parametrize("mutation", ["binding", "code"])
@@ -360,6 +445,36 @@ def test_source_factory_uses_canonical_call_contract():
         "def factory():\n    session = requests.Session()\n    return session\n"
     )
     assert source_session_factories(tree, {"requests": "requests"}) == {"factory"}
+
+
+@pytest.mark.parametrize("change", ["ast", "bytes", "binding"])
+def test_memo_freshness_checks_source_without_rebuilding_parents(
+    tmp_path, monkeypatch, change
+):
+    from factoryline import import_context
+
+    path = tmp_path / "client.py"
+    raw = SOURCE.encode()
+    tree = ast.parse(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    tree._oracle_source_sha256 = digest
+    index = SourceSnapshotIndex(tmp_path, {path: tree}, {path: raw}, {path: digest})
+    assert index.validate(path)
+    assert index.parents[path][id(tree.body[0])] is tree
+    memo = provider.ClassChainMemo(index, {}, {}, audit)
+
+    def unexpected_walk(node):
+        pytest.fail("freshness revalidation built a throwaway parent map")
+
+    monkeypatch.setattr(import_context, "_direct_ast_children", unexpected_walk)
+    assert memo.valid()
+    if change == "ast":
+        tree.body[0].name = "Different"
+    elif change == "bytes":
+        index.source_bytes[path] += b"# changed"
+    else:
+        tree._oracle_source_sha256 = "0" * 64
+    assert not memo.valid()
 
 
 def test_session_context_validates_lazy_source_before_parent_lookup(tmp_path):
@@ -720,6 +835,62 @@ def test_failed_batch_never_reports_acceptance(tmp_path):
     assert not state.accepted and memo._analysis_batch is None
 
 
+@pytest.mark.parametrize("width", range(6))
+def test_epoch_comparison_requires_identity_in_every_slot(width):
+    class NeverCompare:
+        def __eq__(self, other):
+            pytest.fail("comparison must not invoke user equality")
+
+    same = provider._same_helper_epoch
+    row = tuple(NeverCompare() for _ in range(width))
+    assert same((row,), (tuple(list(row)),))
+    assert not same(None, None)
+    assert not same((row,), ())
+    assert not same((row,), (row + (NeverCompare(),),))
+    for i in range(width):
+        changed = row[:i] + (NeverCompare(),) + row[i + 1 :]
+        assert not same((row, row), (row, changed))
+
+
+@pytest.mark.parametrize("failure", ["before", "during", "raise"])
+def test_batch_exit_rechecks_helpers_and_retires_invalid_models(
+    tmp_path, monkeypatch, failure
+):
+    from factoryline import import_context as context
+
+    _, memo = _memo(tmp_path)
+    valid, children = memo.valid, context._direct_ast_children
+    calls = []
+
+    def observed():
+        calls.append(True)
+        if len(calls) == 2:
+            if failure == "raise":
+                raise RuntimeError("freshness check failed")
+            monkeypatch.setattr(
+                context, "_direct_ast_children", lambda *args: children(*args)
+            )
+        return valid()
+
+    def run():
+        with memo.analysis_batch() as state:
+            memo.source_models["temp"] = []
+            if failure == "before":
+                monkeypatch.setattr(
+                    context, "_direct_ast_children", lambda *args: children(*args)
+                )
+        assert not state.accepted
+
+    monkeypatch.setattr(memo, "valid", observed)
+    if failure == "raise":
+        with pytest.raises(RuntimeError, match="freshness check failed"):
+            run()
+    else:
+        run()
+    assert len(calls) == (1 if failure == "before" else 2)
+    assert memo._analysis_batch is None and not memo.source_models
+
+
 def test_candidate_independent_consumer_check_is_reused(tmp_path):
     path, memo = _memo(tmp_path)
     memo.audit._module_security_aliases = lambda tree: {}
@@ -1048,23 +1219,27 @@ def test_inherited_provider_literal_flows_through_constructor_and_client_field(
     assert all("https://" not in str(hop) for hop in hops)
 
 
-def test_unsupported_constructor_assignment_does_not_create_flow(tmp_path):
-    assert (
-        _case(
-            tmp_path,
-            'sess.request("POST", url)',
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
             "self.endpoint = transform(endpoint)",
-        )
-        is None
-    )
-
-
-def test_duplicate_constructor_field_write_is_unresolved(tmp_path):
+            id="test_unsupported_constructor_assignment_does_not_create_flow",
+        ),
+        pytest.param(
+            "self.endpoint = endpoint\n        self.endpoint = other",
+            id="test_duplicate_constructor_field_write_is_unresolved",
+        ),
+    ],
+)
+def test_unsupported_constructor_assignment_does_not_create_flow_cases(
+    case_0, tmp_path
+):
     assert (
         _case(
             tmp_path,
             'sess.request("POST", url)',
-            "self.endpoint = endpoint\n        self.endpoint = other",
+            case_0,
         )
         is None
     )
@@ -1115,6 +1290,42 @@ def test_immutable_source_capture_keeps_hash_bound_snapshot_valid(tmp_path):
     index = SourceSnapshotIndex(tmp_path, {path: tree}, {path: raw}, {path: digest})
     assert index.bounded is True
     assert index.validate(path) is True
+
+
+def test_reference_asts_evict_cold_modules_and_revalidate_drift():
+    from factoryline.source_provenance import (
+        _ast_matches_source,
+        _reference_ast_for_bytes,
+    )
+
+    padding = b"#" * 8192
+    raw = b"value = 0\n" + padding
+    captured = ast.parse(raw)
+    reference = _reference_ast_for_bytes(raw)
+    assert _ast_matches_source(raw, captured)
+    assert _reference_ast_for_bytes(raw) is reference
+    for value in range(1, 13):
+        other = f"value = {value}\n".encode() + padding
+        assert _ast_matches_source(other, ast.parse(other))
+    assert _reference_ast_for_bytes.cache_info().currsize <= 2
+    assert _reference_ast_for_bytes(raw) is not reference
+    captured.body[0].value.value = False
+    assert not _ast_matches_source(raw, captured)
+
+
+def test_small_reference_peers_reuse_parses_across_findings():
+    from factoryline.source_provenance import _ast_matches_source, _small_reference_ast
+
+    peers = [f"fixture_peer = {i}\n".encode() for i in range(12)]
+    captures = [(raw, ast.parse(raw)) for raw in peers]
+    for raw, tree in captures:
+        assert _ast_matches_source(raw, tree)
+    before = _small_reference_ast.cache_info()
+    for raw, tree in captures:
+        assert _ast_matches_source(raw, tree)
+    assert _small_reference_ast.cache_info().misses == before.misses
+    captures[-1][1].body[0].lineno += 1
+    assert not _ast_matches_source(*captures[-1])
 
 
 def test_ast_source_match_rejects_location_and_literal_type_drift():
@@ -1905,12 +2116,37 @@ def test_terminal367_real_namespace_escape_or_provider_write_stays_rejected(
     )
 
 
-def test_terminal367_leaf_capability_escape_is_not_cleared_by_module_prefix(tmp_path):
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2", "case_3", "case_4", "case_5"),
+    [
+        pytest.param(
+            "from library.provider import Base\nclass Case(Base): pass\n",
+            "import library.provider\nconsume(library.provider.Base.endpoint)\n",
+            "Case",
+            "library.provider.Base",
+            "reviewed.base.v1",
+            "Case",
+            id="test_terminal367_leaf_capability_escape_is_not_cleared_by_module_prefix",
+        ),
+        pytest.param(
+            "from framework import Provider\nclass Record(Provider): pass\n",
+            "from framework import Provider\nconsume(Provider.member)\n",
+            "Record",
+            "framework.Provider",
+            "reviewed.class.v1",
+            "Record",
+            id="test_terminal367_imported_class_receiver_does_not_receive_namespace_exemption",
+        ),
+    ],
+)
+def test_terminal367_leaf_capability_escape_is_not_cleared_by_module_prefix_cases(
+    case_0, case_1, case_2, case_3, case_4, case_5, tmp_path
+):
     index, paths = _snapshot(
         tmp_path,
         {
-            "source.py": "from library.provider import Base\nclass Case(Base): pass\n",
-            "peer.py": "import library.provider\nconsume(library.provider.Base.endpoint)\n",
+            "source.py": case_0,
+            "peer.py": case_1,
         },
     )
     path = paths["source.py"]
@@ -1919,11 +2155,11 @@ def test_terminal367_leaf_capability_escape_is_not_cleared_by_module_prefix(tmp_
         provider.resolve_class_chain_with_terminals(
             index,
             path,
-            "Case",
+            case_2,
             {path: {}},
-            {(path, "Case"): owner},
+            {(path, case_5): owner},
             audit,
-            {"library.provider.Base": "reviewed.base.v1"},
+            {case_3: case_4},
         )
         is None
     )
@@ -1960,44 +2196,21 @@ def test_terminal367_contracted_class_module_prefix_is_a_namespace(
     )
     path = paths["source.py"]
     owner = index.snapshots[path].body[1]
-    assert (
-        provider.resolve_class_chain_with_terminals(
-            index,
-            path,
-            "Record",
-            {path: {}},
-            {(path, "Record"): owner},
-            audit,
-            {"django.db.models.Model": "reviewed.model.v1"},
-        )
-        is not None
+    result = provider.resolve_class_chain_with_terminals(
+        index,
+        path,
+        "Record",
+        {path: {}},
+        {(path, "Record"): owner},
+        audit,
+        {"django.db.models.Model": "reviewed.model.v1"},
     )
-
-
-def test_terminal367_imported_class_receiver_does_not_receive_namespace_exemption(
-    tmp_path,
-):
-    index, paths = _snapshot(
-        tmp_path,
-        {
-            "source.py": "from framework import Provider\nclass Record(Provider): pass\n",
-            "peer.py": "from framework import Provider\nconsume(Provider.member)\n",
-        },
-    )
-    path = paths["source.py"]
-    owner = index.snapshots[path].body[1]
-    assert (
-        provider.resolve_class_chain_with_terminals(
-            index,
-            path,
-            "Record",
-            {path: {}},
-            {(path, "Record"): owner},
-            audit,
-            {"framework.Provider": "reviewed.class.v1"},
-        )
-        is None
-    )
+    assert result == {
+        "chain": [(path, "Record", owner)],
+        "terminal_assumptions": [
+            {"canonical": "django.db.models.Model", "contract": "reviewed.model.v1"}
+        ],
+    }
 
 
 @pytest.mark.parametrize(
@@ -2972,6 +3185,15 @@ def test_fingerprint_epoch_rejects_boundary_source_mutations(
         "_uncached_structural_ast_fingerprint",
         "_structural_ast_leaf_digest",
         "_structural_ast_fields",
+        "_direct_ast_children",
+        "_collect_comp_targets",
+        "_collect_import_bound_names",
+        "leaf-children",
+        "leaf-cardinality",
+        "provider_walk",
+        "provider_imports",
+        "alias-imports",
+        "provider_inputs",
         "_iter_ast_nodes",
         "bind_fingerprint_epoch",
         "_fingerprint_epoch_helpers",
@@ -2989,9 +3211,14 @@ def test_fingerprint_epoch_rejects_helper_binding_and_code_drift(
     from factoryline import import_context as context
     from factoryline import credential_role_identity_effects as identity
 
+    from factoryline import security_effect_audit as effects
+
     targets = {
+        "leaf-children": (effects, "_direct_ast_children"),
+        "leaf-cardinality": (effects, "_node_subtree_total"),
         "lease-factory": (context.fingerprint_epoch, "__wrapped__"),
         "binding-alias": (identity, "bind_fingerprint_epoch"),
+        "alias-imports": (audit, "provider_imports"),
         "validate": (SourceSnapshotIndex, "validate"),
         "ast-match": (provider, "_ast_matches_source"),
         "memo-valid": (ClassChainMemo, "valid"),
@@ -3179,6 +3406,183 @@ def query_facts_memo(tmp_path):
     return memo, paths
 
 
+def test_query_index_targets_the_last_modules_body_before_unrelated_trees(
+    query_facts_memo,
+):
+    from factoryline import import_context as context
+
+    memo, _ = query_facts_memo
+    with memo.analysis_batch() as batch:
+        epoch = context._FINGERPRINT_EPOCH.get()
+        first, last = epoch.owned
+        facts = context._owned_ast_query_facts(epoch, tuple(last.body))
+        assert list(facts.waiting) == [first]
+        assert context._owned_ast_query_facts(epoch, (first,)) is facts
+        assert not facts.waiting
+        assert (
+            context._owned_ast_query_facts(epoch, (ast.parse("x=0").body[0],)) is None
+        )
+    assert batch.accepted
+
+
+def test_oracle_module_hint_requires_identity(query_facts_memo):
+    from factoryline import import_context as context
+
+    memo, paths = query_facts_memo
+    source = memo.index.snapshots[paths["source.py"]]
+    nested = source.body[-1].body[0]
+    foreign = ast.parse("outside = 1").body[0]
+    with memo.analysis_batch() as batch:
+        epoch = context._FINGERPRINT_EPOCH.get()
+        nested._oracle_module = source
+        assert context._owned_ast_query_facts(epoch, (nested,)) is not None
+        foreign._oracle_module = source
+        assert context._owned_ast_query_facts(epoch, (foreign,)) is None
+        assert len(epoch.query_facts.waiting) == 1
+    assert batch.accepted
+
+
+def test_foreign_binding_queries_leave_unrelated_sources_unparsed(query_facts_memo):
+    from factoryline import import_context as context
+
+    memo, paths = query_facts_memo
+    external = ast.parse("outside = 1")
+    source = memo.index.snapshots[paths["source.py"]]
+    with memo.analysis_batch() as batch:
+        epoch = context._FINGERPRINT_EPOCH.get()
+        for roots in ((external,), tuple(external.body)):
+            assert context._owned_ast_query_facts(epoch, roots) is None
+            assert len(epoch.query_facts.waiting) == 2
+        assert list(provider.binding_occurrences(external.body, "outside"))
+        assert len(epoch.query_facts.waiting) == 2
+        nested = source.body[-1].body[0]
+        nested._security_lexical_scope = source.body[-1]
+        source.body[-1]._security_lexical_scope = source
+        assert context._owned_ast_query_facts(epoch, (nested,)) is not None
+        assert len(epoch.query_facts.waiting) == 1
+        external.body[0]._security_lexical_scope = source
+        assert context._owned_ast_query_facts(epoch, tuple(external.body)) is None
+        assert len(epoch.query_facts.waiting) == 1
+    assert batch.accepted
+
+
+def test_query_index_enrolls_only_the_modules_it_is_asked_about(query_facts_memo):
+    from factoryline import import_context as context
+
+    memo, paths = query_facts_memo
+    source = memo.index.snapshots[paths["source.py"]]
+    target = memo.index.snapshots[paths["target.py"]]
+    synthetic = ast.parse("made = 1").body[0]
+    with memo.analysis_batch() as batch:
+        epoch = context._FINGERPRINT_EPOCH.get()
+        assert context._owned_ast_query_facts(epoch, (source,)) is not None
+        assert list(epoch.query_facts.waiting) == [target]
+        # A statement that no module owns must not pull in the other modules.
+        assert context._bound_names(synthetic) == {"made"}
+        assert list(epoch.query_facts.waiting) == [target]
+        assert context._owned_ast_query_facts(epoch, (target.body[0],)) is not None
+        assert not epoch.query_facts.waiting
+        assert context._owned_ast_query_facts(epoch, (synthetic,)) is None
+    assert batch.accepted
+
+
+def test_provider_imports_only_reuse_exact_owned_walks(tmp_path):
+    from factoryline import import_context as context
+
+    index, paths = _snapshot(
+        tmp_path,
+        {
+            "source.py": (
+                "import sys as runtime\nfrom . import shared\n"
+                "def nested():\n    import alpha as choice\n    import beta as choice\n"
+            )
+        },
+    )
+    path = paths["source.py"]
+    tree = index.snapshots[path]
+    memo = ClassChainMemo(index, {}, {}, audit)
+    index.class_chain_memo = memo
+    unowned = tuple(ast.walk(tree))
+    assert context.provider_imports(unowned) is unowned
+    with memo.analysis_batch() as batch:
+        assert index.validate(path)
+        nodes = context.provider_walk(index, tree, (), None)
+        imports = context.provider_imports(nodes)
+        assert imports == tuple(
+            n for n in unowned if isinstance(n, (ast.Import, ast.ImportFrom))
+        )
+        assert context.provider_imports(nodes) is imports
+        filtered = context.provider_walk(index, tree, [tree.body[0]], None)
+        for other in (unowned, filtered, context.provider_walk(index, tree, (), bool)):
+            assert context.provider_imports(other) is other
+        assert audit._security_aliases(nodes) == audit._security_aliases(unowned)
+        aliases = context._shell_import_aliases
+        assert aliases(nodes, audit, "alpha") is None
+        assert aliases(nodes, audit, "other", package="a") == aliases(
+            unowned, audit, "other", package="a"
+        )
+        assert aliases(nodes, audit, "other", package="a")["shared"] == "a.shared"
+        assert aliases(nodes, audit, "other", package="b")["shared"] == "b.shared"
+        audit._security_aliases(nodes).clear()
+        assert audit._security_aliases(nodes)["runtime"] == "sys"
+    assert batch.accepted
+    assert context.provider_imports(nodes) is nodes
+    with memo.analysis_batch() as batch:
+        assert index.validate(path)
+        fresh = context.provider_walk(index, tree, (), None)
+        assert context.provider_imports(fresh) is not imports
+        tree.body[0].names[0].name = "changed"
+    assert not batch.accepted
+
+
+def test_provider_walk_reuses_only_owned_unfiltered_syntax(
+    query_facts_memo, monkeypatch
+):
+    from factoryline import import_context as context
+    from unittest.mock import Mock
+
+    memo, paths = query_facts_memo
+    index, path = memo.index, paths["source.py"]
+    tree = index.snapshots[path]
+    raw = list(ast.walk(tree))
+    traverse = Mock(wraps=context.fast_ast_nodes)
+    monkeypatch.setattr(context, "fast_ast_nodes", traverse)
+    with memo.analysis_batch() as batch:
+        assert index.validate(path)
+        # Small indexes seed a walk during validation. Large workspaces do not.
+        epoch = context._FINGERPRINT_EPOCH.get()
+        if tree in epoch.provider_walks:
+            assert context.provider_walk(index, tree, (), None) == tuple(raw)
+            traverse.assert_not_called()
+            epoch.provider_walks.pop(tree)
+            epoch.provider_parents.pop(tree, None)
+        nodes = context.provider_walk(index, tree, (), None)
+        assert list(nodes) == raw
+        assert context.provider_walk(index, tree, (), None) is nodes
+        traverse.assert_called_once_with(tree)
+        indexes = context.provider_inputs(nodes)
+        assert context.provider_inputs(nodes) is indexes
+        assert context.provider_inputs(tuple(raw)) is not indexes
+        with pytest.raises(TypeError):
+            indexes[0][id(tree.body[0])] = None
+        with pytest.raises(TypeError):
+            indexes[1]["x"] = ()
+        assert indexes[0][id(tree.body[0])] is tree
+        assert [v.value for v in indexes[1]["x"]] == [1, 2, 3]
+        assert context.provider_walk(object(), tree, (), None) == raw
+        assert context.provider_walk(index, tree, (), lambda: True) == raw
+        assert context.provider_walk(index, tree, [tree], None) == raw[1:]
+        assert not provider._captured_terminal_provider_mutation(index, audit, "target")
+    assert batch.accepted
+    assert context.provider_walk(index, tree, (), None) == raw
+    assert context.provider_inputs(nodes) is not indexes
+    with memo.analysis_batch() as batch:
+        assert index.validate(path)
+        assert context.provider_walk(index, tree, (), None) is not nodes
+        tree.body[1].value.value = 42
+    assert not batch.accepted
+
+
 def test_query_facts_reconstructed_roots_share_events_and_name_results(
     query_facts_memo, monkeypatch
 ):
@@ -3202,9 +3606,42 @@ def test_query_facts_reconstructed_roots_share_events_and_name_results(
             actual.clear()
         assert provider.binding_statements(list(statements), "different") == []
         assert len(calls) == after_first
-        assert set(memo.index.validated) == set(memo.index.snapshots)
+        # Only the module that was asked about is validated, before its first use.
+        assert set(memo.index.validated) == {paths["source.py"]}
         assert provider.function_bindings(statements[-1], "x", audit)
         assert provider.function_bindings(statements[-1], "different", audit) == []
+    assert batch.accepted
+
+
+def test_terminal_provider_passes_reuse_only_owned_receiver_bindings(
+    tmp_path, monkeypatch
+):
+    index, paths = _snapshot(
+        tmp_path,
+        {
+            "source.py": (
+                "import django.utils.timezone\n"
+                "def callback(django): consume(django.utils.timezone.now)\n"
+            )
+        },
+    )
+    tree = index.snapshots[paths["source.py"]]
+    queries = []
+    walk = provider._binding_occurrence_events
+
+    def record(statements, name, *, per_pass_facts=None):
+        if tuple(statements) == tuple(tree.body):
+            queries.append(name)
+        return walk(statements, name, per_pass_facts=per_pass_facts)
+
+    monkeypatch.setattr(provider, "_binding_occurrence_events", record)
+    memo = ClassChainMemo(index, {}, {}, audit)
+    with memo.analysis_batch() as batch:
+        for canonical in ("django.test.TestCase", "django.test.Client"):
+            assert provider._captured_terminal_provider_mutation(
+                index, audit, canonical
+            )
+        assert queries == ["django"]
     assert batch.accepted
 
 
@@ -3370,6 +3807,32 @@ def test_captured_factory_call_respects_regular_package_precedence(tmp_path, var
         assert selected.path == paths[expected]
         assert isinstance(selected.arguments["override"], ast.Constant)
         assert selected.arguments["override"].value is None
+
+
+def test_repeated_absolute_imports_share_one_search_per_lookup(tmp_path, monkeypatch):
+    from factoryline import import_context as context
+
+    index, paths = _snapshot(
+        tmp_path,
+        {
+            "source.py": "import target\nfrom target import VALUE\nimport target as t\n",
+            "target.py": "VALUE=1\n",
+        },
+    )
+    searches = []
+    original = context._matching_import_sources
+
+    def record(*args, **kwargs):
+        searches.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(context, "_matching_import_sources", record)
+    for expected in (1, 2):
+        assert context.captured_import_module(index, paths["source.py"], "target") == (
+            True,
+            paths["target.py"],
+        )
+        assert len(searches) == expected
 
 
 def test_query_facts_import_resolution_ambiguity_remains_fresh(tmp_path, monkeypatch):
@@ -3632,6 +4095,49 @@ def prepared_snapshot_inputs(tmp_path):
     assert source is not None
     source.class_chain_memo = ClassChainMemo(source, {}, {}, audit)
     return trees, fingerprints, sources, {"source": source}
+
+
+def test_ast_disk_entries_respect_exact_size_and_failed_replace(tmp_path):
+    from factoryline.runtime_audit_stateful import (
+        ast_disk_entries,
+        write_ast_disk_entries,
+    )
+
+    path = tmp_path / "fingerprints.json"
+    entries = {"one": "f" * 64}
+    write_ast_disk_entries(path, entries, 512, type(path).replace)
+    original = path.read_bytes()
+    assert ast_disk_entries(path, len(original)) == entries
+    assert ast_disk_entries(path, len(original) - 1) == {}
+    write_ast_disk_entries(path, {"one": "b" * 64}, len(original) - 1, pytest.fail)
+
+    def interrupted(temp, destination):
+        assert destination == path and temp.read_bytes() != original
+        raise OSError("interrupted replace")
+
+    write_ast_disk_entries(path, {"two": "a" * 64}, 512, interrupted)
+    assert path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_verified_seed_is_local_to_the_prepared_snapshot(
+    tmp_path, prepared_snapshot_inputs
+):
+    from factoryline import import_context as context
+
+    trees, fingerprints, retained, owner = prepared_snapshot_inputs
+    path, tree = next(iter(trees.items()))
+    with context.prepared_security_snapshot_batch(
+        audit, tmp_path, owner, (trees, fingerprints, retained)
+    ):
+        epoch = context._FINGERPRINT_EPOCH.get()
+        assert tree not in epoch.fingerprints
+        assert epoch.verified_seeds[tree] == fingerprints[path]
+        assert context.structural_ast_fingerprint(tree) == fingerprints[path]
+        assert epoch.index.validated[path]
+    assert epoch.verified_seeds is None
+    tree.body.clear()
+    assert context.structural_ast_fingerprint(tree) != fingerprints[path]
 
 
 def _prepared_snapshot_consume(root, inputs, scanner):
@@ -3993,3 +4499,1002 @@ def test_tier_hash_shared_encoding_preserves_invalid_input_error():
 
     with pytest.raises(TypeError):
         _tier_sha256({"unsupported": object()})
+
+
+def test_provider_digest_is_owned_immutable_and_batch_local(tmp_path, monkeypatch):
+    from factoryline import import_context as context
+
+    index, paths = _snapshot(
+        tmp_path, {"client.py": "name = 1\n", "other.py": "value = 2\n"}
+    )
+    owner = index.snapshots[paths["client.py"]]
+    data = index.source_bytes[paths["other.py"]]
+    expected = hashlib.sha256(data).hexdigest()
+    original = hashlib.sha256
+    hashed = []
+
+    def observed(raw=b"", *args, **kwargs):
+        if raw is data:
+            hashed.append(1)
+        return original(raw, *args, **kwargs)
+
+    monkeypatch.setattr(hashlib, "sha256", observed)
+    memo = ClassChainMemo(index, {}, {}, audit)
+    with memo.analysis_batch() as batch:
+        epoch = context._FINGERPRINT_EPOCH.get()
+        with pytest.raises(TypeError):
+            epoch.provider_digests[data] = "0" * 64
+        baseline = len(hashed)
+        assert context._provider_source_digest(owner, data) == expected
+        assert context._provider_source_digest(owner, data) == expected
+        assert len(hashed) == baseline
+        assert context._provider_source_digest(ast.parse("pass"), data) == expected
+        assert len(hashed) == baseline + 1
+        changed = data + b"# changed"
+        assert (
+            context._provider_source_digest(owner, changed)
+            == original(changed).hexdigest()
+        )
+    assert batch.accepted and epoch.provider_digests is None
+    calls = len(hashed)
+    assert context._provider_source_digest(owner, data) == expected
+    assert len(hashed) == calls + 1
+
+
+def test_provider_resolution_shares_only_equivalent_branches(monkeypatch):
+    def expr(value):
+        return ast.parse(value, mode="eval").body
+
+    seen = []
+    resolve = audit._resolved_ast_name
+
+    def record(node, aliases):
+        seen.append(node.id)
+        return resolve(node, aliases)
+
+    monkeypatch.setattr(audit, "_resolved_ast_name", record)
+    paths = finite_capture._provider_paths
+    aliases = {"lib": "package.module"}
+    graph = {"root": [expr("a"), expr("a")], "a": [expr("lib.fn"), expr("a")]}
+    assert paths(expr("root"), aliases, audit, graph) == ({"package.module.fn"}, True)
+    assert seen.count("lib") == 1
+    graph["a"] = [expr("lib.other")]
+    assert paths(expr("root"), aliases, audit, graph) == (
+        {"package.module.other"},
+        False,
+    )
+    assert paths(expr("root"), aliases, audit, graph, frozenset({"a"})) == (
+        set(),
+        False,
+    )
+    assert paths(expr("root"), aliases, audit, graph, depth=16) == (set(), False)
+    graph["root"] = [expr("a"), expr("a[0]")]
+    assert paths(expr("root"), aliases, audit, graph) == (
+        {"package.module.other"},
+        True,
+    )
+
+
+@pytest.mark.parametrize(
+    "framework, method",
+    [("flask", "register_blueprint"), ("fastapi", "include_router")],
+)
+def test_route_index_resolves_only_registration_candidates(framework, method):
+    from pathlib import Path
+    from factoryline.credential_endpoint_admission import _CredentialHandlerIndex
+
+    tree = ast.parse(
+        "other.read(item)\n"
+        f"app.{method}(group)\n"
+        f"wrong.{method}(group)\n"
+        f"app.{method}(*args)\n"
+        f"app.{method}()\n"
+    )
+    path = Path("routes.py")
+    graph = object.__new__(_CredentialHandlerIndex)
+    graph.index = SimpleNamespace(
+        snapshots={path: tree},
+        parents={
+            path: {id(c): p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
+        },
+    )
+    calls = []
+    app = {"kind": "application", "framework": framework}
+    group = {"kind": "router", "framework": framework}
+    other = {
+        "kind": "application",
+        "framework": "fastapi" if framework == "flask" else "flask",
+    }
+
+    def resolve(path, expression, function):
+        calls.append(expression.id)
+        return {"app": app, "group": group, "wrong": other}.get(expression.id)
+
+    graph.binding = resolve
+    graph.edges = []
+    graph.allocations = {}
+    graph._connect()
+    assert not calls and not graph.edges
+    graph.allocations = {(path, 1): app, (path, 2): group, (path, 3): other}
+    graph._connect()
+    assert calls == ["app", "group", "wrong"]
+    assert graph.edges == [(app, group, path, tree.body[1].value)]
+
+
+def test_role_replay_reuses_foreign_parse_only_inside_one_native_check(monkeypatch):
+    from factoryline import primitive_observation_binding as roles
+
+    sources = {
+        "client.py": b"import pickle\nimport mutator\n"
+        b"def load_one(data):\n    return pickle.loads(data)\n"
+        b"def load_two(data):\n    return pickle.loads(data)\n",
+        "mutator.py": b"import pickle\npickle.loads = replacement\n",
+    }
+    raw = sources["client.py"]
+    baseline = roles._pickle_role_inventory(sources)
+    expected = roles._regenerate_native_findings(
+        "client.py", raw, source_model=baseline["source_model"]
+    )
+    assert any(row["code"] == "SECURITY_UNSAFE_DESERIALIZATION" for row in expected)
+    parse = ast.parse
+    calls = []
+
+    def observed(text, *args, **kwargs):
+        if text == sources["mutator.py"].decode():
+            calls.append(1)
+        return parse(text, *args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", observed)
+    for _ in range(2):
+        inventory = roles._pickle_role_inventory(sources)
+        calls.clear()
+        assert all(roles._pickle_role_native_match(row, inventory) for row in expected)
+        assert inventory["native"]["client.py"] == expected
+        assert len(calls) == 1
+
+
+def test_fast_provider_call_args_parity_and_monkeypatch_fallback(monkeypatch):
+    from factoryline import _fresh_tree_index
+    from factoryline.type_intent_hollow import (
+        fast_provider_call_args,
+        provider_event_nodes,
+    )
+    from factoryline import finite_capture as fc
+
+    code = (
+        "import yaml\n"
+        "def run(fn, obj, xs):\n"
+        "    fn(yaml.SafeLoader, *xs, k=obj.attr)\n"
+        "    obj.method(yaml.CSafeLoader)\n"
+        "    setattr(yaml, 'SafeLoader', obj)\n"
+        "    return [a.b for a in xs]\n"
+    )
+    tree = ast.parse(code)
+    nodes, parents = _fresh_tree_index(tree)
+    expected = {
+        id(n)
+        for n in nodes
+        if isinstance(n, (ast.Name, ast.Attribute))
+        and fc._provider_call_argument(n, parents)
+    }
+    assert fast_provider_call_args(nodes) == expected
+
+    # Monkeypatching _provider_call_argument must bypass fast path and invoke hook.
+    seen = []
+
+    def custom_arg(node, pmap):
+        seen.append(id(node))
+        return fc._STOCK_PROVIDER_CALL_ARGUMENT(node, pmap)
+
+    monkeypatch.setattr(fc, "_provider_call_argument", custom_arg)
+    ev = provider_event_nodes(
+        nodes,
+        parents,
+        fc._PROVIDER_EVENT_TYPES,
+        fc._provider_call_argument,
+        fc._STOCK_PROVIDER_CALL_ARGUMENT,
+    )
+    assert seen and ev == fc._provider_events(nodes, parents)
+
+
+def test_fresh_ast_matches_detects_post_parse_mutation_and_monkeypatch(
+    tmp_path, monkeypatch
+):
+    from factoryline import import_context as ic
+    from factoryline.type_intent_hollow import record_fresh_ast
+
+    src = b"def helper(x):\n    return x + 1\n"
+    p = tmp_path / "m.py"
+    p.write_bytes(src)
+    digest = hashlib.sha256(src).hexdigest()
+    tree = ast.parse(src)
+    tree._oracle_source_sha256 = digest
+    fp = ic._uncached_structural_ast_fingerprint(tree)
+    record_fresh_ast(tree, digest, fp)
+    index = SourceSnapshotIndex(tmp_path, {p: tree}, {p: src}, {p: digest})
+    assert index._matches_snapshot(p, tree, src, digest) is True
+
+    # Post-parse AST mutation must fail closed BOTH outside AND inside an active fingerprint_epoch (EGM C1).
+    from factoryline.import_context import _FINGERPRINT_EPOCH
+
+    fake_epoch = SimpleNamespace(
+        active=True,
+        index=index,
+        owned={tree},
+        fingerprints={tree: fp},
+        verified_seeds={tree: fp},
+    )
+    tok = _FINGERPRINT_EPOCH.set(fake_epoch)
+    try:
+        tree.body[0].name = "tampered"
+        assert index._matches_snapshot(p, tree, src, digest) is False
+    finally:
+        _FINGERPRINT_EPOCH.reset(tok)
+
+    # Uncomputed / forged disk-cache fingerprint must NOT be trusted by record_fresh_ast (EGM C1).
+    src_u = b"def uncomputed(x):\n    return x\n"
+    p_u = tmp_path / "u.py"
+    p_u.write_bytes(src_u)
+    dig_u = hashlib.sha256(src_u).hexdigest()
+    tree_u = ast.parse(src_u)
+    tree_u._oracle_source_sha256 = dig_u
+    record_fresh_ast(tree_u, dig_u, "0" * 64)
+    index_u = SourceSnapshotIndex(tmp_path, {p_u: tree_u}, {p_u: src_u}, {p_u: dig_u})
+    tree_u.body[0].name = "tampered_u"
+    assert index_u._matches_snapshot(p_u, tree_u, src_u, dig_u) is False
+
+    # Monkeypatched ast.parse must fall back to _ast_matches_source.
+    src2 = b"def helper2(x):\n    return x + 2\n"
+    p2 = tmp_path / "m2.py"
+    p2.write_bytes(src2)
+    digest2 = hashlib.sha256(src2).hexdigest()
+    tree2 = ast.parse(src2)
+    tree2._oracle_source_sha256 = digest2
+    fp2 = ic._uncached_structural_ast_fingerprint(tree2)
+    record_fresh_ast(tree2, digest2, fp2)
+    index2 = SourceSnapshotIndex(tmp_path, {p2: tree2}, {p2: src2}, {p2: digest2})
+    calls = []
+    orig_parse = ast.parse
+
+    def tracked_parse(*a, **kw):
+        calls.append(1)
+        return orig_parse(*a, **kw)
+
+    monkeypatch.setattr(ast, "parse", tracked_parse)
+    assert index2._matches_snapshot(p2, tree2, src2, digest2) is True
+    assert calls
+
+
+def test_loop_can_exhaust_preserves_65_var_incomplete_finding(tmp_path):
+    from factoryline.type_intent_hollow import loop_can_exhaust
+
+    simple = ast.parse(
+        "def f(xs):\n    out = []\n    for x in xs:\n        out.append(x)\n    return out\n"
+    ).body[0]
+    assert loop_can_exhaust(simple.body[1], simple) is False
+
+    # 65-variable shift chain inside a loop MUST be allowed to run and emit SECURITY_AUDIT_INCOMPLETE!
+    assigns = "\n".join(f"        v{i} = v{i - 1}" for i in range(65, 0, -1))
+    chain_src = (
+        "def f(xs, v0):\n"
+        + "\n".join(f"    v{i} = 0" for i in range(1, 66))
+        + "\n    for _ in xs:\n"
+        + assigns
+        + "\n    return v65\n"
+    )
+    tree = ast.parse(chain_src)
+    fn = tree.body[0]
+    loop_node = next(n for n in fn.body if isinstance(n, ast.For))
+    assert loop_can_exhaust(loop_node, fn) is True
+    p = tmp_path / "loop_exhaust.py"
+    p.write_text(chain_src, encoding="utf-8")
+    tree._oracle_source_lines = chain_src.splitlines()
+    tree._oracle_source_sha256 = hashlib.sha256(chain_src.encode()).hexdigest()
+    findings = audit._security_scan_tree(tmp_path, p, tree)
+    assert any(
+        f["code"] == "SECURITY_AUDIT_INCOMPLETE"
+        and f.get("facts", {}).get("reason") == "loop_fixed_point_exhausted"
+        for f in findings
+    )
+
+
+def test_release_tree_sidecars_preserves_cross_file_yaml_consumer_binding(tmp_path):
+    from factoryline import audit_action_refs as aar
+    from factoryline.type_intent_hollow import release_tree_sidecars
+
+    (tmp_path / "consumer.py").write_text(
+        "import yaml\ndef parse_it(raw):\n    return yaml.parse(raw, Loader=yaml.CSafeLoader)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "reader.py").write_text(
+        "import yaml\ndef read_it(raw):\n    return yaml.load(raw, Loader=yaml.CSafeLoader)\n",
+        encoding="utf-8",
+    )
+    # Scanning consumer.py first and releasing its sidecars must not corrupt reader.py's cross-file YAML check.
+    tree = ast.parse((tmp_path / "consumer.py").read_text(encoding="utf-8"))
+    tree._security_calls_by_statement = {1: []}
+    tree._security_flow_cache = {"heavy": True}
+    release_tree_sidecars(tree)
+    assert not hasattr(tree, "_security_flow_cache")
+    assert hasattr(tree, "_security_calls_by_statement")
+
+    res = aar.security_scan(audit, tmp_path, cache_enabled=False)
+    assert not [f for f in res["findings"] if f["code"] == "SECURITY_UNSAFE_YAML"]
+
+
+def test_provider_reachable_events_pure_capture_matches_and_preserves_predicates():
+    from factoryline import _fresh_tree_index, audit_action_refs as aar
+
+    src = (
+        "import yaml\nunrelated = 1\nother = 2\nalias = yaml\nalias.SafeLoader = None\n"
+    )
+    tree = ast.parse(src)
+    nodes, parents = _fresh_tree_index(tree)
+    ns = SimpleNamespace(_resolved_ast_name=audit._resolved_ast_name)
+    pure_ev, _ = aar.provider_reachable_events(
+        nodes,
+        parents,
+        {"yaml": "yaml"},
+        ns,
+        capture=True,
+        argument=False,
+        pure_capture=True,
+    )
+    full_ev, _ = aar.provider_reachable_events(
+        nodes,
+        parents,
+        {"yaml": "yaml"},
+        ns,
+        capture=True,
+        argument=False,
+        pure_capture=False,
+    )
+    assert len(pure_ev) < len(full_ev)
+    assert any(isinstance(n, ast.Attribute) and n.attr == "SafeLoader" for n in pure_ev)
+    assert all(n in full_ev for n in pure_ev)
+
+
+def test_work_stealing_collect_scan_batches_fail_closed_on_worker_error(tmp_path):
+    from concurrent.futures import Future
+    from factoryline import credential_role_constructor_provider as crcp
+
+    class _BoomPool:
+        _max_workers = 1
+
+        def submit(self, fn, chunk):
+            fut = Future()
+            fut.set_result(
+                None
+            )  # Worker reports invalid/failed chunk -> must fail closed!
+            return fut
+
+    p1, p2, p3, p4 = [tmp_path / f"f{i}.py" for i in range(4)]
+    retained = {p: b"x = 1\n" for p in (p1, p2, p3, p4)}
+    jobs = [(p, (), {}, {}, ast.parse("x = 1\n")) for p in (p1, p2, p3, p4)]
+    chunks = [
+        (tmp_path, retained, {}, False, {}, None, [(p1, (), {}, {}), (p2, (), {}, {})]),
+        (tmp_path, retained, {}, False, {}, None, [(p3, (), {}, {}), (p4, (), {}, {})]),
+    ]
+    settled = []
+    parts = crcp._collect_scan_batches(
+        _BoomPool(),
+        chunks,
+        (jobs, lambda *a: (a[0], [], "audited"), retained),
+        lambda c: None,
+        lambda p, r: None,
+        settled.append,
+    )
+    assert len(settled) == 1
+    assert any(part is None for part in parts)
+
+
+def test_loop_can_exhaust_catches_match_and_nested_for_bypasses(tmp_path):
+    """Regression for EGM H1: ast.Match bindings and nested for-loops must never skip exhaustion."""
+    from factoryline.type_intent_hollow import loop_can_exhaust
+
+    # H1A: 65-variable shift chain using match/case bindings
+    matches = "\n".join(
+        f"        match v{i - 1}:\n            case v{i}:\n                pass"
+        for i in range(65, 0, -1)
+    )
+    match_src = (
+        "def f(xs, v0):\n"
+        + "\n".join(f"    v{i} = 0" for i in range(1, 66))
+        + "\n    for _ in xs:\n"
+        + matches
+        + "\n    return v65\n"
+    )
+    t_match = ast.parse(match_src)
+    fn_m = t_match.body[0]
+    loop_m = next(n for n in fn_m.body if isinstance(n, ast.For))
+    assert loop_can_exhaust(loop_m, fn_m) is True
+
+    # H1B: 65-variable shift chain using nested for-loops
+    nested_fors = "\n".join(
+        f"        for v{i} in v{i - 1}:\n            pass" for i in range(65, 0, -1)
+    )
+    nested_src = (
+        "def f(xs, v0):\n"
+        + "\n".join(f"    v{i} = ()" for i in range(1, 66))
+        + "\n    for _ in xs:\n"
+        + nested_fors
+        + "\n    return v65\n"
+    )
+    t_nest = ast.parse(nested_src)
+    fn_n = t_nest.body[0]
+    loop_n = next(n for n in fn_n.body if isinstance(n, ast.For))
+    assert loop_can_exhaust(loop_n, fn_n) is True
+    p_n = tmp_path / "nested_exhaust.py"
+    p_n.write_text(nested_src, encoding="utf-8")
+    t_nest._oracle_source_lines = nested_src.splitlines()
+    t_nest._oracle_source_sha256 = hashlib.sha256(nested_src.encode()).hexdigest()
+    findings = audit._security_scan_tree(tmp_path, p_n, t_nest)
+    assert any(
+        f["code"] == "SECURITY_AUDIT_INCOMPLETE"
+        and f.get("facts", {}).get("reason") == "loop_fixed_point_exhausted"
+        for f in findings
+    )
+
+
+def test_dynamic_work_stealing_over_4_chunks_and_none_max_workers(tmp_path):
+    """Regression for EGM L2/L6: exercises >4 chunks dynamic loop and _max_workers=None."""
+    from concurrent.futures import Future
+    from factoryline import credential_role_constructor_provider as crcp
+
+    paths = [tmp_path / f"m{i}.py" for i in range(12)]
+    retained = {p: f"x = {i}\n".encode() for i, p in enumerate(paths)}
+    jobs = [(p, (), {}, {}, ast.parse(f"x = {i}\n")) for i, p in enumerate(paths)]
+    chunks = [
+        (
+            tmp_path,
+            retained,
+            {},
+            False,
+            {},
+            None,
+            [(paths[2 * i], (), {}, {}), (paths[2 * i + 1], (), {}, {})],
+        )
+        for i in range(6)
+    ]
+
+    class _DynPool:
+        _max_workers = 2
+
+        def __init__(self):
+            self.submitted = 0
+
+        def submit(self, fn, chunk):
+            self.submitted += 1
+            fut = Future()
+            fut.set_result(
+                ([(item[0], (item[0], [], "audited")) for item in chunk[6]], None)
+            )
+            return fut
+
+    pool = _DynPool()
+    seen = []
+    parts = crcp._collect_scan_batches(
+        pool,
+        chunks,
+        (jobs, lambda *a: (a[0], [], "audited"), retained),
+        lambda c: None,
+        lambda p, r: seen.append(p),
+        lambda pending: None,
+    )
+    assert len(parts) == 6 and all(part is not None for part in parts)
+    assert sorted(seen) == sorted(paths)
+    assert pool.submitted >= 1
+
+    # _max_workers=None must fall back cleanly without TypeError
+    class _NonePool(_DynPool):
+        _max_workers = None
+
+    parts2 = crcp._collect_scan_batches(
+        _NonePool(),
+        chunks,
+        (jobs, lambda *a: (a[0], [], "audited"), retained),
+        lambda c: None,
+        lambda p, r: None,
+        lambda pending: None,
+    )
+    assert len(parts2) == 6 and all(part is not None for part in parts2)
+
+
+@pytest.mark.parametrize("sidecars", [False, True])
+def test_security_dispatch_matches_full_walk_order_and_findings(sidecars):
+    tree = ast.parse(
+        "def run(value):\n"
+        "    token: str = value\n"
+        "    try:\n"
+        "        output = eval(value)\n"
+        "    except:\n"
+        "        pass\n"
+    )
+    call = tree.body[0].body[1].body[0].value
+    tree.body.append(ast.Expr(value=call))
+    nodes = list(ast.walk(tree))
+    call._security_supported_precondition = "stale"
+    call._security_structural_values = {"stale"}
+    targets = audit._reset_scan_tree_sidecars(tree, nodes, sidecars)
+    assert targets == [
+        node
+        for node in nodes
+        if isinstance(node, (ast.Call, ast.ExceptHandler, ast.Assign, ast.AnnAssign))
+    ]
+    assert targets.count(call) == 2
+    assert not hasattr(call, "_security_supported_precondition")
+    assert not hasattr(call, "_security_structural_values")
+
+    def findings(items):
+        return [
+            hit
+            for node in items
+            for hit in audit._security_node_findings("demo.py", node, {}, {})
+        ]
+
+    expected = findings(nodes)
+    assert expected and findings(targets) == expected
+
+
+def test_fast_code_identity_sentinel_fallback_and_custom_inspect():
+    """Regression for EGM M3: object() default falls back deterministically & honors inspect.getsource."""
+    import inspect
+    from factoryline.capability_evidence import fast_code_identity
+
+    sentinel = object()
+
+    def fn_with_sentinel(x=sentinel):
+        return x
+
+    calls = []
+
+    class _CustomInspect:
+        @staticmethod
+        def getsource(fn):
+            calls.append(fn.__name__)
+            return inspect.getsource(fn)
+
+    h1 = fast_code_identity([fn_with_sentinel], "extra", _CustomInspect, hashlib.sha256)
+    assert calls == ["fn_with_sentinel"]
+    h2 = fast_code_identity([fn_with_sentinel], "extra", inspect, hashlib.sha256)
+    assert isinstance(h1, str) and isinstance(h2, str) and len(h2) == 64
+
+
+def test_bounded_parents_survives_helper_epoch_across_lru_eviction(tmp_path):
+    """Regression for EGM H4: >24-file analysis_batch with _BoundedParents must accept."""
+    from factoryline import import_context as ic
+    from factoryline.type_intent_hollow import _BoundedParents
+    from factoryline.credential_role_constructor_provider import ClassChainMemo
+
+    snaps, raw_map, inv = {}, {}, {}
+    paths = []
+    for i in range(28):
+        p = tmp_path / f"mod_{i:02d}.py"
+        src = f"import os\ndef f_{i}():\n    return os.name\n".encode("utf-8")
+        p.write_bytes(src)
+        dig = hashlib.sha256(src).hexdigest()
+        t = ast.parse(src)
+        t._oracle_source_sha256 = dig
+        snaps[p], raw_map[p], inv[p] = t, src, dig
+        paths.append(p)
+
+    index = SourceSnapshotIndex(tmp_path, snaps, raw_map, inv)
+    memo = ClassChainMemo(index, {}, {}, audit)
+    with memo.analysis_batch() as batch:
+        for p in paths:
+            assert index.validate(p) is True
+        assert isinstance(index.parents[paths[0]], _BoundedParents)
+        # Exercise _captured_import_candidates across >24 files to force LRU eviction
+        for p in paths:
+            ic._captured_import_candidates(index, p, snaps[p], "os")
+        assert len(index._parent_cache) <= 24
+    assert batch.accepted is True
+
+
+def test_module_paths_cache_copy_and_drift_detection(tmp_path):
+    """module_paths() returns shallow copy and re-validates __init__.py on AST drift."""
+    pkg = tmp_path / "src" / "mypkg"
+    pkg.mkdir(parents=True)
+    init_p = pkg / "__init__.py"
+    mod_p = pkg / "sub.py"
+    raw_i, raw_m = b"X = 1\n", b"Y = 2\n"
+    init_p.write_bytes(raw_i)
+    mod_p.write_bytes(raw_m)
+    dig_i = hashlib.sha256(raw_i).hexdigest()
+    dig_m = hashlib.sha256(raw_m).hexdigest()
+    t_i, t_m = ast.parse(raw_i), ast.parse(raw_m)
+    t_i._oracle_source_sha256 = dig_i
+    t_m._oracle_source_sha256 = dig_m
+    index = SourceSnapshotIndex(
+        tmp_path,
+        {init_p: t_i, mod_p: t_m},
+        {init_p: raw_i, mod_p: raw_m},
+        {init_p: dig_i, mod_p: dig_m},
+    )
+    m1 = index.module_paths()
+    assert m1["src/mypkg/sub.py"] == mod_p
+    assert m1["mypkg/sub.py"] == mod_p
+    m1["injected.py"] = tmp_path / "evil.py"
+    m2 = index.module_paths()
+    assert "injected.py" not in m2 and m2["mypkg/sub.py"] == mod_p
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SourceSnapshotIndex, "relative", lambda self, path: None)
+        assert index.module_paths() is None
+    assert index.module_paths() == m2
+    extra = tmp_path / "mypkg" / "sub.py"
+    index.snapshots[extra] = ast.parse(raw_m)
+    assert index.module_paths()["mypkg/sub.py"] is None
+    del index.snapshots[extra]
+    assert index.module_paths() == m2
+    # Mutate __init__.py bytes -> cached module_paths MUST revalidate and fail closed (None)
+    index.source_bytes[init_p] = b"X = 999\n"
+    assert index.module_paths() is None
+
+
+def test_single_root_filter_requires_original_implementation(monkeypatch):
+    """_silent_import rejects dotted/empty roots; _root_filter admits only proven single-root predicates."""
+    from factoryline import (
+        audit_action_refs as aar,
+        finite_capture as fc,
+        import_context as ic,
+        review_audits as ra,
+        review_integrity as ri,
+    )
+    from factoryline.review_audits import integrity
+
+    assert ri._silent_import(object(), None, None, None, "") is False
+    assert ri._silent_import(object(), None, None, None, "a.b") is False
+    assert ri._silent_import(object(), None, None, None, 123) is False
+
+    reader, resolver = ra._PROVIDER_READERS[0][0], ra._PROVIDER_READERS[1][0]
+
+    def pure_arg(node):
+        return True
+
+    pure_arg._pure_provider_predicate = "test_yaml_only"
+    pure_arg._only_provider_root = "yaml"
+    assert (
+        aar._root_filter(reader, resolver, pure_arg, None, "yaml", fc)
+        is integrity._silent_import
+    )
+    assert (
+        aar._root_filter(reader, resolver, pure_arg, None, "json", fc)
+        is ic._foreign_source_silent
+    )
+    assert (
+        aar._root_filter(reader, resolver, pure_arg, None, "yaml.safe", fc)
+        is ic._foreign_source_silent
+    )
+    assert (
+        aar._root_filter(reader, resolver, lambda n: True, None, "yaml", fc)
+        is ic._foreign_source_silent
+    )
+
+    for helper in ("_provider_paths", "_provider_argument_escapes"):
+        with monkeypatch.context() as changed:
+            changed.setattr(fc, helper, lambda *a: None)
+            assert (
+                aar._root_filter(reader, resolver, pure_arg, None, "yaml", fc)
+                is ic._foreign_source_silent
+            )
+    assert (
+        aar._root_filter(reader, resolver, pure_arg, None, "yaml")
+        is ic._foreign_source_silent
+    )
+
+
+def test_trim_scan_epoch_preserves_query_facts_nodes():
+    """trim_scan_epoch keeps query_facts.nodes alive while capping secondary caches."""
+    from types import SimpleNamespace
+    from factoryline.worker_budget import _trim_scan_epoch
+
+    qf = SimpleNamespace(
+        nodes={1: ("n", "m")},
+        waiting={"m": None},
+        top_level={2: "m"},
+        imports={"m": ()},
+        bindings={i: i for i in range(9000)},
+        bound_names={i: i for i in range(100)},
+    )
+    epoch = SimpleNamespace(
+        query_facts=qf,
+        provider_walks={i: i for i in range(80)},
+        provider_parents={i: i for i in range(80)},
+        provider_inputs={i: i for i in range(80)},
+        provider_digests={i: i for i in range(80)},
+        registry_syntax={i: i for i in range(80)},
+    )
+    _trim_scan_epoch(epoch)
+    assert epoch.query_facts is qf
+    assert qf.nodes == {1: ("n", "m")}
+    assert qf.bindings == {}
+    assert len(qf.bound_names) == 100
+    assert epoch.provider_walks == {}
+    assert epoch.provider_inputs == {}
+
+
+@pytest.mark.parametrize("enroll", [False, True])
+def test_native_sidecar_cleanup_matches_python(monkeypatch, enroll):
+    from copy import deepcopy
+
+    from factoryline import intent_quality, worker_budget
+
+    native = worker_budget._ast_accelerator()
+    if not hasattr(native, "clear_ast_sidecars"):
+        pytest.skip("native cleanup unavailable")
+    # Parser-owned operator and context singletons must never acquire test attributes.
+    tree = deepcopy(ast.parse("def f(x):\n    return x + 1\n"))
+    assert native.clear_ast_sidecars(tree, False) is True
+    nodes = list(ast.walk(tree))
+    for node in nodes:
+        node._oracle_source_lines = ("source",)
+        node._oracle_source_sha256 = "digest"
+        node._keep = True
+        for prefix in ("_oracle_", "_scan_", "_security_", "_implementation_", "_db_"):
+            setattr(node, prefix + "cache", 1)
+    before = [vars(node).copy() for node in nodes]
+    monkeypatch.setattr(worker_budget, "_ast_accelerator", lambda: None)
+    intent_quality._clear_analysis_sidecars(tree.body[0], enroll=enroll)
+    expected = [vars(node).copy() for node in nodes]
+    for node, attrs in zip(nodes, before):
+        vars(node).clear()
+        vars(node).update(attrs)
+    assert native.clear_ast_sidecars(tree.body[0], enroll) is True
+    assert [vars(node) for node in nodes] == expected
+
+
+def test_native_sidecar_preflight_rejects_callbacks_before_mutation():
+    from factoryline import intent_quality, worker_budget
+
+    native = worker_budget._ast_accelerator()
+    if not hasattr(native, "clear_ast_sidecars"):
+        pytest.skip("native cleanup unavailable")
+    tree = ast.parse("pass")
+    tree._scan_cache = 1
+    child = tree.body[0]
+
+    class Detach:
+        def __del__(self):
+            tree.body.clear()
+
+    child._security_cache = Detach()
+    assert native.clear_ast_sidecars(tree, True) is False
+    assert tree._scan_cache == 1
+    intent_quality._clear_analysis_sidecars(tree, enroll=True)
+    assert not tree.body and not hasattr(child, "_security_cache")
+    assert child._scan_bound_names is None
+    tree.body.append(tree)
+    with pytest.raises(ValueError, match="cyclic"):
+        native.clear_ast_sidecars(tree, True)
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_native_sidecar_nested_finalizer_fails_closed(replace):
+    from factoryline import intent_quality, worker_budget
+
+    if not hasattr(worker_budget._ast_accelerator(), "clear_ast_sidecars"):
+        pytest.skip("native cleanup unavailable")
+    node = ast.Pass()
+
+    class Detach:
+        def __del__(self):
+            if replace:
+                node.__dict__ = {}
+            else:
+                node._security_injected = True
+
+    node._scan_cache = [Detach()]
+    with pytest.raises(ValueError, match="during cleanup"):
+        intent_quality._clear_analysis_sidecars(node, enroll=True)
+
+
+@pytest.mark.parametrize("enroll", [False, True])
+@pytest.mark.parametrize("append", [False, True])
+def test_native_sidecar_rejects_changed_tree_during_cleanup(enroll, append):
+    from factoryline import intent_quality, worker_budget
+
+    if not hasattr(worker_budget._ast_accelerator(), "clear_ast_sidecars"):
+        pytest.skip("native cleanup unavailable")
+    tree = ast.parse("pass")
+    replacement = ast.Pass()
+    replacement._scan_cache = 1
+
+    class ChangeBody:
+        def __del__(self):
+            if append:
+                tree.body.append(replacement)
+            else:
+                tree.body[0] = replacement
+
+    tree._scan_cache = [ChangeBody()]
+    with pytest.raises(ValueError, match="during cleanup"):
+        intent_quality._clear_analysis_sidecars(tree, enroll=enroll)
+    assert tree.body[-1] is replacement
+
+
+def test_native_sidecar_oversized_layout_falls_back_before_mutation():
+    from factoryline import intent_quality, worker_budget
+
+    native = worker_budget._ast_accelerator()
+    if not hasattr(native, "clear_ast_sidecars"):
+        pytest.skip("native cleanup unavailable")
+    tree = ast.parse("pass")
+    tree._scan_cache = 1
+    child = tree.body[0]
+    vars(child).update({f"_scan_{index}": index for index in range(257)})
+    assert native.clear_ast_sidecars(tree, True) is False
+    assert tree._scan_cache == 1 and child._scan_256 == 256
+    intent_quality._clear_analysis_sidecars(tree, enroll=True)
+    assert not hasattr(tree, "_scan_cache") and not hasattr(child, "_scan_256")
+    assert child._scan_bound_names is None
+
+
+def test_optional_ast_walk_index_and_fingerprint_parity(monkeypatch):
+    """Preserve ordered nodes, parent identity and fingerprints with and without the optional backend."""
+    import factoryline as fl
+    from factoryline import import_context as ic, worker_budget as wb
+
+    cases = [
+        ast.parse("def f(x, y=1):\n    return [x + y, {'a': None, 'b': True}]\n"),
+        ast.parse("def g():\n    pass\n    return\n"),
+    ]
+    m_const = ast.parse("x = 1")
+    m_const.body[0].value = ast.Constant(
+        value=ast.Name(id="y", ctx=ast.Load()),
+        lineno=1,
+        col_offset=4,
+        end_lineno=1,
+        end_col_offset=5,
+    )
+    cases.append(m_const)
+    m_fields = ast.parse("x = 1")
+    m_fields._fields = ("body", "extra")
+    m_fields.extra = ast.Name(id="z", ctx=ast.Load())
+    cases.append(m_fields)
+
+    class _ListSub(list):
+        pass
+
+    m_sub = ast.parse("x = 1")
+    m_sub.body = _ListSub(m_sub.body)
+    cases.append(m_sub)
+
+    for tree in cases:
+        monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", "force_py")
+        py_walk = fl.fast_ast_nodes(tree)
+        py_idx = fl._fresh_tree_index(tree)
+        py_fp = ic._uncached_structural_ast_fingerprint(tree)
+
+        monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+        rs_walk = fl.fast_ast_nodes(tree)
+        rs_idx = fl._fresh_tree_index(tree)
+        rs_fp = ic._uncached_structural_ast_fingerprint(tree)
+
+        assert fl.fast_ast_nodes(tree, limit=len(py_walk)) == py_walk
+        assert fl.fast_ast_nodes(tree, limit=len(py_walk) - 1) is None
+        assert len(py_walk) == len(rs_walk)
+        assert all(a is b for a, b in zip(py_walk, rs_walk))
+        assert len(py_idx[0]) == len(rs_idx[0]) and py_idx[1] == rs_idx[1]
+        assert py_fp == rs_fp
+        assert wb._NATIVE_ACCEL_FAILED is None
+
+    # Cyclic AST must raise ValueError without tripping _NATIVE_ACCEL_FAILED
+    m_cyc = ast.parse("x = 1")
+    m_cyc.body.append(m_cyc)
+    monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+    with pytest.raises(ValueError, match="cyclic"):
+        ic._uncached_structural_ast_fingerprint(m_cyc)
+    assert wb._NATIVE_ACCEL_FAILED is None
+
+    # Monkeypatched ast.walk must bypass native acceleration cleanly
+    walk_calls = []
+    orig_walk = ast.walk
+    monkeypatch.setattr(ast, "walk", lambda t: (walk_calls.append(1), orig_walk(t))[1])
+    fl.fast_ast_nodes(ast.parse("a = 1"))
+    assert walk_calls == [1]
+
+
+def test_missing_accelerator_is_probed_once_and_bad_results_recomputed(monkeypatch):
+    import factoryline as fl
+    import sys
+    from types import SimpleNamespace
+    from factoryline import worker_budget as wb, import_context as ic
+
+    tree = ast.parse("def choose(x):\n    return x + 1\n")
+    expected = list(ast.walk(tree))
+    digest = ic._py_structural_ast_fingerprint(tree)
+    calls = []
+    monkeypatch.delitem(sys.modules, "_cf_fast", raising=False)
+    monkeypatch.setattr(wb, "_AST_MODULE", object())
+    monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+    monkeypatch.setattr(
+        wb, "_native_mod", lambda: calls.append(1) or sys.modules.get("_cf_fast")
+    )
+    for _ in range(3):
+        assert fl.fast_ast_nodes(tree) == expected
+    assert calls == [1]
+    bad = SimpleNamespace(
+        fast_ast_nodes=lambda *args: (True, []),
+        fast_tree_index=lambda tree: ((), {}),
+        structural_ast_fingerprint=lambda *args: "invalid",
+    )
+    monkeypatch.setitem(sys.modules, "_cf_fast", bad)
+    assert fl.fast_ast_nodes(tree) == expected
+    assert wb._NATIVE_ACCEL_FAILED == "ValueError"
+    monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+    assert fl._fresh_tree_index(tree)[0] == tuple(expected)
+    assert wb._NATIVE_ACCEL_FAILED == "ValueError"
+    monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+    assert ic._uncached_structural_ast_fingerprint(tree) == digest
+    assert wb._NATIVE_ACCEL_FAILED == "ValueError"
+
+
+def test_snapshot_requires_computed_fingerprint_and_rechecks_mutations():
+    from types import SimpleNamespace
+    from factoryline import import_context as fp, type_intent_hollow as hollow
+
+    raw = b"x = 1"
+    tree = ast.parse(raw)
+    digest = "source"
+    tree._oracle_source_sha256 = digest
+    index = SimpleNamespace(bounded=True, inventory={"a.py": digest})
+    compute = fp._py_structural_ast_fingerprint
+    hollow.record_fresh_ast(tree, digest, "unverified")
+    assert not hollow.fresh_ast_matches(tree, digest, index, None, compute)
+    fingerprint = compute(tree)
+    hollow.mark_computed_fp(tree, fingerprint)
+    hollow.record_fresh_ast(tree, digest, fingerprint)
+    assert hollow.fresh_ast_matches(tree, digest, index, None, compute)
+    assert not hollow.fresh_ast_matches(tree, "other", index, None, compute)
+
+    def reject(raw, tree):
+        return False
+
+    args = (
+        index,
+        "a.py",
+        tree,
+        raw,
+        digest,
+        ast.parse,
+        reject,
+        reject,
+        fp,
+        fp.structural_ast_fingerprint,
+    )
+    assert hollow.snapshot_tree_matches(*args)
+    tree.body[0].value.value = 2
+    assert not hollow.snapshot_tree_matches(*args)
+    index.inventory.clear()
+    assert not hollow.snapshot_tree_matches(*args)
+
+
+def test_native_ast_contracts_and_repeated_parent_order(monkeypatch):
+    from types import SimpleNamespace
+    from factoryline import worker_budget as wb
+
+    tree = ast.parse("a + b")
+    expr = tree.body[0].value
+    expr.right = expr.left
+    parents = {}
+    nodes = wb.walk_with_parents(tree, parents)
+    assert nodes == list(ast.walk(tree))
+    assert parents[id(expr.left)] is expr
+    assert parents[id(expr.left.ctx)] is expr.left
+    other = ast.parse("a + b")
+    other_expr = other.body[0].value
+    other_expr.right.ctx = other_expr.left.ctx
+    wb.walk_with_parents(other, parents)
+    assert parents[id(other_expr.left.ctx)] is other_expr.right
+    module = SimpleNamespace(
+        clear_ast_sidecars=lambda tree, enroll: True,
+        fast_ast_nodes=lambda tree, limit: (True, nodes),
+    )
+    monkeypatch.setattr(wb, "_ast_accelerator", lambda: module)
+    monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+    assert wb.native_clear_sidecars(tree, False)
+    assert wb.native_ast_result("fast_ast_nodes", tree, len(nodes)) is nodes
+    assert wb.native_ast_result("fast_ast_nodes", tree, 1) is None
+    assert wb._NATIVE_ACCEL_FAILED == "ValueError"
+    monkeypatch.setattr(ast, "walk", lambda tree: iter(()))
+    assert not wb.native_clear_sidecars(tree, False)

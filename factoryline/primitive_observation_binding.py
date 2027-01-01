@@ -12,9 +12,20 @@ from contextlib import nullcontext
 from functools import cache, partial
 
 from . import canonical_json_compat_bytes
+from .security_effect_audit import _bind_security_parents
 
 from .audit_action_refs import _primitive_source_capture, _tier_native_evidence
 from .captured_operand_audit import _source_index, entry_reach_tier
+from .audit_action_refs import (
+    _bounded_verifier_tier_report,
+    _security_scan_action_summary,
+    _security_scan_state,
+    _verifier_signing_inventory,
+)
+from . import audit_action_refs
+from .import_context import application_configuration_names
+from .import_context import captured_symbol_imports
+from .runtime_audit_common import RuntimeAuditError
 
 _ROLE_REBUILD_CONTEXT = ContextVar("factory-role-rebuild-context", default=None)
 _RULE_SPAN_KEYS = ("code", "path", "line", "column", "end_line", "end_column")
@@ -338,8 +349,6 @@ def _trusted_core_configured_bindings(core, sources, configurations):
 def _trusted_core_source_binding(
     row, *, configuration=False, database_configuration=False
 ):
-    from .import_context import application_configuration_names
-
     if not isinstance(row, dict):
         return None
     path, digest = row.get("path"), row.get("sha256")
@@ -467,9 +476,6 @@ def _trusted_core_tenant_arguments(core, audit):
 def _trusted_core_native_security_rows(
     captured, tenant, audit, fixture_bindings=None, *, provisional_exclusions=None
 ):
-    from . import audit_action_refs
-    from .runtime_audit_common import RuntimeAuditError
-
     calls, argument_bindings, applies = tenant
     native_rows = []
     proof = provisional_exclusions if fixture_bindings is not None else None
@@ -782,8 +788,7 @@ def _finding_credential_evidence(
     ):
         return None, None, None
     from . import semantic_credential_sensor as sensor
-    from .audit_action_refs import _verifier_signing_inventory
-    from .provenance import literal_credential_consumer_evidence
+    from .source_provenance import literal_credential_consumer_evidence
 
     if "inventory" not in cache:
         cache["inventory"] = _verifier_signing_inventory(sensor, captured, bindings)
@@ -896,7 +901,7 @@ def _decide_finding_tier(
                 else "SUPPORTED_DEFECT"
             )
             return tier, evidence["proof_scope"], details
-        from .provenance import SAME_MODULE_CREDENTIAL_SCOPES as same_module
+        from .source_provenance import SAME_MODULE_CREDENTIAL_SCOPES as same_module
 
         fields = "proof_scope", "schema", "source_role", "consumer_role"
         scope = same_module.get(tuple(map(evidence.get, fields)))
@@ -1149,7 +1154,7 @@ def _matches_proven_primitive(finding, observations):
 
 def fixed_primitive_binding(finding, sources, bindings, integrity, source_bytes=None):
     """Validate a critical hardcoded-secret finding against recognized static test, fixture, endpoint, symbolic, or finite-input evidence and its source hashes."""
-    from .provenance import public_symbolic_binding, finite_template_binding
+    from .source_provenance import public_symbolic_binding, finite_template_binding
     from .credential_endpoint_admission import endpoint_binding
 
     facts = finding.get("facts", {})
@@ -1202,9 +1207,6 @@ def _local_control_label_binding(finding, sources, bindings, source_bytes):
         tree._oracle_source_sha256 = bindings[path]
         audit.integrity.bind_security_call_scopes(tree)
         nodes = list(ast.walk(tree))
-        for parent in nodes:
-            for child in ast.iter_child_nodes(parent):
-                child._security_parent = parent
         aliases = audit._security_aliases(nodes)
         targets = _jwt_declaration_targets(tree, finding.get("facts", {}))
         return (
@@ -1612,9 +1614,7 @@ def _jwt_operation_recomputes_from_sources(
     targets = _jwt_declaration_targets(tree, facts)
     if len(targets) != 1:
         return False
-    for parent in ast.walk(tree):
-        for child in ast.iter_child_nodes(parent):
-            child._security_parent = parent
+    _bind_security_parents(tree)
     captured_imports = _jwt_captured_api_imports(tree, captured, test_path)
     tree._security_source_context = (Path("."), captured)
     tree._security_oracle_context = {"captured_imports": captured_imports}
@@ -2787,7 +2787,11 @@ def _pickle_role_native_match(finding, inventory):
     if path not in inventory["native"]:
         with _security_only_scan_context(True):
             inventory["native"][path] = _regenerate_native_findings(
-                path, inventory["sources"][path], source_model=inventory["source_model"]
+                path,
+                inventory["sources"][path],
+                source_model=inventory["source_model"],
+                # Reuse foreign syntax only within this independent replay.
+                provider_mutation_cache={},
             )
     return finding in inventory["native"][path]
 
@@ -3269,7 +3273,6 @@ def _pickle_role_callback_risk(tree, trees=None):
 def _conditional_provider_binding(finding, core, bindings, audit):
     from . import review_audits as native_audit
     from .finite_capture import provider_analysis_profile
-    from .runtime_audit_common import RuntimeAuditError
 
     profile = core.get("provider_analysis_profile")
     captured = core.get("_primitive_source_bytes")
@@ -3344,11 +3347,6 @@ def partition_proven_primitive_observations(core, audit, _verifier_native_rows=N
 
 def _partition_proven_primitive_observations(core, audit, _verifier_native_rows=None):
     """Use one independent source rebuild per byte inventory within this seal."""
-    from .audit_action_refs import (
-        _bounded_verifier_tier_report,
-        _security_scan_action_summary,
-        _security_scan_state,
-    )
 
     bindings = {row["path"]: row["sha256"] for row in core.get("sources", [])}
     captured = _primitive_source_capture(core)
@@ -3616,7 +3614,6 @@ def _application_fixture_use_proof(evidence, bindings, facts, source_bytes):
 
 def _application_class_source_inputs(source_bytes, bindings, configs):
     """Validate current full-source and selected configuration bytes before rebuilding class facts."""
-    from .import_context import application_configuration_names
 
     configuration_names = application_configuration_names(configs)
     if (
@@ -3664,7 +3661,6 @@ def _presentation_data_role_recomputes(evidence, bindings, facts, source_bytes):
     from .credential_role_constructor_provider import PresentationRoleIndex
     from .mock_fixture_provenance import application_test_index
     from .context_efficiency import provider_context_cache_helpers
-    from .import_context import captured_symbol_imports
 
     try:
         index = _application_role_rebuild_index(
@@ -4460,7 +4456,7 @@ def _fixed_builtin_node_is_shadow(audit, item):
 
 def fixed_program_witness(audit, relative, node, call_name):
     """Bind literal-program proof to the captured source and lexical identity."""
-    from .provenance import finite_template_witness
+    from .source_provenance import finite_template_witness
     from .runtime_audit_integrity import (
         closed_declaration_input_witness,
         finite_literal_eval_input_witness,
@@ -4658,8 +4654,6 @@ def bind_fixed_program_workspace(
     audit, root, contexts, snapshots, files, source_bytes=None, imports=None
 ):
     """Bind the workspace builtin profile and source digest into each context, adding credential consumers only for complete snapshots."""
-    import json
-
     from .runtime_audit_integrity import workspace_builtin_profile
 
     profile = workspace_builtin_profile(snapshots, files)
@@ -5018,6 +5012,21 @@ def _finding_source_binding(finding, bindings, source_bytes):
     return path, source_hash, captured, bound_source
 
 
+def _native_finding_digest(path, source_hash, finding):
+    """Bind the raw diagnostic and location to one captured revision."""
+    return _tier_sha256(
+        {
+            "path": path,
+            "source_sha256": source_hash,
+            "code": finding.get("code"),
+            "line": finding.get("line"),
+            "column": finding.get("column"),
+            "original_severity": finding.get("severity"),
+            "raw_finding": finding,
+        }
+    )
+
+
 def _finding_tier_ledger_row(
     index,
     raw,
@@ -5069,17 +5078,7 @@ def _finding_tier_ledger_row(
     tier, evidence, evidence_details = entry_reach_tier(
         finding, source_bytes, decided, get_source_index=get_source_index
     )
-    identity = _tier_sha256(
-        {
-            "path": path,
-            "source_sha256": source_hash,
-            "code": finding.get("code"),
-            "line": finding.get("line"),
-            "column": finding.get("column"),
-            "original_severity": finding.get("severity"),
-            "raw_finding": finding,
-        }
-    )
+    identity = _native_finding_digest(path, source_hash, finding)
     row = {
         "index": index,
         "tier": tier,

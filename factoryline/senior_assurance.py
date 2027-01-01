@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .assembly_process import run_cli_detailed
-from .benchmark_lab import BenchmarkError, _public_metrics
+from .run_metrics import BenchmarkError, classification_metrics
 from .runtime_audit_common import (
     MAX_ARTIFACT_BYTES,
     MAX_NATIVE_ARTIFACTS,
@@ -30,6 +30,7 @@ from .runtime_audit_common import (
     canonical_bytes,
     exact_keys,
     read_stable_json,
+    relative_path,
     reject_secret_material,
     require_digest,
     require_int,
@@ -2060,8 +2061,6 @@ def _recall_site(value):
 
 
 def _recall_binding(row):
-    from .deep_audit_io import relative_path
-
     return relative_path(row["path"]), require_digest(row["source_sha256"], "source")
 
 
@@ -2166,7 +2165,7 @@ def _recall_arm(positives, clean, arm):
     missed = sum(row[arm] == "MISSED" for row in positives)
     denominator = len(positives)
     unobserved = denominator - detected - missed
-    observed = _public_metrics({"tp": detected, "fn": missed, "fp": 0, "tn": 0})
+    observed = classification_metrics({"tp": detected, "fn": missed, "fp": 0, "tn": 0})
     return {
         "denominator": denominator,
         "detected": detected,

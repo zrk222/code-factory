@@ -7,7 +7,6 @@ makes the factory portable: any IDE/agent/OS that can run a subprocess can drive
 """
 
 from __future__ import annotations
-import shutil
 import json
 import hashlib
 import os
@@ -17,19 +16,51 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from .contract import LAYOUT, MODULES, Meter, ensure_layout, Receipt
+from . import contract as stage_contract
+from .contract import (
+    LAYOUT as LAYOUT,
+    MODULES,
+    Meter,
+    ensure_layout,
+    Receipt,
+    MAX_RECEIPT_BYTES,
+    MAX_RECEIPT_FILES,
+    _AssemblyStage,
+    _forge_receipt_lines,
+    _latest_forge_ship,
+    _validated_forge_acceptance as _validated_forge_acceptance,
+    _ssat_contract,
+    decision_source as decision_source,
+    _source_binding,
+    _stage_source_inputs,
+    _forge_stages_proven as _forge_stages_proven,
+    _prior_passing_receipt as _prior_passing_receipt,
+    forge_stage_skippable as forge_stage_skippable,
+)
+from .contract import rollup_receipts as rollup_receipts
+from .contract import manual_gate_phase, verify_manual_gate
 from .protocol import (
     ASSEMBLY_STAGES as ASSEMBLY_STAGES,
     ASSEMBLY_STAGE_KEYS as ASSEMBLY_STAGE_KEYS,
     DECISION_HANDOFF_ARGS,
     DEFAULT_CHAIN as DEFAULT_CHAIN,
 )
-from .protocol import receipt_stage as _receipt_stage
+from .protocol import (
+    companion_binary,
+    cli_command,
+    package_version,
+    receipt_stage as _receipt_stage,
+)
 from .meter import MeterLog, StageTiming, stopwatch
 from .attribution import Attribution, rollup_attributions as rollup_attributions
 from .agent_contract import AgentContractError, validate_agent_contract
 from .live_activity import LiveActivity
 from .assembly_process import run_cli, run_cli_detailed
+from .deep_audit import _read_receipt
+from .graph_lineage import verify_graph_lineage
+from .oracle_firewall import verify_oracle_contract
+from . import file_sha256 as _sha_file
+from . import CodedError, __version__
 
 
 @dataclass
@@ -38,6 +69,11 @@ class ModuleStatus:
     cli: str
     installed: bool
     role: str
+    cli_reachable: bool | None = None
+
+    def __post_init__(self) -> None:
+        if self.cli_reachable is None:
+            self.cli_reachable = self.installed
 
 
 def detect() -> list[ModuleStatus]:
@@ -48,7 +84,8 @@ def detect() -> list[ModuleStatus]:
             ModuleStatus(
                 name=name,
                 cli=meta["cli"],
-                installed=shutil.which(meta["cli"]) is not None,
+                installed=package_version(meta["pip"]) is not None,
+                cli_reachable=companion_binary(meta["cli"]) is not None,
                 role=meta["role"],
             )
         )
@@ -58,7 +95,7 @@ def detect() -> list[ModuleStatus]:
 def _run_cli(
     cli: str, args: list[str], cwd: Path, *, heartbeat: Callable[[], bool] | None = None
 ) -> tuple[bool, str]:
-    return run_cli(cli, args, cwd, heartbeat=heartbeat)
+    return run_cli(cli_command(cli), args, cwd, heartbeat=heartbeat)
 
 
 def _output_objects(output: str):
@@ -94,67 +131,35 @@ def _meter_block(payload: dict) -> Meter | None:
         raw = payload["receipt"].get("meter")
     if not isinstance(raw, dict):
         return None
-    try:
-        values = {
-            key: int(raw.get(key, 0))
-            for key in ("model_calls", "tokens_in", "tokens_out")
-        }
-    except (TypeError, ValueError):
+    values = {key: raw.get(key) for key in ("model_calls", "tokens_in", "tokens_out")}
+    if any(type(value) is not int or value < 0 for value in values.values()):
         return None
-    if any(value < 0 for value in values.values()):
+    if (
+        raw.get("token_quality", raw.get("usage_quality", raw.get("quality", "exact")))
+        != "exact"
+    ):
         return None
     return Meter(0, **values)
 
 
 def _stage_output_evidence(output: str, *, ship: bool):
     attribution = meter = ship_result = None
+    conflicting_meter = False
     for payload in _output_objects(output):
         if attribution is None:
             attribution = _attribution_block(payload)
-        if meter is None:
-            meter = _meter_block(payload)
+        if (candidate := _meter_block(payload)) is not None:
+            if meter is None:
+                meter = candidate
+            elif candidate != meter:
+                conflicting_meter = True
         if (
             ship
             and isinstance(payload.get("shipped"), bool)
             and isinstance(payload.get("intent_traceable"), bool)
         ):
             ship_result = payload
-        if not ship and attribution is not None and meter is not None:
-            break
-    return attribution, meter, ship_result
-
-
-def _forge_receipt_lines(root: Path, feature: str) -> list[str] | None:
-    """Read a bounded Forge receipt log strictly beneath the requested root."""
-    try:
-        root_path = Path(root).resolve()
-        receipt_path = (root_path / ".forge" / feature / "receipts.jsonl").resolve()
-        receipt_path.relative_to(root_path)
-    except (OSError, ValueError):
-        return None
-    try:
-        if receipt_path.stat().st_size > 1_048_576:
-            return None
-        return receipt_path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return None
-
-
-def _latest_forge_ship(
-    lines: list[str], *, phase: str = "ship"
-) -> tuple[dict, str] | None:
-    """Find the last named phase, refusing the whole log if malformed."""
-    latest: tuple[dict, str] | None = None
-    for line in lines:
-        if not line.strip():
-            continue
-        try:
-            value = json.loads(line)
-        except json.JSONDecodeError:
-            return None
-        if isinstance(value, dict) and value.get("phase") == phase:
-            latest = (value, line)
-    return latest
+    return attribution, None if conflicting_meter else meter, ship_result
 
 
 def _forge_mutation_evidence(
@@ -207,14 +212,18 @@ def _forge_verification_matches(output: str, fingerprint: str) -> bool:
 
 def _forge_mutants_killed(attribution: dict) -> int:
     units = attribution.get("units")
-    if not isinstance(units, list):
+    if not isinstance(units, list) or any(
+        type(attribution.get(key)) is not int for key in ("n_checked", "n_passed")
+    ):
         return 0
     if not len(units) == attribution.get("n_checked") == attribution.get("n_passed"):
         return 0
     if not all(isinstance(unit, dict) and unit.get("passed") is True for unit in units):
         return 0
     return sum(
-        str(unit.get("evidence", "")).startswith("correctly failed on stub: ")
+        isinstance(text := unit.get("evidence"), str)
+        and text.startswith("correctly failed on stub: ")
+        and bool(text.partition(":")[2].strip())
         for unit in units
     )
 
@@ -288,7 +297,9 @@ def _forge_intent_trace(
     intent_hash, obligations, timestamp = _forge_trace_fields(
         forge_receipt, forge_result
     )
-    if forge_result["intent_traceable"] and not _validated_forge_acceptance(
+    if forge_result[
+        "intent_traceable"
+    ] and not stage_contract._validated_forge_acceptance(
         root, feature, forge_result.get("intent_evidence"), intent_hash
     ):
         return None
@@ -315,59 +326,6 @@ def _forge_intent_trace(
     }
 
 
-def _validated_forge_acceptance(root, feature, envelope, intent_hash) -> bool:
-    if not isinstance(envelope, dict) or envelope.get("sealed_hash") != intent_hash:
-        return False
-    try:
-        from specline.acceptance import validate_acceptance_envelope
-
-        result = validate_acceptance_envelope(root, feature, envelope)
-        return result["state"] == "PASS" and result["sealed_hash"] == intent_hash
-    except (
-        ImportError,
-        SystemExit,
-        ValueError,
-        OSError,
-        KeyError,
-        TypeError,
-        RuntimeError,
-    ):
-        return False
-
-
-def _ssat_contract(root: Path, feature: str) -> Path:
-    """Resolve the supported SSAT locations without adopting a near match."""
-    for path in (
-        root / "specs" / f"{feature}.ssat.yaml",
-        root / f"{feature}.ssat.yaml",
-        root / f"{feature}.adoption.ssat.yaml",
-    ):
-        if path.is_file():
-            return path
-    return root / "specs" / f"{feature}.ssat.yaml"
-
-
-_DECISION_ROW = re.compile(r"^\|\s*\d+\s*\|[^|\n]+\|[^|\n]+\|\s*$", re.M)
-
-
-def decision_source(root: Path, feature: str) -> str | None:
-    """Where the feature's decision logic lives: a legacy HSF spec, or a SpecLine decision table, or nowhere."""
-    if (root / "specs" / f"{feature}.yaml").is_file():
-        return "hsf_spec"
-    try:
-        text = (root / "specs" / f"{feature}.md").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-    section = (
-        text.split("## Decision logic", 1)[1] if "## Decision logic" in text else ""
-    )
-    return (
-        "decision_table" if _DECISION_ROW.search(section.split("\n## ", 1)[0]) else None
-    )
-
-
-MAX_RECEIPT_BYTES = 1_048_576
-MAX_RECEIPT_FILES = 1_000
 _RELEASE_CHECKPOINT_SCHEMA = "factory.assembly-release-checkpoint.v1"
 _RELEASE_CHECKPOINT_STAGE = "continuation-release-checkpoint"
 
@@ -437,6 +395,7 @@ def _validate_release_contract_value(
             declared,
             value.get("evidence", {}),
             value.get("candidate"),
+            feature=feature,
         )
         if issue:
             raise _ReleaseEvidenceError(issue)
@@ -499,7 +458,12 @@ def _read_release_checkpoint_record(path: Path, feature: str) -> dict[str, Any]:
     checkpoint = receipt.inputs.get("checkpoint")
     if not _valid_release_checkpoint(receipt, checkpoint, feature):
         raise ValueError("continuation release checkpoint is invalid")
-    return checkpoint
+    return {
+        **checkpoint,
+        "_failed_stage": receipt.outputs.get("halted_at")
+        if not receipt.outputs.get("paused_at")
+        else None,
+    }
 
 
 def _valid_release_checkpoint(
@@ -515,6 +479,17 @@ def _valid_release_checkpoint(
         and type(checkpoint.get("revision")) is int
         and checkpoint["revision"] >= 1
         and checkpoint.get("state") in {"waiting_for_human", "terminal"}
+    )
+
+
+def _fresh_sequence(previous, current):
+    return (
+        previous.get("_failed_stage") in (previous.get("required_stages") or [])
+        and current.get("replaces_failed_run") == previous.get("run_id")
+        and bool(previous.get("run_id"))
+        and current.get("run_id") != previous["run_id"]
+        and current.get("policy_path") == previous.get("policy_path")
+        and current.get("required_stages") == previous.get("required_stages")
     )
 
 
@@ -537,6 +512,10 @@ def _validate_release_checkpoint_history(records: list[dict[str, Any]]) -> None:
     )
     ordered = sorted(records, key=lambda record: record["revision"])
     for previous, current in zip(ordered, ordered[1:]):
+        if "replaces_failed_run" in current:
+            if not _fresh_sequence(previous, current):
+                raise ValueError("invalid failed sequence replacement")
+            continue
         if previous.get("state") == "waiting_for_human" and tuple(
             previous.get(key) for key in fields
         ) != tuple(current.get(key) for key in fields):
@@ -667,7 +646,13 @@ def _write_release_checkpoint(
         "oracle_contract_sha256": snapshot["oracle_contract_sha256"],
         "required_stages": list(snapshot["required_stages"]),
     }
+    if "replaces_failed_run" in report:
+        checkpoint["replaces_failed_run"] = report["replaces_failed_run"]
     _validate_release_checkpoint_history([*records, checkpoint])
+    if report.get("halted_at") in checkpoint["required_stages"] and not report.get(
+        "paused_at"
+    ):
+        _save_failed_policy(root, feature, policy_path, policy_sha256)
     Receipt(
         module="factoryline",
         stage=_RELEASE_CHECKPOINT_STAGE,
@@ -839,7 +824,13 @@ def _assembly_spec_bootstrap(
 ) -> bool:
     """Create a missing spec (and SpecLine's context files) and pause for its author."""
     spec_path = root / "specs" / f"{feature}.md"
-    if dry_run or spec_path.exists() or not installed["specline"].installed:
+    if (
+        dry_run
+        or spec_path.exists()
+        or not getattr(
+            installed["specline"], "cli_reachable", installed["specline"].installed
+        )
+    ):
         return False
     steps = [["new", feature]]
     if not (root / "context" / "PROGRESS.md").is_file():
@@ -873,7 +864,7 @@ def _forge_spec_block(root: Path, feature: str, report: dict) -> bool:
             if _current_spec_gate(root, feature):
                 return False
             reason = "SpecLine gate is missing or stale for this draft"
-            command = f"specline gate spec {feature} --root ."
+            command = f"specline gate spec {feature} --approver <reviewer> --root ."
             stage = "gate-spec"
     except (OSError, ValueError):
         pass
@@ -891,21 +882,8 @@ def _forge_spec_block(root: Path, feature: str, report: dict) -> bool:
 
 
 def _current_spec_gate(root: Path, feature: str) -> bool:
-    """Use the native gate check with bounded regular inputs."""
-    try:
-        from specline.gates import spec_gate_current
-
-        for relative in (f"specs/{feature}.md", "context/PROGRESS.md"):
-            path = root / relative
-            if (
-                path.resolve(strict=True) != path
-                or not path.is_file()
-                or path.stat().st_size > MAX_RECEIPT_BYTES
-            ):
-                return False
-        return spec_gate_current(root, feature)
-    except (ImportError, OSError, ValueError):
-        return False
+    """Require independent, current spec approval even for a custom Forge chain."""
+    return verify_manual_gate(root, feature, "spec") is not None
 
 
 def _forge_product_intent(root: Path, feature: str, binding: dict) -> None:
@@ -936,12 +914,14 @@ def _forge_product_intent(root: Path, feature: str, binding: dict) -> None:
 
 
 def _generation_blocked(root, feature, stage, installed, report, binding) -> bool:
-    if installed["specline"].installed:
+    if getattr(installed["specline"], "cli_reachable", installed["specline"].installed):
         if _forge_spec_block(root, feature, report):
             return True
         if _forge_product_intent_blocks(root, feature, report, binding):
             return True
-    if stage.name != "architect" or not installed["prestige"].installed:
+    if stage.name != "architect" or not getattr(
+        installed["prestige"], "cli_reachable", installed["prestige"].installed
+    ):
         return False
     return _assembly_prestige_intake_blocked(root, feature, report, binding)
 
@@ -1027,19 +1007,6 @@ def _assembly_cdte_gate(
     return True
 
 
-@dataclass(frozen=True)
-class _AssemblyStage:
-    module: str
-    cli: str
-    args: list[str]
-    name: str
-    stage_id: str
-    required: bool
-    present: bool
-    release_policy_path: Path | None = None
-    release_policy_digest: str | None = None
-
-
 def _plan_assembly_stage(
     root: Path,
     feature: str,
@@ -1054,6 +1021,12 @@ def _plan_assembly_stage(
     args = [arg.replace("{f}", feature) for arg in args_tmpl]
     if module == "forgeline" and len(args) > 2 and args[2] == f"{feature}.ssat.yaml":
         args[2] = str(_ssat_contract(root, feature).relative_to(root))
+        if (
+            args[0] == "architect"
+            and os.getenv("FACTORY_FORGE_ADOPT_EXISTING") == feature
+        ):
+            if "--adopt-existing" not in args and "--force" not in args:
+                args.append("--adopt-existing")
     name = _receipt_stage(module, args)
     stage_id = f"{module}:{name}"
     if stage_id == "hsf:compile" and decision_source(root, feature) == "decision_table":
@@ -1069,7 +1042,7 @@ def _plan_assembly_stage(
         _release_contract_requires(
             root, feature, stage_id, release_contract_path, release_contract_value
         ),
-        installed[module].installed,
+        getattr(installed[module], "cli_reachable", installed[module].installed),
         release_contract_path,
         (release_contract_value or {}).get("policy_digest"),
     )
@@ -1094,6 +1067,19 @@ def _assembly_stage_failure(
     )
     activity.stage_finished(stage.module, stage.name, "failed")
     report["halted_at"] = stage.stage_id
+
+
+def _manual_gate_pause(root, feature, stage, report, activity):
+    phase = manual_gate_phase(stage.module, stage.args)
+    if phase is None or verify_manual_gate(root, feature, phase) is not None:
+        return False
+    report["paused_at"] = f"{phase}_approval"
+    report["next_command"] = (
+        f"Review current {phase} inputs and sign off using specline gate {phase} {feature} "
+        "--approver <reviewer> --root ."
+    )
+    activity.stage_finished(stage.module, stage.name, "skipped")
+    return True
 
 
 def _assembly_scope_blocked(
@@ -1203,7 +1189,16 @@ def _assembly_release_evidence_blocked(
 ) -> bool:
     """Revalidate the release contract before reviewing other ship inputs."""
     if stage.release_policy_path is None:
-        return False
+        from .release_contract import _missing_mobile_stage_issue
+
+        issue = _missing_mobile_stage_issue(root, set())
+        if issue is None:
+            return False
+        _assembly_stage_failure(
+            stage, report, activity, issue["reason"], issue["marker"]
+        )
+        report["next_command"] = "factory appforge next --root ."
+        return True
     reason = "release_contract_changed_or_invalid"
     marker = "RELEASE_CONTRACT_EVIDENCE_BLOCKED"
     complete = None
@@ -1276,76 +1271,10 @@ def _forge_architect_state(root: Path, feature: str) -> str | None:
     if not state_path.exists():
         return None
     try:
-        return json.loads(state_path.read_text(encoding="utf-8")).get("state")
-    except (OSError, ValueError):
-        return None
-
-
-# How many leading ForgeLine assembly stages a Forge state already proves. verify-tests, smoke and ship
-# are idempotent in ForgeLine and always run; only the non-repeatable stages are skipped.
-_FORGE_SKIPPABLE = ("architect", "review", "arch-gate")
-_FORGE_STATE_PROVES = {
-    "scaffolded": 1,
-    "filled": 1,
-    "reviewed": 2,
-    "arch_gated": 3,
-    "tests_verified": 3,
-    "smoked": 3,
-    "shipped": 3,
-}
-_FORGE_FAILED_GATE_PROVES = {"fill": 1, "review": 1, "arch_gate": 2}
-
-
-def _forge_stages_proven(root: Path, feature: str) -> tuple[str | None, int]:
-    """Forge state and the count of skippable stages it proves (a blocked run proves those before its failure)."""
-    try:
-        run = json.loads(
-            (root / ".forge" / feature / "state.json").read_text(encoding="utf-8")
-        )
-        state = run.get("state")
-        if state == "blocked":
-            gate = (run.get("history") or [{}])[-1].get("failed_gate")
-            return state, _FORGE_FAILED_GATE_PROVES.get(gate, 3 if gate else 0)
-        return state, _FORGE_STATE_PROVES.get(state, 0)
-    except (OSError, ValueError, AttributeError, TypeError):
-        return None, 0
-
-
-def _prior_passing_receipt(
-    root: Path, feature: str, module: str, stage: str
-) -> str | None:
-    """The newest passing FactoryLine receipt for one stage, as a workspace-relative path."""
-    directory = root / LAYOUT["receipts"]
-    newest: tuple[str, str] | None = None
-    for path in directory.glob(f"{module}-{feature}-{stage}-*.json"):
-        try:
-            receipt = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if (
-            receipt.get("ok") is True
-            and receipt.get("stage") == stage
-            and receipt.get("feature") == feature
-        ):
-            key = (str(receipt.get("ts", "")), path.relative_to(root).as_posix())
-            newest = max(newest or key, key)
-    return newest[1] if newest else None
-
-
-def forge_stage_skippable(
-    root: Path, feature: str, stage: _AssemblyStage
-) -> tuple[bool, str | None, str | None]:
-    """Whether the Forge run is already past this stage: (skip, forge state, prior passing receipt).
-
-    A release-contract-required stage is skippable only when a prior passing receipt for it exists. Skipped
-    stages are left out of the run's declared sequence, so whole-run evidence still needs a complete run."""
-    if stage.module != "forgeline" or stage.name not in _FORGE_SKIPPABLE:
-        return False, None, None
-    state, proven = _forge_stages_proven(root, feature)
-    if _FORGE_SKIPPABLE.index(stage.name) >= proven:
-        return False, state, None
-    prior = _prior_passing_receipt(root, feature, stage.module, stage.name)
-    return not (stage.required and prior is None), state, prior
+        state = json.loads(state_path.read_text(encoding="utf-8")).get("state")
+        return state if isinstance(state, str) and state else "invalid"
+    except (OSError, ValueError, AttributeError):
+        return "invalid"
 
 
 def _assembly_forge_satisfied(
@@ -1375,6 +1304,34 @@ def _assembly_forge_satisfied(
     return True
 
 
+def _expand_for_approval(root, feature, stage, release_binding, report, activity):
+    """Record the exit and require Forge to persist its actual human gate."""
+    activity.stage_started(stage.module, "expand")
+    ok, out = _run_cli(
+        stage.cli, ["expand", feature], root, heartbeat=activity.heartbeat
+    )
+    ok = ok is True and _forge_architect_state(root, feature) == "expanded"
+    receipt_path = Receipt(
+        module=stage.module,
+        stage="expand",
+        feature=feature,
+        ok=ok,
+        inputs=dict(release_binding),
+        outputs={"log_tail": out[-2000:], "assembly_run_id": report["run_id"]},
+    ).write(root)
+    status = "ok" if ok else "failed"
+    report["stages"].append(
+        {
+            "module": stage.module,
+            "stage": "expand",
+            "status": status,
+            "receipt": receipt_path.relative_to(root).as_posix(),
+        }
+    )
+    activity.stage_finished(stage.module, "expand", status)
+    return ok
+
+
 def _assembly_forge_architect(
     root: Path,
     feature: str,
@@ -1390,6 +1347,11 @@ def _assembly_forge_architect(
     ssat = _ssat_contract(root, feature)
     ssat_arg = ssat.relative_to(root).as_posix()
     state = _forge_architect_state(root, feature)
+    if state == "invalid":
+        _assembly_stage_failure(
+            stage, report, activity, "forge state is malformed", "FORGE_STATE_INVALID"
+        )
+        return True
     if not ssat.exists():
         report["paused_at"] = "architecture_contract"
         report["next_command"] = (
@@ -1398,54 +1360,27 @@ def _assembly_forge_architect(
         activity.stage_finished(stage.module, stage.name, "skipped")
         return True
     if state in {None, "intent"}:
-        activity.stage_started(stage.module, "expand")
-        ok, out = _run_cli(
-            stage.cli, ["expand", feature], root, heartbeat=activity.heartbeat
-        )
-        receipt_path = Receipt(
-            module=stage.module,
-            stage="expand",
-            feature=feature,
-            ok=ok,
-            inputs=dict(release_binding),
-            outputs={"log_tail": out[-2000:], "assembly_run_id": report["run_id"]},
-        ).write(root)
-        report["stages"].append(
-            {
-                "module": stage.module,
-                "stage": "expand",
-                "status": "ok" if ok else "failed",
-                "receipt": receipt_path.relative_to(root).as_posix(),
-            }
-        )
-        activity.stage_finished(stage.module, "expand", "ok" if ok else "failed")
-        report["paused_at"] = "architecture_approval"
-        report["next_command"] = f"forge gate architected {feature} {ssat_arg} --root ."
-        report["next_argv"] = [
-            "forge",
-            "gate",
-            "architected",
-            feature,
-            ssat_arg,
-            "--root",
-            str(root),
-        ]
-        return True
-    if state == "expanded":
-        report["paused_at"] = "architecture_approval"
-        report["next_command"] = f"forge gate architected {feature} {ssat_arg} --root ."
-        report["next_argv"] = [
-            "forge",
-            "gate",
-            "architected",
-            feature,
-            ssat_arg,
-            "--root",
-            str(root),
-        ]
+        if not _expand_for_approval(
+            root, feature, stage, release_binding, report, activity
+        ):
+            report["halted_at"] = "forgeline:expand"
+            return True
+    elif state == "expanded":
         activity.stage_finished(stage.module, stage.name, "skipped")
-        return True
-    return False
+    else:
+        return False
+    report["paused_at"] = "architecture_approval"
+    report["next_command"] = f"forge gate architected {feature} {ssat_arg} --root ."
+    report["next_argv"] = [
+        "forge",
+        "gate",
+        "architected",
+        feature,
+        ssat_arg,
+        "--root",
+        str(root),
+    ]
+    return True
 
 
 def _assembly_forge_review(
@@ -1705,72 +1640,6 @@ def _assembly_stage_outputs(
     return outputs
 
 
-def _source_binding(root: Path, value: str | Path) -> dict[str, str]:
-    """Hash one contained assembly input using the filesystem bytes."""
-    from . import file_sha256
-
-    path = root / Path(value)
-    resolved = path.resolve(strict=True)
-    relative = resolved.relative_to(root).as_posix()
-    if resolved != path or not path.is_file() or path.is_symlink():
-        raise ValueError(f"assembly input is not a regular file: {relative}")
-    return {"path": relative, "sha256": file_sha256(path)}
-
-
-def _decision_inputs(root, feature, exported):
-    from .cli_studio import _workflow_id
-
-    handoff = decision_source(root, feature) == "decision_table"
-    if handoff and not exported:
-        raise ValueError("HSF handoff did not provide the decision path")
-    decision = exported["decision"] if handoff else f"specs/{feature}.yaml"
-    identity = _source_binding(root, decision)
-    if (
-        handoff
-        and identity["path"]
-        != f"handoff/{feature}_decisions-{identity['sha256'][:16]}.yaml"
-    ):
-        raise ValueError(
-            "HSF handoff does not match the feature and the exported bytes"
-        )
-    workflow = _workflow_id((root / decision).read_text(encoding="utf-8"))
-    if not workflow:
-        raise ValueError("HSF decision spec requires a workflow ID")
-    paths = {"decision": decision, "goldens": f"goldens/{workflow}/cases.jsonl"}
-    if handoff:
-        paths["spec"] = f"specs/{feature}.md"
-    return paths
-
-
-def _stage_source_inputs(root, feature, stage_id, exported=None):
-    """Record files consumed by gates that must survive recheck and continuation."""
-    paths = {}
-    if stage_id.startswith("prestige:"):
-        paths = {
-            "ui": f"smoke/{feature}.ui",
-            "intake": f".factory/prestige-intake/{feature}.json",
-        }
-        if stage_id == "prestige:score" and (root / "DESIGN.md").exists():
-            paths["tokens"] = "DESIGN.md"
-    elif stage_id == "hsf:compile":
-        paths = _decision_inputs(root, feature, exported)
-    elif stage_id == "hsf:harness-check":
-        paths = {"harness": "harness/harness.yaml"}
-    elif stage_id == "forgeline:architect":
-        paths = {"ssat": _ssat_contract(root, feature)}
-    elif stage_id in {
-        "specline:strict",
-        "specline:verify-validators",
-        "specline:gate-spec",
-        "specline:tasks",
-        "specline:gate-plan",
-    }:
-        paths = {"spec": f"specs/{feature}.md"}
-        if stage_id in {"specline:tasks", "specline:gate-plan"}:
-            paths["plan"] = f"plans/{feature}.md"
-    return {key: _source_binding(root, path) for key, path in paths.items()}
-
-
 def _stage_sources_current(root, sources):
     return isinstance(sources, dict) and all(
         _source_binding(root, binding["path"]) == binding
@@ -1846,6 +1715,14 @@ def _record_prestige_states(result, stage, ok, action, report):
         }
     if not ok:
         report["next_command"] = f"{stage.cli} {' '.join(stage.args)}"
+    evidence["summary"] = (
+        f"Prestige states {evidence['score']}/100 ({'PASS' if ok else 'BLOCKED'}), "
+        f"{evidence['findings_count']} finding(s)"
+    )
+    if not ok:
+        evidence["remediation"] = (
+            f"Run `prestige fix {stage.args[1]}` and rerun states check."
+        )
     return ok, {"design_states": evidence}
 
 
@@ -1870,17 +1747,28 @@ def _prestige_source_challenge(root, receipt):
 def _record_prestige_challenge(root, receipt, action):
     challenge = _prestige_source_challenge(root, receipt)
     killed = challenge.get("mutants_killed") if challenge else None
+    summary = (
+        f"Prestige source challenge: {killed or 0}/{challenge.get('mutants_total', 0)} mutants killed"
+        if challenge
+        else "Prestige source challenge unavailable"
+    )
+    challenge = {**challenge, "summary": summary} if challenge else None
     if (
         not challenge
         or challenge.get("passed") is not True
         or type(killed) is not int
         or killed < 1
+        or type(challenge.get("mutants_total")) is not int
         or challenge.get("mutants_total") != killed
     ):
         action.update(
             state="INCOMPLETE", reason="Prestige did not catch a planted design failure"
         )
-        return False, {"design_challenge": challenge}
+        challenge_out = {
+            **(challenge or {"summary": summary}),
+            "remediation": "Run `prestige review --strict <html-file>` to inspect surviving mutants.",
+        }
+        return False, {"design_challenge": challenge_out}
     return _record_prestige_tokens(
         root, receipt, action, {"design_challenge": challenge}
     )
@@ -1904,7 +1792,20 @@ def _record_prestige_tokens(root, receipt, action, evidence):
             state="INCOMPLETE",
             reason="Prestige tokens or token deletion mutations failed",
         )
-    return passed, {**evidence, "design_tokens": observed}
+    tokens_out = (
+        {
+            **observed,
+            "summary": "Prestige token contract passed"
+            if passed
+            else "Prestige token contract failed; run `prestige tokens lint --design DESIGN.md <file>`",
+        }
+        if isinstance(observed, dict)
+        else {
+            "status": "unavailable",
+            "remediation": "Run `prestige tokens lint --design DESIGN.md <file>`",
+        }
+    )
+    return passed, {**evidence, "design_tokens": tokens_out}
 
 
 def _native_stage_evidence(
@@ -1984,6 +1885,65 @@ def _cli_action_result(result: object) -> tuple[bool, dict]:
     }
 
 
+def _record_stage_evidence(
+    root, feature, stage, receipt, result, report, meterlog, run_id, wall_ms
+):
+    """Bind the same CLI evidence to the stage receipt and its separate usage observation."""
+    if manual_gate_phase(stage.module, stage.args) is not None:
+        evidence = result.get("approval_verification")
+        ok = evidence is not None
+        action_result = {
+            "state": "COMPLETED" if ok else "INCOMPLETE",
+            "execution_kind": "read_only_approval_verification",
+            "command_dispatched": False,
+            "reason": None if ok else "Current approval unavailable",
+        }
+        stage_evidence = {"approval_verification": evidence} if ok else {}
+        out = ""
+    else:
+        ok, action_result = _cli_action_result(result)
+        out = result.get("output", "") if isinstance(result, dict) else ""
+        if not isinstance(out, str):
+            out = ""
+        ok, stage_evidence = _native_stage_evidence(
+            root, feature, stage, receipt, result, ok, action_result, report, out
+        )
+    ok = _verify_stage_source_binding(root, receipt, out, action_result, ok=ok)
+    receipt.ok = ok
+    attribution_block, reported_meter, ship_result = _stage_output_evidence(
+        out, ship=stage.module == "forgeline" and stage.name == "ship"
+    )
+    receipt.outputs.update(_assembly_stage_outputs(root, feature, out, ship_result))
+    receipt.outputs.update(stage_evidence)
+    receipt.outputs["cli_action"].update(action_result)
+    receipt.attribution = attribution_block
+    module_meter = reported_meter if reported_meter is not None else Meter()
+    usage_reported = reported_meter is not None
+    stage_meter = Meter(
+        wall_ms=wall_ms,
+        model_calls=module_meter.model_calls,
+        tokens_in=module_meter.tokens_in,
+        tokens_out=module_meter.tokens_out,
+    )
+    meterlog.record(
+        StageTiming(
+            stage.module,
+            stage.name,
+            wall_ms,
+            module_meter.model_calls,
+            module_meter.tokens_in,
+            module_meter.tokens_out,
+            ok,
+            usage_reported=usage_reported,
+            token_quality="exact" if usage_reported else "unknown",
+            feature=feature,
+            run_id=run_id,
+        )
+    )
+    receipt.meter = stage_meter
+    return ok, attribution_block, stage_evidence, reported_meter
+
+
 def _execute_assembly_stage(
     root: Path,
     feature: str,
@@ -2040,9 +2000,18 @@ def _execute_assembly_stage(
     activity.stage_started(stage.module, stage.name)
     with stopwatch() as sw:
         try:
-            result = run_cli_detailed(
-                stage.cli, stage.args, root, heartbeat=activity.heartbeat
-            )
+            phase = manual_gate_phase(stage.module, stage.args)
+            if phase is not None:
+                result = {
+                    "approval_verification": verify_manual_gate(root, feature, phase)
+                }
+            else:
+                result = run_cli_detailed(
+                    cli_command(stage.cli),
+                    stage.args,
+                    root,
+                    heartbeat=activity.heartbeat,
+                )
         except Exception as exc:
             result = {
                 "ok": False,
@@ -2054,57 +2023,23 @@ def _execute_assembly_stage(
                 "streams_closed": False,
                 "reason": f"runner exception: {type(exc).__name__}",
             }
-    ok, action_result = _cli_action_result(result)
-    out = result.get("output", "") if isinstance(result, dict) else ""
-    if not isinstance(out, str):
-        out = ""
-    ok, stage_evidence = _native_stage_evidence(
-        root, feature, stage, receipt, result, ok, action_result, report, out
+    ok, attribution_block, stage_evidence, reported_meter = _record_stage_evidence(
+        root, feature, stage, receipt, result, report, meterlog, run_id, sw.wall_ms
     )
-    ok = _verify_stage_source_binding(root, receipt, out, action_result, ok=ok)
-    receipt.ok = ok
-    attribution_block, reported_meter, ship_result = _stage_output_evidence(
-        out, ship=stage.module == "forgeline" and stage.name == "ship"
-    )
-    receipt.outputs.update(_assembly_stage_outputs(root, feature, out, ship_result))
-    receipt.outputs.update(stage_evidence)
-    receipt.outputs["cli_action"].update(action_result)
-    receipt.attribution = attribution_block
-    module_meter = reported_meter if reported_meter is not None else Meter()
-    usage_reported = reported_meter is not None
-    stage_meter = Meter(
-        wall_ms=sw.wall_ms,
-        model_calls=module_meter.model_calls,
-        tokens_in=module_meter.tokens_in,
-        tokens_out=module_meter.tokens_out,
-    )
-    meterlog.record(
-        StageTiming(
-            stage.module,
-            stage.name,
-            sw.wall_ms,
-            module_meter.model_calls,
-            module_meter.tokens_in,
-            module_meter.tokens_out,
-            ok,
-            usage_reported=usage_reported,
-            feature=feature,
-            run_id=run_id,
-        )
-    )
-    receipt.meter = stage_meter
     try:
         receipt_path = receipt.write(root)
     except (OSError, ValueError) as error:
         _sequence_error(report, stage.stage_id, error)
         return False
-    ok = _assembly_outcome(root, feature, run_id, sequence, receipt_path, report) and ok
+    outcome = _assembly_outcome(root, feature, run_id, sequence, receipt_path, report)
+    ok = outcome is not None and ok
+    status = "ok" if ok else "failed"
     receipt_fields = _assembly_receipt_fields(root, receipt, receipt_path)
     report["stages"].append(
         {
             "module": stage.module,
             "stage": stage.name,
-            "status": "ok" if ok else "failed",
+            "status": status,
             "wall_ms": sw.wall_ms,
             "attribution": attribution_block,
             **stage_evidence,
@@ -2112,7 +2047,12 @@ def _execute_assembly_stage(
         }
     )
     activity.stage_finished(
-        stage.module, stage.name, "ok" if ok else "failed", wall_ms=sw.wall_ms
+        stage.module,
+        stage.name,
+        status,
+        wall_ms=sw.wall_ms,
+        outcome=outcome,
+        meter=reported_meter,
     )
     if not ok:
         report["halted_at"] = stage.stage_id
@@ -2168,6 +2108,17 @@ def _hsf_compile_matches(root, receipt, output):
         return False
 
 
+def _intake_halts(root, feature, dry_run, stage, report, release_binding, activity):
+    if (
+        not dry_run
+        and stage.module == "prestige"
+        and _assembly_prestige_intake_blocked(root, feature, report, release_binding)
+    ):
+        activity.stage_finished("prestige", "intake", "failed")
+        return True
+    return False
+
+
 def _assembly_stage_halts(
     root: Path,
     feature: str,
@@ -2185,12 +2136,7 @@ def _assembly_stage_halts(
     availability = _assembly_availability_action(root, feature, stage, report, activity)
     if availability is not None:
         return availability == "halt"
-    if (
-        not dry_run
-        and stage.module == "prestige"
-        and _assembly_prestige_intake_blocked(root, feature, report, release_binding)
-    ):
-        activity.stage_finished("prestige", "intake", "failed")
+    if _intake_halts(root, feature, dry_run, stage, report, release_binding, activity):
         return True
     if _assembly_forge_satisfied(root, feature, dry_run, stage, report, activity):
         return False
@@ -2210,10 +2156,12 @@ def _assembly_stage_halts(
     if dry_run:
         _assembly_dry_run(stage, report, activity)
         return False
-    return _assembly_ship_policy_blocked(
-        root, feature, stage, report, activity
-    ) or not _execute_assembly_stage(
-        root, feature, stage, meterlog, run_id, release_binding, report, activity
+    return (
+        _manual_gate_pause(root, feature, stage, report, activity)
+        or _assembly_ship_policy_blocked(root, feature, stage, report, activity)
+        or not _execute_assembly_stage(
+            root, feature, stage, meterlog, run_id, release_binding, report, activity
+        )
     )
 
 
@@ -2306,6 +2254,47 @@ def _assembly_preflight_halts(
     )
 
 
+def _run_stages(
+    root,
+    feature,
+    stages,
+    installed,
+    dry_run,
+    release_binding,
+    meterlog,
+    run_id,
+    report,
+    activity,
+):
+    """Revalidate approvals on resume before allowing dependent work."""
+    completed = set((report.get("resumed_sequence") or {}).get("completed", ()))
+    for stage in stages:
+        if stage.stage_id in completed:
+            if _manual_gate_pause(root, feature, stage, report, activity):
+                break
+            continue
+        if (
+            not dry_run
+            and stage.module == "forgeline"
+            and _generation_blocked(
+                root, feature, stage, installed, report, release_binding
+            )
+        ):
+            break
+        if _assembly_stage_halts(
+            root,
+            feature,
+            dry_run,
+            stage,
+            release_binding,
+            meterlog,
+            run_id,
+            report,
+            activity,
+        ):
+            break
+
+
 def _run_assembly_pipeline(
     root: Path,
     feature: str,
@@ -2363,30 +2352,18 @@ def _run_assembly_pipeline(
     ):
         persist()
         return report
-    completed = set((report.get("resumed_sequence") or {}).get("completed", ()))
-    for stage in stages:
-        if stage.stage_id in completed:
-            continue
-        if (
-            not dry_run
-            and stage.module == "forgeline"
-            and _generation_blocked(
-                root, feature, stage, installed, report, release_binding
-            )
-        ):
-            break
-        if _assembly_stage_halts(
-            root,
-            feature,
-            dry_run,
-            stage,
-            release_binding,
-            meterlog,
-            run_id,
-            report,
-            activity,
-        ):
-            break
+    _run_stages(
+        root,
+        feature,
+        stages,
+        installed,
+        dry_run,
+        release_binding,
+        meterlog,
+        run_id,
+        report,
+        activity,
+    )
     report["rollup"] = rollup_attributions(report["stages"])
     _finish_activity(report, activity)
     persist()
@@ -2403,6 +2380,7 @@ def _assemble_unlocked(
     release_contract_sha256: str | None = None,
     _checkpoint_parent_revision: int | None = None,
     _resumed_sequence: dict | None = None,
+    _replaces_failed_run: str | None = None,
 ) -> dict:
     """Run the assembly line for a feature. Returns a per-stage report.
     Missing modules are skipped with a clear note (Lego stud left open)."""
@@ -2429,6 +2407,8 @@ def _assemble_unlocked(
     }
     if _checkpoint_parent_revision is not None:
         report["checkpoint_parent_revision"] = _checkpoint_parent_revision
+    if _replaces_failed_run:
+        report["replaces_failed_run"] = _replaces_failed_run
     if _resumed_sequence:
         report["resumed_sequence"] = _resumed_sequence
     release_binding = _release_contract_binding(
@@ -2511,7 +2491,6 @@ def dry_run_first_run(workspace: Path, feature: str, stages: list) -> dict[str, 
         if not (workspace / path).exists()
     ]
     if missing_bricks:
-        from . import __version__
         from .protocol import package_version
 
         pin = package_version("factoryline-code-factory") or __version__
@@ -2525,22 +2504,150 @@ def dry_run_first_run(workspace: Path, feature: str, stages: list) -> dict[str, 
         "bricks_missing": missing_bricks,
         "inputs_missing": missing_inputs,
         "next": step,
-        **_mobile_after_ship(workspace),
+        **_mobile_ship_hint(workspace),
         "authority": "dry run only; nothing was executed",
     }
 
 
-def _mobile_after_ship(workspace: Path) -> dict[str, str]:
-    """A mobile target continues into AppForge after the core chain; say so in the first-run summary."""
+def _mobile_ship_hint(workspace: Path) -> dict[str, str]:
+    """Show the AppForge prerequisite from the first Assembly plan."""
+    from .release_contract import _missing_mobile_stage_issue
+
+    if _missing_mobile_stage_issue(workspace, set()) is None:
+        return {}
+    return {"before_ship": "factory appforge next --root ."}
+
+
+def _mission_guidance(name, build):
+    """Use fixed local labels. Never relay executable instructions from a stage."""
+    if build.get("reason") == "feature":
+        return f"Choose a checkpoint-compatible name for {name} using up to 80 letters, digits, hyphens or underscores."
+    if build.get("reason") == "spec":
+        return f"Review and validate the current SpecLine intent for {name} before retrying."
+    if build["status"] == "halted":
+        return f"Assembly halted for {name}. Inspect the failed gate and sequence receipts before retrying."
+    from .continuation import _next_action
+
+    label = (
+        "Ask the architecture owner to review and decide whether to approve"
+        if build["paused_at"] == "architecture_approval"
+        else _next_action(build["paused_at"], name)["label"]
+    )
+    return (
+        f"Human review required for {name}. {label}. "
+        "After the checkpoint is resolved, rerun the same reviewed factory check "
+        "on a clean revision to recheck all gates."
+    )
+
+
+def _save_failed_policy(root, feature, path, digest):
+    """Preserve only the failed local policy. Never copy external policy files."""
+    local = root.resolve() / ".factory" / "release-contracts" / f"{feature}.json"
+    if (
+        path != local
+        or path.resolve() != local
+        or not re.fullmatch("[a-f0-9]{64}", digest)
+    ):
+        return
+    _, raw = _bounded_json(path)
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("release contract changed during checkpoint")
+    target = local.with_name(f"failed-{digest}.json")
     try:
-        manifest = json.loads(
-            (Path(workspace) / "target_manifest.json").read_text("utf-8")
+        fd = os.open(
+            target,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0),
+            0o600,
         )
-    except (OSError, ValueError):
+    except FileExistsError:
+        if target.resolve() != target or _bounded_json(target)[1] != raw:
+            raise ValueError("failed policy archive changed") from None
+    else:
+        with os.fdopen(fd, "wb") as archive:
+            archive.write(raw)
+
+
+def _automatic_restart(root, feature):
+    """Only an authorized mission with a changed local contract may restart."""
+    from .runtime_audit_policy import recovery_enabled
+
+    old = _load_release_checkpoint(root, feature)
+    if not old or not old.get("_failed_stage") or not recovery_enabled(root):
+        return None
+    if old["_failed_stage"] not in old["required_stages"]:
+        return None
+    digest = old["policy_sha256"]
+    directory = Path(".factory/release-contracts")
+    path = root / directory / f"{feature}.json"
+    if not re.fullmatch("[a-f0-9]{64}", digest) or path.resolve() != path:
+        return None
+    archive = directory / f"failed-{digest}.json"
+    if not (root / archive).is_file() or not path.is_file():
+        return None
+    if hashlib.sha256(_bounded_json(path)[1]).hexdigest() == digest:
+        return None
+    return archive
+
+
+def _mission_restart(root, feature, archive):
+    """Automatic and explicit retries share the same strict restart verifier."""
+    if archive is None:
+        archive = _automatic_restart(root, feature)
+    if archive is None:
         return {}
-    if not isinstance(manifest, dict) or manifest.get("target_kind") != "mobile":
-        return {}
-    return {"after_ship": "factory appforge next --root ."}
+    path = Path(archive)
+    if path.parts[:1] != (".factory",) or ".." in path.parts or path.suffix != ".json":
+        raise ValueError("Use a local archived release contract in .factory.")
+    resolved = (root / path).resolve(strict=True)
+    if resolved != root.resolve() / path or not resolved.is_file():
+        raise ValueError("Archive must be a regular file without linked components.")
+    return dict(
+        restart_failed=resolved,
+        release_contract_path=root
+        / ".factory"
+        / "release-contracts"
+        / f"{feature}.json",
+    )
+
+
+def _restart_policy(workspace, feature, requested, archive, records):
+    from .release_candidate import source_snapshot
+
+    old = max(records, key=lambda row: row["revision"], default={})
+    if old.get("state") != "waiting_for_human" or not requested:
+        raise ValueError(
+            "restart requires a halted checkpoint and explicit replacement"
+        )
+    try:
+        prior, raw = _bounded_json(workspace / archive)
+    except (OSError, ValueError) as exc:
+        raise ValueError("archived policy unavailable") from exc
+    if hashlib.sha256(raw).hexdigest() != old["policy_sha256"]:
+        raise ValueError("archived policy does not match the failed run")
+    path, policy, digest = _resolve_requested_release_contract(
+        workspace, feature, requested
+    )
+    source = source_snapshot(workspace)
+    if (
+        not source.get("ok")
+        or (policy.get("candidate") or {}).get("source_commit") != source["commit"]
+    ):
+        raise ValueError("restart requires the current source commit")
+    mutable = {"candidate", "oracle_contract_sha256", "policy_digest"}
+    if prior.keys() - mutable != policy.keys() - mutable or any(
+        policy.get(k) != v for k, v in prior.items() if k not in mutable
+    ):
+        raise ValueError("restart cannot change release requirements")
+    replacement = {
+        **policy,
+        "policy_path": _release_contract_path_ref(workspace, path),
+        "replaces_failed_run": old["run_id"],
+    }
+    if not _fresh_sequence(old, replacement):
+        raise ValueError(
+            "restart requires a failed required stage, never a human pause"
+        )
+    return path, policy, digest, old["run_id"]
 
 
 def _assemble_locked_state(
@@ -2550,11 +2657,18 @@ def _assemble_locked_state(
     release_contract_path: Path | None,
     release_contract_snapshot: dict[str, Any] | None,
     release_contract_sha256: str | None,
+    restart_failed: Path | None = None,
 ) -> dict:
     records = _release_checkpoint_records(workspace, feature)
-    resolved_path, snapshot, digest = resolve_continuation_release_contract(
-        workspace, feature, release_contract_path
-    )
+    replaced = None
+    if restart_failed is not None:
+        resolved_path, snapshot, digest, replaced = _restart_policy(
+            workspace, feature, release_contract_path, restart_failed, records
+        )
+    else:
+        resolved_path, snapshot, digest = resolve_continuation_release_contract(
+            workspace, feature, release_contract_path
+        )
     if release_contract_snapshot is not None and (
         snapshot != release_contract_snapshot or digest != release_contract_sha256
     ):
@@ -2571,6 +2685,8 @@ def _assemble_locked_state(
         )
     except AssemblyResumeBlocked as blocked:
         return _assembly_resume_blocked(workspace, feature, blocked)
+    if replaced and resume:
+        raise ValueError("cannot restart over a paused sequence")
     report = _assemble_unlocked(
         workspace,
         feature,
@@ -2580,6 +2696,7 @@ def _assemble_locked_state(
         release_contract_sha256=digest,
         _checkpoint_parent_revision=len(records),
         _resumed_sequence=resume,
+        _replaces_failed_run=replaced,
     )
     if release_contract_path is not None:
         report["release_contract_path"] = str(Path(release_contract_path))
@@ -2609,11 +2726,12 @@ def _assembly_resume_blocked(root: Path, feature: str, blocked) -> dict:
     }
 
 
-def _remove_assembly_lock(lock_path: Path, descriptor: int) -> None:
-    try:
-        os.close(descriptor)
-    except OSError:
-        pass
+def _remove_assembly_lock(lock_path: Path, descriptor: int | None) -> None:
+    if descriptor is not None:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
     try:
         lock_path.unlink(missing_ok=True)
     except OSError:
@@ -2627,13 +2745,16 @@ def _assemble_with_lock(
     release_contract_path: Path | None,
     release_contract_snapshot: dict[str, Any] | None,
     release_contract_sha256: str | None,
+    restart_failed: Path | None = None,
 ) -> dict:
     lock_directory = workspace / ".factory"
     lock_directory.mkdir(parents=True, exist_ok=True)
     feature_digest = hashlib.sha256(feature.encode("utf-8")).hexdigest()
     lock_path = lock_directory / f"assembly-{feature_digest}.lock"
     try:
-        descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        descriptor: int | None = os.open(
+            lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+        )
     except FileExistsError as exc:
         raise ValueError(
             "release-contract assembly is already active for this feature"
@@ -2641,6 +2762,7 @@ def _assemble_with_lock(
     try:
         os.write(descriptor, str(os.getpid()).encode("ascii"))
         os.close(descriptor)
+        descriptor = None
         return _assemble_locked_state(
             workspace,
             feature,
@@ -2648,6 +2770,7 @@ def _assemble_with_lock(
             release_contract_path,
             release_contract_snapshot,
             release_contract_sha256,
+            restart_failed,
         )
     finally:
         _remove_assembly_lock(lock_path, descriptor)
@@ -2661,8 +2784,15 @@ def assemble(
     release_contract_path: Path | None = None,
     release_contract_snapshot: dict[str, Any] | None = None,
     release_contract_sha256: str | None = None,
+    restart_failed: Path | None = None,
 ) -> dict:
     """Serialize runs and resolve release policy state under the feature lock."""
+    if restart_failed is not None and (
+        dry_run or chain is not None or not release_contract_path
+    ):
+        raise ValueError(
+            "restart requires an explicit release contract and full live chain"
+        )
     workspace = Path(root).resolve()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", feature):
         if release_contract_path is not None or release_contract_snapshot is not None:
@@ -2677,6 +2807,7 @@ def assemble(
         release_contract_path,
         release_contract_snapshot,
         release_contract_sha256,
+        restart_failed,
     )
 
 
@@ -2685,6 +2816,7 @@ def assemble_cli(
     feature: str,
     dry_run: bool = False,
     release_contract_path: Path | str | None = None,
+    restart_failed: Path | None = None,
 ) -> dict:
     """Convert CLI arguments into a structured, path-free assembly error."""
     from .continuation import assembly_outcome
@@ -2694,6 +2826,7 @@ def assemble_cli(
             Path(root),
             feature,
             dry_run=dry_run,
+            restart_failed=restart_failed,
             release_contract_path=Path(release_contract_path)
             if release_contract_path
             else None,
@@ -2705,101 +2838,6 @@ def assemble_cli(
             "code": "RELEASE_CONTRACT_INPUT_INVALID",
             "message": str(exc),
         }
-
-
-def _read_rollup_receipt(path: Path, feature: str) -> tuple[Receipt, bytes, int]:
-    before = path.stat()
-    if before.st_size > MAX_RECEIPT_BYTES:
-        raise ValueError(f"receipt exceeds {MAX_RECEIPT_BYTES} bytes")
-    raw = path.read_bytes()
-    payload = json.loads(raw.decode("utf-8-sig"))
-    after = path.stat()
-    if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
-        raise ValueError("receipt changed while being read")
-    receipt = Receipt.from_dict(payload)
-    if receipt.feature != feature:
-        raise ValueError("receipt feature does not match requested feature")
-    return receipt, raw, after.st_mtime_ns
-
-
-def rollup_receipts(root: Path, feature: str) -> dict:
-    """Load exact-feature receipts with deterministic supersession.
-
-    A malformed or concurrently rewritten receipt is retained as invalid input
-    to the decision instead of silently disappearing.  ``ts`` is producer data,
-    so filesystem nanoseconds and a stable path tiebreaker define local
-    supersession; neither establishes producer authenticity.
-    """
-    receipt_dir = Path(root) / "receipts"
-    latest: dict[tuple[str, str], tuple[tuple[int, str], dict]] = {}
-    invalid: list[dict[str, str]] = []
-    paths = sorted(receipt_dir.glob(f"*-{feature}-*.json"), key=lambda item: item.name)
-    truncated = len(paths) > MAX_RECEIPT_FILES
-    if truncated:
-        # We may still show a bounded diagnostic, but a readiness decision must
-        # remain blocked because the complete evidence set was not observed.
-        invalid.append(
-            {
-                "path": "receipts/",
-                "reason": f"receipt scan exceeded {MAX_RECEIPT_FILES} files",
-            }
-        )
-        paths = paths[-MAX_RECEIPT_FILES:]
-    for path in paths:
-        try:
-            receipt, raw, mtime_ns = _read_rollup_receipt(path, feature)
-        except (ValueError, TypeError, OSError) as exc:
-            invalid.append({"path": path.name, "reason": str(exc)[:240]})
-            continue
-        # Receipt producers historically used both ``verify_tests`` and
-        # ``verify-tests``.  Treat them as one gate before supersession so a
-        # stale spelling cannot hide the current result.
-        stage = receipt.stage.replace("_", "-")
-        key = (receipt.module, stage)
-        rank = (mtime_ns, path.name)
-        row = {
-            "module": receipt.module,
-            "stage": stage,
-            "status": "ok" if receipt.ok else "failed",
-            "attribution": receipt.attribution,
-            "inputs": receipt.inputs,
-            "outputs": receipt.outputs,
-            "receipt_path": path.name,
-            "receipt_mtime_ns": mtime_ns,
-            "run_id": receipt.run_id,
-            "producer_version": receipt.producer_version,
-            "receipt_sha256": hashlib.sha256(raw).hexdigest(),
-        }
-        if key not in latest or rank > latest[key][0]:
-            latest[key] = (rank, row)
-    stages = [
-        item[1]
-        for item in sorted(
-            latest.values(),
-            key=lambda item: (item[1]["receipt_mtime_ns"], item[1]["receipt_path"]),
-        )
-    ]
-    historical = []
-    current = []
-    for row in stages:
-        destination = (
-            historical
-            if (row["module"], row["stage"]) == ("hsf", "harness-heal")
-            else current
-        )
-        destination.append(row)
-    return rollup_attributions(current) | {
-        "historical_stages": historical,
-        "receipt_snapshot": {
-            "schema": "factory.receipt-snapshot.v1",
-            "feature": feature,
-            "valid_count": len(stages),
-            "invalid_count": len(invalid),
-            "invalid": invalid,
-            "truncated": truncated,
-            "claim_boundary": "Local stable-read snapshot only; receipt hashes and timestamps do not authenticate a producer or external execution.",
-        },
-    }
 
 
 def _cdte_gate(root: Path, feature: str) -> dict[str, Any] | None:
@@ -2872,3 +2910,341 @@ def _cdte_gate(root: Path, feature: str) -> dict[str, Any] | None:
             "receipt": Path(scan["receipt"]).relative_to(root).as_posix(),
         },
     }
+
+
+# Consolidated from factoryline/candidate_lineage.py
+SCHEMA = "factory.candidate-lineage-input.v1"
+RESULT_SCHEMA = "factory.candidate-lineage-verification.v1"
+MAX_BYTES = 2 * 1024 * 1024
+MAX_EVIDENCE = 8
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+_KINDS = {"deep_audit", "graph_lineage"}
+_AUTHORITY = {
+    "execution": False,
+    "checkpoint_mutation": False,
+    "approval": False,
+    "publication": False,
+    "deployment": False,
+    "signing": False,
+    "messaging": False,
+    "credential": False,
+    "connector": False,
+}
+
+
+class CandidateLineageError(CodedError):
+    """Stable, fail-closed continuity error."""
+
+
+def _sha(value: object, field: str) -> str:
+    if not isinstance(value, str) or not _SHA.fullmatch(value):
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_SCHEMA", f"{field} must be a lowercase SHA-256 digest"
+        )
+    return value
+
+
+def _text(value: object, field: str, maximum: int = 160) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > maximum:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_SCHEMA",
+            f"{field} must be non-empty and at most {maximum} characters",
+        )
+    return value.strip()
+
+
+def _path_from_path_value(root: Path, value: Path, field: str) -> Path:
+    raw = value if value.is_absolute() else root / value
+    if raw.is_symlink():
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_PATH", f"{field}.path must be a regular file"
+        )
+    resolved = raw.resolve()
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_PATH", f"{field}.path escapes the workspace"
+        ) from exc
+    return resolved
+
+
+def _path_from_text_value(root: Path, value: object, field: str) -> Path:
+    relative = _text(value, f"{field}.path", 512).replace("\\", "/")
+    candidate = Path(relative)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_PATH",
+            f"{field}.path must stay inside the workspace",
+        )
+    raw = root / candidate
+    if raw.is_symlink():
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_PATH", f"{field}.path must be a regular file"
+        )
+    return raw.resolve()
+
+
+def _validate_resolved_path(root: Path, resolved: Path, field: str) -> tuple[Path, str]:
+    try:
+        normalized = resolved.relative_to(root).as_posix()
+    except ValueError as exc:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_PATH", f"{field}.path escapes the workspace"
+        ) from exc
+    if not resolved.is_file() or resolved.is_symlink():
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_PATH", f"{field}.path must be a regular file"
+        )
+    try:
+        if resolved.stat().st_size > MAX_BYTES:
+            raise CandidateLineageError(
+                "E_CANDIDATE_LINEAGE_BOUNDS", f"{field}.path exceeds the 2 MiB bound"
+            )
+    except OSError as exc:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_PATH", f"{field}.path is unreadable"
+        ) from exc
+    return resolved, normalized
+
+
+def _path(root: Path, value: object, field: str) -> tuple[Path, str]:
+    resolved = (
+        _path_from_path_value(root, value, field)
+        if isinstance(value, Path)
+        else _path_from_text_value(root, value, field)
+    )
+    return _validate_resolved_path(root, resolved, field)
+
+
+def _load_manifest(root: Path, source: Path) -> tuple[dict[str, Any], str]:
+    path, relative = _path(root, source, "manifest")
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_SCHEMA", "manifest must be UTF-8 JSON"
+        ) from exc
+    if not isinstance(value, dict):
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_SCHEMA", "manifest must be one JSON object"
+        )
+    return value, relative
+
+
+def _oracle(root: Path, value: object) -> dict[str, str]:
+    if not isinstance(value, dict) or set(value) != {"path", "contract_sha256"}:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_ORACLE",
+            "oracle_contract must contain path and contract_sha256",
+        )
+    _, relative = _path(root, value["path"], "oracle_contract")
+    expected = _sha(value["contract_sha256"], "oracle_contract.contract_sha256")
+    checked = verify_oracle_contract(root, Path(relative))
+    if (
+        not checked.get("ok")
+        or checked.get("contract", {}).get("contract_sha256") != expected
+    ):
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_ORACLE",
+            "oracle contract is invalid, stale, or not the declared digest",
+        )
+    return {"path": checked["path"], "contract_sha256": expected}
+
+
+def _json(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_EVIDENCE", "evidence must be readable UTF-8 JSON"
+        ) from exc
+    if not isinstance(value, dict):
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_EVIDENCE", "evidence must be a JSON object"
+        )
+    return value
+
+
+def _evidence_identity(raw: object, index: int) -> tuple[str, str, dict[str, Any]]:
+    if not isinstance(raw, dict) or set(raw) != {"id", "kind", "path", "sha256"}:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_SCHEMA",
+            f"evidence[{index}] has unsupported or missing fields",
+        )
+    identifier = _text(raw["id"], f"evidence[{index}].id")
+    kind = _text(raw["kind"], f"evidence[{index}].kind", 40)
+    if kind not in _KINDS:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_SCHEMA", f"evidence[{index}].kind is unsupported"
+        )
+    return identifier, kind, raw
+
+
+def _verified_evidence_file(
+    root: Path, raw: dict[str, Any], index: int
+) -> tuple[Path, str, str, dict[str, Any]]:
+    path, relative = _path(root, raw["path"], f"evidence[{index}]")
+    expected_file_sha = _sha(raw["sha256"], f"evidence[{index}].sha256")
+    if _sha_file(path) != expected_file_sha:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_EVIDENCE",
+            f"evidence[{index}] file digest is stale",
+        )
+    value = _json(path)
+    return path, relative, expected_file_sha, value
+
+
+def _verify_evidence_kind(
+    root: Path,
+    path: Path,
+    kind: str,
+    candidate: str,
+    value: dict[str, Any],
+    index: int,
+) -> dict[str, Any]:
+    if kind == "deep_audit":
+        try:
+            receipt, receipt_sha, _ = _read_receipt(root, path)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise CandidateLineageError(
+                "E_CANDIDATE_LINEAGE_EVIDENCE",
+                "deep-audit evidence is not self-hash valid",
+            ) from exc
+        if receipt.get(
+            "schema"
+        ) != "factory.deep-audit-receipt.v1" or receipt_sha != value.get(
+            "receipt_sha256"
+        ):
+            raise CandidateLineageError(
+                "E_CANDIDATE_LINEAGE_EVIDENCE",
+                "deep-audit evidence has an invalid receipt seal",
+            )
+        return receipt
+    if kind == "graph_lineage":
+        checked = verify_graph_lineage(path, expected_candidate_sha256=candidate)
+        if not checked["valid"]:
+            raise CandidateLineageError(
+                "E_CANDIDATE_LINEAGE_GRAPH", "; ".join(checked["errors"][:2])
+            )
+    return value
+
+
+def _candidate_binding(value: dict[str, Any], candidate: str, index: int) -> str:
+    declared = value.get("candidate_sha256")
+    if not isinstance(declared, str) or not _SHA.fullmatch(declared):
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_UNBOUND",
+            f"evidence[{index}] does not declare candidate_sha256",
+        )
+    if declared != candidate:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_MISMATCH",
+            f"evidence[{index}] targets a different candidate",
+        )
+    return declared
+
+
+def _evidence_row(
+    root: Path, raw: object, candidate: str, index: int
+) -> dict[str, str]:
+    identifier, kind, evidence = _evidence_identity(raw, index)
+    path, relative, expected_file_sha, value = _verified_evidence_file(
+        root, evidence, index
+    )
+    value = _verify_evidence_kind(root, path, kind, candidate, value, index)
+    declared = _candidate_binding(value, candidate, index)
+    return {
+        "id": identifier,
+        "kind": kind,
+        "path": relative,
+        "sha256": expected_file_sha,
+        "candidate_sha256": declared,
+    }
+
+
+def _evidence(root: Path, rows: object, candidate: str) -> list[dict[str, str]]:
+    if not isinstance(rows, list) or not 2 <= len(rows) <= MAX_EVIDENCE:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_EVIDENCE", "evidence must contain 2 through 8 rows"
+        )
+    normalized: list[dict[str, str]] = []
+    ids: set[str] = set()
+    paths: set[str] = set()
+    kinds: set[str] = set()
+    for index, raw in enumerate(rows):
+        item = _evidence_row(root, raw, candidate, index)
+        if item["id"] in ids or item["path"] in paths:
+            raise CandidateLineageError(
+                "E_CANDIDATE_LINEAGE_SCHEMA",
+                "evidence identifiers and paths must be unique",
+            )
+        ids.add(item["id"])
+        paths.add(item["path"])
+        kinds.add(item["kind"])
+        normalized.append(item)
+    if kinds != _KINDS:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_INCOMPLETE",
+            "both deep_audit and graph_lineage evidence are required",
+        )
+    return sorted(normalized, key=lambda item: item["id"])
+
+
+def verify_candidate_lineage(
+    root: Path,
+    manifest_path: Path,
+    required_kinds: tuple[str, ...] = ("deep_audit", "graph_lineage"),
+) -> dict[str, Any]:
+    """Verify Oracle, deep-audit, and graph evidence share one candidate digest."""
+    workspace = Path(root).resolve()
+    try:
+        manifest, manifest_relative = _load_manifest(workspace, manifest_path)
+        if (
+            set(manifest)
+            != {
+                "schema",
+                "id",
+                "candidate_sha256",
+                "oracle_contract",
+                "evidence",
+                "authority",
+            }
+            or manifest.get("schema") != SCHEMA
+        ):
+            raise CandidateLineageError(
+                "E_CANDIDATE_LINEAGE_SCHEMA", f"manifest must use exact {SCHEMA} fields"
+            )
+        identifier = _text(manifest["id"], "id")
+        candidate = _sha(manifest["candidate_sha256"], "candidate_sha256")
+        if tuple(required_kinds) != ("deep_audit", "graph_lineage"):
+            raise CandidateLineageError(
+                "E_CANDIDATE_LINEAGE_SCHEMA",
+                "required_kinds is fixed to deep_audit and graph_lineage",
+            )
+        oracle = _oracle(workspace, manifest["oracle_contract"])
+        evidence = _evidence(workspace, manifest["evidence"], candidate)
+        if manifest["authority"] != "none":
+            raise CandidateLineageError(
+                "E_CANDIDATE_LINEAGE_AUTHORITY", "authority must remain none"
+            )
+        return {
+            "schema": RESULT_SCHEMA,
+            "marker": "CANDIDATE_LINEAGE_VERIFIED",
+            "state": "VERIFIED",
+            "id": identifier,
+            "candidate_sha256": candidate,
+            "oracle_contract": oracle,
+            "evidence": evidence,
+            "evidence_kinds": sorted({item["kind"] for item in evidence}),
+            "manifest_path": manifest_relative,
+            "authority": dict(_AUTHORITY),
+            "release_approval": False,
+            "claim_boundary": "Local candidate continuity only; it does not execute, authenticate external producers, repair, approve, publish, deploy, sign, or prove semantic correctness.",
+        }
+    except CandidateLineageError:
+        raise
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_EVIDENCE", "candidate lineage could not be verified"
+        ) from exc

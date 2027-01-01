@@ -8,6 +8,7 @@ checkpoint never proves that a Code Factory transition is valid.
 from __future__ import annotations
 
 from . import canonical_json_bytes as _canonical_encode
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, TypedDict
 import importlib.util
@@ -15,6 +16,7 @@ import json
 import math
 import re
 import sqlite3
+import weakref
 
 from .failure_guidance import explain_failure
 from .migration import verify_repository_context
@@ -22,6 +24,7 @@ from .product_missions import verify_mission, verify_mission_completion
 from .proof_delta import ProofDeltaError, verify_proof_delta
 from . import utc_iso as _now
 from . import sha256_hex as _sha_bytes
+from .product_missions import verify_mission_candidate
 
 
 GRAPH_SCHEMA = "factory.mission.graph.v1"
@@ -108,11 +111,15 @@ def _bounded_text(value: str, field: str) -> str:
     return text
 
 
+_SENSITIVE_FIELD_RE = re.compile(
+    r"(?:api[_-]?key|secret|token|credential|password)", re.I
+)
+
+
 def _reject_sensitive_payload(value: Any, path: str = "payload") -> None:
-    sensitive = re.compile(r"(?:api[_-]?key|secret|token|credential|password)", re.I)
     if isinstance(value, dict):
         for key, item in value.items():
-            if sensitive.search(str(key)):
+            if _SENSITIVE_FIELD_RE.search(str(key)):
                 raise MissionGraphError(
                     "MISSION_GRAPH_SENSITIVE_PAYLOAD",
                     f"sensitive field is forbidden: {path}.{key}",
@@ -155,8 +162,7 @@ def _connect(path: Path) -> sqlite3.Connection:
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys=ON")
     connection.execute("PRAGMA journal_mode=WAL")
-    connection.executescript(
-        """
+    connection.execute("""
         CREATE TABLE IF NOT EXISTS graph_threads (
             thread_id TEXT PRIMARY KEY,
             schema_name TEXT NOT NULL,
@@ -177,6 +183,8 @@ def _connect(path: Path) -> sqlite3.Connection:
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
+        """)
+    connection.execute("""
         CREATE TABLE IF NOT EXISTS graph_events (
             thread_id TEXT NOT NULL,
             version INTEGER NOT NULL,
@@ -190,8 +198,7 @@ def _connect(path: Path) -> sqlite3.Connection:
             UNIQUE (thread_id, idempotency_key),
             FOREIGN KEY (thread_id) REFERENCES graph_threads(thread_id)
         );
-        """
-    )
+        """)
     return connection
 
 
@@ -326,26 +333,28 @@ def init_mission_graph(mission_path: Path, root: Path) -> dict:
             "wall_seconds": None,
             "evidence_class": "unknown",
         }
+        thread_values = (
+            mission["id"],
+            GRAPH_SCHEMA,
+            str(mission_path),
+            _sha_path(mission_path),
+            mission["mission_sha256"],
+            json.dumps(usage, sort_keys=True),
+            json.dumps(_milestones(mission), sort_keys=True),
+            timestamp,
+            timestamp,
+        )
         connection.execute(
             """INSERT INTO graph_threads
                (thread_id,schema_name,mission_path,mission_file_sha,mission_sha,state,version,attempts,
                 creator_id,verifier_id,paused_from,usage_json,milestones_json,plan_receipt_json,
                 context_receipt_json,event_tip,created_at,updated_at)
                VALUES (?,?,?,?,?,'planned',0,0,NULL,NULL,NULL,?,?,NULL,NULL,'',?,?)""",
-            (
-                mission["id"],
-                GRAPH_SCHEMA,
-                str(mission_path),
-                _sha_path(mission_path),
-                mission["mission_sha256"],
-                json.dumps(usage, sort_keys=True),
-                json.dumps(_milestones(mission), sort_keys=True),
-                timestamp,
-                timestamp,
-            ),
+            thread_values,
         )
         connection.commit()
-        row = _thread(connection, mission["id"])
+        mission_id = mission["id"]
+        row = _thread(connection, mission_id)
         result = _row_state(row, mission)
         return {
             **result,
@@ -719,7 +728,14 @@ def _guard_decision_candidate(
 
 
 def _verified_factory_candidate(
-    connection, root, mission, event, receipt, receipt_file, key, payload
+    connection: sqlite3.Connection,
+    root,
+    mission,
+    event,
+    receipt,
+    receipt_file,
+    key,
+    payload,
 ):
     if (
         event != "candidate_ready"
@@ -740,7 +756,6 @@ def _verified_factory_candidate(
         return False
     if receipt.get("mission", {}).get("mission_sha256") != mission["mission_sha256"]:
         return False
-    from .product_missions import verify_mission_candidate
 
     return (
         verify_mission_candidate(receipt_file, root, owner=mission["owner"])["valid"]
@@ -865,9 +880,8 @@ def _guard_retry_proof_delta(
             "MISSION_GRAPH_NO_EVIDENCE_GAIN",
             "retry is blocked because the repair packet adds no new hash-bound evidence",
         )
-    candidate_event, failure_event = _latest_correction_binding(
-        connection, row["thread_id"]
-    )
+    thread_id = row["thread_id"]
+    candidate_event, failure_event = _latest_correction_binding(connection, thread_id)
     _validate_retry_binding(proof_delta, candidate_event, failure_event)
 
 
@@ -918,11 +932,114 @@ def _guard_context(receipt_file: Path, event: str) -> None:
         )
 
 
+_JOB_SCHEMA = "factory.specforge.mission-job.v1"
+_JOB_FIELDS = frozenset(
+    {
+        "schema",
+        "mission_id",
+        "mission_sha256",
+        "intent_sha256",
+        "intent_file_sha256",
+        "source_commit",
+        "repository",
+        "store_path",
+        "phase_plan",
+        "job_sha256",
+    }
+)
+
+
+def _hex_digest(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _valid_phase_action(action):
+    return (
+        isinstance(action, dict)
+        and set(action) == {"driver_id", "policy_sha256", "action_sha256"}
+        and isinstance(action["driver_id"], str)
+        and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", action["driver_id"])
+        is not None
+        and all(_hex_digest(action[key]) for key in ("policy_sha256", "action_sha256"))
+    )
+
+
+def _valid_phase_plan(plan):
+    from .agentic_control import INCIDENT_PHASES
+
+    return (
+        isinstance(plan, dict)
+        and set(plan) == set(INCIDENT_PHASES)
+        and all(_valid_phase_action(action) for action in plan.values())
+    )
+
+
+def _job_digest(binding):
+    return _sha_bytes(
+        _canonical(
+            {key: value for key, value in binding.items() if key != "job_sha256"}
+        )
+    )
+
+
+def _job_store_path(root, value):
+    if not isinstance(value, str) or not value:
+        return None
+    path = Path(value)
+    expected = (".factory", "workflow-runtime", "runtime.sqlite3")
+    if path.is_absolute() or ".." in path.parts or path.parts[-3:] != expected:
+        return None
+    return path if (root / path).resolve() == root / path else None
+
+
+def _same_mission_and_source(root, mission, binding):
+    from .release_candidate import _git_head
+
+    repository = binding["repository"]
+    return (
+        binding["mission_id"] == mission["id"]
+        and binding["mission_sha256"] == mission["mission_sha256"]
+        and isinstance(repository, str)
+        and re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", repository)
+        is not None
+        and len(repository) <= 255
+        and _job_store_path(root, binding["store_path"]) is not None
+        and isinstance(binding["source_commit"], str)
+        and _git_head(root) == binding["source_commit"]
+    )
+
+
+def _validate_factory_job_binding(root, mission, binding, envelope, envelope_file_sha):
+    """Revalidate the native intent and exact job payload before ledger admission."""
+    from .assembly import _validated_forge_acceptance
+
+    if not isinstance(binding, dict) or set(binding) != _JOB_FIELDS:
+        return False
+    if not all(
+        (
+            binding["schema"] == _JOB_SCHEMA,
+            _valid_phase_plan(binding["phase_plan"]),
+            _hex_digest(binding["intent_sha256"]),
+            binding["intent_file_sha256"] == envelope_file_sha,
+            binding["job_sha256"] == _job_digest(binding),
+        )
+    ):
+        return False
+    feature = envelope.get("feature")
+    return (
+        envelope.get("schema") == "specline.intent-envelope.v1"
+        and isinstance(feature, str)
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", feature) is not None
+        and _same_mission_and_source(root, mission, binding)
+        and _validated_forge_acceptance(
+            root, feature, envelope, binding["intent_sha256"]
+        )
+    )
+
+
 def _guard_factory_job(root, mission, event, key, payload, receipt, receipt_sha):
     if event != "factory_job_bound":
         return
-    from .specforge_promotion import _validate_factory_job_binding
-
     if key != "factory-job" or not _validate_factory_job_binding(
         root, mission, payload, receipt, receipt_sha
     ):
@@ -1117,7 +1234,8 @@ def apply_mission_event(
     connection = _connect(database)
     try:
         connection.execute("BEGIN IMMEDIATE")
-        row = _thread(connection, mission["id"])
+        mission_id = mission["id"]
+        row = _thread(connection, mission_id)
         errors, _ = _verify_chain(connection, row, mission_path, mission)
         if errors:
             raise MissionGraphError("MISSION_GRAPH_DRIFT", "; ".join(errors))
@@ -1204,43 +1322,46 @@ def apply_mission_event(
             row, event, actor, target, receipt_file, receipt_sha, marker
         )
         marker = reduced["marker"]
+        event_values = (
+            mission["id"],
+            version,
+            idempotency_key,
+            intent_sha,
+            json.dumps(event_core, sort_keys=True),
+            event_sha,
+            str(receipt_file),
+            receipt_sha,
+        )
         connection.execute(
             """INSERT INTO graph_events
                (thread_id,version,idempotency_key,intent_sha,event_json,event_sha,receipt_path,receipt_sha)
                VALUES (?,?,?,?,?,?,?,?)""",
-            (
-                mission["id"],
-                version,
-                idempotency_key,
-                intent_sha,
-                json.dumps(event_core, sort_keys=True),
-                event_sha,
-                str(receipt_file),
-                receipt_sha,
-            ),
+            event_values,
+        )
+        state_values = (
+            target,
+            version,
+            reduced["attempts"],
+            reduced["creator_id"],
+            reduced["verifier_id"],
+            reduced["paused_from"],
+            json.dumps(usage, sort_keys=True),
+            json.dumps(milestones, sort_keys=True),
+            reduced["plan_json"],
+            reduced["context_json"],
+            event_sha,
+            _now(),
+            mission["id"],
         )
         connection.execute(
             """UPDATE graph_threads SET state=?,version=?,attempts=?,creator_id=?,verifier_id=?,
                paused_from=?,usage_json=?,milestones_json=?,plan_receipt_json=?,context_receipt_json=?,
                event_tip=?,updated_at=? WHERE thread_id=?""",
-            (
-                target,
-                version,
-                reduced["attempts"],
-                reduced["creator_id"],
-                reduced["verifier_id"],
-                reduced["paused_from"],
-                json.dumps(usage, sort_keys=True),
-                json.dumps(milestones, sort_keys=True),
-                reduced["plan_json"],
-                reduced["context_json"],
-                event_sha,
-                _now(),
-                mission["id"],
-            ),
+            state_values,
         )
         connection.commit()
-        current = _row_state(_thread(connection, mission["id"]), mission)
+        mission_id = mission["id"]
+        current = _row_state(_thread(connection, mission_id), mission)
         return {
             **current,
             "event": {**event_core, "event_sha256": event_sha},
@@ -1268,7 +1389,8 @@ def mission_graph_status(mission_path: Path, root: Path) -> dict:
     connection = _connect(database)
     try:
         connection.execute("BEGIN")
-        row = _thread(connection, mission["id"])
+        mission_id = mission["id"]
+        row = _thread(connection, mission_id)
         errors, _ = _verify_chain(connection, row, mission_path, mission)
         if errors:
             raise MissionGraphError("MISSION_GRAPH_DRIFT", "; ".join(errors))
@@ -1292,7 +1414,8 @@ def mission_graph_history(mission_path: Path, root: Path) -> dict:
     connection = _connect(database)
     try:
         connection.execute("BEGIN")
-        thread = _thread(connection, mission["id"])
+        mission_id = mission["id"]
+        thread = _thread(connection, mission_id)
         errors, events = _verify_chain(connection, thread, mission_path, mission)
         if errors:
             raise MissionGraphError("MISSION_GRAPH_DRIFT", "; ".join(errors))
@@ -1324,7 +1447,8 @@ def verify_mission_graph(mission_path: Path, root: Path) -> dict:
         connection = _connect(database)
         try:
             connection.execute("BEGIN")
-            row = _thread(connection, mission["id"])
+            mission_id = mission["id"]
+            row = _thread(connection, mission_id)
             errors, _ = _verify_chain(connection, row, mission_path, mission)
         finally:
             connection.close()
@@ -1446,14 +1570,14 @@ def _route_reasons(
     risk: str,
     floor: str,
     failures: int,
-    progress: float,
+    economize: bool,
     remaining: float | None,
     cache_continuity: bool,
 ) -> list[str]:
     reasons = [f"declared risk={risk}", f"quality floor={floor}"]
     if failures:
         reasons.append("failed milestone requires stronger reasoning")
-    if progress >= 0.8 and not failures:
+    if economize:
         reasons.append(
             "completion is near; lower-cost tier is permitted above the quality floor"
         )
@@ -1466,14 +1590,7 @@ def _route_reasons(
     return reasons
 
 
-def recommend_mission_route(
-    mission_path: Path,
-    root: Path,
-    risk: str,
-    quality_floor: str = "balanced",
-    cache_continuity: bool = True,
-) -> dict:
-    """Recommend an abstract model tier from verified state and budget facts."""
+def _validate_route_request(risk: str, quality_floor: str) -> None:
     if risk not in {"low", "medium", "high"}:
         raise MissionGraphError(
             "MISSION_GRAPH_ROUTE_INVALID", "risk must be low, medium, or high"
@@ -1483,23 +1600,46 @@ def recommend_mission_route(
             "MISSION_GRAPH_ROUTE_INVALID",
             "quality_floor must be economy, balanced, or frontier",
         )
-    status = mission_graph_status(mission_path, root)
+
+
+def recommend_mission_route(
+    mission_path: Path,
+    root: Path,
+    risk: str,
+    quality_floor: str = "balanced",
+    cache_continuity: bool = True,
+) -> dict:
+    """Recommend an abstract model tier from verified state and budget facts."""
+    _validate_route_request(risk, quality_floor)
+    return _recommend_from_snapshot(
+        mission_graph_status(mission_path, root), risk, quality_floor, cache_continuity
+    )
+
+
+def _recommend_from_snapshot(
+    status: dict, risk: str, quality_floor: str, cache_continuity: bool
+) -> dict:
+    """Use one verified snapshot for quality, recovery and spend decisions."""
     floor = QUALITY_TIERS.index(quality_floor)
     tier = max(floor, {"low": 0, "medium": 1, "high": 2}[risk])
     failures = status["milestone_progress"]["failed"]
-    if failures or status["attempts"] >= 2:
-        tier = max(tier, 2)
+    recovery = failures > 0 or status["attempts"] >= 2
+    if recovery:
+        tier = 2
     progress = (
         status["milestone_progress"]["passed"] / status["milestone_progress"]["total"]
         if status["milestone_progress"]["total"]
         else 0.0
     )
-    if progress >= 0.8 and not failures:
-        tier = max(floor, tier - 1)
+    economize = progress >= 0.8 and not recovery and risk != "high" and tier > floor
+    if economize:
+        tier -= 1
     remaining_ratio = _remaining_budget_ratio(status)
     reasons = _route_reasons(
-        risk, quality_floor, failures, progress, remaining_ratio, cache_continuity
+        risk, quality_floor, failures, economize, remaining_ratio, cache_continuity
     )
+    if recovery and not failures:
+        reasons.append("repeat attempts require the strongest tier")
     return {
         "schema": "factory.mission.route-recommendation.v1",
         "mission_id": status["mission_id"],
@@ -1526,20 +1666,8 @@ def build_langgraph_adapter(
     from langgraph.graph import END, START, StateGraph
 
     init_mission_graph(mission_path, root)
-    if checkpointer is None:
-        if not doctor["sqlite_checkpointer_available"]:
-            raise MissionGraphError("LANGGRAPH_SQLITE_NOT_INSTALLED", doctor["install"])
-        from langgraph.checkpoint.sqlite import SqliteSaver
-
-        checkpoint_path = _db_path(Path(root), Path(mission_path)).with_name(
-            "langgraph-checkpoints.sqlite3"
-        )
-        checkpoint_connection = sqlite3.connect(
-            checkpoint_path, check_same_thread=False
-        )
-        saver = SqliteSaver(checkpoint_connection)
-    else:
-        saver = checkpointer
+    if checkpointer is None and not doctor["sqlite_checkpointer_available"]:
+        raise MissionGraphError("LANGGRAPH_SQLITE_NOT_INSTALLED", doctor["install"])
     bound_mission = str(Path(mission_path).resolve())
     bound_root = str(Path(root).resolve())
 
@@ -1560,4 +1688,21 @@ def build_langgraph_adapter(
     builder.add_node("code_factory_transition", validate_transition)
     builder.add_edge(START, "code_factory_transition")
     builder.add_edge("code_factory_transition", END)
-    return builder.compile(checkpointer=saver)
+    if checkpointer is not None:
+        return builder.compile(checkpointer=checkpointer)
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    checkpoint_path = _db_path(Path(root), Path(mission_path)).with_name(
+        "langgraph-checkpoints.sqlite3"
+    )
+    # Copies of the compiled graph can share the saver. Keep the context open
+    # until its last user releases it, and close immediately if compilation fails.
+    stack = ExitStack()
+    try:
+        saver = stack.enter_context(SqliteSaver.from_conn_string(str(checkpoint_path)))
+        graph = builder.compile(checkpointer=saver)
+        weakref.finalize(saver, stack.close)
+        return graph
+    except BaseException:
+        stack.close()
+        raise

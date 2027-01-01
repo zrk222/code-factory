@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "factoryline-core"
+version = "0.1.0"
+description = "Local audit status and evidence contracts for Code Factory"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools]
+packages = ["factory_core"]
+package-dir = {factory_core = "."}

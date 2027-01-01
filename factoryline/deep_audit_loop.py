@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from . import deep_audit_io as _deep_audit_io
 from datetime import datetime
-from functools import partial
 from pathlib import Path
 from typing import Any
 import re
@@ -15,8 +14,24 @@ from .deep_audit_attestation import (
     _codeql_run_session,
     verify_deep_audit_attestation,
 )
+from .deep_audit_sarif import (
+    _run_semgrep_challenge as _run_semgrep_challenge,
+    _semgrep_challenge_command as _semgrep_challenge_command,
+    _semgrep_challenge_report as _semgrep_challenge_report,
+    _semgrep_challenge_result as _semgrep_challenge_result,
+    _semgrep_challenges as _semgrep_challenges,
+    _semgrep_obligations as _semgrep_obligations,
+)
 from .deep_audit_io import digest
 from .runtime_audit_common import RuntimeAuditError
+from .deep_audit_sarif import _osv_challenge_rows
+from .runtime_audit_common import _validate_runner_facts
+from .runtime_audit_common import execute_native_challenge
+from .runtime_audit_common import sha256_bytes as common_sha256
+from urllib.parse import unquote
+import base64
+import sys
+import xml.etree.ElementTree as ET
 
 
 def _hash(value):
@@ -327,8 +342,6 @@ def _fuzz_snapshot(
 
 
 def _fuzz_record_input(state, data):
-    import base64
-
     fingerprint = _deep_audit_io.sha256_bytes(data)
     new_bytes = len(data) if fingerprint not in state["inputs"] else 0
     limits = (
@@ -364,8 +377,6 @@ def _fuzz_corpus_document(state, harness, source_sha):
 
 
 def _fuzz_corpus_entry(entry):
-    import base64
-
     if not isinstance(entry, dict) or set(entry) != {"sha256", "bytes", "data_base64"}:
         raise ValueError("exact corpus entry fields required")
     size = _deep_audit_io.require_int(
@@ -485,7 +496,6 @@ def _fuzz_replay_expected(request, validated_controls=None):
 
 def _fuzz_replay_inputs_main(request_path, source):
     """Image-owned driver; replay unique retained inputs in canonical hash order."""
-    import base64
     import importlib.util
 
     with _deep_audit_io.Path(request_path).open("rb") as stream:
@@ -649,8 +659,6 @@ def _fuzz_replay_remaining(deadline):
 
 
 def _validate_fuzz_replay_observation(raw, facts, expected, controls=None):
-    from .runtime_audit_common import _validate_runner_facts
-
     _validate_runner_facts(facts, facts["timeout_seconds"])
     if _deep_audit_io._adapter_command_failed(facts, [0], float("inf")) or facts.get(
         "cancelled"
@@ -735,8 +743,6 @@ def _is_digest(value):
 
 
 def _finalize_fuzz_report(raw, invocations):
-    from .runtime_audit_common import _validate_runner_facts
-
     if len(invocations) != 1 or raw.get("errors") != []:
         raise RuntimeAuditError(
             "E_FUZZ_REPORT", "one successful bounded fuzz lifecycle required"
@@ -819,7 +825,6 @@ def native_fuzz_main(argv: list[str]) -> int:
     import atheris
     import coverage
     import importlib.util
-    import sys
 
     harness_path, output = _deep_audit_io.Path(argv[0]), _deep_audit_io.Path(argv[1])
     contract = _deep_audit_io.strict_json(
@@ -1537,7 +1542,6 @@ def _run_osv_challenge(
         report = _deep_audit_io._osv_parse_challenge_report(
             raw, challenge_root, manifest, lane, obligation, challenge
         )
-        from .deep_audit_sarif import _osv_challenge_rows
 
         summary.update(
             _osv_challenge_rows(report, lane, manifest, obligation, challenge["kind"])
@@ -1627,8 +1631,6 @@ def _native_challenge_bindings(source, scratch, report, ledger, config, candidat
 
 
 def _osv_execution_bindings(profile, contract, lane, execution, challenge_sha):
-    from .runtime_audit_common import sha256_bytes as common_sha256
-
     version_probe = execution["version_probe"]
     image = _deep_audit_io.require_str(lane.get("image"), "image", maximum=512)
     return {
@@ -2210,8 +2212,6 @@ def _codeql_csharp_reference_inputs(source, inventory):
 
 
 def _codeql_csharp_reference_main():
-    import sys
-
     try:
         with Path("/factory-contract.json").open("rb") as stream:
             contract = _deep_audit_io.strict_json(stream.read(_deep_audit_io.LIMIT + 1))
@@ -2436,8 +2436,6 @@ def _codeql_replay_query_digest(old, new, left, right, coverage):
 
 
 def _codeql_compiler_message_rows(values, required):
-    from urllib.parse import unquote
-
     if (
         set(values) != {"#select"}
         or values["#select"]["columns"] != _CODEQL_COMPILER_MESSAGE_COLUMNS
@@ -2467,8 +2465,6 @@ def _codeql_compiler_message_rows(values, required):
 
 
 def _codeql_extracted_file_rows(values, required):
-    from urllib.parse import unquote
-
     if (
         set(values) != {"#select"}
         or values["#select"]["columns"] != _CODEQL_EXTRACTED_FILES_COLUMNS
@@ -2826,7 +2822,6 @@ def _codeql_challenge_steps(profile, bindings, suite, lane=None):
 
 def _codeql_steps_runner(commands, source, budget, scratch, *, expected_steps=3):
     from .runtime_audit_process import run_bounded_command
-    from .runtime_audit_common import _validate_runner_facts
 
     started, invocations = _deep_audit_io.time.monotonic(), []
     streams = {"stdout": bytearray(), "stderr": bytearray()}
@@ -3240,8 +3235,6 @@ def _run_trivy_challenge(
     case,
     timeout,
 ):
-    from .runtime_audit_common import sha256_bytes as common_sha256
-
     case.mkdir()
     challenge_root = case / "source"
     fixture_map = dict(sorted(fixture_map.items()))
@@ -3418,7 +3411,6 @@ def _gitleaks_challenges_complete(challenges, obligations):
 
 
 def _gitleaks_challenges(profile, contract, source, lane, execution, started):
-    from .runtime_audit_common import execute_native_challenge
     from .runtime_audit_process import run_bounded_command
 
     commands = profile["commands"]
@@ -3500,7 +3492,6 @@ def _gitleaks_challenges(profile, contract, source, lane, execution, started):
 
 
 def _runtime_challenges(profile, contract, source, lane, execution, started):
-    from .runtime_audit_common import execute_native_challenge
     from .runtime_audit_process import run_bounded_command
 
     obligations = _deep_audit_io._runtime_obligations(contract, lane)
@@ -3558,376 +3549,6 @@ def _runtime_challenges(profile, contract, source, lane, execution, started):
     }, [item["id"] for item in obligations]
 
 
-def _semgrep_challenges(
-    profile,
-    contract,
-    source,
-    lane,
-    execution,
-    started,
-    *,
-    execution_context=None,
-    cancelled=None,
-):
-    from .runtime_audit_process import run_bounded_command
-
-    from .deep_audit_attestation import _semgrep_rules_path
-    from .deep_audit_sarif import _local_execution_context
-
-    execution_context = _local_execution_context(execution_context, lane)
-    command = _deep_audit_io._semgrep_challenge_command(
-        profile, execution_context=execution_context
-    )
-    baseline_path = _deep_audit_io.Path(
-        execution_context["rules_path"]
-        if execution_context
-        else _semgrep_rules_path(lane["mode"])
-    )
-    baseline = baseline_path.read_bytes()
-    _deep_audit_io._semgrep_rule_inventory(baseline, lane)
-    source_bindings = {
-        item["path"]: item["sha256"] for item in contract["inventory"]["files"]
-    }
-    obligations = _deep_audit_io._semgrep_obligations(contract, lane)
-    observations, gaps = [], []
-    if len(obligations) > 64:
-        gaps = [
-            _deep_audit_io._challenge_gap_record(
-                obligation, challenge, "E_SEMGREP_CHALLENGE_BUDGET"
-            )
-            for obligation in obligations
-            for challenge in obligation["challenges"]
-        ]
-        return {
-            "schema": "factory.deep-challenges.v1",
-            "observations": observations,
-            "gaps": gaps,
-        }, [item["id"] for item in obligations]
-    deadline = started + lane["timeout_seconds"]
-    with _deep_audit_io.tempfile.TemporaryDirectory(
-        prefix="factory-semgrep-challenges-",
-        **({"dir": execution_context["scratch_root"]} if execution_context else {}),
-    ) as root:
-        for index, obligation in enumerate(obligations):
-            for challenge in obligation["challenges"]:
-                _deep_audit_io._semgrep_challenge_result(
-                    execute_native_challenge=_deep_audit_io._native_challenge_executor(),
-                    runner=run_bounded_command,
-                    profile=profile,
-                    contract=contract,
-                    source=source,
-                    lane=lane,
-                    execution=execution,
-                    command=command,
-                    baseline_path=baseline_path,
-                    baseline=baseline,
-                    source_bindings=source_bindings,
-                    obligation=obligation,
-                    challenge=challenge,
-                    case=_deep_audit_io.Path(root)
-                    / f"control-{index}-{challenge['kind']}",
-                    deadline=deadline,
-                    observations=observations,
-                    gaps=gaps,
-                    execution_context=execution_context,
-                    cancelled=cancelled,
-                )
-    return {
-        "schema": "factory.deep-challenges.v1",
-        "observations": observations,
-        "gaps": gaps,
-    }, [item["id"] for item in obligations]
-
-
-def _semgrep_obligations(contract, lane):
-    from .deep_audit_contract import _lane_owns_obligation
-
-    return [
-        item for item in contract["obligations"] if _lane_owns_obligation(lane, item)
-    ]
-
-
-def _semgrep_challenge_result(
-    *,
-    execute_native_challenge,
-    runner,
-    profile,
-    contract,
-    source,
-    lane,
-    execution,
-    command,
-    baseline_path,
-    baseline,
-    source_bindings,
-    obligation,
-    challenge,
-    case,
-    deadline,
-    observations,
-    gaps,
-    execution_context=None,
-    cancelled=None,
-):
-    remaining = int(deadline - _deep_audit_io.time.monotonic())
-    if remaining < 1:
-        gaps.append(
-            _deep_audit_io._challenge_gap_record(
-                obligation, challenge, "E_ADAPTER_TIMEOUT"
-            )
-        )
-        return
-    if not _deep_audit_io._gitleaks_challenge_allowed(
-        challenge, obligation, source_bindings, command, lane
-    ):
-        gaps.append(
-            _deep_audit_io._challenge_gap_record(
-                obligation, challenge, "E_CHALLENGE_BINDING"
-            )
-        )
-        return
-    try:
-        observations.append(
-            _deep_audit_io._run_semgrep_challenge(
-                execute_native_challenge,
-                runner,
-                profile,
-                contract,
-                source,
-                lane,
-                execution,
-                command,
-                baseline_path,
-                baseline,
-                obligation,
-                challenge,
-                case,
-                remaining,
-                execution_context=execution_context,
-                cancelled=cancelled,
-            )
-        )
-    except (
-        OSError,
-        RuntimeAuditError,
-        ValueError,
-        TypeError,
-        KeyError,
-    ) as exc:
-        gaps.append(
-            _deep_audit_io._challenge_gap_record(
-                obligation, challenge, _deep_audit_io._challenge_error_code(exc)
-            )
-        )
-
-
-def _semgrep_challenge_command(profile, *, execution_context=None):
-    from .deep_audit_attestation import (
-        _OPENGREP_VERSIONS,
-        _php_interfile_flags,
-        _semgrep_rules_path,
-    )
-
-    if profile.get("engine") != "semgrep" or len(profile.get("commands", [])) != 1:
-        raise RuntimeAuditError(
-            "E_SEMGREP_PROFILE", "one pinned Semgrep command required"
-        )
-    argv = profile["commands"][0].get("argv")
-    expected = [
-        "/usr/bin/semgrep",
-        "scan",
-        "--metrics=off",
-        "--disable-version-check",
-        "--no-git-ignore",
-        "--disable-nosem",
-        "--dataflow-traces",
-        "--config",
-        _semgrep_rules_path(profile.get("mode")),
-        "--sarif-output",
-        "{report}",
-        "{source}",
-    ]
-    tool_version = profile.get("tool_version")
-    if tool_version in _OPENGREP_VERSIONS:
-        expected[0] = "/usr/bin/opengrep"
-        expected.remove("--metrics=off")
-    if profile.get("mode") == "pattern-inventory":
-        expected.insert(expected.index("--config"), "--x-ignore-semgrepignore-files")
-    if tool_version == "2.0.0":
-        config_index = expected.index("--config")
-        expected[config_index:config_index] = _php_interfile_flags(profile.get("mode"))
-    if execution_context:
-        expected[0] = execution_context["executable"]
-        expected[expected.index("--config") + 1] = execution_context["rules_path"]
-    if argv != expected:
-        raise RuntimeAuditError("E_SEMGREP_PROFILE", "pinned command differs")
-    result = list(argv)
-    result[result.index("--config") + 1] = "{config}"
-    result.insert(result.index("--config"), "--no-rewrite-rule-ids")
-    return {
-        "argv": result,
-        "accepted_exit_codes": profile["commands"][0]["accepted_exit_codes"],
-    }
-
-
-def _run_semgrep_challenge(
-    execute,
-    runner,
-    profile,
-    contract,
-    source,
-    lane,
-    execution,
-    command,
-    baseline_path,
-    baseline,
-    obligation,
-    challenge,
-    case,
-    timeout,
-    *,
-    execution_context=None,
-    cancelled=None,
-):
-    from .runtime_audit_common import sha256_bytes as common_sha256
-
-    fixture_path = _deep_audit_io.relative_path(challenge["fixture_path"])
-    fixture_manifest = dict(
-        sorted(
-            challenge.get(
-                "fixture_manifest", {fixture_path: challenge["fixture_sha256"]}
-            ).items()
-        )
-    )
-    _deep_audit_io._semgrep_fixture_binding(
-        fixture_manifest, obligation, source, fixture_path
-    )
-    case.mkdir()
-    challenge_root = case / "source"
-    for path, source_sha in fixture_manifest.items():
-        target = challenge_root.joinpath(*path.split("/"))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(
-            _deep_audit_io.bound_bytes(source, {"path": path, "sha256": source_sha})
-        )
-    challenge_sha = _deep_audit_io.digest(fixture_manifest)
-    config_path = baseline_path
-    if challenge["kind"] == "mutation":
-        config_path = _deep_audit_io._semgrep_mutation_file(
-            case, baseline, lane, obligation
-        )
-    scratch = case / "run"
-    report_path = scratch / "report.sarif"
-    inventory_path = scratch / "rule-inventory.json"
-    ledger_path = scratch / "unused-ledger.json"
-    bindings = _deep_audit_io._native_challenge_bindings(
-        challenge_root, scratch, report_path, ledger_path, config_path, challenge_sha
-    )
-    effective = config_path.read_bytes()
-    effective_ids = _deep_audit_io._semgrep_rule_ids(effective, mode=lane.get("mode"))
-    inventory_bytes = _deep_audit_io.canonical_bytes(
-        {
-            "ruleset_sha256": _deep_audit_io.sha256_bytes(effective),
-            "rule_ids": effective_ids,
-        }
-    )
-
-    def challenge_runner(argv, cwd, budget, run_scratch):
-        inventory_path.write_bytes(inventory_bytes)
-        options = (
-            {"tool_context": execution_context["tool_context"]}
-            if execution_context
-            else {}
-        )
-        if cancelled is not None:
-            options["cancelled"] = cancelled
-        if execution_context:
-            cwd = Path(execution_context["tool_context"]["bundle_root"])
-        return runner(argv, cwd, budget, run_scratch, **options)
-
-    def report_parser(raw):
-        return _deep_audit_io._semgrep_challenge_report(
-            raw,
-            profile,
-            challenge_root,
-            fixture_manifest,
-            execution_context=execution_context,
-        )
-
-    execution_bindings = {
-        "candidate_sha256": contract["inventory"]["candidate_sha256"],
-        "challenge_source_sha256": challenge_sha,
-        "profile_sha256": _deep_audit_io.digest(profile),
-        "tool_version": profile["tool_version"],
-        "version_probe_sha256": _deep_audit_io.digest(execution["version_probe"]),
-        "version_probe_facts": execution["version_probe"],
-    }
-    if execution_context:
-        execution_bindings.update(
-            profile_sha256=execution_context["profile_sha256"],
-            runner_binding_sha256=execution_context["runner_binding_sha256"],
-        )
-    else:
-        execution_bindings["image_sha256"] = common_sha256(
-            lane["image"].encode("utf-8")
-        )
-    return execute(
-        challenge,
-        obligation_id=obligation["id"],
-        engine="semgrep",
-        detector_rule_id=obligation["detector_rule_id"],
-        detector_enabled=challenge["kind"] != "mutation",
-        profile_argv=command["argv"],
-        bindings=bindings,
-        source_root=challenge_root,
-        baseline_config_path=baseline_path,
-        effective_config_path=config_path,
-        report_path=report_path,
-        ledger_path=ledger_path,
-        scratch=scratch,
-        scratch_parent=case,
-        timeout_seconds=timeout,
-        expected_ruleset_sha256=lane["ruleset_sha256"],
-        execution_bindings=execution_bindings,
-        runner=challenge_runner,
-        report_parser=report_parser,
-        config_rule_ids=partial(
-            _deep_audit_io._semgrep_rule_ids, mode=lane.get("mode")
-        ),
-        verify_mutation=partial(
-            _deep_audit_io._semgrep_mutation_valid, mode=lane.get("mode")
-        ),
-        native_artifact_roles=lane["native_artifact_roles"],
-        native_artifacts={
-            "sarif_report": report_path,
-            "rule_inventory": inventory_path,
-        },
-        rule_ids=lane["rule_ids"],
-        mutation_ruleset_sha256=lane["mutation_config_sha256"],
-    )
-
-
-def _semgrep_challenge_report(
-    raw, profile, source_root, sources, *, execution_context=None
-):
-    report = _deep_audit_io.strict_json(raw)
-    if not isinstance(report, dict):
-        raise RuntimeAuditError("E_CHALLENGE_REPORT", "native SARIF object required")
-    report = _deep_audit_io._native_sarif_metadata(report, profile, [])
-    if execution_context:
-        from .deep_audit_sarif import (
-            _local_semgrep_report,
-            _local_semgrep_challenge_projection,
-        )
-
-        context = {**execution_context, "source_root": str(source_root)}
-        report = _local_semgrep_report(report, sources, context)
-        report = _local_semgrep_challenge_projection(report, context)
-    else:
-        _deep_audit_io._normalize_challenge_sarif_paths(report, source_root)
-    return _deep_audit_io._native_sarif_paths(report, sources)
-
-
 def _runtime_obligations(contract, lane):
     required = {
         item["path"]
@@ -3964,8 +3585,6 @@ def _runtime_challenge(
     case,
     deadline,
 ):
-    from .runtime_audit_common import sha256_bytes as common_sha256
-
     if not _deep_audit_io._gitleaks_challenge_allowed(
         challenge, obligation, source_bindings, command, lane
     ):
@@ -4051,8 +3670,6 @@ def _runtime_challenge(
 
 
 def _runtime_encoded_argv(argv):
-    import base64
-
     result = list(argv)
     try:
         code_index = result.index("-c") + 1
@@ -4126,8 +3743,6 @@ def _runtime_challenge_report(junit, coverage_path, manifest, lane, challenge):
 
 
 def _runtime_has_sentinel(junit, target_path):
-    import xml.etree.ElementTree as ET
-
     root = ET.fromstring(junit)
     target = _deep_audit_io.relative_path(target_path)
     return any(
@@ -4220,8 +3835,6 @@ def _run_gitleaks_challenge(
     case,
     timeout,
 ):
-    from .runtime_audit_common import sha256_bytes as common_sha256
-
     fixture_path = _deep_audit_io.relative_path(challenge["fixture_path"])
     fixture_sha = challenge["fixture_sha256"]
     fixture_manifest = challenge.get("fixture_manifest", {fixture_path: fixture_sha})

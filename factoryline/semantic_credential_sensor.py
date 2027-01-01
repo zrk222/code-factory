@@ -15,19 +15,50 @@ import json
 from pathlib import Path
 from typing import Any
 import re
-from urllib.parse import urlsplit
-from .credential_endpoint_admission import (
+from . import (
+    _fresh_tree_index,
+    security_configuration as _configuration,
+    security_effect_audit as _effects,
+)
+from .atomic_review_audit import cached_yaml_argument_escapes
+from .security_effect_audit import (
     HTTP_CLIENT_METHODS as _HTTP_CALLS,
+    SECURITY_EFFECT_CONTRACTS as SECURITY_EFFECT_CONTRACTS,
+    SECURITY_EFFECT_WITNESS_SCHEMA as SECURITY_EFFECT_WITNESS_SCHEMA,
+    _basic_auth_password as _basic_auth_password,
+    _url_password as _url_password,
+    _authorization_header_value as _authorization_header_value,
+    _provider_path_conflicts as _provider_path_conflicts,
+    _yaml_consumer_call as _yaml_consumer_call,
+    _yaml_consumer_slot_present as _yaml_consumer_slot_present,
+    _yaml_consumer_module as _yaml_consumer_module,
+    _yaml_consumer_binding as _yaml_consumer_binding,
+    _reflection_reads_names_only as _reflection_reads_names_only,
+    _module_may_shadow_builtin as _module_may_shadow_builtin,
+    _yaml_getattr_reads_flag as _yaml_getattr_reads_flag,
+    _yaml_readonly_builtin as _yaml_readonly_builtin,
+    source_replaces_builtin as source_replaces_builtin,
+    yaml_load_call_signature as yaml_load_call_signature,
+    _yaml_load_signature_shape as _yaml_load_signature_shape,
+)
+from .credential_endpoint_admission import (
     _flask_session_authority_witness as _flask_session_authority_witness,
     _flask_route_bound_to_app as _flask_route_bound_to_app,
     _flask_route_authority as _flask_route_authority,
     _flask_guard_authority as _flask_guard_authority,
-    SECURITY_EFFECT_CONTRACTS as SECURITY_EFFECT_CONTRACTS,
-    SECURITY_EFFECT_WITNESS_SCHEMA as SECURITY_EFFECT_WITNESS_SCHEMA,
 )
 from . import node_span as _finite_source_span
+import base64
+import binascii
+import inspect
+import posixpath
+import sys
+from pathlib import PurePosixPath
+from types import SimpleNamespace
+from . import _source_binding_helpers
+from .credential_endpoint_admission import _CredentialHandlerIndex
+from .credential_endpoint_admission import _flask_credential_authority_for_key
 
-_AUTH_CALLS = frozenset({"requests.auth.HTTPBasicAuth", "httpx.BasicAuth"})
 _AUTH_HEADER = re.compile(r"(?i)^\s*(?:bearer|basic)\s+(.+?)\s*$")
 _AUTH_TEMPLATE = re.compile(r"(?:^\$\{[^}]+\}$|^<[^>]+>$|^your[-_]$|\{[^{}]+\})", re.I)
 
@@ -84,44 +115,23 @@ def _literal_credential(node, *, auth_slot=False):
 
 
 def _canonical_http_call(node, aliases):
-    from .security_configuration import _canonical
-
-    name = _canonical(node, aliases)
-    supported = {
-        f"{module}.{method}"
-        for module in ("requests", "httpx")
-        for method in _HTTP_CALLS
-    }
-    if name in supported:
+    name = _configuration._canonical(node, aliases)
+    if name in _effects._HTTP_PROVIDERS:
         return name
     if (
         isinstance(node.func, ast.Attribute)
         and isinstance(node.func.value, ast.Call)
-        and _canonical(node.func.value, aliases) in {"httpx.Client", "requests.Session"}
+        and _configuration._canonical(node.func.value, aliases)
+        in {"httpx.Client", "requests.Session"}
         and node.func.attr in _HTTP_CALLS
     ):
-        return f"{_canonical(node.func.value, aliases)}.{node.func.attr}"
+        return f"{_configuration._canonical(node.func.value, aliases)}.{node.func.attr}"
     return ""
 
 
-def _basic_auth_password(call, raw):
-    if raw not in _AUTH_CALLS:
-        return None
-    if len(call.args) == 2 and not call.keywords:
-        return call.args[1]
-    if call.args or sorted(item.arg for item in call.keywords) != [
-        "password",
-        "username",
-    ]:
-        return None
-    return next(item.value for item in call.keywords if item.arg == "password")
-
-
 def _http_auth_password(call, name, raw, aliases):
-    from .security_configuration import _keyword
-
     if name:
-        auth = _keyword(call, "auth")
+        auth = _configuration._keyword(call, "auth")
         if isinstance(auth, (ast.Tuple, ast.List)) and len(auth.elts) == 2:
             # Basic-auth tuples are (username, password); usernames are not secrets.
             return auth.elts[1]
@@ -139,9 +149,7 @@ def _url_userinfo_credential(call, name):
 
 
 def _authorization_credential(call, name):
-    from .security_configuration import _keyword
-
-    headers = _keyword(call, "headers")
+    headers = _configuration._keyword(call, "headers")
     if not name or not isinstance(headers, ast.Dict):
         return None
     value = _authorization_header_value(headers)
@@ -154,12 +162,10 @@ def _authorization_credential(call, name):
 
 
 def _auth_literal_nodes(call, aliases):
-    from .security_configuration import _canonical, _expanded
-
-    if _expanded(call):
+    if _configuration._expanded(call):
         return []
     name = _canonical_http_call(call, aliases)
-    raw = _canonical(call, aliases)
+    raw = _configuration._canonical(call, aliases)
     values = []
     password = _http_auth_password(call, name, raw, aliases)
     if password is not None:
@@ -175,42 +181,11 @@ def _auth_literal_nodes(call, aliases):
 
 
 def _http_url_argument(call, canonical):
-    from .security_configuration import _keyword
-
     position = 1 if canonical.endswith(".request") else 0
     keywords = [item.value for item in call.keywords if item.arg == "url"]
     if len(keywords) > 1 or (keywords and len(call.args) > position):
         return None
-    return keywords[0] if keywords else _keyword(call, "url", position)
-
-
-def _url_password(node):
-    if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
-        return ""
-    try:
-        parsed = urlsplit(node.value)
-        if parsed.scheme not in {"http", "https"} or not parsed.username:
-            return ""
-        return parsed.password or ""
-    except (ValueError, UnicodeError):
-        return ""
-
-
-def _authorization_header_value(headers):
-    exact_keys = {}
-    for key, value in zip(headers.keys, headers.values):
-        if (
-            key is None
-            or not isinstance(key, ast.Constant)
-            or not isinstance(key.value, str)
-        ):
-            return None
-        exact_keys[key.value] = value
-    selected = None
-    for key, value in exact_keys.items():
-        if key.casefold() == "authorization":
-            selected = value
-    return selected
+    return keywords[0] if keywords else _configuration._keyword(call, "url", position)
 
 
 def _provider_identity_uncertain(
@@ -225,29 +200,37 @@ def _provider_identity_uncertain(
     argument_predicate=None,
     inventory_projector=None,
     inventory_dependencies=(),
+    index_memo=None,
+    foreign_root=None,
 ):
     """Veto HTTP proofs if the full provider mutation index finds a relevant escape."""
-    from types import SimpleNamespace
 
     from .finite_capture import finite_provider_mutation_index
     from .review_audits import _resolved_ast_name
 
-    nodes = list(ast.walk(tree)) if nodes is None else nodes
-    if parents is None:
-        parents = {
-            id(child): node for node in nodes for child in ast.iter_child_nodes(node)
-        }
-    audit = SimpleNamespace(_resolved_ast_name=_resolved_ast_name)
+    if index_memo is not None:
+        cache, key = index_memo
+        mutations = cache.get(key)
     if mutations is None:
+        nodes = list(ast.walk(tree)) if nodes is None else nodes
+        if parents is None:
+            parents = {
+                id(child): node
+                for node in nodes
+                for child in ast.iter_child_nodes(node)
+            }
         mutations = finite_provider_mutation_index(
             nodes,
             aliases,
-            audit,
+            SimpleNamespace(_resolved_ast_name=_resolved_ast_name),
             parents,
             argument_predicate=argument_predicate,
             inventory_projector=inventory_projector,
             inventory_dependencies=inventory_dependencies,
+            foreign_root=foreign_root,
         )
+        if index_memo is not None:
+            cache[key] = mutations
     return any(
         _provider_path_conflicts(path, attribute, root)
         if selected_paths
@@ -257,129 +240,111 @@ def _provider_identity_uncertain(
     )
 
 
-def _provider_path_conflicts(path, attribute, selected):
-    effective = path if attribute == "*" else path + "." + attribute
-    return (
-        effective == selected
-        or effective.startswith(selected + ".")
-        or selected.startswith(effective + ".")
-    )
+def _yaml_bound_module(call, parents):
+    """Return the call's module with its security scopes bound."""
+    from .review_integrity import bind_security_call_scopes
+
+    module = _yaml_consumer_module(call, parents)
+    if module is not None and not hasattr(module, "_security_scope_kind"):
+        bind_security_call_scopes(module)
+    return module
 
 
 def yaml_loader_argument_consumer(node, aliases, parents):
     """Identify exact, modeled YAML consumer value slots for provider indexing."""
-    from .security_configuration import _canonical, _expanded
-    from .review_integrity import bind_security_call_scopes
-
     call, child = _yaml_consumer_call(node, parents)
-    if call is None or _expanded(call):
+    if call is None or _configuration._expanded(call):
         return None
     if not _yaml_consumer_slot_present(call, child):
         return None
-    module = _yaml_consumer_module(call, parents)
-    if module is None:
+    if _yaml_bound_module(call, parents) is None:
         return None
-    if not hasattr(module, "_security_scope_kind"):
-        bind_security_call_scopes(module)
-    return _yaml_consumer_binding(call, child, aliases, _canonical)
+    return _yaml_consumer_binding(call, child, aliases, _configuration._canonical)
 
 
-def _yaml_consumer_call(node, parents):
-    child = node
-    parent = parents.get(id(child))
-    while parent is not None and not isinstance(parent, ast.Call):
-        if isinstance(parent, ast.keyword):
-            child = parent.value
-            parent = parents.get(id(parent))
-            continue
-        child = parent
-        parent = parents.get(id(parent))
-    call = parent
-    return (call, child) if isinstance(call, ast.Call) else (None, child)
+def _remember_builtin_check(module, check, name):
+    """Keep one answer per bound module, because every YAML reference asks again."""
+    cache = getattr(module, "_security_builtin_identity_cache", None)
+    if not isinstance(cache, dict):
+        return check(module, name)
+    sources = getattr(module, "_security_source_context", None)
+    known = cache.get((check, name))
+    if known is None or known[0] is not sources:
+        known = cache[(check, name)] = (sources, check(module, name))
+    return known[1]
 
 
-def _yaml_consumer_slot_present(call, child):
-    return any(
-        item.arg in {"Loader", "Dumper"} and item.value is child
-        for item in call.keywords
-    ) or any(index < len(call.args) and call.args[index] is child for index in (1, 2))
+def _scan_replaces_builtin(owner, name):
+    """Check every captured source, since any file can patch a shared builtin."""
+    from .finite_capture import _verified_foreign_snapshot_tree
 
-
-def _yaml_consumer_module(call, parents):
-    module = call
-    while id(module) in parents:
-        module = parents[id(module)]
-    return module if isinstance(module, ast.Module) else None
-
-
-def _yaml_consumer_binding(call, child, aliases, canonicalize):
-    canonical = canonicalize(call, aliases)
-    if canonical in {"yaml.load", "yaml.load_all"} and not yaml_load_call_signature(
-        call
-    ):
-        return None
-    parameter = _YAML_TYPED_CONSUMER_SLOTS.get(canonical)
-    if parameter is None or len({item.arg for item in call.keywords}) != len(
-        call.keywords
-    ):
-        return None
-    if any(item.arg is None for item in call.keywords):
-        return None
-    keyword = next((item for item in call.keywords if item.arg == parameter[0]), None)
-    if keyword is not None:
-        if len(call.args) > parameter[1] or keyword.value is not child:
-            return None
-    elif len(call.args) <= parameter[1] or call.args[parameter[1]] is not child:
-        return None
-    return canonical
-
-
-def yaml_load_call_signature(call):
-    """Validate the modeled PyYAML load/load_all call binding without guessing defaults."""
-    return isinstance(call, ast.Call) and _yaml_load_signature_shape(call)
-
-
-def _yaml_load_signature_shape(call):
-    if any(isinstance(argument, ast.Starred) for argument in call.args):
-        return False
-    names = [keyword.arg for keyword in call.keywords]
-    return (
-        all(name is not None for name in names)
-        and len(names) == len(set(names))
-        and all(name in {"stream", "Loader"} for name in names)
-        and len(call.args) <= 2
-        and not (call.args and "stream" in names)
-        and not (len(call.args) > 1 and "Loader" in names)
-        and bool(call.args or "stream" in names)
+    return _effects.scan_replaces_builtin(
+        owner,
+        name,
+        sha256,
+        source_replaces_builtin,
+        verified_tree_fn=_verified_foreign_snapshot_tree,
     )
 
 
-_YAML_TYPED_CONSUMER_SLOTS = {
-    "yaml.load": ("Loader", 1),
-    "yaml.load_all": ("Loader", 1),
-    "yaml.compose": ("Loader", 1),
-    "yaml.compose_all": ("Loader", 1),
-    "yaml.parse": ("Loader", 1),
-    "yaml.scan": ("Loader", 1),
-    "yaml.dump": ("Dumper", 2),
-    "yaml.dump_all": ("Dumper", 2),
-}
+def _yaml_readonly_builtin_use(node, aliases, parents, owner):
+    """Credit a genuine builtin that reads YAML names and keeps the result contained."""
+    name, call = _yaml_readonly_builtin(node, parents)
+    if call is None:
+        return False
+    if name == "getattr" and not _yaml_getattr_reads_flag(call):
+        # Any other read is safe only as the exact value of a modeled loader slot.
+        if _yaml_consumer_call(call, parents)[1] is not call:
+            return False
+        if yaml_loader_argument_consumer(call, aliases, parents) is None:
+            return False
+    module = _yaml_bound_module(call, parents)
+    if module is None:
+        return False
+    if _remember_builtin_check(module, _module_may_shadow_builtin, name):
+        return False
+    if _remember_builtin_check(owner, _scan_replaces_builtin, name):
+        return False
+    # Keep one predicate per bound module so the identity proof stays memoized.
+    names_only = getattr(module, "_security_builtin_identity_cache", {}).setdefault(
+        "names_only_reflection",
+        lambda _canonical, _node, read: _reflection_reads_names_only(read, parents),
+    )
+    return _security_builtin_identity_closed(
+        module, aliases, {name}, readonly_reflection=names_only
+    )
 
 
 def yaml_loader_provider_uncertain(module, aliases, selected):
     """Check typed YAML value uses and every modeled consumer against mutations."""
-    roots = {selected, *_YAML_TYPED_CONSUMER_SLOTS}
-
-    def argument_escapes(node, local_aliases, parents):
-        consumer = yaml_loader_argument_consumer(node, local_aliases, parents)
-        return consumer is None
-
+    roots = {selected, *_effects._YAML_TYPED_CONSUMER_SLOTS}
+    root = "yaml" if all(r == "yaml" or r.startswith("yaml.") for r in roots) else None
+    cache = getattr(module, "_security_builtin_identity_cache", {})
+    helpers = (
+        yaml_loader_argument_consumer,
+        _yaml_readonly_builtin_use,
+        _scan_replaces_builtin,
+        _remember_builtin_check,
+        source_replaces_builtin,
+        _effects.scan_replaces_builtin,
+        _effects._scan_source_replaces_builtin,
+        _effects._verified_snapshot_ast,
+        _effects.re.search,
+        _effects.ast.parse,
+    )
+    predicate = cached_yaml_argument_escapes(module, helpers, root=root)
+    # The predicate binds the source snapshot, restricted root and helper versions.
+    entry = cache.get("yaml_provider_mutations")
+    if entry is None or entry[0] is not predicate:
+        entry = cache["yaml_provider_mutations"] = (predicate, {})
     return _provider_identity_uncertain(
         module,
         aliases,
         roots=roots,
         selected_paths=True,
-        argument_predicate=argument_escapes,
+        argument_predicate=predicate,
+        index_memo=(entry[1], frozenset(aliases.items())),
+        foreign_root=root,
     )
 
 
@@ -407,11 +372,9 @@ def credential_findings(tree, aliases, relative="<source>", *, nodes=None):
     candidates = _credential_candidates(tree, aliases, nodes)
     if not candidates:
         return []
-    from types import SimpleNamespace
 
     from .finite_capture import finite_provider_mutation_index
     from .review_audits import _resolved_ast_name
-    from .security_configuration import _canonical
 
     parents = {
         id(child): node for node in nodes for child in ast.iter_child_nodes(node)
@@ -422,7 +385,8 @@ def credential_findings(tree, aliases, relative="<source>", *, nodes=None):
     findings = []
     for call, consumer_role, slot in candidates:
         provider = (
-            _canonical_http_call(call, aliases) or _canonical(call, aliases)
+            _canonical_http_call(call, aliases)
+            or _configuration._canonical(call, aliases)
         ).split(".", 1)[0]
         if _provider_identity_uncertain(
             tree,
@@ -460,11 +424,13 @@ def configuration_and_credential_findings(
     tree, aliases, relative="<source>", *, nodes=None
 ):
     """Combine configuration and credential sensors with one scope-binding pass."""
-    from .security_configuration import configuration_findings
 
-    findings = configuration_findings(tree, aliases, relative)
+    findings = _configuration.configuration_findings(tree, aliases, relative)
     findings.extend(credential_findings(tree, aliases, relative, nodes=nodes))
-    from .provenance import consumed_http_literals, positional_credential_findings
+    from .source_provenance import (
+        consumed_http_literals,
+        positional_credential_findings,
+    )
 
     consumed = consumed_http_literals(tree, aliases, nodes, findings)
     return findings + positional_credential_findings(tree, relative, nodes, consumed)
@@ -472,7 +438,6 @@ def configuration_and_credential_findings(
 
 def validation_modules():
     """Include semantic sensor implementations in native cache identity."""
-    import sys
 
     return (sys.modules[__name__],)
 
@@ -579,7 +544,6 @@ def flask_credential_authority_evidence(finding, context):
     if inputs is None:
         return None
     index, path, declaration, session_secret, key = inputs
-    from .credential_endpoint_admission import _flask_credential_authority_for_key
 
     return _flask_credential_authority_for_key(
         finding, context, index, path, declaration, session_secret, key
@@ -1327,7 +1291,6 @@ def _flask_effective_config_key(context, path, scope, key, seen=()):
 
 def _flask_config_class_closed(context, path, scope, key, seen=()):
     from .mock_fixture_provenance import _django_name
-    from .credential_endpoint_admission import _CredentialHandlerIndex
 
     if (
         id(scope) in seen
@@ -1856,8 +1819,6 @@ def _signing_optional_configuration_absent(context, path, statement, prefix):
         return None
     dependencies = []
     selected = _signing_static_path(call.args[0], before, aliases, path, dependencies)
-    from pathlib import PurePosixPath
-    import posixpath
 
     if selected is not None and any(separator in selected for separator in ("\\", ":")):
         return None
@@ -1959,7 +1920,6 @@ def _signing_static_path(node, tree, aliases, path, dependencies, seen=()):
 
 def _signing_static_path_call(node, tree, aliases, path, dependencies, seen):
     from .review_audits import _resolved_ast_name, _name
-    import posixpath
 
     if (
         not isinstance(node, ast.Call)
@@ -2085,8 +2045,6 @@ def _credential_private_key_declaration(finding, tree):
 
 
 def _credential_pem_private_key(value):
-    import base64
-    import binascii
     from cryptography.hazmat.primitives.serialization import load_der_private_key
     from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 
@@ -3160,8 +3118,6 @@ def _flask_mapping_may_replace_key(call, protected_keys=None):
 
 
 def _signing_helper_receiver(helper, call, receiver):
-    import inspect
-
     if (
         helper is None
         or helper.decorator_list
@@ -3274,8 +3230,6 @@ def _flask_bind_created_app(statement, receivers, aliases):
 
 
 def _flask_constructor_arguments(call):
-    import inspect
-
     if any(isinstance(arg, ast.Starred) for arg in call.args):
         return False
     keywords = {kw.arg: kw.value for kw in call.keywords}
@@ -3409,7 +3363,7 @@ def bind_native_input_precondition(
         "builtins.exec",
         "os.system",
         "subprocess.call",
-        "subprocess.run",
+        PROCESS_RUN_TARGET,
         "subprocess.Popen",
         "subprocess.check_call",
         "subprocess.check_output",
@@ -3908,7 +3862,6 @@ _FLASK_BODY_SIGNATURE = ast.parse(
 
 def _flask_request_body_kind(node, aliases, scope, statement, alias_reader):
     """Model only a source-bound body reader with exact boolean call options."""
-    from . import _source_binding_helpers
     from .review_audits import _name
 
     if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
@@ -3939,7 +3892,15 @@ def _flask_request_body_kind(node, aliases, scope, statement, alias_reader):
 
 
 def request_payload_value_kind(
-    node, requests, aliases, alias_reader, scope=None, flow_statement=None, *, fact=None
+    node,
+    requests,
+    aliases,
+    alias_reader,
+    scope=None,
+    flow_statement=None,
+    *,
+    fact=None,
+    helper_reader=None,
 ):
     """Carry modeled request text/bytes through explicit codec operations only."""
     from .review_integrity import _security_structural_expression as project
@@ -3962,7 +3923,7 @@ def request_payload_value_kind(
         return kind
     from .finite_capture import security_helper_return_kind
 
-    return security_helper_return_kind(node, requests, aliases)
+    return security_helper_return_kind(node, requests, aliases, helper_reader)
 
 
 def _request_payload_name_kind(node, requests):
@@ -4360,18 +4321,33 @@ def security_precondition_providers_stable(tree, aliases, nodes):
     )
 
 
+_LOG_SCALAR_LEVELS = frozenset(
+    "logging." + level
+    for level in "DEBUG INFO WARNING WARN ERROR CRITICAL FATAL NOTSET".split()
+)
+
+
+def _is_non_scalar_log_argument(node, names, _):
+    from .review_audits import _resolved_ast_name
+
+    return _resolved_ast_name(node, names) not in _LOG_SCALAR_LEVELS
+
+
+_is_non_scalar_log_argument._pure_provider_predicate = (
+    "factoryline.semantic_credential_sensor._is_non_scalar_log_argument",
+    _LOG_SCALAR_LEVELS,
+)
+
+
 def log_security_provider_stable(tree, aliases, nodes):
     """Keep scalar level reads distinct from logging provider escapes and writes."""
-    from .review_audits import _resolved_ast_name as resolve
-
-    levels = "DEBUG INFO WARNING WARN ERROR CRITICAL FATAL NOTSET".split()
-    levels = {"logging." + level for level in levels}
     return not _provider_identity_uncertain(
         tree,
         aliases,
         roots=("logging",),
+        foreign_root="logging",
         nodes=nodes,
-        argument_predicate=lambda node, names, _: resolve(node, names) not in levels,
+        argument_predicate=_is_non_scalar_log_argument,
     )
 
 
@@ -4442,8 +4418,9 @@ _POSITIONAL_SECURITY_CALLS = {
     "dill.loads",
     "yaml.unsafe_load",
 }
+PROCESS_RUN_TARGET = "subprocess.run"
 _SHELL_SECURITY_CALLS = {
-    "subprocess.run",
+    PROCESS_RUN_TARGET,
     "subprocess.call",
     "subprocess.check_call",
     "subprocess.check_output",
@@ -4504,16 +4481,30 @@ def _security_control_branch_possible(parent, child):
     return not (isinstance(parent, ast.BoolOp) and child is not parent.values[0])
 
 
+_TERMINATOR_NODES = (ast.Return, ast.Raise, ast.Break, ast.Continue)
+
+
+def _list_has_prior_terminator(value, child):
+    if not value or value[0] is child:
+        return False
+    seen_term = False
+    for item in value:
+        if item is child or item == child:
+            return seen_term
+        if isinstance(item, _TERMINATOR_NODES):
+            seen_term = True
+    return False
+
+
 def _security_no_prior_terminator(parent, child):
-    for _field, value in ast.iter_fields(parent):
-        if isinstance(value, list) and child in value:
-            previous = value[: value.index(child)]
-            if any(
-                isinstance(item, (ast.Return, ast.Raise, ast.Break, ast.Continue))
-                for item in previous
-            ):
-                return False
-    return True
+    if "_fields" in parent.__dict__ or type(parent).__module__ != "ast":
+        values = (value for _, value in ast.iter_fields(parent))
+    else:
+        values = map(parent.__dict__.get, parent._fields)
+    return not any(
+        isinstance(value, list) and _list_has_prior_terminator(value, child)
+        for value in values
+    )
 
 
 def _new_security_request_alias_memo(tree):
@@ -4523,33 +4514,46 @@ def _new_security_request_alias_memo(tree):
 
 def _security_scope_request_aliases(scope, aliases, flow_statement=None):
     """Resolve request aliases, reusing only exact-prefix results in one scan."""
-    from . import intent_quality as request_contracts
-
-    from . import review_integrity
-    from . import review_audits as audit
+    from . import (
+        intent_quality as request_contracts,
+        review_audits as audit,
+        review_integrity,
+    )
+    from .runtime_audit_stateful import _scope_has_import_or_global
 
     memo = request_contracts._SECURITY_REQUEST_ALIAS_MEMO.get()
     module = review_integrity._security_module_scope(scope) if scope else None
     if not memo or module is None or module is not memo["tree"]:
         return _security_scope_request_aliases_uncached(scope, aliases, flow_statement)
-    alias_items = tuple(sorted(aliases.items()))
-    key = (module, scope, flow_statement, alias_items)
-    cached = memo["values"].get(key)
-    if cached is not None:
+    is_fn = isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))
+    has_sets = hasattr(scope, "_security_local_names") and hasattr(
+        scope, "_security_parameter_names"
+    )
+    skip_apply = is_fn and has_sets and not _scope_has_import_or_global(scope, memo)
+    eff_stop = None if skip_apply else flow_statement
+    # Keep one admitted key per invocation. Compare contents even on identity
+    # hits because callers may update the alias map in place.
+    last = memo.get("last_aliases")
+    alias_items = (
+        last[1] if last and last[0] == aliases else tuple(sorted(aliases.items()))
+    )
+    key = (module, scope, eff_stop, alias_items)
+    if (cached := memo["values"].get(key)) is not None:
         return dict(cached)
     if isinstance(scope, ast.Module):
         resolved = _security_request_alias_module_bindings(
             module, alias_items, flow_statement
         )
-    elif isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+    elif is_fn:
         resolved = _security_request_alias_module_bindings(module, alias_items, None)
-        local_names = set(getattr(scope, "_security_local_names", set()))
-        local_names.update(getattr(scope, "_security_parameter_names", set()))
-        for name in local_names:
+        for name in set(getattr(scope, "_security_local_names", ())) | set(
+            getattr(scope, "_security_parameter_names", ())
+        ):
             resolved.pop(name, None)
-        resolved = review_integrity._security_apply_import_bindings(
-            scope.body, resolved, flow_statement, audit
-        )
+        if not skip_apply:
+            resolved = review_integrity._security_apply_import_bindings(
+                scope.body, resolved, flow_statement, audit
+            )
     else:
         resolved = _security_request_alias_module_bindings(module, alias_items, None)
     _security_store_request_alias_bindings(memo, key, alias_items, resolved)
@@ -4610,17 +4614,15 @@ def _security_store_request_alias_bindings(memo, key, alias_items, resolved):
     pair_count = len(alias_items) + len(value)
     if memo["pairs"] + pair_count > request_contracts._SECURITY_REQUEST_ALIAS_MAX_PAIRS:
         return
-    byte_count = sum(
-        len(str(k).encode("utf-8")) + len(str(v).encode("utf-8"))
-        for k, v in alias_items
-    )
-    byte_count += sum(
-        len(str(k).encode("utf-8")) + len(str(v).encode("utf-8"))
-        for k, v in value.items()
-    )
+    last = memo.get("last_aliases")
+    same = last and last[1] is alias_items
+    input_bytes = last[2] if same else _effects._alias_pair_bytes(alias_items)
+    byte_count = input_bytes + _effects._alias_pair_bytes(value.items())
     if memo["bytes"] + byte_count > request_contracts._SECURITY_REQUEST_ALIAS_MAX_BYTES:
         return
     memo["values"][key] = value
+    if not same:
+        memo["last_aliases"] = (dict(alias_items), alias_items, input_bytes)
     memo["pairs"] += pair_count
     memo["bytes"] += byte_count
 
@@ -4812,21 +4814,20 @@ def django_request_parameter(
 
 def legacy_tls_verification_risk(call, node, aliases=None):
     """Recognize client use of ssl.wrap_socket with omitted or CERT_NONE checks."""
-    from .security_configuration import _canonical, _expanded, _keyword, _literal_bool
 
     aliases = aliases or {}
     if (
         call != "ssl.wrap_socket"
-        or _expanded(node)
-        or _canonical(node, aliases) != call
+        or _configuration._expanded(node)
+        or _configuration._canonical(node, aliases) != call
     ):
         return False
-    server = _keyword(node, "server_side", 3)
-    if _literal_bool(server) is True or (
-        server is not None and _literal_bool(server) is None
+    server = _configuration._keyword(node, "server_side", 3)
+    if _configuration._literal_bool(server) is True or (
+        server is not None and _configuration._literal_bool(server) is None
     ):
         return False
-    verification = _keyword(node, "cert_reqs", 4)
+    verification = _configuration._keyword(node, "cert_reqs", 4)
     if verification is None:
         return True
     from .review_integrity import _security_scope_request_aliases
@@ -5148,9 +5149,7 @@ def _security_builtin_identity_proof(module, aliases, names, readonly_reflection
         | {"builtins"}
         | {name for name, value in aliases.items() if value == "builtins"}
     )
-    parents = {
-        child: node for node in ast.walk(module) for child in ast.iter_child_nodes(node)
-    }
+    nodes, parents = _fresh_tree_index(module)
     reflectors = {
         "exec",
         "eval",
@@ -5161,7 +5160,8 @@ def _security_builtin_identity_proof(module, aliases, names, readonly_reflection
         "setattr",
         "delattr",
     }
-    for node in ast.walk(module):
+    # Preserve lazy traversal when an external reflection predicate can run.
+    for node in nodes if readonly_reflection is None else ast.walk(module):
         if (
             isinstance(node, ast.Name)
             and node.id in protected
@@ -5188,7 +5188,7 @@ def _security_builtin_identity_proof(module, aliases, names, readonly_reflection
         ):
             canonical = _resolve(node, aliases).removeprefix("builtins.")
             if canonical in reflectors:
-                parent = parents.get(node)
+                parent = parents.get(id(node))
                 direct_attribute_write = (
                     canonical in {"setattr", "delattr"}
                     and isinstance(parent, ast.Call)
@@ -5198,7 +5198,9 @@ def _security_builtin_identity_proof(module, aliases, names, readonly_reflection
                     readonly_reflection and readonly_reflection(canonical, node, parent)
                 ):
                     return False
-    return not _provider_identity_uncertain(module, aliases, roots=("builtins",))
+    return not _provider_identity_uncertain(
+        module, aliases, roots=("builtins",), foreign_root="builtins"
+    )
 
 
 def _security_open_builtin_closed(call):
@@ -5255,17 +5257,15 @@ def _security_sql_receiver_closed(call):
     if not isinstance(receiver, ast.Name):
         return False
     module = _security_module_scope(getattr(call, "_security_lexical_scope", None))
-    parents = {
-        child: node for node in ast.walk(module) for child in ast.iter_child_nodes(node)
-    }
-    for node in ast.walk(module):
+    nodes, parents = _fresh_tree_index(module)
+    for node in nodes:
         if (
             not isinstance(node, ast.Name)
             or node.id != receiver.id
             or not isinstance(node.ctx, ast.Load)
         ):
             continue
-        parent = parents.get(node)
+        parent = parents.get(id(node))
         if not (
             isinstance(parent, ast.Attribute)
             and isinstance(parent.ctx, ast.Load)
@@ -5279,8 +5279,8 @@ def _security_sql_receiver_closed(call):
                 "rollback",
                 "close",
             }
-            and isinstance(parents.get(parent), ast.Call)
-            and parents[parent].func is parent
+            and isinstance(parents.get(id(parent)), ast.Call)
+            and parents[id(parent)].func is parent
         ):
             return False
     return True

@@ -8,6 +8,7 @@ generate media, reach App Store Connect, or publish anything.
 
 from __future__ import annotations
 
+from .contract import bounded_text
 from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 from .contract import write_atomic_json as _atomic
@@ -52,13 +53,13 @@ _UNSAFE_LANE_ACTIONS = (
 
 
 def _text(value: object, field: str, limit: int = 300) -> str:
-    result = str(value or "").strip()
-    if not result or len(result) > limit:
-        raise RevenueForgeError(
-            "APPFORGE_FASTLANE_CAPTURE_CONTRACT_INVALID",
-            f"{field} must be a non-empty bounded string",
-        )
-    return result
+    return bounded_text(
+        value,
+        field,
+        limit=limit,
+        error_type=RevenueForgeError,
+        code="APPFORGE_FASTLANE_CAPTURE_CONTRACT_INVALID",
+    )
 
 
 def _local(root: Path, path: Path, *, exists: bool = True) -> Path:
@@ -101,12 +102,15 @@ def _source_has_secret(text: str) -> bool:
     return False
 
 
+_RUBY_BLOCK_STARTS = re.compile(
+    r"\b(?:do|if|unless|case|begin|while|until|for|def|class|module)\b"
+)
+_RUBY_BLOCK_ENDS = re.compile(r"\bend\b")
+
+
 def _lane_body(fastfile: str, lane: str) -> str:
     header = re.compile(rf"^\s*lane\s*:\s*{re.escape(lane)}\s+do\b")
-    starts = re.compile(
-        r"\b(?:do|if|unless|case|begin|while|until|for|def|class|module)\b"
-    )
-    ends = re.compile(r"\bend\b")
+    starts, ends = _RUBY_BLOCK_STARTS, _RUBY_BLOCK_ENDS
     lines = fastfile.splitlines()
     for index, line in enumerate(lines):
         if not header.search(line):
@@ -420,7 +424,7 @@ def create_fastlane_capture_contract(
     surface_matrix_path: Path,
     storefront_story_path: Path,
     contract_path: Path,
-    out_path: Path,
+    out_path: Path | None,
 ) -> dict[str, Any]:
     """Seal a capture-only Fastlane handoff without invoking any external tool."""
     workspace = Path(root).resolve()
@@ -526,6 +530,8 @@ def create_fastlane_capture_contract(
         "claim_boundary": "Static local configuration and source binding only. The contract, hashing, audit, receipt, CLI, Graph Ops, and MCP status are Windows-operable. It does not establish that Xcode, simulators, devices, Fastlane, UI tests, accessibility, raw captures, frames, screenshots, Store media, TestFlight, App Review, or Apple approval work. Framing is presentation-only and cannot substantiate a product claim; output must be reviewed against the sealed storefront story separately.",
     }
     receipt = {**core, "receipt_sha256": _sha(core)}
+    if out_path is None:
+        return receipt
     target = _local(workspace, out_path, exists=False)
     if target.exists():
         raise RevenueForgeError(

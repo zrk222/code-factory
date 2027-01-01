@@ -7,12 +7,16 @@ import re
 from pathlib import Path
 from typing import Any
 from .revenueforge import AUTHORITY, RevenueForgeError
-
-
-def _sha(v: object) -> str:
-    return hashlib.sha256(
-        json.dumps(v, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+from .revenueforge import (
+    delivery_packet_findings as _spec_findings,
+    delivery_state_findings as _forge_findings,
+    specforge_digest as _sha,
+    validate_delivery_packet as _validate_spec,
+)
+from .contract import write_atomic_json
+from .mission_graph import MAX_EVENT_BYTES
+from .mission_graph import _bound_receipt
+from .protocol import ASSEMBLY_STAGES
 
 
 def _read(root: Path, path: Path) -> tuple[dict[str, Any], Path]:
@@ -42,62 +46,6 @@ def _output(root: Path, path: Path) -> Path:
             "SPECFORGE_PATH_REJECTED", "output path must stay in workspace"
         ) from exc
     return target
-
-
-def _validate_spec(spec: dict[str, Any]) -> None:
-    valid = (
-        set(spec) == {"schema", "intent", "approval", "obligations", "required_gates"}
-        and spec.get("schema") == "factory.specline.delivery-packet.v1"
-        and isinstance(spec.get("intent"), dict)
-        and isinstance(spec.get("obligations"), list)
-        and isinstance(spec.get("required_gates"), list)
-        and all(isinstance(item, str) and item for item in spec["required_gates"])
-    )
-    if not valid:
-        raise RevenueForgeError(
-            "SPECFORGE_SPEC_INVALID",
-            "SpecLine packet must contain intent, approval, obligations, and explicit required_gates",
-        )
-
-
-def _spec_findings(spec: dict[str, Any]) -> list[str]:
-    findings: list[str] = []
-    approval = spec["approval"]
-    if not isinstance(approval, dict) or approval.get("origin") not in {
-        "human_confirmed",
-        "trusted_source",
-    }:
-        findings.append("E_SPECLINE_AUTHORITY_MISSING")
-    obligations = spec["obligations"]
-    if not obligations or not all(
-        isinstance(item, dict)
-        and item.get("id")
-        and item.get("forbidden_behavior")
-        and isinstance(item.get("gate"), str)
-        and item["gate"] in spec["required_gates"]
-        for item in obligations
-    ):
-        findings.append("E_SPECLINE_OBLIGATION_LOOSE")
-    return findings
-
-
-def _forge_findings(
-    spec: dict[str, Any], forge: dict[str, Any], digest: str
-) -> list[str]:
-    findings: list[str] = []
-    if (
-        set(forge) != {"schema", "intent_sha256", "state", "gates"}
-        or forge.get("schema") != "factory.forgeline.delivery-state.v1"
-        or forge.get("intent_sha256") != digest
-    ):
-        findings.append("E_FORGELINE_INTENT_DRIFT")
-    gates = forge.get("gates") if isinstance(forge.get("gates"), dict) else {}
-    for gate in spec["required_gates"]:
-        if gates.get(gate) is not True:
-            findings.append("E_FORGELINE_REQUIRED_GATE_MISSING:" + gate)
-    if forge.get("state") != "verified":
-        findings.append("E_FORGELINE_STATE_NOT_VERIFIED")
-    return findings
 
 
 def _repair_plan(findings: list[str]) -> list[str]:
@@ -205,105 +153,17 @@ def verify_specforge_promotion(
     return {**receipt, "path": target.relative_to(root).as_posix()}
 
 
-_JOB_SCHEMA = "factory.specforge.mission-job.v1"
-_JOB_FIELDS = frozenset(
-    {
-        "schema",
-        "mission_id",
-        "mission_sha256",
-        "intent_sha256",
-        "intent_file_sha256",
-        "source_commit",
-        "repository",
-        "store_path",
-        "phase_plan",
-        "job_sha256",
-    }
+from .mission_graph import (  # noqa: E402, F401
+    _JOB_FIELDS,
+    _JOB_SCHEMA,
+    _hex_digest,
+    _job_digest,
+    _job_store_path,
+    _same_mission_and_source,
+    _valid_phase_action,
+    _valid_phase_plan,
+    _validate_factory_job_binding,
 )
-
-
-def _hex_digest(value):
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
-
-
-def _valid_phase_plan(plan):
-    from .agentic_control import INCIDENT_PHASES
-
-    return (
-        isinstance(plan, dict)
-        and set(plan) == set(INCIDENT_PHASES)
-        and all(_valid_phase_action(action) for action in plan.values())
-    )
-
-
-def _valid_phase_action(action):
-    return (
-        isinstance(action, dict)
-        and set(action) == {"driver_id", "policy_sha256", "action_sha256"}
-        and isinstance(action["driver_id"], str)
-        and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", action["driver_id"])
-        is not None
-        and all(_hex_digest(action[key]) for key in ("policy_sha256", "action_sha256"))
-    )
-
-
-def _job_digest(binding):
-    return _sha({key: value for key, value in binding.items() if key != "job_sha256"})
-
-
-def _job_store_path(root, value):
-    if not isinstance(value, str) or not value:
-        return None
-    path = Path(value)
-    expected = (".factory", "workflow-runtime", "runtime.sqlite3")
-    if path.is_absolute() or ".." in path.parts or path.parts[-3:] != expected:
-        return None
-    return path if (root / path).resolve() == root / path else None
-
-
-def _same_mission_and_source(root, mission, binding):
-    from .release_candidate import _git_head
-
-    repository = binding["repository"]
-    return (
-        binding["mission_id"] == mission["id"]
-        and binding["mission_sha256"] == mission["mission_sha256"]
-        and isinstance(repository, str)
-        and re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", repository)
-        is not None
-        and len(repository) <= 255
-        and _job_store_path(root, binding["store_path"]) is not None
-        and isinstance(binding["source_commit"], str)
-        and _git_head(root) == binding["source_commit"]
-    )
-
-
-def _validate_factory_job_binding(root, mission, binding, envelope, envelope_file_sha):
-    """Revalidate the native intent and exact job payload before ledger admission."""
-    from .assembly import _validated_forge_acceptance
-
-    if not isinstance(binding, dict) or set(binding) != _JOB_FIELDS:
-        return False
-    if not all(
-        (
-            binding["schema"] == _JOB_SCHEMA,
-            _valid_phase_plan(binding["phase_plan"]),
-            _hex_digest(binding["intent_sha256"]),
-            binding["intent_file_sha256"] == envelope_file_sha,
-            binding["job_sha256"] == _job_digest(binding),
-        )
-    ):
-        return False
-    feature = envelope.get("feature")
-    return (
-        envelope.get("schema") == "specline.intent-envelope.v1"
-        and isinstance(feature, str)
-        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", feature) is not None
-        and _same_mission_and_source(root, mission, binding)
-        and _validated_forge_acceptance(
-            root, feature, envelope, binding["intent_sha256"]
-        )
-    )
 
 
 def _job_local_source(binding):
@@ -343,8 +203,6 @@ def _job_binding(
 
 
 def _job_envelope(root, path, mission_id):
-    from .mission_graph import _bound_receipt
-
     return _bound_receipt(root, _output(root, path), mission_id)
 
 
@@ -602,7 +460,6 @@ def run_factory_mission_proofs(
 
 def factory_forge_action_sha256():
     """Identify the native ForgeLine ship operation in the sealed repair plan."""
-    from .protocol import ASSEMBLY_STAGES
 
     return _sha(
         {"schema": "factory.specforge.forge-action.v1", "stage": ASSEMBLY_STAGES[-1]}
@@ -649,8 +506,6 @@ def run_factory_mission_forge(root, mission_path, driver, owner, run_id, intent)
     """Dispatch the existing Forge ship stage exactly once under a live repair lease."""
     from .agentic_control import DurableIncidentDriver
     from .assembly import assemble
-    from .contract import write_atomic_json
-    from .protocol import ASSEMBLY_STAGES
 
     if not isinstance(driver, DurableIncidentDriver):
         raise RevenueForgeError("SPECFORGE_JOB_DRIVER", "registered driver required")
@@ -809,8 +664,6 @@ def _job_candidate_observed(root, candidate, completion, envelope):
 
 
 def _job_forge_snapshot(root, path):
-    from .mission_graph import MAX_EVENT_BYTES
-
     resolved = _output(root, Path(path))
     with resolved.open("rb") as stream:
         raw = stream.read(MAX_EVENT_BYTES + 1)

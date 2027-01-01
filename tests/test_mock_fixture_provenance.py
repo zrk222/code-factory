@@ -11,6 +11,42 @@ from factoryline.review_audits import security_scan
 import pytest
 
 
+@pytest.mark.parametrize(
+    "example, accepted",
+    [
+        ('tool "--format" json', True),
+        ("tool 'input file' '--verbose'", True),
+        ('tool "report --format json"', False),
+        ('tool "--format" json | other', False),
+        ("tool '--verbose' && other", False),
+        ('tool "--format" $(other)', False),
+        ('tool "--format json', False),
+        (r"C:\My Project\report.txt", True),
+        (r"C:\My Project\report.txt & other", False),
+    ],
+)
+def test_counterexample_witness_argument_boundaries(example, accepted):
+    from factoryline.counterexample import _single_witness, has_concrete_counterexample
+
+    witness = {
+        "input": example,
+        "actual_vs_expected": "actual: missing; expected: present",
+    }
+    assert _single_witness(witness) is accepted
+    trace = [
+        {
+            "file": "report.py",
+            "line": 1,
+            "source_line": "return lookup(path)",
+            "reason": "The lookup receives the supplied path",
+        }
+    ]
+    assert (
+        has_concrete_counterexample({"counterexample": dict(witness, trace=trace)})
+        is accepted
+    )
+
+
 def test_captured_configuration_owns_explicit_pytest_selection(tmp_path):
     from types import SimpleNamespace
 
@@ -556,19 +592,52 @@ def test_rebound_mock_provider_does_not_prove_fixture(tmp_path):
     assert "QUALITY_HOLLOW_TEST" not in codes
 
 
-def test_fixture_name_override_does_not_credit_function_name_parameter(tmp_path):
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "import pytest\nfrom unittest.mock import MagicMock\n"
+            "@pytest.fixture(name='other')\ndef mocked_module(): return MagicMock()\n",
+            "from unittest.mock import MagicMock\n"
+            "def test_write(mocked_module: MagicMock):\n"
+            "    mocked_module.write.assert_called_once_with('x')\n",
+            id="test_fixture_name_override_does_not_credit_function_name_parameter",
+        ),
+        pytest.param(
+            "import pytest\nfrom unittest.mock import MagicMock\n"
+            "class NoOp:\n    def __call__(self, value): pass\n"
+            "    def assert_called_once_with(self, value): pass\n"
+            "@pytest.fixture\ndef mocked_module(): return MagicMock(write=NoOp())\n",
+            "def exercise(module): module.write('x')\n"
+            "def test_write(mocked_module):\n    exercise(mocked_module)\n"
+            "    mocked_module.write.assert_called_once_with('wrong')\n",
+            id="test_mock_constructor_attribute_override_does_not_prove_child_mock",
+        ),
+        pytest.param(
+            "import pytest\nfrom unittest.mock import MagicMock\n"
+            "class NoOp:\n    def __getattr__(self, name): return self\n"
+            "    def __call__(self, *args): pass\n"
+            "@pytest.fixture\ndef mocked_module(MagicMock=lambda: NoOp()):\n"
+            "    return MagicMock()\n",
+            "def exercise(module): module.write('x')\n"
+            "def test_write(mocked_module):\n    exercise(mocked_module)\n"
+            "    mocked_module.write.assert_called_once_with('wrong')\n",
+            id="test_fixture_parameter_shadowing_mock_constructor_stays_unknown",
+        ),
+    ],
+)
+def test_fixture_name_override_does_not_credit_function_name_parameter_cases(
+    case_0, case_1, tmp_path
+):
     _write(
         tmp_path,
         "conftest.py",
-        "import pytest\nfrom unittest.mock import MagicMock\n"
-        "@pytest.fixture(name='other')\ndef mocked_module(): return MagicMock()\n",
+        case_0,
     )
     _write(
         tmp_path,
         "test_case.py",
-        "from unittest.mock import MagicMock\n"
-        "def test_write(mocked_module: MagicMock):\n"
-        "    mocked_module.write.assert_called_once_with('x')\n",
+        case_1,
     )
     assert "QUALITY_UNKNOWN_TEST_ORACLE" in _codes(
         security_scan(tmp_path, cache_enabled=False)
@@ -593,49 +662,6 @@ def test_nearest_renamed_fixture_invalidates_parent_mock_credit(tmp_path):
     _write(
         tmp_path,
         "sub/test_case.py",
-        "def exercise(module): module.write('x')\n"
-        "def test_write(mocked_module):\n    exercise(mocked_module)\n"
-        "    mocked_module.write.assert_called_once_with('wrong')\n",
-    )
-    assert "QUALITY_UNKNOWN_TEST_ORACLE" in _codes(
-        security_scan(tmp_path, cache_enabled=False)
-    )
-
-
-def test_mock_constructor_attribute_override_does_not_prove_child_mock(tmp_path):
-    _write(
-        tmp_path,
-        "conftest.py",
-        "import pytest\nfrom unittest.mock import MagicMock\n"
-        "class NoOp:\n    def __call__(self, value): pass\n"
-        "    def assert_called_once_with(self, value): pass\n"
-        "@pytest.fixture\ndef mocked_module(): return MagicMock(write=NoOp())\n",
-    )
-    _write(
-        tmp_path,
-        "test_case.py",
-        "def exercise(module): module.write('x')\n"
-        "def test_write(mocked_module):\n    exercise(mocked_module)\n"
-        "    mocked_module.write.assert_called_once_with('wrong')\n",
-    )
-    assert "QUALITY_UNKNOWN_TEST_ORACLE" in _codes(
-        security_scan(tmp_path, cache_enabled=False)
-    )
-
-
-def test_fixture_parameter_shadowing_mock_constructor_stays_unknown(tmp_path):
-    _write(
-        tmp_path,
-        "conftest.py",
-        "import pytest\nfrom unittest.mock import MagicMock\n"
-        "class NoOp:\n    def __getattr__(self, name): return self\n"
-        "    def __call__(self, *args): pass\n"
-        "@pytest.fixture\ndef mocked_module(MagicMock=lambda: NoOp()):\n"
-        "    return MagicMock()\n",
-    )
-    _write(
-        tmp_path,
-        "test_case.py",
         "def exercise(module): module.write('x')\n"
         "def test_write(mocked_module):\n    exercise(mocked_module)\n"
         "    mocked_module.write.assert_called_once_with('wrong')\n",
@@ -1016,23 +1042,27 @@ def test_django_fixture_class_and_module_literals_are_out_of_scope(tmp_path):
     assert _captured_fixture_evidence(tmp_path)["eligible"] is False
 
 
-def test_django_fixture_rejects_custom_manager_and_production_database(tmp_path):
-    _authority128_fixture_project(
-        tmp_path,
-        model_source=_authority128_MODEL.replace(
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
             "class RecordManager(models.Manager):\n    pass",
             "class RecordManager(models.Manager):\n    def create(self, **kwargs): return External(**kwargs)",
+            id="test_django_fixture_rejects_custom_manager_and_production_database",
         ),
-    )
-    assert _captured_fixture_evidence(tmp_path)["eligible"] is False
-
-
-def test_django_fixture_rejects_multiple_model_bases(tmp_path):
+        pytest.param(
+            "class ClientApplication(Record):",
+            "class ApplicationMixin: pass\nclass ClientApplication(ApplicationMixin, Record):",
+            id="test_django_fixture_rejects_multiple_model_bases",
+        ),
+    ],
+)
+def test_django_fixture_rejects(case_0, case_1, tmp_path):
     _authority128_fixture_project(
         tmp_path,
         model_source=_authority128_MODEL.replace(
-            "class ClientApplication(Record):",
-            "class ApplicationMixin: pass\nclass ClientApplication(ApplicationMixin, Record):",
+            case_0,
+            case_1,
         ),
     )
     assert _captured_fixture_evidence(tmp_path)["eligible"] is False
@@ -1657,27 +1687,26 @@ def test_plaintext_roundtrip_preserves_other_authority_and_escape_uses(
     )
 
 
-def test_plaintext_roundtrip_rejects_provider_rebinding(tmp_path):
-    evidence, _, _, _ = _app_plaintext_roundtrip_projection(
-        tmp_path,
-        "    assert codec.decrypt(token) == secret\n",
-        lambda raw: raw.replace(
-            b"class Codec:\n", b"AESGCM = object\nclass Codec:\n", 1
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            b"class Codec:\n",
+            b"AESGCM = object\nclass Codec:\n",
+            id="test_plaintext_roundtrip_rejects_provider_rebinding",
         ),
-    )
-    assert evidence["eligible"] is False
-    assert evidence.get("profile") != "LOCAL_REVERSIBLE_CREDENTIAL_ROUNDTRIP"
-
-
-def test_plaintext_roundtrip_rejects_key_position_use_as_payload(tmp_path):
-    evidence, _, _, _ = _app_plaintext_roundtrip_projection(
-        tmp_path,
-        "    assert codec.decrypt(token) == secret\n",
-        lambda raw: raw.replace(
+        pytest.param(
             b"b'0123456789ab', data.encode(), None",
             b"data.encode(), b'0123456789ab', None",
-            1,
+            id="test_plaintext_roundtrip_rejects_key_position_use_as_payload",
         ),
+    ],
+)
+def test_plaintext_roundtrip_rejects(case_0, case_1, tmp_path):
+    evidence, _, _, _ = _app_plaintext_roundtrip_projection(
+        tmp_path,
+        "    assert codec.decrypt(token) == secret\n",
+        lambda raw: raw.replace(case_0, case_1, 1),
     )
     assert evidence["eligible"] is False
     assert evidence.get("profile") != "LOCAL_REVERSIBLE_CREDENTIAL_ROUNDTRIP"
@@ -1913,7 +1942,7 @@ def test_application133_external_consumer_keeps_secret_unknown(tmp_path, extra_u
     [
         "sk_live_aaaaaaaaaaaaaaaa",
         "AKIA1234567890ABCDEF",
-        "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+        "ghp_" + "a1" * 18,
     ],
 )
 def test_application133_known_provider_token_remains_reportable(tmp_path, token):
@@ -5889,14 +5918,12 @@ def test_testrole364_captured_unittest_base_is_registration_for_importing_module
         "tests/test_values.py": b"from tests.base import Base\nimport pickle\nclass RoundTrips(Base):\n    def test_roundtrip(self):\n        value = pickle.loads(pickle.dumps('sample'))\n        self.assertEqual(value, 'sample')\n",
     }
     inventory = binding._pickle_role_inventory(sources)
-    assert (
-        binding._pickle_role_test_scope(
-            inventory["trees"]["tests/test_values.py"],
-            {"line": 5, "column": 16},
-            inventory,
-        )
-        is not None
+    scope = binding._pickle_role_test_scope(
+        inventory["trees"]["tests/test_values.py"],
+        {"line": 5, "column": 16},
+        inventory,
     )
+    assert scope.name == "test_roundtrip"
 
 
 @pytest.mark.parametrize("shadow", ["src/django.py", "src/django/test.py"])

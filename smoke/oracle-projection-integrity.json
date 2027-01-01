@@ -3,7 +3,7 @@
     {
       "name": "oracle_projection",
       "kind": "python",
-      "run": "import pytest\nassert pytest.main(['-q', 'tests/test_appforge_oracle.py']) == 0\nprint('ORACLE_PROJECTION_PASS')\n",
+      "run": "import pytest\nassert pytest.main(['-q', 'tests/test_appforge_submission_assurance.py']) == 0\nprint('ORACLE_PROJECTION_PASS')\n",
       "expect_exit": 0,
       "expect_stdout": "ORACLE_PROJECTION_PASS",
       "timeout_s": 60,

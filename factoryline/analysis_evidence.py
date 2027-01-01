@@ -18,7 +18,7 @@ from urllib.parse import unquote, urlparse
 
 from .runtime_audit_common import canonical_bytes, _stable_read_identity
 from .deep_audit_io import local_file, strict_json
-from .audit_trace import verify_audit_trace
+from .receipt_index import verify_audit_trace
 from .assembly_process import run_cli_detailed
 from .context_efficiency import (
     build_informed_sink_context as build_informed_sink_context,
@@ -94,10 +94,11 @@ def _span_read(
         raise AnalysisEvidenceError(
             "TRACE_UNBOUND", "artifact changed or exceeded its byte bound"
         )
-    if sha256(raw).hexdigest() != descriptor["sha256"]:
+    digest = sha256(raw).hexdigest()
+    if digest != descriptor["sha256"]:
         raise AnalysisEvidenceError("TRACE_UNBOUND", "artifact hash is stale")
     body = raw if include_bytes else strict_json(raw) if parse else None
-    return relative, sha256(raw).hexdigest(), body, size
+    return relative, digest, body, size
 
 
 def _span_binding_rows(workspace: Path, request: Mapping[str, Any]) -> dict[str, Any]:

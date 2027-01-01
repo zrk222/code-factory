@@ -32,7 +32,150 @@ from factoryline.hosted_control import (
     issue_installation_state,
 )
 from factoryline.hosted_identity import HttpxTransport
+from factoryline.hosted_storage import (
+    PostgresAdapter,
+    PostgresAssuranceStore,
+    _checked_bindings,
+    checked_cursor,
+)
 from factoryline.pr_assurance import PRAssuranceError
+
+
+def test_operations_thresholds_and_support_evidence():
+    from factoryline.hosted_control import _policy_summary, _service_level
+    from factoryline.hosted_storage import SUPPORT_EVIDENCE, validate_operations_policy
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    for eligible, timely, late, exhausted, expected in (
+        (0, 0, 0, 0, "INCOMPLETE"),
+        (100, 99, 0, 0, "MET"),
+        (99, 98, 0, 0, "BREACH"),
+        (0, 0, 1, 0, "BREACH"),
+        (10, 10, 0, 1, "BREACH"),
+    ):
+        assert (
+            _service_level(now, eligible, timely, late, exhausted)["state"] == expected
+        )
+    policy = json.loads(
+        (
+            Path(__file__).resolve().parents[1] / "docs/SUPPORT_SLA_POLICY.json"
+        ).read_bytes()
+    )
+    assert set(policy["activation_evidence"]) == SUPPORT_EVIDENCE
+    refs = {slot: "a" * 64 for slot in SUPPORT_EVIDENCE}
+    valid = dict(
+        expected_revision=0,
+        pause_approvals=False,
+        require_approver_role=True,
+        max_approval_age_minutes=15,
+        support_evidence=refs,
+    )
+    validate_operations_policy(valid)
+    result = _policy_summary(valid)
+    assert result["support"] == dict(
+        status="REVIEW_REQUIRED", missing=[], references=7, sla_effective=False
+    )
+    assert "a" * 64 not in json.dumps(result)
+    for extra in (
+        dict(expected_revision=True),
+        dict(pause_approvals="false"),
+        dict(max_approval_age_minutes=0),
+        dict(max_approval_age_minutes=43201),
+        dict(support_evidence={"unknown": "a" * 64}),
+        dict(support_evidence={"tested_restore_drill": "bad"}),
+        dict(tenant_id="other"),
+        dict(sla_effective=True),
+    ):
+        with pytest.raises(PRAssuranceError) as invalid:
+            validate_operations_policy({**valid, **extra})
+        assert invalid.value.code == "E_POLICY_INVALID"
+
+
+def test_postgres_adapter_rejects_callbacks_and_unowned_cursors():
+    class Derived(PostgresAdapter):
+        pass
+
+    for factory in (lambda _: pytest.fail("raw callback ran"), Derived(), False):
+        with pytest.raises(PRAssuranceError) as exc:
+            PostgresAssuranceStore("unused", connect=factory)
+        assert exc.value.code == "E_DATABASE_CONFIG"
+    with pytest.raises(PRAssuranceError):
+        PostgresAdapter(timezone="UTC -c search_path=other")
+    with pytest.raises(PRAssuranceError):
+        PostgresControlStore(None)
+    store = PostgresAssuranceStore("unused")
+    assert store.connect == PostgresAdapter()
+    with pytest.raises(AttributeError):
+        store.connect = lambda _: None
+    with pytest.raises(PRAssuranceError) as exc:
+        checked_cursor(SimpleNamespace(execute=lambda *_: pytest.fail("fake ran")))
+    assert exc.value.code == "E_DATABASE"
+
+
+def test_postgres_adapter_validates_every_binding_before_dispatch():
+    from uuid import uuid4
+
+    ids = [uuid4()]
+    bound = _checked_bindings("SELECT id FROM q WHERE id = ANY(%s)", (ids,))
+    assert bound == (ids,) and bound[0] is not ids
+    for sql, params in (
+        (object(), None),
+        ("", None),
+        ("SELECT 1\x00", None),
+        ("SELECT %s", None),
+        ("SELECT %b", None),
+        ("SELECT %s", ["value"]),
+        ("SELECT %s", {"value": 1}),
+        ("SELECT %s", (object(),)),
+        ("SELECT %s", ([uuid4(), object()],)),
+        ("SELECT %s", (1, 2)),
+        ("SELECT %s, %s", (1,)),
+        ("SELECT %b", (b"binary",)),
+    ):
+        with pytest.raises(PRAssuranceError) as exc:
+            _checked_bindings(sql, params)
+        assert exc.value.code == "E_DATABASE"
+
+
+def test_postgres_adapter_reports_missing_optional_driver(monkeypatch):
+    import sys
+    from factoryline.hosted_storage import _native_driver
+
+    _native_driver.cache_clear()
+    monkeypatch.setitem(sys.modules, "psycopg", None)
+    with pytest.raises(PRAssuranceError) as exc:
+        with PostgresAssuranceStore("unused")._open():
+            pytest.fail("unavailable driver opened")
+    assert exc.value.code == "E_HOSTED_DEPENDENCY"
+
+
+def _offline_control(monkeypatch):
+    def unavailable():
+        raise PRAssuranceError("E_DATABASE", "storage unavailable")
+
+    store = PostgresAssuranceStore("unused")
+    monkeypatch.setattr(store, "_open", unavailable)
+    return PostgresControlStore(store)
+
+
+def test_operations_routes_require_verified_tenant_authority(monkeypatch):
+    service = _service(_offline_control(monkeypatch), [])
+    app = create_hosted_app(service)
+    route = "/v1/admin/tenants/acme/operations"
+    viewer = Principal("reader", "acme", ("viewer",))
+    monkeypatch.setattr(service, "authenticate", lambda token: (viewer, {}, None))
+    assert _api_call(app, "GET", route.replace("acme", "other"))[0] == "403 Forbidden"
+    assert _api_call(app, "PUT", route, value={})[0] == "403 Forbidden"
+    assert _api_call(app, "GET", route, token="")[0] == "401 Unauthorized"
+    assert _api_call(app, "GET", route)[0] == "503 Service Unavailable"
+
+    def read(principal, tenant_id, *, update):
+        assert principal == viewer and tenant_id == "acme" and update is None
+        return {"tenant_id": tenant_id}
+
+    monkeypatch.setattr(service.control, "operations", read)
+    assert _api_call(app, "GET", route) == ("200 OK", {"tenant_id": "acme"})
 
 
 def test_console_is_responsive_read_only_and_handles_all_runtime_states():
@@ -926,6 +1069,10 @@ def test_dynamic_tenant_identity_uses_hint_only_for_lookup_then_verifies_every_c
     principal, claims = verifier.verify(_token(private))
     assert principal == Principal("reviewer", "acme", ("approver",))
     assert claims["marker"] == "TENANT_IDENTITY_VERIFIED"
+    other_key, _ = _identity()
+    with pytest.raises(PRAssuranceError) as invalid_signature:
+        verifier.verify(_token(other_key))
+    assert invalid_signature.value.code == "E_OIDC_SIGNATURE"
     with pytest.raises(PRAssuranceError) as malformed_hint:
         verifier.verify(_token(private, tenant_id="../other"))
     assert malformed_hint.value.code == "E_TENANT_INVALID"
@@ -1297,22 +1444,29 @@ def test_control_routes_are_authenticated_tenant_bound_replay_safe_and_secret_fr
     )
 
 
-def test_secret_reference_lookup_routes_globally_then_reads_inside_tenant_rls():
+def test_secret_reference_lookup_routes_globally_then_reads_inside_tenant_rls(
+    monkeypatch,
+):
     class Cursor:
         def __init__(self, row):
             self.row = row
 
-        def execute(self, _sql, _params):
-            return None
+        def execute(self, _sql, params):
+            bindings.append(params)
 
         def fetchone(self):
             return self.row
 
+    scopes, bindings = [], []
     rows = iter([("acme",), ("env://FACTORY_ACME_WEBHOOK",)])
-    store = object.__new__(PostgresControlStore)
+    store = _offline_control(monkeypatch)
+
+    # Script only the query boundary. These rows carry no native driver evidence.
+    monkeypatch.setattr("factoryline.hosted_control.checked_cursor", lambda c: c)
 
     @contextmanager
     def transaction(_tenant_id=None):
+        scopes.append(_tenant_id)
         yield object(), Cursor(next(rows))
 
     store._transaction = transaction
@@ -1320,6 +1474,8 @@ def test_secret_reference_lookup_routes_globally_then_reads_inside_tenant_rls():
         "acme",
         "env://FACTORY_ACME_WEBHOOK",
     )
+    assert scopes == [None, "acme"]
+    assert bindings == [(42,), ("acme", "github_webhook")]
 
 
 def test_control_console_route_sets_no_store_and_security_headers(monkeypatch):
@@ -1382,3 +1538,235 @@ def test_bootstrap_fallback_accepts_only_platform_admin_with_star_tenant(monkeyp
     )
     principal, _claims, marker = service.authenticate("bootstrap-token")
     assert principal.tenant_id == "*" and marker is None
+
+
+def test_hosted_console_retains_tenant_control_and_adds_launch_check_frontdoor():
+    source = (
+        Path(__file__).resolve().parents[1] / "factoryline" / "hosted_console.html"
+    ).read_text(encoding="utf-8")
+    for marker in (
+        "CONTROL_CONSOLE_READ_ONLY",
+        'id="surface-tenant"',
+        'id="surface-launch"',
+        'id="launch-frontdoor"',
+        'data-comfort-btn="compact"',
+        "Check free, pay to launch safe",
+    ):
+        assert marker in source
+    assert "innerHTML" not in source
+
+
+def test_tenant_isolation_control_denials(monkeypatch):
+    app, token, bad_signature = _tenant_admin_app(monkeypatch)
+    root = "/v1/admin/tenants/tenant-beta"
+    status, error = _api_call(app, "GET", root + "/overview", token=bad_signature)
+    assert (status, error["error"]["code"]) == ("401 Unauthorized", "E_OIDC_SIGNATURE")
+    requests = (
+        ("GET", "/overview", None),
+        (
+            "PUT",
+            "/identity",
+            {
+                "issuer": "https://id.test",
+                "audience": "cf",
+                "jwks_url": "https://id.test/keys",
+            },
+        ),
+        ("PUT", "/roles", {"mappings": {"operators": "admin"}}),
+        ("PUT", "/secrets/github_webhook", {"reference": "env://FACTORY_BETA"}),
+        ("POST", "/installation-state", {}),
+    )
+    for method, suffix, body in requests:
+        status, response = _api_call(
+            app, method, root + suffix, value=body, token=token
+        )
+        assert (status, response["error"]["code"]) == (
+            "403 Forbidden",
+            "E_TENANT_BOUNDARY",
+        )
+
+
+def _tenant_admin_app(monkeypatch, role="admin"):
+    # Any unexpected attempt to access storage fails immediately.
+    service = _service(_offline_control(monkeypatch), [])
+    monkeypatch.setattr("factoryline.pr_assurance.time.time", lambda: 1_800_000_000)
+    tenants = ("tenant-alpha", "tenant-beta")
+    identities = {tenant: _identity() for tenant in tenants}
+    # Exercise the real tenant key cache with matching key IDs and distinct key material.
+    issuer = "https://id.acme.test"
+    urls = {tenant: f"{issuer}/{tenant}/jwks" for tenant in tenants}
+    keys = {urls[t]: identities[t][1] for t in tenants}
+    store = SimpleNamespace(
+        identity_config=lambda t: TenantIdentityConfig(
+            t, issuer, "code-factory", urls[t]
+        ),
+        role_map=lambda t: {"release": role},
+    )
+    transport = SimpleNamespace(
+        request=lambda method, url, **kwargs: Response(keys[url])
+    )
+    service.tenant_identity = TenantIdentityVerifier(store, transport)
+    tokens = {t: _token(identities[t][0], tenant_id=t) for t in tenants}
+    for tenant, token in tokens.items():
+        principal, _, marker = service.authenticate(token)
+        assert principal == Principal("reviewer", tenant, (role,))
+        assert marker == "TENANT_IDENTITY_VERIFIED"
+    invalid = _token(identities["tenant-alpha"][0], tenant_id="tenant-beta")
+    return create_hosted_app(service), tokens["tenant-alpha"], invalid
+
+
+def test_platform_admin_creation_requires_global_scope(monkeypatch):
+    app, token, _ = _tenant_admin_app(monkeypatch, "platform_admin")
+    status, response = _api_call(
+        app,
+        "POST",
+        "/v1/admin/tenants",
+        value={"tenant_id": "tenant-beta", "display_name": "Beta"},
+        token=token,
+    )
+    assert (status, response["error"]["code"]) == ("403 Forbidden", "E_ACTION_DENIED")
+
+
+def test_invalid_tenant_route_is_rejected(monkeypatch):
+    app, token, _ = _tenant_admin_app(monkeypatch)
+    for tenant in ("invalid!tenant", "..", "%2e%2e"):
+        status, _ = _api_call(
+            app, "GET", f"/v1/admin/tenants/{tenant}/overview", token=token
+        )
+        assert status in {"400 Bad Request", "404 Not Found"}
+
+
+def test_isolation_receipt_requires_exact_passes(tmp_path):
+    from factoryline.hosted_control import _isolation_passes
+    from factoryline.enterprise_receipts import EnterpriseReceiptError
+
+    report = tmp_path / "junit.xml"
+    case = '<testcase classname="tests.example" name="test_boundary">'
+    for body in (
+        "",
+        case + "<skipped/></testcase>",
+        case + "<failure/></testcase>",
+        (case + "</testcase>") * 2,
+    ):
+        report.write_text(
+            "<testsuites><testsuite>" + body + "</testsuite></testsuites>"
+        )
+        with pytest.raises(EnterpriseReceiptError):
+            _isolation_passes(report, ["tests/example.py::test_boundary"])
+    report.write_text(
+        "<testsuites><testsuite>" + case + "</testcase></testsuite></testsuites>"
+    )
+    _isolation_passes(report, ["tests/example.py::test_boundary"])
+
+
+def test_installation_binding_preserves_existing_tenant(monkeypatch):
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    cursor = SimpleNamespace(
+        execute=lambda *args: None, fetchone=lambda: ("tenant-beta",)
+    )
+    with pytest.raises(PRAssuranceError):
+        checked_cursor(cursor)
+    monkeypatch.setattr("factoryline.hosted_control.checked_cursor", lambda c: c)
+    with pytest.raises(PRAssuranceError) as conflict:
+        PostgresControlStore._store_installation_binding(
+            cursor, "tenant-alpha", "admin", 42
+        )
+    assert conflict.value.code == "E_INSTALLATION_TENANT"
+    cursor.fetchone = lambda: ("tenant-alpha", "admin", now, now)
+    with pytest.raises(PRAssuranceError) as consumed:
+        PostgresControlStore._locked_installation_state(cursor, "local-digest", now)
+    assert consumed.value.code == "E_INSTALLATION_STATE"
+
+
+def test_local_workspace_lease_and_cache_namespaces(tmp_path, monkeypatch):
+    from factoryline.ops_telemetry import (
+        acquire_workspace_lease,
+        active_workspace_leases,
+        release_workspace_lease,
+    )
+    from factoryline.repo_coordination import _read_scan_cache, _write_scan_cache
+    from factoryline.runtime_audit_common import canonical_bytes
+
+    first, second = tmp_path / "alpha", tmp_path / "beta"
+    first.mkdir()
+    second.mkdir()
+    a = acquire_workspace_lease(first, "alpha", ["src/app.py"])
+    assert a["acquired"] and a["journal_mode"] in {
+        "wal",
+        "delete",
+        "truncate",
+        "persist",
+    }
+    assert not acquire_workspace_lease(first, "beta", ["src/app.py"])["acquired"]
+    assert active_workspace_leases(second)["active_count"] == 0
+    b = acquire_workspace_lease(second, "beta", ["src/app.py"])
+    assert b["acquired"]
+    assert (
+        release_workspace_lease(second, "alpha", lease_id=a["lease_id"])[
+            "released_count"
+        ]
+        == 0
+    )
+    assert active_workspace_leases(first)["active_count"] == 1
+    key = "a" * 64
+    for root, marker in [(first, "b"), (second, "c")]:
+        monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(root / "cache"))
+        assert _read_scan_cache(key) is None
+        payload = {"audit_sha256": marker * 64}
+        _write_scan_cache(key, canonical_bytes(payload), payload)
+        assert _read_scan_cache(key) == payload
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(first / "cache"))
+    assert _read_scan_cache(key) == {"audit_sha256": "b" * 64}
+
+
+@pytest.mark.parametrize("port", [True, 0, 65536, "5432/other"])
+def test_isolation_audit_rejects_unsafe_database_target(port, monkeypatch):
+    from factoryline.hosted_control import _tenant_isolation_audit
+    from factoryline.enterprise_receipts import EnterpriseReceiptError
+
+    monkeypatch.setattr(
+        "subprocess.run", lambda *a, **kw: pytest.fail("started pytest")
+    )
+    with pytest.raises(EnterpriseReceiptError, match="port"):
+        _tenant_isolation_audit(postgres_test_port=port)
+
+
+def test_local_isolation_receipt_binds_observations_and_signer():
+    from copy import deepcopy
+    from factoryline.hosted_control import _tenant_isolation_audit
+    from factoryline.enterprise_receipts import EnterpriseReceiptError, _verify_envelope
+
+    result = _tenant_isolation_audit()
+    envelope = result["envelope"]
+    expected = {
+        "expected_payload_type": "factory.hosted-tenant-isolation-audit.v1",
+        "trust_root": result["trust_root"],
+    }
+    payload, _, _ = _verify_envelope(envelope, **expected)
+    assert payload == result["receipt"]
+    assert len(payload["checks_passed"]) == 9
+    assert payload["postgres_fixture_verified"] is False
+    assert (
+        payload["workspace_storage_scope"] == "distinct_roots_and_explicit_cache_dirs"
+    )
+    assert payload["live_production_pen_test_verified"] is False
+    modified = deepcopy(envelope)
+    modified["payload"] = base64.b64encode(b"{}").decode()
+    with pytest.raises(EnterpriseReceiptError):
+        _verify_envelope(modified, **expected)
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    key = (
+        Ed25519PrivateKey.generate()
+        .public_key()
+        .public_bytes(Encoding.Raw, PublicFormat.Raw)
+    )
+    root = deepcopy(result["trust_root"])
+    root["keys"][0]["public_key"] = base64.b64encode(key).decode()
+    with pytest.raises(EnterpriseReceiptError):
+        _verify_envelope(
+            envelope, expected_payload_type=payload["schema"], trust_root=root
+        )

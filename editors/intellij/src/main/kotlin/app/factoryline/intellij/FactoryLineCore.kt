@@ -13,11 +13,14 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
 import com.intellij.openapi.options.Configurable
+import com.intellij.ide.PowerSaveMode
+import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.newvfs.ManagingFS
+import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBTextField
 import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.ui.FormBuilder
@@ -33,6 +36,7 @@ import java.nio.file.attribute.BasicFileAttributes
 import javax.swing.JComponent
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 internal object RepairApprovalInputValidation {
     private val digest = Regex("[a-f0-9]{64}")
@@ -106,6 +110,13 @@ object FeatureName {
 }
 
 object StudioUrl {
+    fun activity(output: String): String? {
+        val url = output.trim()
+        val port = Regex("http://127[.]0[.]0[.]1:([0-9]{1,5})/activity").matchEntire(url)
+            ?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        return url.takeIf { port in 1..65535 }
+    }
+
     private val pattern = Regex("Factory Studio:\\s+(http://127\\.0\\.0\\.1:\\d+/)")
 
     fun find(output: String): String? = pattern.find(output)?.groupValues?.get(1)
@@ -486,7 +497,7 @@ object ReceiptLocator {
 
 @State(name = "FactoryLineSettings", storages = [Storage("factoryline.xml")])
 class FactoryLineSettings : PersistentStateComponent<FactoryLineSettings.State> {
-    data class State(var command: String = "factory", var forgeCommand: String = "")
+    data class State(var command: String = "factory", var forgeCommand: String = "", var autoOpenLive: Boolean = true)
 
     private var state = State()
 
@@ -500,6 +511,10 @@ class FactoryLineSettings : PersistentStateComponent<FactoryLineSettings.State> 
         val configured = state.command.trim().ifBlank { "factory" }
         return if (SystemInfo.isWindows && configured == "factory") "factory.exe" else configured
     }
+
+    fun autoOpenLive(): Boolean = state.autoOpenLive
+
+    fun setAutoOpenLive(enabled: Boolean) { state.autoOpenLive = enabled }
 
     fun configuredCommand(): String = state.command
 
@@ -523,13 +538,16 @@ class FactoryLineSettings : PersistentStateComponent<FactoryLineSettings.State> 
 class FactoryLineSettingsConfigurable : Configurable {
     private var commandField: JBTextField? = null
     private var forgeCommandField: JBTextField? = null
+    private var autoOpenLiveField: JBCheckBox? = null
 
     override fun getDisplayName(): String = "FactoryLine"
 
     override fun createComponent(): JComponent {
         commandField = JBTextField(FactoryLineSettings.instance().configuredCommand())
         forgeCommandField = JBTextField(FactoryLineSettings.instance().configuredForgeCommand())
+        autoOpenLiveField = JBCheckBox("Open Code Factory Live on activity", FactoryLineSettings.instance().autoOpenLive())
         return FormBuilder.createFormBuilder()
+            .addComponent(autoOpenLiveField!!)
             .addLabeledComponent("FactoryLine executable:", commandField!!)
             .addLabeledComponent("ForgeLine executable (absolute path):", forgeCommandField!!)
             .addComponentFillVertically(javax.swing.JPanel(), 0)
@@ -538,21 +556,25 @@ class FactoryLineSettingsConfigurable : Configurable {
 
     override fun isModified(): Boolean =
         commandField?.text?.trim() != FactoryLineSettings.instance().configuredCommand() ||
-            forgeCommandField?.text?.trim() != FactoryLineSettings.instance().configuredForgeCommand()
+            forgeCommandField?.text?.trim() != FactoryLineSettings.instance().configuredForgeCommand() ||
+            autoOpenLiveField?.isSelected != FactoryLineSettings.instance().autoOpenLive()
 
     override fun apply() {
         FactoryLineSettings.instance().setConfiguredCommand(commandField?.text.orEmpty())
         FactoryLineSettings.instance().setConfiguredForgeCommand(forgeCommandField?.text.orEmpty())
+        autoOpenLiveField?.let { FactoryLineSettings.instance().setAutoOpenLive(it.isSelected) }
     }
 
     override fun reset() {
         commandField?.text = FactoryLineSettings.instance().configuredCommand()
         forgeCommandField?.text = FactoryLineSettings.instance().configuredForgeCommand()
+        autoOpenLiveField?.isSelected = FactoryLineSettings.instance().autoOpenLive()
     }
 
     override fun disposeUIResources() {
         commandField = null
         forgeCommandField = null
+        autoOpenLiveField = null
     }
 }
 
@@ -566,6 +588,40 @@ object ForgeLineExecutable {
 }
 
 object FactoryLineRunner {
+    private val activeChecks = AtomicInteger()
+
+    /** Budget only CF children. The core also throttles for host load and available memory. */
+    internal fun workerBudget(
+        processors: Int, concurrent: Int, indexing: Boolean, powerSave: Boolean, configured: Int?,
+    ): Int {
+        if (powerSave) return 1
+        val available = (processors.coerceAtLeast(1) - 1).coerceAtLeast(1)
+        val share = if (indexing) available / 2 else available
+        val quota = configured?.takeIf { it > 0 } ?: available
+        return (minOf(share, quota) / concurrent.coerceAtLeast(1)).coerceAtLeast(1)
+    }
+
+    private fun budgetedCommand(project: Project, command: GeneralCommandLine, concurrent: Int): GeneralCommandLine {
+        val quota = workerBudget(
+            Runtime.getRuntime().availableProcessors(), concurrent, DumbService.isDumb(project),
+            PowerSaveMode.isEnabled(), System.getenv("FACTORY_CPU_QUOTA")?.toIntOrNull(),
+        )
+        return command.withEnvironment("FACTORY_CPU_QUOTA", quota.toString())
+    }
+
+    internal fun <T> withCheckSlot(run: (Int) -> T): T {
+        val concurrent = activeChecks.incrementAndGet()
+        try {
+            return run(concurrent)
+        } finally {
+            activeChecks.decrementAndGet()
+        }
+    }
+
+    fun live(project: Project): CommandResult =
+        execute(project, "Open Code Factory Live", listOf("live", "--host", "jetbrains", "--attach"))
+
+
     fun firstProof(project: Project): CommandResult =
         execute(project, "Run First Proof", FactoryLineCommands.firstProof())
 
@@ -1033,10 +1089,13 @@ object FactoryLineRunner {
         val executable = FactoryLineSettings.instance().executable()
         val commandLine = GeneralCommandLine(executable)
             .withParameters(arguments)
+            .withEnvironment("FACTORY_LIVE_HOST", "jetbrains")
             .withWorkDirectory(root.toFile())
         return try {
             val output = withPreparedExternalRead {
-                CapturingProcessHandler(commandLine).runProcess(timeoutMs)
+                withCheckSlot { concurrent ->
+                    CapturingProcessHandler(budgetedCommand(project, commandLine, concurrent)).runProcess(timeoutMs)
+                }
             }
             val combined = OutputRedactor.redact((output.stdout + output.stderr).take(FactoryLineIds.OUTPUT_LIMIT))
             CommandResult(title, listOf(executable) + arguments, output.exitCode, output.isTimeout, combined)

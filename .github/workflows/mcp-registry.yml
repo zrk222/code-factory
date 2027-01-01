@@ -1,0 +1,221 @@
+name: Official MCP Registry
+run-name: Register Code Factory ${{ inputs.release_tag }}
+
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        required: true
+        type: string
+      candidate_sha:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Latest published core tag, for metadata-only recovery
+        required: true
+        type: string
+      candidate_sha:
+        description: Full protected-main commit of that release
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: official-mcp-registry
+  cancel-in-progress: false
+
+jobs:
+  registry:
+    if: github.repository == 'zrk222/code-factory' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Bind descriptor to the latest published core release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")" = "$CANDIDATE_SHA"
+          git merge-base --is-ancestor "$CANDIDATE_SHA" "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/release.json"
+          git checkout --detach "$CANDIDATE_SHA"
+
+      - name: Validate release tag and MCP Registry metadata
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          def reject(message: str) -> None:
+              print("MCP_REGISTRY_METADATA_REJECTED")
+              raise SystemExit(message)
+
+          tag = os.environ["RELEASE_TAG"]
+          if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+              reject(f"invalid release tag: {tag}")
+          version = tag[1:]
+          descriptor = json.loads(Path("mcp/server.json").read_text(encoding="utf-8"))
+          project = Path("pyproject.toml").read_text(encoding="utf-8")
+          readme = Path("README.md").read_text(encoding="utf-8")
+          release = json.loads((Path(os.environ["RUNNER_TEMP"]) / "release.json").read_bytes())
+          if release["draft"] or release["prerelease"] or release["tag_name"] != tag:
+              reject("expected the latest public stable GitHub release")
+          if release["target_commitish"] != os.environ["CANDIDATE_SHA"]:
+              reject("release target differs from the approved commit")
+          wheels = [a for a in release["assets"] if a["name"] == f"factoryline_code_factory-{version}-py3-none-any.whl"]
+          if len(wheels) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", wheels[0].get("digest") or ""):
+              reject("missing release wheel digest")
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print("WHEEL_DIGEST=" + wheels[0]["digest"], file=env)
+          if len(descriptor["packages"]) != 1 or descriptor.get("remotes"):
+              reject("expected one local package")
+          package = descriptor["packages"][0]
+          if package["registryType"] != "pypi" or package["registryBaseUrl"] != "https://pypi.org":
+              reject("unexpected package registry")
+
+          expected_name = "io.github.zrk222/code-factory"
+          marker = f"<!-- mcp-name: {expected_name} -->"
+          if descriptor["name"] != expected_name or descriptor["version"] != version:
+              reject("registry descriptor name or version does not match release tag")
+          if len(descriptor.get("description", "")) > 100:
+              reject("registry description exceeds 100 characters")
+          if package["identifier"] != "factoryline-code-factory" or package["version"] != version:
+              reject("registry package does not match release tag")
+          if package["transport"] != {"type": "stdio"}:
+              reject("registry package must use stdio transport only")
+          if package.get("environmentVariables"):
+              reject("registry package must not declare environment variables")
+          if package.get("runtimeHint") != "uvx" or package.get("runtimeArguments") != [
+              {"type": "named", "name": "--from", "value": f"factoryline-code-factory=={version}"}
+          ]:
+              reject("registry uvx launch does not match release package")
+          if [item.get("value") for item in package.get("packageArguments", [])] != ["factory", "mcp", "serve"]:
+              reject("registry package arguments must invoke factory mcp serve")
+          if f'version = "{version}"' not in project or marker not in readme:
+              reject("release package metadata or MCP ownership marker is missing")
+          print("MCP_REGISTRY_RELEASE_METADATA_VALID")
+          PY
+
+      - name: Wait for PyPI package and ownership marker
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          for attempt in $(seq 1 20); do
+            if python - "$version" <<'PY'
+          import json
+          import sys
+          import os
+          from urllib.error import HTTPError, URLError
+          from urllib.request import urlopen
+
+          version = sys.argv[1]
+          url = f"https://pypi.org/pypi/factoryline-code-factory/{version}/json"
+          try:
+              with urlopen(url, timeout=15) as response:
+                  payload = json.load(response)
+          except (HTTPError, URLError, TimeoutError) as error:
+              print(f"PyPI version not visible yet: {error}")
+              raise SystemExit(1)
+          marker = "<!-- mcp-name: io.github.zrk222/code-factory -->"
+          if payload["info"]["version"] != version or marker not in payload["info"].get("description", ""):
+              print("PyPI version or MCP ownership marker is not visible yet")
+              raise SystemExit(1)
+          wheels = [f for f in payload["urls"] if f["filename"] == f"factoryline_code_factory-{version}-py3-none-any.whl"]
+          if len(wheels) != 1 or wheels[0]["yanked"] or "sha256:" + wheels[0]["digests"]["sha256"] != os.environ["WHEEL_DIGEST"]:
+              raise SystemExit("PyPI wheel must match the published GitHub asset")
+          print("PYPI_MCP_OWNERSHIP_MARKER_VERIFIED")
+          PY
+            then
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "matching PyPI package and MCP ownership marker did not become visible within five minutes" >&2
+          exit 1
+
+      - name: Check the active registry entry
+        id: lookup
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/check-registry.py" <<'PY'
+          import json
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.request import urlopen
+
+          expected = json.loads(Path("mcp/server.json").read_bytes())
+          url = "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.zrk222%2Fcode-factory/versions/latest"
+          try:
+              with urlopen(url, timeout=15) as response:
+                  result = json.load(response)
+          except HTTPError as error:
+              if error.code == 404:
+                  raise SystemExit(3)
+              raise
+          server = result["server"]
+          if server["version"] != expected["version"]:
+              raise SystemExit(3)
+          info = result["_meta"]["io.modelcontextprotocol.registry/official"]
+          if info["status"] != "active" or not info["isLatest"]:
+              raise SystemExit("Registry entry is not active and latest")
+          if server["name"] != expected["name"] or server["packages"] != expected["packages"] or server.get("remotes"):
+              raise SystemExit("Registry launch metadata differs from the released descriptor")
+          print("MCP_REGISTRY_VERIFIED", server["version"])
+          PY
+          if python "$RUNNER_TEMP/check-registry.py"; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            test "$?" = 3
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install and validate pinned MCP Registry publisher
+        if: steps.lookup.outputs.current == 'false'
+        env:
+          MCP_PUBLISHER_VERSION: "1.8.1"
+        run: |
+          set -euo pipefail
+          base="https://github.com/modelcontextprotocol/registry/releases/download/v${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --retry 5 --retry-all-errors --output mcp-publisher_linux_amd64.tar.gz "$base/mcp-publisher_linux_amd64.tar.gz"
+          curl --fail --location --retry 5 --retry-all-errors --output checksums.txt "$base/registry_${MCP_PUBLISHER_VERSION}_checksums.txt"
+          echo "a06c9096dcb9727c13555b6be26c7effa707b01f06a4c561ba7a3635443cf2cc  mcp-publisher_linux_amd64.tar.gz" | sha256sum --check --strict -
+          grep -E ' [*]?mcp-publisher_linux_amd64.tar.gz$' checksums.txt | sha256sum --check --strict --status -
+          tar -xzf mcp-publisher_linux_amd64.tar.gz mcp-publisher
+          chmod +x mcp-publisher
+          ./mcp-publisher validate mcp/server.json
+
+      - name: Authenticate MCP Registry publisher through GitHub OIDC
+        if: steps.lookup.outputs.current == 'false'
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish MCP Registry descriptor
+        if: steps.lookup.outputs.current == 'false'
+        run: ./mcp-publisher publish mcp/server.json
+
+      - name: Verify the active public entry
+        if: steps.lookup.outputs.current == 'false'
+        run: |
+          set -euo pipefail
+          for delay in 0 3 6 12 24 45 60; do
+            sleep "$delay"
+            if python "$RUNNER_TEMP/check-registry.py"; then exit 0; fi
+          done
+          exit 1

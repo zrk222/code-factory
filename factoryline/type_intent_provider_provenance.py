@@ -3,10 +3,44 @@
 from __future__ import annotations
 
 import ast
-import json
+from collections import OrderedDict
 from copy import copy
+from contextvars import ContextVar
+from functools import lru_cache
 from hashlib import sha256
+import json
+import os
 from pathlib import Path
+import sys
+import threading
+import time
+from types import SimpleNamespace
+
+_STOCK_AST_PARSE = ast.parse
+_LOCAL_SENSORS = ContextVar("scan_local_sensors", default=None)
+_PROVIDER_CAP_MAX_ENTRIES = 4096
+_PROVIDER_CAP_MAX_DISK_BYTES = 512 * 1024
+_PROVIDER_CAP_LOCK = threading.RLock()
+_PROVIDER_CAP_CACHE: OrderedDict[str, bool] = OrderedDict()
+_PROVIDER_CAP_DISK_PATH: Path | None = None
+_PROVIDER_CAP_DISK_LOADED = False
+_PROVIDER_CAP_DISK_DIRTY = False
+_DYNAMIC_CAP_NAMES = frozenset(
+    {
+        "__builtins__",
+        "__import__",
+        "delattr",
+        "eval",
+        "exec",
+        "getattr",
+        "globals",
+        "locals",
+        "setattr",
+        "vars",
+    }
+)
+_DYNAMIC_CAP_ATTRS = _DYNAMIC_CAP_NAMES | frozenset({"import_module", "modules"})
+_DYNAMIC_CAP_MODS = frozenset({"builtins", "importlib", "sys"})
 
 _MAX_CLOSURE_MODULES = 64
 
@@ -274,12 +308,144 @@ def _source_name(node, aliases):
     return ".".join((aliases[node.id], *reversed(parts)))
 
 
+_MAX_PROVIDER_SOURCE_MODULES = 64
+
+
+def _initializer_probes(root, snapshots, eligible, initializer_helper):
+    """Bound path probes to one pass over the producer-owned inventory."""
+    native = (initializer_helper, initializer_helper.__code__) == _NATIVE_INITIALIZERS
+
+    @lru_cache(maxsize=4 * len(snapshots) + 1)
+    def resolve(path):
+        return path.resolve()
+
+    def probe(group):
+        if native:
+            return tuple(initializer_helper(root, group, eligible, resolve=resolve))
+        return tuple(initializer_helper(root, group, eligible))
+
+    return probe, resolve.cache_clear
+
+
+def captured_initializer_lookup(root, snapshots, eligible, check_generation):
+    """Memoize exact requests and require a fresh final filesystem comparison."""
+    initializer_helper = _provider_package_initializers
+    initializer_code = initializer_helper.__code__
+    initializer_cache = {}
+    canonical_inventory = isinstance(eligible, dict) and all(
+        key == value for key, value in eligible.items()
+    )
+    probe, reset = _initializer_probes(root, snapshots, eligible, initializer_helper)
+
+    def check_initializers():
+        check_generation(root, eligible)
+        if (
+            _provider_package_initializers is not initializer_helper
+            or initializer_helper.__code__ is not initializer_code
+        ):
+            raise ValueError("Initializer helper changed during captured generation")
+
+    def initializers(sources):
+        check_initializers()
+        key = tuple(sources)
+        if not canonical_inventory or any(source not in eligible for source in key):
+            return list(initializer_helper(root, key, eligible))
+        if key not in initializer_cache:
+            values = probe(key)
+            if len(initializer_cache) < 2 * len(snapshots) + 1:
+                initializer_cache[key] = values
+            return list(values)
+        return list(initializer_cache[key])
+
+    def validate_initializers():
+        check_initializers()
+        # A new probe generation must observe changes even to previously absent paths.
+        reset()
+        try:
+            for sources, expected in initializer_cache.items():
+                if probe(sources) != expected:
+                    raise ValueError(
+                        "Initializer paths changed during captured generation"
+                    )
+        finally:
+            reset()
+        check_initializers()
+
+    return initializers, validate_initializers
+
+
+def captured_local_import_closure(
+    root,
+    imports,
+    snapshots,
+    eligible,
+    resolver,
+    extra_sources=(),
+    initializer_lookup=None,
+):
+    """Build a bounded, hash-bound closure from already captured source trees."""
+    if initializer_lookup is None:
+
+        def initializer_lookup(sources):
+            return _provider_package_initializers(root, sources, eligible)
+
+    pending = [source for source, _symbol in imports.values()] + list(extra_sources)
+    pending.extend(initializer_lookup(pending))
+    seen, rows = set(), []
+    while pending:
+        source = pending.pop()
+        if source in seen:
+            continue
+        seen.add(source)
+        if len(seen) > _MAX_PROVIDER_SOURCE_MODULES:
+            return [], False
+        tree = snapshots.get(source)
+        digest = getattr(tree, "_oracle_source_sha256", None)
+        if not isinstance(tree, ast.Module) or not isinstance(digest, str):
+            return [], False
+        resolved = resolver(root, source, tree, eligible)
+        try:
+            relative = source.relative_to(root).as_posix()
+        except ValueError:
+            return [], False
+        rows.append(
+            {"path": relative, "sha256": digest, "local_imports": sorted(resolved)}
+        )
+        imported = [target for target, _symbol in resolved.values()]
+        pending.extend(imported)
+        pending.extend(initializer_lookup(imported))
+    return sorted(rows, key=lambda row: row["path"]), True
+
+
+def _provider_package_initializers(root, sources, eligible, *, resolve=None):
+    resolve = resolve or Path.resolve
+    paths = (
+        eligible
+        if isinstance(eligible, dict)
+        else {path.resolve(): path for path in eligible}
+    )
+    resolved_root = resolve(root)
+    result = set()
+    for source in sources:
+        for parent in resolve(source).parents:
+            initializer = resolve(parent / "__init__.py")
+            if initializer in paths:
+                result.add(paths[initializer])
+            if parent == resolved_root:
+                break
+    return sorted(result)
+
+
+_NATIVE_INITIALIZERS = (
+    _provider_package_initializers,
+    _provider_package_initializers.__code__,
+)
+
+
 def bind_provider_context(
     context, root, path, imports, snapshots, eligible, resolver, initializer_lookup=None
 ):
     """Bind transitive local imports and ancestor conftests to one test source."""
-    from .context_efficiency import captured_local_import_closure
-
     conftests = sorted(
         (
             source
@@ -386,9 +552,273 @@ def _module_has_dynamic_capability_access(nodes):
     )
 
 
-def _mock_provider_capability(raw):
+def _fast_collect_ast_nodes(tree):
+    ast_cls, list_cls = ast.AST, list
+    nodes, pending = [], [tree]
+    while pending:
+        node = pending.pop()
+        nodes.append(node)
+        ndict = node.__dict__
+        for field in node._fields:
+            val = ndict.get(field)
+            if type(val) is list_cls:
+                for item in val:
+                    if isinstance(item, ast_cls):
+                        pending.append(item)
+            elif isinstance(val, ast_cls):
+                pending.append(val)
+    return tuple(nodes)
+
+
+_NATIVE_CAPABILITY_FUNCS = (
+    (_capability_reflection_names, _capability_reflection_names.__code__),
+    (
+        _module_has_dynamic_capability_access,
+        _module_has_dynamic_capability_access.__code__,
+    ),
+    (_fast_collect_ast_nodes, _fast_collect_ast_nodes.__code__),
+)
+
+
+def _capability_cache_native() -> bool:
+    return (
+        ast.parse is _STOCK_AST_PARSE
+        and (
+            (_capability_reflection_names, _capability_reflection_names.__code__),
+            (
+                _module_has_dynamic_capability_access,
+                _module_has_dynamic_capability_access.__code__,
+            ),
+            (_fast_collect_ast_nodes, _fast_collect_ast_nodes.__code__),
+        )
+        == _NATIVE_CAPABILITY_FUNCS
+    )
+
+
+def _provider_capability_cache_path() -> Path | None:
+    raw = os.environ.get("FACTORY_SCAN_CACHE_DIR", "").strip()
+    if raw in {"0", "false", "off", "none"}:
+        return None
+    base = Path(raw) if raw else Path.home() / ".cache" / "factoryline" / "scan-v2"
+    if not base.is_absolute() or base.is_symlink():
+        return None
+    return base / "provider-capability-v1.json"
+
+
+def _ensure_provider_capability_disk_loaded() -> None:
+    global _PROVIDER_CAP_DISK_PATH, _PROVIDER_CAP_DISK_LOADED, _PROVIDER_CAP_DISK_DIRTY
+    path = _provider_capability_cache_path()
+    if _PROVIDER_CAP_DISK_LOADED and path == _PROVIDER_CAP_DISK_PATH:
+        return
+    _PROVIDER_CAP_DISK_PATH = path
+    _PROVIDER_CAP_DISK_LOADED = True
+    _PROVIDER_CAP_DISK_DIRTY = False
+    if path is None:
+        return
     try:
-        nodes = tuple(ast.walk(ast.parse(raw)))
+        if path.is_symlink() or not path.is_file():
+            return
+        if path.stat().st_size > _PROVIDER_CAP_MAX_DISK_BYTES:
+            return
+        doc = json.loads(path.read_bytes().decode("utf-8"))
+        entries = (
+            doc.get("entries") if isinstance(doc, dict) and doc.get("v") == 1 else None
+        )
+        if not isinstance(entries, dict):
+            return
+        for key, value in entries.items():
+            if isinstance(key, str) and type(value) is bool:
+                _PROVIDER_CAP_CACHE[key] = value
+                if len(_PROVIDER_CAP_CACHE) > _PROVIDER_CAP_MAX_ENTRIES:
+                    _PROVIDER_CAP_CACHE.popitem(last=False)
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return
+
+
+def _flush_provider_capability_cache() -> None:
+    global _PROVIDER_CAP_DISK_DIRTY
+    with _PROVIDER_CAP_LOCK:
+        if not _PROVIDER_CAP_DISK_DIRTY:
+            return
+        path = _provider_capability_cache_path()
+        if path is None:
+            _PROVIDER_CAP_DISK_DIRTY = False
+            return
+        snapshot = dict(_PROVIDER_CAP_CACHE)
+        _PROVIDER_CAP_DISK_DIRTY = False
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        raw = json.dumps({"v": 1, "entries": snapshot}, separators=(",", ":")).encode(
+            "utf-8"
+        )
+        if len(raw) > _PROVIDER_CAP_MAX_DISK_BYTES:
+            return
+        tmp = path.parent / f".cap-{os.urandom(12).hex()}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp, flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+            for attempt in range(5):
+                try:
+                    os.replace(tmp, path)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.01 * (attempt + 1))
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    except OSError:
+        return
+
+
+def _mock_import_capability(node, aliases):
+    if isinstance(node, ast.Import):
+        return any(a.name.partition(".")[0] == "unittest" for a in node.names)
+    mod = node.module
+    if mod and mod.partition(".")[0] == "unittest":
+        return True
+    for alias in node.names:
+        name = alias.name
+        if name == "*":
+            return True
+        if mod in _DYNAMIC_CAP_MODS and (
+            name in _DYNAMIC_CAP_NAMES
+            or (mod, name) in {("importlib", "import_module"), ("sys", "modules")}
+        ):
+            aliases.add(alias.asname or name)
+    return False
+
+
+def _scan_mock_provider_capability(tree) -> bool:
+    names, aliases = set(), set()
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Name):
+            if node.id in _DYNAMIC_CAP_NAMES:
+                return True
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _DYNAMIC_CAP_ATTRS:
+                return True
+            pending.append(node.value)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            if _mock_import_capability(node, aliases):
+                return True
+        else:
+            pending.extend(ast.iter_child_nodes(node))
+    return not aliases.isdisjoint(names)
+
+
+def project(relative, raw, text, check, ffi):
+    """Derive file-local facts from one parse. Project-specific decisions stay local."""
+    if check is None:
+        return ffi(text, relative), None
+    tree = _STOCK_AST_PARSE(raw)
+    capability = _scan_mock_provider_capability(tree)
+    hits = ffi(text, relative, tree=tree)
+    # Only share a negative result. Nonempty rows require the full contract filter.
+    empty = check(relative, tree, text) == []
+    return hits, (relative, sha256(raw).hexdigest(), capability, empty)
+
+
+def _local_facts(relative, digest):
+    window = _LOCAL_SENSORS.get()
+    if window is None or not _capability_cache_native():
+        return None
+    with window.lock:
+        result = window.ready.get(relative)
+    if result is None:
+        return None
+    pid, version, text_hash, payload = result
+    if version != getattr(window, "version", None) or version is None:
+        return None
+    try:
+        document = json.loads(payload)
+        if not isinstance(document, dict) or not isinstance(document.get("rows"), list):
+            return None
+        path, source, capability, empty = document["projection"]
+        if (path, source) != (relative, digest):
+            return None
+        if type(capability) is not bool or type(empty) is not bool:
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    window.used.add(pid)
+    return capability, empty, text_hash
+
+
+def projected_implementation(relative, tree, text, check):
+    """Only consume projections from the active batch's verified source capture."""
+    digest = getattr(tree, "_oracle_source_sha256", None)
+    if digest and isinstance(text, str) and (facts := _local_facts(relative, digest)):
+        if facts[1] and sha256(text.encode()).digest() == facts[2]:
+            return []
+    return check(relative, tree, text)
+
+
+def attach_batch_rows(chunks):
+    """Transfer only the corresponding bounded rows, never a syntax tree."""
+    window = _LOCAL_SENSORS.get()
+    if window is None:
+        return chunks
+    result = []
+    with window.lock:
+        for chunk in chunks:
+            paths = (item[0].relative_to(chunk[0]).as_posix() for item in chunk[6])
+            rows = {p: window.ready[p] for p in paths if p in window.ready}
+            data = (rows, window.version)
+            result.append((*chunk, data) if rows and len(chunk) == 8 else chunk)
+    return result
+
+
+def run_batch_rows(run, chunk):
+    """Expose file-local projections only while their owning batch runs."""
+    if len(chunk) != 9:
+        return run(chunk)
+    rows, version = chunk[-1]
+    state = SimpleNamespace(
+        ready=rows, version=version, lock=threading.Lock(), used=set()
+    )
+    token = _LOCAL_SENSORS.set(state)
+    try:
+        return run(chunk[:-1])
+    finally:
+        _LOCAL_SENSORS.reset(token)
+
+
+def _mock_provider_capability(raw, *, source_sha256=None, _flush=True):
+    global _PROVIDER_CAP_DISK_DIRTY
+    if _capability_cache_native():
+        digest = (
+            source_sha256 if isinstance(source_sha256, str) else sha256(raw).hexdigest()
+        )
+        ver = sys.version_info
+        key = f"{digest}:{ver[0]}.{ver[1]}.{ver[2]}"
+        with _PROVIDER_CAP_LOCK:
+            _ensure_provider_capability_disk_loaded()
+            cached = _PROVIDER_CAP_CACHE.get(key)
+            if cached is not None:
+                _PROVIDER_CAP_CACHE.move_to_end(key)
+                return cached
+        try:
+            result = _scan_mock_provider_capability(_STOCK_AST_PARSE(raw))
+        except (SyntaxError, ValueError, RecursionError, UnicodeDecodeError):
+            result = True
+        with _PROVIDER_CAP_LOCK:
+            _PROVIDER_CAP_CACHE[key] = result
+            _PROVIDER_CAP_CACHE.move_to_end(key)
+            if len(_PROVIDER_CAP_CACHE) > _PROVIDER_CAP_MAX_ENTRIES:
+                _PROVIDER_CAP_CACHE.popitem(last=False)
+            _PROVIDER_CAP_DISK_DIRTY = True
+        if _flush:
+            _flush_provider_capability_cache()
+        return result
+    try:
+        nodes = _fast_collect_ast_nodes(ast.parse(raw))
     except (SyntaxError, ValueError, RecursionError, UnicodeDecodeError):
         return True
     return _module_has_dynamic_capability_access(nodes) or any(
@@ -412,21 +842,40 @@ def provider_source_inventory(root, source_bytes, manifest, output=None):
     retained = {
         path.relative_to(root).as_posix(): raw for path, raw in source_bytes.items()
     }
-    rows = [
-        {
-            "path": row["path"],
-            "state": row["state"],
-            "retained": row["path"] in retained,
-            "sha256": sha256(retained[row["path"]]).hexdigest()
-            if row["path"] in retained
-            else None,
-            "mock_provider_capability": _mock_provider_capability(retained[row["path"]])
-            if row["path"] in retained
-            else True,
-        }
-        for row in manifest
-        if row["path"].lower().endswith(".py")
-    ]
+    rows = []
+    for row in manifest:
+        path = row["path"]
+        if not path.lower().endswith(".py"):
+            continue
+        raw = retained.get(path)
+        if raw is not None:
+            digest = sha256(raw).hexdigest()
+            facts = _local_facts(path, digest)
+            cap = (
+                facts[0]
+                if facts
+                else _mock_provider_capability(raw, source_sha256=digest, _flush=False)
+            )
+            rows.append(
+                {
+                    "path": path,
+                    "state": row["state"],
+                    "retained": True,
+                    "sha256": digest,
+                    "mock_provider_capability": cap,
+                }
+            )
+        else:
+            rows.append(
+                {
+                    "path": path,
+                    "state": row["state"],
+                    "retained": False,
+                    "sha256": None,
+                    "mock_provider_capability": True,
+                }
+            )
+    _flush_provider_capability_cache()
     if output is not None:
         output.extend(rows)
     return rows

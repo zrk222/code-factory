@@ -2,37 +2,88 @@
 
 from __future__ import annotations
 
+import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
+from tempfile import TemporaryDirectory
+import subprocess
+import shutil
+import os
+import sys
+from contextlib import contextmanager, nullcontext
+import time
 from pathlib import Path
+
+from .contract import write_atomic_json
+from .runtime_audit_policy import recovery_enabled
+from .continuous_proof import (
+    _shadow_scope,
+    decision_shadow_readback as decision_shadow_readback,
+)
+from .studio_evidence import (
+    _ORACLE_INPUTS,
+    _compile_parity,
+    _decision_coverage,
+    _decision_oracle,
+    _decision_proof,
+    _decision_rows,
+    _oracle_object,
+    _shadow_active_pins,
+    _shadow_candidate_root,
+    _shadow_golden_deltas,
+    _shadow_index,
+    _shadow_inputs,
+    _shadow_manifest,
+    _shadow_oracle_delta,
+    _shadow_pin,
+    _shadow_pinned_comparison,
+    _shadow_read,
+    _shadow_receipt_path,
+    _workflow_id,
+    StudioRequestError,
+    _guided_path,
+    _guided_write,
+    verify_hsf_decision,
+)
+from . import __version__, repo_coordination, utc_iso
+from . import canonical_json_bytes, canonical_sha, compat_sha, sha256_hex
+from threading import Event, Lock, Thread
+from urllib.parse import urlsplit
+import errno
+import re
+import stat
 
 
 def add_parser(sub) -> None:
     """Register the local Studio status and server commands."""
-    studio = sub.add_parser("studio", help="run the loopback-only local target builder")
+    studio = sub.add_parser(
+        "studio",
+        help="run the loopback-only local target builder",
+        epilog="Use factory studio --attach [--root PATH] [--json] [--no-browser] for the read-only IDE pane.",
+    )
     studio.add_argument(
         "--root", default=".", help="directory beneath which Studio may create targets"
     )
     studio.add_argument(
         "--port", default=0, type=int, help="loopback port; 0 selects an available port"
     )
-    studio.add_argument(
-        "--no-browser",
-        action="store_true",
-        help="do not open the local URL automatically",
-    )
-    studio.add_argument(
-        "--check",
-        action="store_true",
-        help="report the exact Studio boundary without starting a server",
-    )
-    studio.add_argument("--json", action="store_true")
-    studio.add_argument(
-        "--activity", action="store_true", help="open the live brick view"
-    )
-    studio.add_argument(
+    for flag, help_text in (
+        ("--no-browser", "do not open the local URL automatically"),
+        ("--check", "report the exact Studio boundary without starting a server"),
+        ("--json", None),
+        ("--activity", "open the live brick view"),
+    ):
+        studio.add_argument(flag, action="store_true", help=help_text)
+    decisions = studio.add_mutually_exclusive_group()
+    decisions.add_argument(
         "--compile-decisions",
         action="store_true",
         help="compile and verify local HSF decision tables",
+    )
+    decisions.add_argument(
+        "--shadow-decision",
+        metavar="PROPOSAL",
+        help="recheck a proposed HSF repair without changing the active table",
     )
     selection = studio.add_mutually_exclusive_group()
     selection.add_argument(
@@ -49,25 +100,17 @@ def add_parser(sub) -> None:
     studio.add_argument(
         "--intent-base", help="base Git commit SHA for the intent review"
     )
-    studio.add_argument(
-        "--scaffold-prestige",
-        metavar="FEATURE",
-        help="generate a local design after the Intake Grill",
-    )
-    studio.add_argument(
-        "--verify-prestige",
-        metavar="FEATURE",
-        help="verify the generated design and its design tokens",
-    )
+    for flag, help_text in (
+        ("--scaffold-prestige", "generate a local design after the Intake Grill"),
+        ("--verify-prestige", "verify the generated design and its design tokens"),
+    ):
+        studio.add_argument(flag, metavar="FEATURE", help=help_text)
     studio.add_argument(
         "--browser-receipt", help="optional bound visual-behavior receipt"
     )
 
 
 def _decision_sources(root: Path, base: str | None) -> list[Path]:
-    import re
-    import subprocess
-
     demo = list((root / "examples" / "decision-tables" / "specs").glob("*.yaml"))
     if base is None:
         if not demo:
@@ -93,6 +136,7 @@ def _decision_sources(root: Path, base: str | None) -> list[Path]:
             or path
             in {
                 "factoryline/cli_studio.py",
+                "factoryline/studio_evidence.py",
                 ".github/workflows/ci.yml",
                 "pyproject.toml",
             }
@@ -122,122 +166,52 @@ def _decision_sources(root: Path, base: str | None) -> list[Path]:
 
 
 def _related_decision_sources(root: Path, diff: list[str]) -> set[Path]:
-    """Resolve changed golden files through the compiler's table directory convention."""
-    from .studio import _guided_path
+    """Resolve changes to table goldens and pinned oracle evidence."""
 
     sources = set()
     for name in diff:
         path = Path(name)
-        if path.name != "cases.jsonl" or path.parent.parent.name != "goldens":
-            continue
-        workflow = path.parent.name
-        specs = root / path.parents[2] / "specs"
-        matches = []
-        for source in specs.iterdir() if specs.is_dir() else ():
-            if source.suffix in (".yaml", ".yml"):
-                safe = _guided_path(
-                    root, source.relative_to(root).as_posix(), required=True
-                )
-                if _workflow_id(safe.read_text(encoding="utf-8")) == workflow:
-                    matches.append(safe)
-        if len(matches) != 1:
-            raise ValueError(
-                f"HSF golden change requires exactly one current table: {name}"
+        if name.endswith((".yaml.oracle.json", ".yml.oracle.json")):
+            _guided_path(root, name, required=True)
+            sources.add(
+                _guided_path(root, name.removesuffix(".oracle.json"), required=True)
             )
-        sources.update(matches)
+        elif _decision_evidence_change(path):
+            source = _decision_evidence_source(root, path)
+            if path.parent.parent.name == "oracle-evidence":
+                _guided_path(
+                    root,
+                    source.relative_to(root).as_posix() + ".oracle.json",
+                    required=True,
+                )
+            sources.add(source)
     return sources
 
 
-def _workflow_id(text: str) -> str | None:
-    import re
-    import yaml
-
-    try:
-        data = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        if "workflow_spec" in text:
-            raise ValueError("malformed HSF workflow YAML") from exc
-        return None
-    if not isinstance(data, dict) or "workflow_spec" not in data:
-        return None
-    value = data["workflow_spec"]
-    if not isinstance(value, str) or not re.fullmatch(
-        "[A-Za-z0-9][A-Za-z0-9_-]{0,79}", value
-    ):
-        raise ValueError("invalid HSF workflow ID")
-    return value
+def _decision_evidence_change(path: Path) -> bool:
+    if len(path.parents) < 3:
+        return False
+    return (path.name == "cases.jsonl" and path.parent.parent.name == "goldens") or (
+        path.parent.parent.name == "oracle-evidence"
+        and path.name in {filename for filename, _limit in _ORACLE_INPUTS.values()}
+    )
 
 
-def _decision_rows(workflow: str, raw: bytes) -> list[str]:
-    """Name every declared branch row with the compiler's emitted trace format."""
-    import yaml
-
-    try:
-        document = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
-        raise ValueError("Malformed decision table source") from exc
-    return [
-        f"{workflow}.yaml#{step['id']}.rules[{index}]"
-        for step in document["steps"]
-        if step["type"] == "branch"
-        for index, _ in enumerate(step["rules"])
-    ]
-
-
-def _decision_coverage(challenge: dict, workflow: str, rows: list[str]) -> list[str]:
-    """Return uncovered branch rows after checking the native mutation receipt."""
-    if (
-        challenge.get("schema"),
-        challenge.get("brick"),
-        challenge.get("feature"),
-        challenge.get("stage"),
-    ) != ("factory.challenge.v1", "hsf", workflow, "decision_counterfactual"):
-        raise ValueError("HSF row challenge belongs to a different table")
-    mutations = challenge["mutations"]
-    observed = {row["trace"]: row["killed"] for row in mutations}
-    uncovered = [row for row in rows if observed.get(row) is not True]
-    if (
-        not rows
-        or len(observed) != len(mutations)
-        or set(observed) - {*rows, "runtime.injection"}
-        or observed.get("runtime.injection") is not True
-        or challenge["mutants_total"] != len(mutations)
-        or challenge["mutants_killed"]
-        != sum(value is True for value in observed.values())
-        or (not uncovered and challenge.get("passed") is not True)
-    ):
-        raise ValueError("Invalid HSF decision row challenge")
-    return uncovered
-
-
-def _decision_proof(
-    native: dict, workflow: str, source_hash: str, artifact: bytes
-) -> int:
-    from . import sha256_hex
-
-    gates = {row["gate"]: row for row in native["gates"]}
-    accuracy = gates["accuracy"]["evidence"]
-    checked = accuracy["n"]
-    runtime = native["token_meter"]["runtime"]
-    normalized = artifact.decode("utf-8").replace("\r\n", "\n").encode("utf-8")
-    if not all(
-        (
-            native["spec_id"] == workflow,
-            native["shipped"] is True,
-            native.get("spec_file_sha256") == source_hash,
-            native["artifact_sha"] == sha256_hex(normalized),
-            set(gates) == {"security", "syntax", "execution", "accuracy"},
-            all(gate["passed"] is True for gate in gates.values()),
-            type(checked) is int,
-            checked > 0,
-            accuracy["correct"] == checked,
-            runtime["model_calls_per_tx"] == runtime["tokens_per_tx"] == 0,
-        )
-    ):
+def _decision_evidence_source(root: Path, path: Path) -> Path:
+    specs = root / path.parents[2] / "specs"
+    matches = []
+    for source in specs.iterdir() if specs.is_dir() else ():
+        if source.suffix in (".yaml", ".yml"):
+            safe = _guided_path(
+                root, source.relative_to(root).as_posix(), required=True
+            )
+            if _workflow_id(safe.read_text(encoding="utf-8")) == path.parent.name:
+                matches.append(safe)
+    if len(matches) != 1:
         raise ValueError(
-            f"HSF did not produce a verified zero-model decision table: {workflow}"
+            f"HSF evidence change requires exactly one current table: {path}"
         )
-    return checked
+    return matches[0]
 
 
 def _decision_challenge_record(challenge, compiler, source, goldens, artifact):
@@ -268,12 +242,7 @@ def _decision_challenge_record(challenge, compiler, source, goldens, artifact):
 
 
 def _compile_decision(root: Path, source: Path, executable: str, compiler: str) -> dict:
-    import tempfile
-
-    from . import sha256_hex
     from .assembly_process import run_cli_detailed
-    from .contract import write_atomic_json
-    from .studio import _guided_path, _guided_write
 
     relative = source.relative_to(root).as_posix()
     source = _guided_path(root, relative, required=True)
@@ -286,7 +255,7 @@ def _compile_decision(root: Path, source: Path, executable: str, compiler: str) 
     golden_bytes = goldens.read_bytes()
     source_hash, goldens_hash = sha256_hex(source_bytes), sha256_hex(golden_bytes)
     rows = _decision_rows(workflow, source_bytes)
-    with tempfile.TemporaryDirectory(prefix="factory-hsf-") as directory:
+    with TemporaryDirectory(prefix="factory-hsf-") as directory:
         stage = Path(directory)
         spec = stage / "specs" / source.name
         cases = stage / "goldens" / workflow / "cases.jsonl"
@@ -315,6 +284,7 @@ def _compile_decision(root: Path, source: Path, executable: str, compiler: str) 
         native_data, artifact_data = receipt.read_bytes(), artifact.read_bytes()
         native = json.loads(native_data)
         checked = _decision_proof(native, workflow, source_hash, artifact_data)
+        parity = _compile_parity(artifact_data)
         if native.get("goldens_sha256") != goldens_hash:
             raise ValueError(
                 f"HSF compile receipt does not bind the goldens: {relative}"
@@ -364,6 +334,7 @@ def _compile_decision(root: Path, source: Path, executable: str, compiler: str) 
         "schema": "factory.hsf-decision-proof.v2",
         "workflow": workflow,
         "compiler": compiler,
+        "compile_parity": parity,
         "decision_rows": len(rows),
         "uncovered_rows": uncovered,
         "compiled_at": native["compiled_at"],
@@ -375,17 +346,15 @@ def _compile_decision(root: Path, source: Path, executable: str, compiler: str) 
         },
         **artifacts,
     }
+    oracle = _decision_oracle(root, source, record, replays=2)
+    if oracle:
+        record["oracle_replay"] = oracle
     path = _guided_path(root, f"{stem}.proof.json")
     write_atomic_json(path, record, durable=True)
     return record
 
 
 def _run_decisions(root: Path, base: str | None, selected: str | None = None) -> int:
-    import shutil
-    import subprocess
-    import sys
-    from .studio import StudioRequestError, _guided_path
-
     try:
         sources = (
             [_guided_path(root, selected, required=True)]
@@ -404,9 +373,18 @@ def _run_decisions(root: Path, base: str | None, selected: str | None = None) ->
             if sources
             else ""
         )
-        records = [
-            _compile_decision(root, source, executable, compiler) for source in sources
-        ]
+        from .worker_budget import optimal_worker_count, ordered_work
+
+        # Each table has an isolated build root and a source-qualified receipt.
+        workers = optimal_worker_count("subprocess", items=len(sources), cap=2)
+        records = list(
+            ordered_work(
+                lambda source: _compile_decision(root, source, executable, compiler),
+                sources,
+                workers,
+                kind="subprocess",
+            )
+        )
     except (
         ImportError,
         OSError,
@@ -419,23 +397,178 @@ def _run_decisions(root: Path, base: str | None, selected: str | None = None) ->
         print(f"HSF decisions blocked: {exc}", file=sys.stderr)
         return 2
     print(json.dumps({"compiled": records, "matched_sources": len(sources)}, indent=2))
-    return 2 if any(record["uncovered_rows"] for record in records) else 0
+    return (
+        2
+        if any(
+            record["uncovered_rows"]
+            or record.get("oracle_replay", {}).get("state") == "blocked"
+            for record in records
+        )
+        else 0
+    )
+
+
+def _shadow_active(root: Path, reference: dict) -> dict:
+    record = json.loads(_shadow_pin(root, reference), object_pairs_hook=_oracle_object)
+    source = record["source"]["path"]
+    workflow = record["workflow"]
+    stem = f"{workflow}-{sha256_hex(source.encode())[:8]}.proof.json"
+    if reference["path"] != f".factory/decision-tables/{stem}":
+        raise ValueError("HSF shadow requires the active table proof")
+    row = verify_hsf_decision(root, root / reference["path"])
+    if row["state"] != "active" or row["receipt_sha256"] != reference["sha256"]:
+        raise ValueError("HSF shadow requires a current, fully verified active table")
+    return record
+
+
+def _shadow_deltas(
+    goldens: str, snapshots: tuple[dict, dict], records: tuple[dict, dict]
+) -> dict:
+    cases, changes = _shadow_golden_deltas(goldens, snapshots)
+    if any(record["golden_cases"] != cases for record in records):
+        raise ValueError("HSF shadow native golden counts differ from the frozen cases")
+    oracles = tuple(record.get("oracle_replay") for record in records)
+    if any(oracles):
+        _shadow_oracle_delta(snapshots, oracles, changes)
+    return {"cases": cases, "oracle_cases": int(any(oracles)), "changes": changes}
+
+
+def _shadow_compile(
+    root: Path, source: str, snapshots: tuple[dict, dict], compiler: str
+) -> tuple[dict, dict]:
+    executable = shutil.which("hsf")
+    if not executable:
+        raise ValueError(
+            "install the Code Factory factory extra for HSF shadow verification"
+        )
+    observed = subprocess.check_output(
+        [executable, "--version"], cwd=root, timeout=10, text=True
+    ).strip()
+    if observed != compiler:
+        raise ValueError("HSF compiler changed; verify the active table again")
+    records = []
+    with TemporaryDirectory(prefix="factory-hsf-shadow-") as location:
+        for index, snapshot in enumerate(snapshots):
+            stage = Path(location) / str(index)
+            for relative, content in snapshot.items():
+                path = stage / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            record = _compile_decision(stage, stage / source, executable, compiler)
+            if (
+                record["uncovered_rows"]
+                or record.get("oracle_replay", {}).get("state") == "blocked"
+            ):
+                raise ValueError(
+                    "HSF shadow found uncovered rows or invalid oracle evidence"
+                )
+            records.append(record)
+    return records[0], records[1]
+
+
+def _shadow_proof(root: Path, proposal: str, raw: bytes) -> dict:
+    manifest = _shadow_manifest(raw)
+    reference = manifest["active_receipt"]
+    active = _shadow_active(root, reference)
+    candidate = manifest["candidate"]
+    candidate_root = _shadow_candidate_root(root, candidate["root"])
+    snapshots = (
+        _shadow_inputs(root, active, _shadow_active_pins(active)),
+        _shadow_inputs(candidate_root, active, candidate),
+    )
+    expected = _shadow_pinned_comparison(active, snapshots)
+    if expected["changes"] != manifest["expected_changes"]:
+        raise ValueError(
+            "HSF shadow has a missing, extra or incorrect declared behavior change"
+        )
+    source = active["source"]["path"]
+    compiled = _shadow_compile(root, source, snapshots, active["compiler"])
+    if any(record["workflow"] != active["workflow"] for record in compiled):
+        raise ValueError("HSF shadow changed the workflow identity")
+    if compiled[0]["artifact"]["sha256"] != active["artifact"]["sha256"]:
+        raise ValueError(
+            "HSF shadow active recompilation differed from the active proof"
+        )
+    comparison = _shadow_deltas(active["goldens"]["path"], snapshots, compiled)
+    if comparison != expected:
+        raise ValueError("HSF native shadow outcomes differ from the reviewed proposal")
+    scope = (
+        _shadow_scope(root, manifest["repair_scope"], snapshots)
+        if "repair_scope" in manifest
+        else None
+    )
+    if (
+        _shadow_read(root, proposal, 65_536) != raw
+        or _shadow_active(root, reference) != active
+        or _shadow_inputs(candidate_root, active, candidate) != snapshots[1]
+    ):
+        raise ValueError("HSF shadow evidence drifted during verification")
+    core = {
+        "schema": "factory.hsf-shadow-receipt.v1",
+        "workflow": active["workflow"],
+        "status": "DECLARED_CHANGE_VERIFIED"
+        if comparison["changes"]
+        else "EQUIVALENT_ON_CASES",
+        "compiler": active["compiler"],
+        "proposal": {"path": proposal, "sha256": sha256_hex(raw)},
+        "active": {
+            "receipt": reference,
+            "artifact_sha256": active["artifact"]["sha256"],
+        },
+        "candidate": {
+            **candidate,
+            "artifact_sha256": compiled[1]["artifact"]["sha256"],
+        },
+        "repair_scope_sha256": scope,
+        "comparison": comparison,
+        "apply": {"state": "human_confirmation_required"},
+    }
+    return {**core, "receipt_sha256": canonical_sha(core)}
+
+
+def _run_shadow_decision(root: Path, proposal: str) -> int:
+    try:
+        raw = _shadow_read(root, proposal, 65_536)
+        receipt = _shadow_proof(root, proposal, raw)
+        relative = _shadow_receipt_path(receipt["receipt_sha256"])
+        encoded = canonical_json_bytes(receipt)
+        _guided_write(root, relative, encoded)
+        index = _guided_path(
+            root, _shadow_index(receipt["active"]["receipt"]["sha256"])
+        )
+        write_atomic_json(
+            index, {"path": relative, "sha256": sha256_hex(encoded)}, durable=True
+        )
+        result = {**receipt, "receipt_path": relative}
+    except (
+        ImportError,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        subprocess.SubprocessError,
+    ) as exc:
+        print(json.dumps({"status": "BLOCKED", "reason": str(exc)}))
+        return 2
+    print(json.dumps(result))
+    return 0
 
 
 def run(a) -> int:
     """Run or inspect Studio without granting network or deployment authority."""
+    root = Path(a.root)
+    if a.shadow_decision:
+        return _run_shadow_decision(root.resolve(), a.shadow_decision)
     if a.compile_decisions:
-        return _run_decisions(
-            Path(a.root).resolve(), a.decision_base, a.decision_source
-        )
+        return _run_decisions(root.resolve(), a.decision_base, a.decision_source)
     if a.check_intent:
-        return _run_intent_check(Path(a.root), a.check_intent, a.intent_base)
+        return _run_intent_check(root, a.check_intent, a.intent_base)
     if a.scaffold_prestige or a.verify_prestige:
         return _run_prestige(a)
-    from .studio import StudioRequestError, serve_studio, studio_status
+    from .studio import serve_studio, studio_status
 
     if a.check:
-        payload = studio_status(Path(a.root), a.port)
+        payload = studio_status(root, a.port)
         if a.json:
             print(json.dumps(payload, indent=2, sort_keys=True))
         else:
@@ -449,26 +582,21 @@ def run(a) -> int:
     try:
         print("marker: STUDIO_STARTED", flush=True)
         serve_studio(
-            Path(a.root),
+            root,
             port=a.port,
             open_browser=not a.no_browser,
             activity=a.activity,
         )
     except StudioRequestError as exc:
-        print(
-            f"studio failed: {exc.code}: {exc.message}", file=__import__("sys").stderr
-        )
+        print(f"studio failed: {exc.code}: {exc.message}", file=sys.stderr)
         return 2
     except OSError as exc:
-        print(f"studio failed: LISTENER_ERROR: {exc}", file=__import__("sys").stderr)
+        print(f"studio failed: LISTENER_ERROR: {exc}", file=sys.stderr)
         return 1
     return 0
 
 
 def _run_intent_check(root: Path, feature: str, base: str | None) -> int:
-    import subprocess
-    import sys
-
     from .change_review import review_specline_diff
 
     try:
@@ -487,10 +615,8 @@ def _run_intent_check(root: Path, feature: str, base: str | None) -> int:
 
 
 def _run_prestige(args) -> int:
-    import sys
-
     from .full_stack_ux_harness import FullStackUXHarnessError
-    from .studio import StudioRequestError, scaffold_prestige, verify_prestige_design
+    from .studio import scaffold_prestige, verify_prestige_design
 
     try:
         root = Path(args.root).resolve()
@@ -514,121 +640,454 @@ def _run_prestige(args) -> int:
 
 
 def _activity_url(root: Path, directory: Path) -> str | None:
-    import http.client
     from .live_activity import activity_identity, live_record
 
-    port = live_record(directory / "viewer.json").get("port")
+    expected = activity_identity(root)
+    build = expected["viewer_sha256"]
+    registered = live_record(directory / "viewer-builds.json").get(build)
+    # Either marker can outlive a process. Never reuse on port number alone.
+    port = registered
+    if not _viewer_matches(port, expected):
+        marker = live_record(directory / "viewer.json")
+        port = marker.get("port")
+        if marker.get("viewer_sha256", build) != build or port == registered:
+            return None
+        if not _viewer_matches(port, expected):
+            return None
+    return f"http://127.0.0.1:{port}/activity"
+
+
+def _viewer_matches(port, expected) -> bool:
+    import http.client
+
     if type(port) is not int or not 0 < port <= 65535:
-        return None
+        return False
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=0.25)
     try:
         connection.request("GET", "/api/live/health")
         response = connection.getresponse()
         health = json.loads(response.read(2048))
-        if response.status == 200 and health == activity_identity(root):
-            return f"http://127.0.0.1:{port}/activity"
-    except (OSError, ValueError, http.client.HTTPException):
-        pass
+        return response.status == 200 and health == expected
+    except (OSError, ValueError, RecursionError, http.client.HTTPException):
+        return False
     finally:
         connection.close()
-    return None
+
+
+def _live_argv(brick: str, arguments: list[str]) -> list[str] | None:
+    """Use Live's package for built-ins and Doctor's script order for companions."""
+    from .worker_budget import cli_command
+
+    if brick in {"factory", "appforge"}:
+        selector = ["appforge"] if brick == "appforge" else []
+        return [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            "import sys;sys.path.insert(0,sys.argv.pop(1));"
+            "from factoryline.cli_bootstrap import live_child;sys.exit(live_child())",
+            str(Path(__file__).resolve().parents[1]),
+            *selector,
+            *arguments,
+        ]
+    entry = cli_command(brick)
+    resolved = shutil.which(brick) if entry == brick else entry
+    return [resolved, *arguments] if resolved else None
+
+
+def _spawn_live(args):
+    """Detach the UI from stdin, stdout and the lifetime of the terminal command."""
+
+    return subprocess.Popen(
+        args,
+        cwd=Path(__file__).resolve().parent.parent,
+        env=_live_env(None),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        start_new_session=os.name != "nt",
+    )
+
+
+def _phone_browser():
+    """Prefer an installed app-window browser, never search the repository PATH."""
+
+    if sys.platform == "win32":
+        binaries = (
+            "Microsoft/Edge/Application/msedge.exe",
+            "Google/Chrome/Application/chrome.exe",
+            "BraveSoftware/Brave-Browser/Application/brave.exe",
+        )
+        for key in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+            root = Path(os.environ.get(key, ""))
+            if root.is_absolute():
+                for binary in binaries:
+                    if (root / binary).is_file():
+                        return root / binary
+        return None
+    if sys.platform == "darwin":
+        names = ("Google Chrome", "Microsoft Edge", "Brave Browser")
+        paths = (
+            Path(f"/Applications/{name}.app/Contents/MacOS/{name}") for name in names
+        )
+    else:
+        names = ("google-chrome", "chromium", "chromium-browser", "microsoft-edge")
+        paths = (Path("/usr/bin") / name for name in names)
+    return next((path for path in paths if path.is_file()), None)
+
+
+def _phone_geometry():
+    """Place the companion beside the terminal inside the usable desktop."""
+
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes.wintypes import RECT
+
+        area = RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(area), 0):
+            width = min(412, max(320, area.right - area.left - 24))
+            height = min(804, max(480, area.bottom - area.top - 32))
+            return [
+                f"--window-size={width},{height}",
+                f"--window-position={max(area.left, area.right - width - 12)},{area.top + 14}",
+            ]
+    return ["--window-size=412,804"]
+
+
+def _phone_open(url):
+    target = url + "?view=guided&panel=1"
+    if browser := _phone_browser():
+        _spawn_live([str(browser), "--app=" + target, *_phone_geometry()])
+    elif os.name == "nt":
+        os.startfile(target)
+    else:
+        opener = "/usr/bin/open" if sys.platform == "darwin" else "/usr/bin/xdg-open"
+        _spawn_live([opener, target])
+
+
+def _show_live(root, directory, destination, url, *, explicit=False, trigger=None):
+    from .live_activity import activity_identity, write_live_record
+
+    port = urlsplit(url).port
+    if not port or url != f"http://127.0.0.1:{port}/activity":
+        raise ValueError("A verified loopback activity URL is required")
+    if destination != "popup":
+        identity = activity_identity(root)
+        write_live_record(
+            directory / "panel.json",
+            dict(
+                schema="factory.live-panel.v1",
+                **({"trigger": trigger} if trigger in ("scan", "check") else {}),
+                host=destination,
+                port=port,
+                workspace_sha256=identity["workspace_sha256"],
+                viewer_sha256=identity["viewer_sha256"],
+                started_ms=time.time_ns() // 1_000_000,
+            ),
+        )
+        return
+    # One winner per viewer, even if multiple commands start simultaneously.
+    marker = directory / f"popup-{port}.once"
+    try:
+        os.close(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        if not explicit:
+            return
+    try:
+        _phone_open(url)
+    except OSError:
+        marker.unlink(missing_ok=True)
+        raise
+
+
+def present_live(root, directory, destination, url=None, trigger=None):
+    """Never wait for a cold browser or let presentation change the CLI verdict."""
+    try:
+        url = url or _activity_url(root, directory)
+        if url:
+            _show_live(root, directory, destination, url, trigger=trigger)
+        else:
+            args = ["live", "--root", str(root.resolve()), "--present", destination]
+            if trigger in ("scan", "check"):
+                args.extend(["--trigger", trigger])
+            _spawn_live(_live_argv("factory", args))
+    except (OSError, ValueError, RuntimeError):
+        pass
+
+
+class _ViewerUnavailable(OSError):
+    """A safe startup diagnostic shared by doctor and the actual Live launcher."""
+
+    def __init__(self, reason, state="UNREACHABLE"):
+        action = "Run factory doctor --strict and retry in the same workspace."
+        if state != "UNREACHABLE":
+            action = (
+                "Repair the environment that runs Factory. For a pip installation, run "
+                f'python -m pip install --force-reinstall "factoryline-code-factory=={__version__}", '
+                "then factory doctor --strict."
+            )
+        self.report = dict(ok=False, state=state, reason=reason, remediation=action)
+        super().__init__(f"{reason} {action}")
+
+
+def _viewer_server():
+    """Check imports and token slots without binding a port or opening a browser."""
+    try:
+        from .studio import serve_activity
+        from .live_activity import viewer_fingerprint, viewer_template
+
+        if not callable(serve_activity):
+            raise ImportError
+        for name in ("studio_live.html", "appforge_gallery.html"):
+            if '"cf-probe"' not in viewer_template(name, "cf-probe"):
+                raise ValueError
+        return serve_activity, viewer_fingerprint()
+    except ImportError as error:
+        reason = (
+            "Live could not load PyYAML."
+            if error.name == "yaml"
+            else "Live could not load a required module."
+        )
+        raise _ViewerUnavailable(reason, "IMPORT_FAILED") from None
+    except (OSError, ValueError, KeyError):
+        raise _ViewerUnavailable(
+            "Live viewer files are missing or invalid.", "INVALID_ASSETS"
+        ) from None
+
+
+def live_readiness() -> dict:
+    """Check local Live dependencies and templates using the viewer's startup path."""
+    try:
+        _, digest = _viewer_server()
+    except _ViewerUnavailable as error:
+        return error.report
+    return dict(ok=True, state="READY", viewer_sha256=digest)
 
 
 def _attach_activity(root: Path, directory: Path) -> str:
-    import os
-    import subprocess
-    import sys
-    import time
+    try:
+        return _reuse_or_start(root, directory)
+    except (OSError, ValueError):
+        # Diagnose only on failure. Successful reuse never imports the server.
+        _viewer_server()
+        raise _ViewerUnavailable("Cannot reach the local viewer.") from None
 
-    lock = directory / "viewer.lock"
-    deadline = time.monotonic() + 5
+
+def _reuse_or_start(root: Path, directory: Path) -> str:
+    deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
         if url := _activity_url(root, directory):
             return url
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            try:
-                if time.time() - lock.stat().st_mtime > 15:
-                    lock.unlink()
-            except FileNotFoundError:
-                pass
-            time.sleep(0.1)
-            continue
-        os.close(fd)
-        try:
-            if not _activity_url(root, directory):
-                flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-                subprocess.Popen(
-                    [
-                        sys.executable,
-                        "-m",
-                        "factoryline.cli_bootstrap",
-                        "live",
-                        "--root",
-                        str(root),
-                        "--background",
-                    ],
-                    cwd=Path(__file__).resolve().parent.parent,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=flags,
-                    start_new_session=os.name != "nt",
-                )
+        with _claim_staged_check(directory, "viewer.lock", unlink=True) as locked:
+            if not locked:
+                time.sleep(0.1)
+                continue
+            if url := _activity_url(root, directory):
+                return url
+            child = _spawn_live(
+                _live_argv("factory", ["live", "--root", str(root), "--background"])
+            )
+            delay = 0.05
             while time.monotonic() < deadline:
+                if child.poll() is not None:
+                    raise OSError("Viewer process stopped during startup")
                 if url := _activity_url(root, directory):
                     return url
-                time.sleep(0.1)
-        finally:
-            lock.unlink(missing_ok=True)
+                time.sleep(delay)
+                delay = min(0.4, delay * 1.5)
+            _stop_viewer_startup(child)
     raise OSError("The local activity viewer could not be reached")
+
+
+def _stop_viewer_startup(child):
+    if child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=2)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+
+
+def _selected_scan_root(root, arguments):
+    from .cli_first_lap import _scan_root_from_argv
+
+    selected = _scan_root_from_argv(list(arguments))
+    return None if selected is None else (Path(root) / selected).resolve()
+
+
+def _static_scan_scope(target):
+    """Pin the workspace with the real scan parser only when Live needs it."""
+    if (
+        not isinstance(target, tuple)
+        or len(target) != 2
+        or "--static-only" not in target[1]
+    ):
+        return None
+    selected = _selected_scan_root(*target)
+    if selected is None:
+        return None
+    return compat_sha(["static-only", str(selected)])
+
+
+def _live_action(arguments: list[str]) -> str:
+    """Help and version probes never count as successful retries."""
+    from .live_activity import BRIDGE_ACTIONS, OPERATIONS
+
+    if "--help" in arguments or "-h" in arguments or arguments == ["scan", "--explain"]:
+        return "help"
+    if arguments[:2] == ["agent", "repair"]:
+        return "command"
+    if "--version" in arguments:
+        return "version"
+    if arguments[:1] == ["scan"] and {
+        "--output-contract",
+        "--pre-commit-config",
+    }.intersection(arguments):
+        return "help"
+    if arguments[:1] == ["adopt"] and any(
+        arg.partition("=")[0] == "--verify-workers" for arg in arguments
+    ):
+        return "verify-workers"
+    if arguments[:1] == ["redteam"]:
+        action = "-".join(arguments[:2])
+        return action if action in BRIDGE_ACTIONS else "command"
+    return next(
+        (arg for arg in arguments if arg in OPERATIONS and arg not in BRIDGE_ACTIONS),
+        "command",
+    )
+
+
+def _live_env(operation):
+    """Bind only this invocation, never a parent command's activity."""
+
+    env = os.environ.copy()
+    from .live_activity import live_app
+    from .telemetry import bind_meter_cache
+
+    if app := live_app():
+        env["FACTORY_LIVE_APP"] = app
+        bind_meter_cache(env)
+    env.pop("FACTORY_LIVE_OPERATION", None)
+    if operation:
+        env["FACTORY_LIVE_OPERATION"] = operation.path.name
+    return env
+
+
+def _start_live_operation(root, directory, brick, action, arguments, host, is_explain):
+    from .live_activity import LiveOperation, live_input_file, retry_target
+
+    if directory is None:
+        return None
+    try:
+        filename = live_input_file(root, brick, arguments)
+        target_action = "scan" if is_explain else action
+        target = retry_target(root, brick, target_action, arguments) or (
+            arguments[1] if filename else None
+        )
+        return LiveOperation(
+            directory,
+            brick,
+            action,
+            host,
+            input_file=filename,
+            scan_scope=_static_scan_scope,
+            target=target,
+        )
+    except OSError as error:
+        print(f"Factory Live telemetry unavailable: {error}", file=sys.stderr)
+        return None
+
+
+def run_live_explain_help(root, directory, argv, env, operation) -> int:
+    """Replay a verified scan help request and bind its output to the Live operation."""
+    from .live_activity import bind_legacy_explain_sidecars
+
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=root,
+            env={**env, "PYTHONUTF8": "1"},
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        if operation is not None:
+            operation.record(status="finished", exit_code=127)
+        print(f"Could not start factory: {error}", file=sys.stderr)
+        return 127
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    if operation is not None:
+        operation.record(status="finished", exit_code=proc.returncode)
+        if proc.returncode == 0 and directory is not None:
+            bind_legacy_explain_sidecars(root, directory, operation, proc.stdout)
+    return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
+
+
+def _report_live_repair(operation):
+    """Give every wrapped IDE a repair step, including hosts without post-tool hooks."""
+    from .failure_guidance import _failure_text
+    from .live_activity import _needs_review
+
+    row = getattr(operation, "state", None)
+    if row and row.get("status") in ("finished", "interrupted") and _needs_review(row):
+        detail = f"`{row['brick']} {row['action']}`"
+        print(_failure_text(("", detail), redact=True), file=sys.stderr)
 
 
 def _run_live_operation(
     root: Path, directory: Path | None, command: list[str], host: str
 ) -> int:
-    import os
-    import shutil
-    import subprocess
-    import sys
-    from .live_activity import OPERATIONS, LiveOperation
-
     brick, *arguments = command
     if brick == "factory" and arguments[:1] == ["appforge"]:
         brick, arguments = "appforge", arguments[1:]
-    program = "factory" if brick == "appforge" else brick
-    action = next((arg for arg in arguments if arg in OPERATIONS), "command")
-    executable = Path(sys.executable).with_name(
-        program + (".exe" if os.name == "nt" else "")
-    )
-    resolved = shutil.which(program) or (
-        str(executable) if executable.is_file() else None
-    )
-    if resolved is None:
-        print(f"Could not find {program} on PATH", file=sys.stderr)
+    action = _live_action(arguments)
+    if brick == "factory" and action == "scan":
+        selected = _selected_scan_root(root, arguments)
+        if selected is not None and selected != root.resolve():
+            print(
+                "Scan and Live must share a workspace. Use factory-live --root <scan-folder> "
+                "--host <host> -- factory scan . with the same coverage options.",
+                file=sys.stderr,
+            )
+            return 2
+    argv = _live_argv(brick, arguments)
+    if argv is None:
+        print(f"Could not find {brick} on PATH", file=sys.stderr)
         return 127
-    argv = [resolved]
-    if brick == "appforge":
-        argv.append("appforge")
-    argv.extend(arguments)
-    operation = None
-    if directory is not None:
-        try:
-            operation = LiveOperation(directory, brick, action, host)
-        except OSError as error:
-            print(f"Factory Live telemetry unavailable: {error}", file=sys.stderr)
+    is_explain = brick == "factory" and arguments == ["scan", "--explain"]
+    operation = _start_live_operation(
+        root, directory, brick, action, arguments, host, is_explain
+    )
+    if is_explain:
+        return run_live_explain_help(
+            root, directory, argv, _live_env(operation), operation
+        )
 
+    return _run_live_child(root, brick, argv, operation)
+
+
+def _run_live_child(root, brick, argv, operation):
     def record(**state):
         if operation is None:
             return
         try:
             operation.record(**state)
+            if state.get("status"):
+                _report_live_repair(operation)
         except OSError:
-            pass
+            if state.get("status"):
+                print(
+                    "Live could not save the final status. Check the terminal result.",
+                    file=sys.stderr,
+                )
 
     try:
-        child = subprocess.Popen(argv, cwd=root)
+        child = subprocess.Popen(argv, cwd=root, env=_live_env(operation))
     except OSError as error:
         record(status="finished", exit_code=127)
         print(f"Could not start {brick}: {error}", file=sys.stderr)
@@ -637,8 +1096,6 @@ def _run_live_operation(
 
 
 def _wait_for_live_operation(child, record) -> int:
-    import subprocess
-
     while True:
         try:
             result = child.wait(timeout=1)
@@ -654,21 +1111,61 @@ def _wait_for_live_operation(child, record) -> int:
 
 def _live_options(values: list[str]):
     """Parse the read-only viewer and its explicit command boundary."""
-    import argparse
-    from .live_activity import BRICKS, HOSTS
+    from .live_activity import BRICKS, HOSTS, MODULE_ALIASES
 
     separator = values.index("--") if "--" in values else len(values)
     command = values[separator + 1 :]
+    if command:
+        command[0] = MODULE_ALIASES.get(command[0], command[0])
     parser = argparse.ArgumentParser(prog="factory live")
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--host", choices=HOSTS, default="terminal")
+    parser.add_argument("--app", help="separate activity by app or workflow")
+    parser.add_argument(
+        "--page",
+        choices=("activity", "appforge"),
+        default="activity",
+        help="viewer page to print: Live activity or AppForge designs",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
-        "--attach", action="store_true", help="start or reuse the local viewer"
+        "--recheck-receipt",
+        nargs=3,
+        metavar=("FAILED", "CURRENT", "BASE"),
+        help="Recheck a blocked prerequisite or previous staged paths at clean HEAD. Use staged for scans or moved:PLAN.json for a pinned PR retry.",
     )
+    for flag, description in (
+        ("--terminal", "show live brick status and the local UI link, once when piped"),
+        ("--attach", "start or reuse the local viewer"),
+        (
+            "--assist",
+            "trusted local Git workspace only: prewarm offline staged scans and enable recheck in a standalone tab",
+        ),
+        ("--popup", "open the full Live controls in a phone-sized companion window"),
+    ):
+        mode.add_argument(flag, action="store_true", help=description)
+    mode.add_argument(
+        "--present",
+        choices=("popup", "vscode", "cursor", "jetbrains", "junie"),
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument("--trigger", choices=("scan", "check"), help=argparse.SUPPRESS)
     mode.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
+    mode.add_argument(
+        "--usage-stdin",
+        action="store_true",
+        help="record filtered cumulative host counters from stdin (JSON lines)",
+    )
     options = parser.parse_args(values[:separator])
+    if (options.popup or options.present) and (
+        separator < len(values) or options.page != "activity"
+    ):
+        parser.error("use --popup alone with the local activity page")
+    if options.assist and (separator < len(values) or options.page != "activity"):
+        parser.error("use --assist alone with the local activity page")
+    if (options.terminal or options.recheck_receipt) and separator < len(values):
+        parser.error("choose a viewer mode or -- COMMAND to run a brick")
     if separator < len(values) and not command:
         parser.error("supply a brick command after --")
 
@@ -679,38 +1176,681 @@ def _live_options(values: list[str]):
     return options, command
 
 
+def _panel_lines(panel, frame, width):
+    names = "FactoryLine SpecLine ForgeLine HSF Prestige AppForge RED-TEAM".split()
+    yield f"CODE FACTORY   {panel['open']} open   {panel['resolved']} resolved"
+    for name, row in zip(names, panel["bricks"].values()):
+        mark = "|/-\\"[frame % 4] if row["state"] == "RUNNING" else " "
+        detail = " · ".join(filter(None, (row["action"], row.get("file"))))
+        yield f"{mark} {name:<12} {row['state']:<12} {detail}"[:width].rstrip()
+    if panel["handoff"]:
+        yield "Last handoff · " + " → ".join(panel["handoff"])
+    action = panel["next_action"].replace("_", " ").lower()
+    yield f"Next · {panel['focus_brick']} · {action}"
+
+
+def _terminal_view(root, directory):
+    from .live_activity import operations_panel
+
+    interactive = sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
+    url = _attach_activity(root, directory)
+    frame = 0
+    try:
+        if interactive:
+            print("\033[?1049h\033[?25l", end="")
+        while True:
+            panel = operations_panel(root, local=True)
+            width = max(30, shutil.get_terminal_size().columns - 1)
+            lines = list(_panel_lines(panel, frame, width))
+            if interactive:
+                if "NO_COLOR" not in os.environ:
+                    for index, row in enumerate(panel["bricks"].values(), start=1):
+                        color = {
+                            "ATTENTION": 31,
+                            "INTERRUPTED": 31,
+                            "IDLE": 33,
+                            "REVIEWED": 33,
+                        }.get(row["state"], 32)
+                        lines[index] = f"\033[{color}m{lines[index]}\033[0m"
+                lines.append("Ctrl+C closes this view. Checks keep running.")
+            print(
+                ("\033[H\033[J" if interactive else "") + "\n".join([*lines, url]),
+                flush=True,
+            )
+            if not interactive:
+                return 0
+            frame += 1
+            time.sleep(0.4 if panel["situation"] in ("RUNNING", "RETRYING") else 1)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        if interactive:
+            print("\033[?25h\033[?1049l", end="", flush=True)
+
+
+@contextmanager
+def _claim_staged_check(directory, name: str = "recheck.lock", *, unlink: bool = False):
+    """Hold a kernel lock for the check, even when a session outlives a lease TTL."""
+    path = directory / name
+    if path.is_symlink():
+        raise ValueError(f"Linked {name}")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    locked = False
+    try:
+        with os.fdopen(fd, "r+b"):
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError(f"Invalid {name}")
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+                yield False
+            else:
+                yield True
+    finally:
+        if unlink and locked:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _local_check_policy(root, update=None):
+    """Share a local operator preference across scopes, failing closed on bad state."""
+    from .live_activity import _local_directory, live_record
+
+    try:
+        state = _local_directory(
+            root.resolve(strict=True) / ".factory", create=update is not None
+        )
+        directory = _local_directory(state / "live-policy", create=update is not None)
+        path = directory / "checks.json"
+        if os.path.lexists(path):
+            info = path.lstat()
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or getattr(info, "st_file_attributes", 0) & 0x400
+            ):
+                raise ValueError("Invalid local check preference file")
+        elif update is None:
+            return "auto_resolve_safe", False
+        if update is not None:
+            repo_coordination.install_local_ignore(directory / ".gitignore", b"*\n")
+            write_atomic_json(
+                path, {"resolution_mode": update[0], "paused": update[1]}, durable=True
+            )
+            return update
+        row = live_record(path)
+        mode, paused = row.get("resolution_mode"), row.get("paused")
+        if mode in ("human_approval", "auto_resolve_safe") and type(paused) is bool:
+            return mode, paused
+    except FileNotFoundError:
+        if update is None:
+            return "auto_resolve_safe", False
+        raise ValueError("Local check preference could not be saved") from None
+    except (OSError, ValueError) as exc:
+        if update is not None:
+            raise ValueError("Local check preference could not be saved") from exc
+    return "human_approval", True
+
+
+def _checked_result(report):
+    verdict, pin = report.get("verdict"), report.get("receipt_sha256")
+    if verdict not in {"PASS", "WARN", "NO_CHANGES", "BLOCK", "INCOMPLETE"}:
+        raise ValueError("Missing or unexpected staged verdict")
+    valid = isinstance(pin, str) and re.fullmatch("[a-f0-9]{64}", pin)
+    if verdict in ("PASS", "WARN") and not valid:
+        raise ValueError("Missing staged receipt")
+    return verdict, pin
+
+
+class LiveAssistant:
+    """Serialize a single staged worker. Index metadata is a hint, never evidence."""
+
+    ALLOWED_RESOLUTION_MODES = frozenset({"human_approval", "auto_resolve_safe"})
+    DEFAULT_BREAKER_THRESHOLD = 3
+
+    def __init__(self, root, directory, host, request, pool, index):
+        from .live_activity import live_app
+
+        self.root, self.directory, self.host = root, directory, host
+        self.request, self.pool, self.index = request, pool, index
+        self.app = live_app()
+        self.lock = Lock()
+        self.stamp = self.pending = None
+        self.mode = "WAITING"
+        self.after = 0.0
+        self.resolution_mode, self.ops_paused = _local_check_policy(root)
+        self.max_consecutive_failures = self.DEFAULT_BREAKER_THRESHOLD
+        self.consecutive_failures = 0
+        self.breaker_open = False
+        self.breaker_reason: str | None = None
+        self.last_verdict: str | None = None
+        self.last_receipt_sha256: str | None = None
+        self.last_auto_stamp = None
+        self.policy_revision = 0
+        self.foreground = False
+        self.auto_rechecks_triggered = 0
+        self.history: list[dict] = []
+
+    def _notify(self) -> None:
+        from .live_activity import _notify_live_change
+
+        _notify_live_change()
+
+    def _record_event_locked(
+        self,
+        action: str,
+        state: str,
+        *,
+        verdict: str | None = None,
+        elapsed_ms: int | None = None,
+    ) -> None:
+        row = dict(at=utc_iso(), action=action, state=state)
+        if verdict is not None:
+            row["verdict"] = verdict
+        if elapsed_ms is not None:
+            row["elapsed_ms"] = elapsed_ms
+        self.history.append(row)
+        del self.history[:-12]
+
+    def _index_stamp(self):
+        try:
+            info = self.index.stat()
+            return info.st_mtime_ns, info.st_size, info.st_ino
+        except OSError:
+            return None
+
+    def _settle(self):
+        if self.pending is None or not self.pending.done():
+            return
+        try:
+            self.stamp, self.mode = self.pending.result()
+        except Exception:
+            # Never disclose child output. The user can run the CLI for diagnostics.
+            self.mode = "UNAVAILABLE"
+            self.consecutive_failures += 1
+            if (
+                self.resolution_mode == "auto_resolve_safe"
+                and self.consecutive_failures >= self.max_consecutive_failures
+            ):
+                self.breaker_open = True
+                self.breaker_reason = f"Auto-recheck paused after {self.consecutive_failures} consecutive check failures."
+        self.pending = None
+        self._notify()
+
+    def _needs_prepare(self, stamp, foreground):
+        deferred = self.mode == "DEFERRED" and not foreground
+        return self.pending is None and (stamp != self.stamp or deferred)
+
+    def status(self, *, now=None, foreground=False):
+        """Defer speculative work when a foreground scan already owns the index."""
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            self._settle()
+            self.foreground = foreground
+            stamp = self._index_stamp()
+            if self._needs_prepare(stamp, foreground):
+                self.last_verdict = self.last_receipt_sha256 = None
+                self.mode, self.after, self.stamp = "WAITING", now + 0.65, stamp
+            if stamp and self.mode == "WAITING":
+                if foreground:
+                    # The terminal owns this attempt. Never infer or cache its outcome.
+                    self.mode = "DEFERRED"
+                elif now >= self.after and not self.ops_paused:
+                    self.mode = "PREPARING"
+                    self.started = time.monotonic()
+                    self.pending = self.pool.submit(self._prepare)
+                    self._notify()
+            self._maybe_recheck(stamp, foreground)
+            return self._progress()
+
+    def _maybe_recheck(self, stamp, foreground):
+        # Safe auto-recheck: triggers at most once per distinct staged index
+        # stamp after prepare settles, strictly offline, halted by circuit breaker.
+        if (
+            self.resolution_mode == "auto_resolve_safe"
+            and not self.ops_paused
+            and not self.breaker_open
+            and not foreground
+            and self.pending is None
+            and stamp is not None
+            and stamp != self.last_auto_stamp
+            and self.mode == "READY"
+            and recovery_enabled(self.root)
+        ):
+            self.stamp, self.mode = stamp, "CHECKING"
+            self.started = time.monotonic()
+            self.pending = self.pool.submit(
+                self._approved_recheck, stamp, self.policy_revision
+            )
+            self._notify()
+
+    def _approved_recheck(self, stamp, revision):
+        return self._run((stamp, revision))
+
+    def _admit_auto(self, stamp, revision):
+        """A queued job cannot outlive the operator's grant or its prepared inputs."""
+        with self.lock:
+            if (
+                revision != self.policy_revision
+                or self.resolution_mode != "auto_resolve_safe"
+                or self.ops_paused
+                or self.foreground
+                or self.breaker_open
+                or stamp != self._index_stamp()
+                or not recovery_enabled(self.root)
+            ):
+                self._record_event_locked("preflight", "DEFERRED")
+                return False
+            self.last_auto_stamp = stamp
+            self.auto_rechecks_triggered += 1
+            self._record_event_locked("auto_recheck", "CHECKING")
+        return True
+
+    def _progress(self):
+        """Report time since submission while holding the assistant lock."""
+        if self.pending is None:
+            return {"state": self.mode}
+        return {
+            "state": self.mode,
+            "elapsed_ms": int((time.monotonic() - self.started) * 1000),
+            "queued": self.mode == "CHECKING"
+            and not self.pending.running()
+            and not self.pending.done(),
+        }
+
+    def ops_status(self) -> dict:
+        """Return bounded semi-autonomous ops posture without mutating status()."""
+        with self.lock:
+            self._settle()
+            return {
+                "resolution_mode": self.resolution_mode,
+                "allowed_modes": ["human_approval", "auto_resolve_safe"],
+                "preflight": self.mode,
+                "paused": self.ops_paused,
+                "circuit_breaker": {
+                    "open": self.breaker_open,
+                    "consecutive_failures": self.consecutive_failures,
+                    "threshold": self.max_consecutive_failures,
+                    "reason": self.breaker_reason,
+                },
+                "auto_rechecks_triggered": self.auto_rechecks_triggered,
+                "last_verdict": self.last_verdict,
+                "last_receipt_sha256": self.last_receipt_sha256,
+                "recent_events": list(self.history[-8:]),
+                "authority": {
+                    "offline_staged_recheck": True,
+                    "deploy": False,
+                    "publish": False,
+                    "sign": False,
+                    "external_message": False,
+                    "credential": False,
+                    "connector_grant": False,
+                },
+            }
+
+    def _validate_policy(self, resolution_mode, paused, reset_breaker):
+        if resolution_mode is not None and (
+            not isinstance(resolution_mode, str)
+            or resolution_mode not in self.ALLOWED_RESOLUTION_MODES
+        ):
+            raise ValueError(
+                "resolution_mode must be human_approval or auto_resolve_safe"
+            )
+        if paused is not None and not isinstance(paused, bool):
+            raise ValueError("paused must be a boolean")
+        if not isinstance(reset_breaker, bool):
+            raise ValueError("reset_breaker must be a boolean")
+
+    def set_policy(
+        self,
+        *,
+        resolution_mode: str | None = None,
+        paused: bool | None = None,
+        reset_breaker: bool = False,
+    ) -> dict:
+        """Update bounded local ops policy; never grants external or publish authority."""
+        self._validate_policy(resolution_mode, paused, reset_breaker)
+        with self.lock:
+            if resolution_mode is not None or paused is not None:
+                self.resolution_mode, self.ops_paused = _local_check_policy(
+                    self.root,
+                    (
+                        resolution_mode or self.resolution_mode,
+                        self.ops_paused if paused is None else paused,
+                    ),
+                )
+            self.policy_revision += 1
+            if reset_breaker:
+                self.consecutive_failures = 0
+                self.breaker_open = False
+                self.breaker_reason = None
+                self.last_auto_stamp = None
+            self._record_event_locked("policy_update", self.resolution_mode)
+        self._notify()
+        return self.ops_status()
+
+    def _prepare(self):
+        from .live_activity import app_scope
+
+        t0 = time.monotonic()
+        with app_scope(self.app):
+            stamp = self._index_stamp()
+            result = self.request("prepare")
+            state = "EMPTY" if result.get("no_changes") else result["state"]
+            if self._index_stamp() != stamp:
+                state = "WAITING"
+            with self.lock:
+                if (
+                    "This scope includes non-Python paths. Run check to review coverage."
+                    in result.get("actions", [])
+                ):
+                    self._record_event_locked(
+                        "coverage", "Non-Python paths require review"
+                    )
+                self._record_event_locked(
+                    "prepare", state, elapsed_ms=int((time.monotonic() - t0) * 1000)
+                )
+            self._notify()
+            return stamp, state
+
+    def recheck(self):
+        """One click during preparation queues a check. More clicks are coalesced."""
+        with self.lock:
+            self._settle()
+            if self.mode == "CHECKING":
+                return False
+            self.stamp, self.mode = self._index_stamp(), "CHECKING"
+            self.started = time.monotonic()
+            self._record_event_locked("recheck", "CHECKING")
+            self.pending = self.pool.submit(self._run)
+        self._notify()
+        return True
+
+    def _run(self, grant=None):
+        from .live_activity import app_scope, live_directory
+
+        with app_scope(self.app):
+            if live_directory(self.root) != self.directory:
+                raise ValueError("Activity scope changed")
+            with _claim_staged_check(self.directory) as acquired:
+                if not acquired:
+                    with self.lock:
+                        self._record_event_locked("recheck", "DEFERRED")
+                    return self.stamp, "DEFERRED"
+                if grant is not None and not self._admit_auto(*grant):
+                    return grant[0], "READY"
+                return self._execute_check()
+
+    def _execute_check(self):
+        from .live_activity import LiveOperation, _refresh_direct
+        from .live_activity import record_daily_check, retry_target
+
+        t0 = time.monotonic()
+        target = retry_target(self.root, "factory", "check", ["check", "--staged"])
+        op = LiveOperation(self.directory, "factory", "check", self.host, target=target)
+        done = Event()
+        heartbeat = Thread(target=_refresh_direct, args=(op, done), daemon=True)
+        heartbeat.start()
+        code = None
+        verdict = None
+        receipt_sha = None
+        try:
+            checked_stamp = self._index_stamp()
+            report = self.request("check")
+            if checked_stamp != self._index_stamp() or report.get("snapshot_changed"):
+                with self.lock:
+                    self.last_verdict = self.last_receipt_sha256 = None
+                    self._record_event_locked("check", "STALE")
+                return checked_stamp, "STALE"
+            verdict, receipt_sha = _checked_result(report)
+            record_daily_check(self.root, report, operation=op.path)
+            code = 0 if verdict in ("PASS", "WARN", "NO_CHANGES") else 2
+            next_state = "EMPTY" if verdict == "NO_CHANGES" else "CHECKED"
+            with self.lock:
+                self.last_verdict = verdict
+                self.last_receipt_sha256 = receipt_sha
+                if verdict in ("PASS", "NO_CHANGES"):
+                    self.consecutive_failures = 0
+                    self.breaker_open = False
+                    self.breaker_reason = None
+                elif code:
+                    self.consecutive_failures += 1
+                    if (
+                        self.resolution_mode == "auto_resolve_safe"
+                        and self.consecutive_failures >= self.max_consecutive_failures
+                    ):
+                        self.breaker_open = True
+                        self.breaker_reason = (
+                            f"Auto-recheck paused after {self.consecutive_failures} "
+                            f"consecutive {verdict} outcomes."
+                        )
+                self._record_event_locked(
+                    "check",
+                    next_state,
+                    verdict=verdict,
+                    elapsed_ms=int((time.monotonic() - t0) * 1000),
+                )
+            return checked_stamp, next_state
+        finally:
+            done.set()
+            heartbeat.join()
+            op.record(
+                status="finished" if code is not None else "interrupted",
+                exit_code=code,
+            )
+            self._notify()
+
+
+def _assisted_live(root, directory, options):
+    """Serve one foreground workspace with a fixed, offline staged action."""
+    from .cli_first_lap import staged_session
+
+    serve_activity, _ = _viewer_server()
+
+    if options.launch_policy is None:
+        raise ValueError("Assisted mode requires the CLI launch policy.")
+    options.launch_policy()
+    index = repo_coordination._check_git(
+        root, time.monotonic() + 3, "rev-parse", "--git-path", "index"
+    )
+    with (
+        staged_session(root, turbo=True) as request,
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        assistant = LiveAssistant(
+            root,
+            directory,
+            options.host,
+            request,
+            pool,
+            root / os.fsdecode(index.rstrip(b"\r\n")),
+        )
+        serve_activity(
+            root, directory, options.port, background=False, assistant=assistant
+        )
+    return 0
+
+
+def _announce_live(root, directory, options, command):
+    try:
+        url = _attach_activity(root, directory)
+    except OSError as error:
+        if not command:
+            raise
+        print(f"Factory Live: {error}", file=sys.stderr)
+        return
+    if options.page == "appforge":
+        url = url.rsplit("/", 1)[0] + "/appforge"
+    elif options.destination:
+        present_live(
+            root, directory, options.destination, url, _live_action(command[1:])
+        )
+    print(url, file=sys.stderr if command else sys.stdout, flush=True)
+
+
 def _live_target(root: Path, directory: Path, options, command: list[str]) -> int:
     """Start or attach to the viewer and preserve an authorized wrapped command."""
-    import sys
 
+    if options.assist:
+        return _assisted_live(root, directory, options)
+    if options.terminal:
+        return _terminal_view(root, directory)
+    if options.popup or options.present:
+        url = _attach_activity(root, directory)
+        if options.popup:
+            print(url + "?view=guided&panel=1", flush=True)
+        mode = options.present or "popup"
+        _show_live(
+            root, directory, mode, url, explicit=options.popup, trigger=options.trigger
+        )
+        return 0
     if command or options.attach:
-        try:
-            url = _attach_activity(root, directory)
-        except OSError as error:
-            if not command:
-                raise
-            print(f"Factory Live: {error}", file=sys.stderr)
-        else:
-            print(url, file=sys.stderr if command else sys.stdout, flush=True)
+        _announce_live(root, directory, options, command)
         return (
             _run_live_operation(root, directory, command, options.host)
             if command
             else 0
         )
-    from .studio import serve_activity
+    serve_activity, _ = _viewer_server()
 
-    serve_activity(root, directory, options.port, background=options.background)
+    from .live_feedback import viewer_prewarm
+
+    with viewer_prewarm(
+        root, directory, options.background, _local_check_policy, _claim_staged_check
+    ):
+        serve_activity(root, directory, options.port, background=options.background)
     return 0
 
 
-def run_live(values: list[str]) -> int:
-    """Launch the read-only pane or wrap a real brick invocation."""
-    import sys
+def _record_live_usage(options, command):
+    from .live_activity import record_host_usage
 
-    from .live_activity import live_directory
+    if command or options.host not in ("codex", "claude"):
+        print(
+            "--usage-stdin requires --host codex or claude and no command",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        root = options.root.resolve(strict=True)
+        raw = sys.stdin.buffer.readline(65537)
+        if not raw:
+            raise ValueError("Missing host counter")
+        while raw:
+            record_host_usage(root, options.host, raw)
+            raw = sys.stdin.buffer.readline(65537)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+        print(
+            "Factory Live: invalid, incomplete or out-of-order host usage.",
+            file=sys.stderr,
+        )
+        return 2
+    return 0
+
+
+def attach_studio(values, panel_selector, shell_host):
+    """Return a private, reusable Studio pane without starting a write server."""
+    from .live_activity import HOSTS, activity_identity, live_directory
+
+    parser = argparse.ArgumentParser(prog="factory studio", allow_abbrev=False)
+    parser.add_argument("--attach", required=True, action="store_true")
+    parser.add_argument("--root", type=Path, default=Path.cwd())
+    parser.add_argument("--host", choices=HOSTS)
+    parser.add_argument("--app")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args(values)
+    host = args.host or _popup_host(shell_host)
+    destination = None if args.no_browser else panel_selector(["attach"], host)
+
+    with _live_app_scope(args, host):
+        try:
+            root = args.root.resolve(strict=True)
+            directory = live_directory(root, create=True)
+            url = _attach_activity(root, directory)
+            if destination:
+                present_live(root, directory, destination, url)
+            identity = activity_identity(root)
+            packet = {
+                "schema": "factory.studio.attach.v1",
+                "url": url + "?view=guided&panel=1",
+                "workspace_sha256": identity["workspace_sha256"],
+                "viewer_sha256": identity["viewer_sha256"],
+                "presentation_requested": destination,
+                "read_only": True,
+            }
+        except _ViewerUnavailable as error:
+            parser.error(str(error))
+        except (OSError, RuntimeError, ValueError):
+            parser.error(
+                "Cannot open a verified local viewer. Check the workspace and retry."
+            )
+    print(json.dumps(packet) if args.json else packet["url"])
+    return 0
+
+
+def run_live(
+    values: list[str],
+    *,
+    panel_selector=None,
+    shell_host=None,
+    launch_policy=None,
+    recheck=None,
+) -> int:
+    """Launch the read-only pane or wrap a real brick invocation."""
 
     options, command = _live_options(values)
+    options.launch_policy = launch_policy
+    options.recheck = recheck
+    if options.usage_stdin:
+        return _record_live_usage(options, command)
+    _select_live_mode(options, command, shell_host)
+    signal = command[1:] or command
+    if options.attach and options.host != "terminal" and options.page == "activity":
+        signal = ["attach"]
+    options.destination = (
+        panel_selector(signal, options.host) if signal and panel_selector else None
+    )
+    with _live_app_scope(options, options.host):
+        return _run_live_scope(options, command)
+
+
+def _live_app_scope(options, host):
+    from .factory_core.contracts import t3_app
+    from .live_activity import app_scope, client_app
+
+    return app_scope(t3_app(options.root, app=options.app or client_app(host)))
+
+
+def _select_live_mode(options, command, shell_host):
+    if options.host == "terminal" and (options.popup or command or options.attach):
+        options.host = _popup_host(shell_host)
+    if options.app and not command and not options.background and not options.assist:
+        options.attach = True
+
+
+def _popup_host(shell_host):
+    return os.environ.get("FACTORY_LIVE_HOST") or shell_host or "terminal"
+
+
+def _run_live_scope(options, command):
+    from .live_activity import live_directory, live_app
+
     try:
+        live_app()
         root = options.root.resolve(strict=True)
         try:
             directory = live_directory(root, create=True)
@@ -719,7 +1859,140 @@ def run_live(values: list[str]) -> int:
                 raise
             print(f"Factory Live telemetry unavailable: {error}", file=sys.stderr)
             return _run_live_operation(root, None, command, options.host)
+        if options.recheck_receipt:
+            if not options.recheck:
+                raise ValueError("Start rechecks with factory-live.")
+            return options.recheck(root, directory, options)
         return _live_target(root, directory, options, command)
     except (OSError, ValueError) as error:
         print(f"Factory Live: {error}", file=sys.stderr)
         return 2
+
+
+def _audit_panel(watcher, options):
+    """Only the fixed offline audit can accept requests from the assisted tab."""
+
+    serve, _ = _viewer_server()
+    assistant = None if options.assemble or options.trust_tests else watcher
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        work = executor.submit(watcher.run, False)
+        try:
+            serve(
+                watcher.root,
+                watcher.directory,
+                0,
+                background=False,
+                assistant=assistant,
+                finished=work.done,
+            )
+            if work.done():
+                return work.result()
+        finally:
+            watcher.stop.set()
+        work.result()
+    raise KeyboardInterrupt
+
+
+def _factoryd_session(root, options):
+    from .cli_first_lap import staged_session
+    from .cli_ops import AutoAudit, _audit_directory, _publish_audit
+
+    git = repo_coordination._check_git
+    if git(root, time.monotonic() + 5, "rev-parse", "--show-prefix").strip():
+        raise ValueError("Choose the Git workspace root.")
+    directory = _audit_directory(root)
+    with _claim_staged_check(directory) as owner:
+        if not owner:
+            raise ValueError("Already watching this workspace. Use factoryd --status.")
+        lease = (
+            _claim_staged_check(directory, "prewarm.lock")
+            if options.prewarm
+            else nullcontext(False)
+        )
+        with (
+            lease as warm,
+            staged_session(
+                root, auto_audit=True, trust_tests=options.trust_tests
+            ) as request,
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            assisted = options.panel and not (options.assemble or options.trust_tests)
+            policy = _local_check_policy if assisted else None
+            watcher = AutoAudit(
+                root, directory, request, pool, options.assemble, policy=policy
+            )
+            watcher.prewarm = watcher.warm_on_change = warm
+            try:
+                if options.panel:
+                    return _audit_panel(watcher, options)
+                return watcher.run(options.once)
+            finally:
+                watcher.stop.set()
+                if not options.once:
+                    _publish_audit(directory, {"state": "OFF"})
+
+
+def _factoryd_options(argv):
+    """Entry point for the local foreground daemon. No service installation."""
+
+    parser = argparse.ArgumentParser(
+        prog="factoryd",
+        description="Watch saves and staged changes locally. Stop with Ctrl+C.",
+    )
+    parser.add_argument("--root", type=Path, default=Path("."))
+    mode = parser.add_mutually_exclusive_group()
+    for flag, description in (
+        ("--panel", "serve local Live controls while watching"),
+        ("--status", "read advisory state only"),
+        ("--once", "check the current index once and exit"),
+    ):
+        mode.add_argument(flag, action="store_true", help=description)
+    parser.add_argument(
+        "--prewarm",
+        action="store_true",
+        help="prepare Python observations after five idle seconds, resuming saved progress at most twice",
+    )
+    parser.add_argument(
+        "--trust-tests",
+        action="store_true",
+        help="allow project First Proof tests to execute with your environment",
+    )
+    parser.add_argument(
+        "--assemble",
+        metavar="FEATURE",
+        help="start one named Assembly after a passing staged audit",
+    )
+    args = parser.parse_args(argv)
+    if args.assemble is not None and not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", args.assemble
+    ):
+        parser.error("Use a simple feature name, up to 64 characters.")
+    if args.status and (args.assemble or args.trust_tests):
+        parser.error("Status is read-only.")
+    if args.prewarm and (args.status or args.once):
+        parser.error("--prewarm requires watch mode.")
+    return args
+
+
+def factoryd(argv=None):
+    """Run the selected local audit path."""
+    from .receipt_index import auto_audit_status
+
+    args = _factoryd_options(argv)
+    try:
+        root = args.root.resolve(strict=True)
+        if args.status:
+            print(json.dumps(auto_audit_status(root)))
+            return 0
+        result = _factoryd_session(root, args)
+    except KeyboardInterrupt:
+        return 130
+    except (ValueError, OSError, RuntimeError, TimeoutError) as exc:
+        print(f"factoryd: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result))
+    if result.get("assembly") in {"BLOCKED", "WAITING"}:
+        return 3 if result["assembly"] == "WAITING" else 2
+    passed = result["state"] in {"WARN", "PASS", "NO_CHANGES"}
+    finished = not args.assemble or result.get("assembly") == "FINISHED"
+    return 0 if passed and finished else 2

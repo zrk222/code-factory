@@ -1,4 +1,4 @@
-"""The Janitor — defensive workspace-hygiene core (unwired module).
+"""The Janitor — defensive workspace-hygiene core.
 
 Pure, deterministic functions for credential provenance, leak leads,
 cleanup manifests, rotation policy, incident-response phase planning,
@@ -6,7 +6,7 @@ and signable receipt payloads. No CLI, no gate wiring, no side effects
 unless a function's contract explicitly returns a plan requiring the
 explicit ``execute=True`` confirmation flag. Defensive only.
 
-Codex integration surface (after merge): blame -> provenance receipt,
+Code Factory integration: blame -> provenance receipt,
 guard -> pre-commit/CI gate (leads != findings), sweep -> bounded
 readiness pre-gate, rotation_check -> policy + signed ledger,
 ir_phases -> resumable mission with human checkpoint on revoke.
@@ -26,6 +26,7 @@ import subprocess
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+from . import canonical_sha
 
 SCHEMA_BASE = "factory.janitor"
 #: Age (days) after which a credential should be recommended for rotation.
@@ -161,14 +162,25 @@ def _run_git(repo: Path, *args: str) -> str:
         return ""
 
 
-def _is_git_tracked(repo: Path, path: Path) -> bool:
+def _tracked_paths(repo: Path) -> set[str]:
+    """Read the Git index once. A failed snapshot must not look untracked."""
+    from .repo_coordination import run_workspace_git
+
     try:
-        rel = path.relative_to(repo).as_posix()
+        raw = run_workspace_git(repo, "ls-files", "--cached", "-z", "--", ".")
     except ValueError:
-        return False
-    return bool(
-        _run_git(repo, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel)
-    )
+        if any((parent / ".git").exists() for parent in (repo, *repo.parents)):
+            raise
+        return set()
+    if raw and not raw.endswith(b"\0"):
+        raise ValueError("Incomplete Janitor Git inventory")
+    return set(raw.decode("utf-8", "surrogateescape").split("\0")[:-1])
+
+
+def _is_git_tracked(repo: Path, path: Path) -> bool:
+    return path.is_relative_to(repo) and path.relative_to(
+        repo
+    ).as_posix() in _tracked_paths(repo)
 
 
 def _snippet_hash(snippet: str) -> str:
@@ -178,19 +190,12 @@ def _snippet_hash(snippet: str) -> str:
 def _iter_code_files(root: Path) -> list[Path]:
     files: list[Path] = []
     for p in sorted(root.rglob("*")):
-        if not p.is_file() or p.stat().st_size > 2_000_000:
+        if p.is_symlink() or not p.is_file() or p.stat().st_size > 2_000_000:
             continue
-        if any(part in _SKIP_PARTS for part in p.parts[:-1]):
+        if _SKIP_PARTS.intersection(p.relative_to(root).parts[:-1]):
             continue
         files.append(p)
     return files
-
-
-def _read_head(p: Path, limit: int = 220) -> str:
-    try:
-        return p.read_text(encoding="utf-8", errors="replace")[:limit]
-    except OSError:
-        return ""
 
 
 # ======================================================================
@@ -265,10 +270,11 @@ def blame(path: str | Path) -> dict[str, Any]:
 
 def _lead_paths(repo: Path) -> list[str]:
     """Tracked files that raised leads, by scanning their current content."""
+    tracked = _tracked_paths(repo)
     return sorted(
         path.relative_to(repo).as_posix()
         for path in _iter_code_files(repo)
-        if _blame_lead_candidate(path) and _is_git_tracked(repo, path)
+        if path.relative_to(repo).as_posix() in tracked and _blame_lead_candidate(path)
     )
 
 
@@ -310,30 +316,27 @@ def guard(directory: str | Path) -> list[dict[str, Any]]:
     human or agent triages rather than trusts.
     """
     root = Path(directory).resolve()
+    tracked = _tracked_paths(root)
     leads: list[dict[str, Any]] = []
     for p in _iter_code_files(root):
-        leads.extend(_leads_for_file(p, root))
+        rel = p.relative_to(root).as_posix()
+        leads.extend(_leads_for_file(p, rel, rel in tracked))
     return leads
 
 
-def _leads_for_file(p: Path, root: Path) -> list[dict[str, Any]]:
-    rel = p.relative_to(root).as_posix()
-    try:
-        text = p.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
+def _leads_for_file(p: Path, rel: str, tracked: bool) -> list[dict[str, Any]]:
+    text = p.read_text(encoding="utf-8", errors="replace")
     if p.name in _KEYFILE_NAMES:
-        return _keyfile_lead(p, root, rel, text)
+        return _keyfile_lead(p, tracked, rel, text)
     if _RULESET_NAMES.search(p.name):
         return []
-    tracked = _is_git_tracked(root, p)
     return _scan_lines_for_leads(text, rel, tracked)
 
 
-def _keyfile_lead(p: Path, root: Path, rel: str, text: str) -> list[dict[str, Any]]:
+def _keyfile_lead(p: Path, tracked: bool, rel: str, text: str) -> list[dict[str, Any]]:
     if p.suffix == ".json" and _DESIGN_TOKEN_HEAD.match(text[:220]):
         return []
-    if not _is_git_tracked(root, p):
+    if not tracked:
         return []
     lead = Lead(
         path=rel,
@@ -573,12 +576,236 @@ def receipt_payload(obj: Any, actor: str = "janitor") -> dict[str, Any]:
     """
     canonical = json.dumps(obj, sort_keys=True, default=str, separators=(",", ":"))
     digest = hashlib.sha256(canonical.encode()).hexdigest()
+    # Receipt v1 encodes UTC to whole seconds without a timezone suffix.
+    generated_at = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
     return {
         "schema": f"{SCHEMA_BASE}.receipt.v1",
         "actor": actor,
-        "generated_at": datetime.datetime.utcnow().isoformat(timespec="seconds"),
+        "generated_at": generated_at.isoformat(timespec="seconds"),
         "payload_type": type(obj).__name__,
         "payload_digest": digest,
         "payload_bytes": len(canonical),
         "signable_input": canonical,
     }
+
+
+def _janitor_scope_binding(selection: list, *, staged: bool, base: str | None) -> dict:
+    def excluded(path: Path) -> bool:
+        return bool(
+            _SKIP_PARTS.intersection(path.parts[:-1])
+            or _RULESET_NAMES.search(path.name)
+        )
+
+    return {
+        "scope": "index" if staged else "diff" if base else "tree",
+        "base": base,
+        "selection_sha256": canonical_sha(selection),
+        "policy_excluded_paths": [
+            name for name, _ in selection if excluded(Path(name))
+        ],
+        "classifier_policy": "source-role-v3",
+    }
+
+
+def _janitor_release_findings(body: dict) -> bool:
+    findings = body["findings"]
+    if not isinstance(findings, list) or body["blocked"] is not bool(findings):
+        raise ValueError("Janitor release finding state is inconsistent")
+    leads = {
+        (item["path"], item["line"], item["snippet_hash"])
+        for item in body["leads"]
+        if item["tracked_in_git"] is True
+    }
+    if any(
+        (item["classification"], item["code"], item["classifier"])
+        != ("real_secret", "SECURITY_HARDCODED_SECRET", "source-role-v3")
+        or (item["path"], item["line"], item["lead_snippet_hash"]) not in leads
+        for item in findings
+    ):
+        raise ValueError("Janitor release finding lacks a classified source lead")
+    return bool(findings)
+
+
+def _janitor_leads_match(body: dict, selection: list) -> bool:
+    leads = body.get("leads")
+    if not isinstance(leads, list):
+        return False
+    eligible = {name for name, _ in selection}.difference(body["policy_excluded_paths"])
+    if any(
+        lead.get("tracked_in_git") is not True or lead.get("path") not in eligible
+        for lead in leads
+    ):
+        return False
+    expected = "ADVISORY" if leads else "NO_LEADS"
+    if any(lead["path"].endswith(".py") for lead in leads):
+        expected = "CLASSIFIED"
+    return body.get("classification") == expected
+
+
+def _janitor_complete_guard(body: dict, selection: list) -> bool:
+    return (
+        body.get("state") == "OBSERVED"
+        and body.get("excluded_paths") == []
+        and _janitor_leads_match(body, selection)
+        and [item["path"] for item in body["inputs"]] == [name for name, _ in selection]
+        and all(
+            re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) for item in body["inputs"]
+        )
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class CredentialHit:
+    rule_id: str
+    severity: str
+    lineno: int
+    message: str
+    snippet: str = "[redacted]"
+
+
+_CREDENTIAL_FORMATS = {
+    "CRED_AWS_ACCESS_KEY_ID": r"\b(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}\b",
+    "CRED_AWS_SECRET_ACCESS_KEY": (
+        r"(?i)\b(?:aws_secret_access_key|awsSecretAccessKey|secretAccessKey)\b"
+        r"""["']?\s*[:=]\s*['"`][A-Za-z0-9/+=]{40}['"`]"""
+    ),
+    "CRED_GITHUB_TOKEN": (
+        r"\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})\b"
+    ),
+    "CRED_STRIPE_LIVE_KEY": r"\b(?:sk_live|rk_live)_[0-9A-Za-z]{24,}\b",
+    "CRED_AI_PROVIDER_KEY": (
+        r"\b(?:sk-(?:proj|ant)-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35})\b"
+    ),
+    "CRED_SLACK_TOKEN": r"\bxox[baprs]-[0-9A-Za-z-]{10,48}\b",
+    "CRED_PRIVATE_KEY_PEM": r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----",
+    "CRED_GENERIC_SECRET_ASSIGN": (
+        r"(?i)\b(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|"
+        r"""db[_-]?password)\b["']?\s*[:=]\s*['"`]([A-Za-z0-9_./+=-]{20,})['"`]"""
+    ),
+}
+_CREDENTIAL_RULES = {
+    key: re.compile(pattern) for key, pattern in _CREDENTIAL_FORMATS.items()
+}
+_PLACEHOLDER = re.compile(
+    r"(?i)(?:your[_-]|changeme|placeholder|dummy|fake[_-]|sample[_-]|xxxx|000000)"
+)
+_JS_CREDENTIAL_TOKEN = re.compile(
+    r"""//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)|"(?:\\.|[^"\\\n])*" """
+    r"""|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`""",
+    re.VERBOSE,
+)
+
+
+def _credential_source(source, language):
+    if language == "python":
+        return re.sub(r"(?m)^\s*#[^\n]*", "", source)
+
+    def strip(match):
+        text = match[0]
+        return re.sub(r"[^\n]", " ", text) if text.startswith("/") else text
+
+    return _JS_CREDENTIAL_TOKEN.sub(strip, source)
+
+
+def scan_credentials_shared(source: str, *, language="javascript"):
+    """Report only format, severity and location, never the matching credential."""
+    hits = []
+    for line_number, line in enumerate(
+        _credential_source(source, language).splitlines(), 1
+    ):
+        for key, pattern in _CREDENTIAL_RULES.items():
+            generic = key == "CRED_GENERIC_SECRET_ASSIGN"
+            if not any(
+                not generic or not _PLACEHOLDER.search(match[1])
+                for match in pattern.finditer(line)
+            ):
+                continue
+            hits.append(
+                CredentialHit(
+                    key,
+                    "MEDIUM" if generic else "HIGH",
+                    line_number,
+                    "Hardcoded credential",
+                )
+            )
+    return hits
+
+
+def add_js_credential_findings(text, rel, findings, make_finding):
+    """Report credential matches and redact every finding on the same line."""
+    hits = scan_credentials_shared(text)
+    lines = {hit.lineno for hit in hits}
+    for hit in hits:
+        level = "error" if hit.severity == "HIGH" else "warning"
+        findings.append(
+            make_finding(
+                hit.rule_id, level, "798", hit.message, rel, hit.lineno, hit.snippet, ""
+            )
+        )
+    for finding in findings:
+        if finding.line in lines:
+            finding.snippet = "[redacted]"
+            finding.sha256 = finding.evidence_digest()
+
+
+def _git_bytes(root: Path, *args: str) -> bytes | None:
+    try:
+        done = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None if done.returncode else done.stdout
+
+
+def _code_state(folders: list[Path]) -> str | None:
+    """Digest tracked edits and untracked files, or None when Git cannot say."""
+    digest = hashlib.sha256(str(Path(__file__).stat().st_mtime_ns).encode())
+    tops = [_git_bytes(folder, "rev-parse", "--show-toplevel") for folder in folders]
+    if None in tops:
+        return None
+    for top in dict.fromkeys(t.decode("utf-8", "replace").strip() for t in tops if t):
+        root = Path(top)
+        others = _git_bytes(root, "ls-files", "--others", "--exclude-standard", "-z")
+        head = _git_bytes(root, "rev-parse", "HEAD")
+        changes = _git_bytes(root, "diff", "HEAD", "--binary")
+        staged = _git_bytes(root, "diff", "--cached", "--binary")
+        if None in (others, head, changes, staged):
+            return None
+        for part in (top.encode(), head, changes, staged, others):
+            digest.update(f"{len(part)}\0".encode() + part)
+        for name in filter(None, others.decode("utf-8", "replace").split("\0")):
+            try:
+                info = (root / name).stat()
+            except OSError:
+                return None
+            digest.update(f"{info.st_size}:{info.st_mtime_ns}\0".encode())
+    return digest.hexdigest()
+
+
+def _repair_args(args):
+    """Live already normalizes output and budget flags. Bind root only once."""
+    values = iter(args)
+    scope = []
+    for arg in values:
+        if arg == "--root":
+            next(values, None)
+        elif not arg.startswith("--root="):
+            scope.append(arg)
+    return scope
+
+
+def repair_input_pin(root, args, state):
+    """Bind one IDE recovery to its measured Git inputs, across sessions."""
+    from .factory_core.contracts import _plain_check
+
+    scope = _repair_args(_plain_check(args) or args)
+    since = any(arg.partition("=")[0] == "--since" for arg in scope)
+    if "--staged" in scope or (
+        scope[0] == "check" and not since and "--team" not in scope
+    ):
+        # A touch or an unstaged change cannot repair a staged check.
+        index = _git_bytes(root, "ls-files", "--stage", "-z")
+        head = _git_bytes(root, "rev-parse", "--verify", "HEAD")
+        if index is None:
+            return None
+        state = hashlib.sha256((head or b"") + b"\0" + index).hexdigest()
+    return canonical_sha([scope, state])

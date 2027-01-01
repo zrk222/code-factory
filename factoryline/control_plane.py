@@ -45,6 +45,56 @@ class Principal:
             )
 
 
+def _required_claim(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ControlPlaneError(
+            "E_IDENTITY_CLAIM", f"verified claim {name} is required"
+        )
+    return value.strip()
+
+
+def roles_from_groups(
+    groups: Iterable[str], role_map: dict[str, str]
+) -> tuple[str, ...]:
+    """Map verified directory groups to a sorted, deduplicated role tuple."""
+    roles = {
+        role_map[group]
+        for group in groups
+        if group in role_map and role_map[group].strip()
+    }
+    if not roles:
+        raise ControlPlaneError(
+            "E_NO_ROLE", "verified identity has no mapped factory role"
+        )
+    return tuple(sorted(roles))
+
+
+def principal_from_verified_oidc(
+    claims: dict[str, Any],
+    *,
+    expected_issuer: str,
+    role_map: dict[str, str],
+) -> Principal:
+    """Build a tenant principal from already verified OIDC claims, failing closed."""
+    if claims.get("signature_verified") is not True:
+        raise ControlPlaneError(
+            "E_UNVERIFIED_IDENTITY", "OIDC claims must be verified before authorization"
+        )
+    issuer = _required_claim(claims.get("iss"), "iss")
+    if issuer != expected_issuer:
+        raise ControlPlaneError("E_IDENTITY_ISSUER", "OIDC issuer is not trusted")
+    tenant_id = _required_claim(claims.get("tenant_id"), "tenant_id")
+    subject = _required_claim(claims.get("sub"), "sub")
+    groups = claims.get("groups", [])
+    if not isinstance(groups, list) or not all(
+        isinstance(group, str) for group in groups
+    ):
+        raise ControlPlaneError("E_IDENTITY_CLAIM", "groups must be a list of strings")
+    return Principal(
+        subject=subject, tenant_id=tenant_id, roles=roles_from_groups(groups, role_map)
+    )
+
+
 ROLE_ACTIONS: dict[str, frozenset[str]] = {
     "viewer": frozenset({"evidence.read", "evidence.list", "audit.verify"}),
     "operator": frozenset(
@@ -223,9 +273,10 @@ class EvidenceStore:
             "previous_hash": previous_hash,
             "created_at": created_at,
         }
+        hash_values = (sha256(canonical_json(event)), sequence)
         db.execute(
             "UPDATE audit_events SET event_hash = ? WHERE sequence = ?",
-            (sha256(canonical_json(event)), sequence),
+            hash_values,
         )
 
     def put(
@@ -265,20 +316,21 @@ class EvidenceStore:
                         "evidence id is already bound to different content",
                     )
                 return self._row_payload(existing)
+            evidence_values = (
+                evidence_id,
+                tenant_id,
+                payload_bytes.decode("utf-8"),
+                digest,
+                schema,
+                payload.get("subject_digest"),
+                payload.get("policy_sha256", payload.get("policy_digest")),
+                verdict,
+                created_at,
+                principal.subject,
+            )
             db.execute(
                 "INSERT INTO evidence (evidence_id, tenant_id, payload_json, payload_sha256, schema, subject_digest, policy_digest, verdict, created_at, inserted_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    evidence_id,
-                    tenant_id,
-                    payload_bytes.decode("utf-8"),
-                    digest,
-                    schema,
-                    payload.get("subject_digest"),
-                    payload.get("policy_sha256", payload.get("policy_digest")),
-                    verdict,
-                    created_at,
-                    principal.subject,
-                ),
+                evidence_values,
             )
             self._audit(
                 db,
@@ -334,16 +386,17 @@ class EvidenceStore:
             ).fetchone():
                 raise ControlPlaneError("E_NOT_FOUND", "evidence not found")
             approval_id, requested_at = uuid.uuid4().hex, _now()
+            request_values = (
+                approval_id,
+                tenant_id,
+                evidence_id,
+                principal.subject,
+                reason.strip(),
+                requested_at,
+            )
             db.execute(
                 "INSERT INTO approvals (approval_id, tenant_id, evidence_id, requester, reason, status, requested_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)",
-                (
-                    approval_id,
-                    tenant_id,
-                    evidence_id,
-                    principal.subject,
-                    reason.strip(),
-                    requested_at,
-                ),
+                request_values,
             )
             self._audit(
                 db,
@@ -410,16 +463,17 @@ class EvidenceStore:
                 raise ControlPlaneError(
                     "E_SELF_APPROVAL", "requester cannot approve its own request"
                 )
+            decision_values = (
+                decision,
+                _now(),
+                principal.subject,
+                reason.strip(),
+                approval_id,
+                tenant_id,
+            )
             db.execute(
                 "UPDATE approvals SET status = ?, decided_at = ?, approver = ?, decision_reason = ? WHERE approval_id = ? AND tenant_id = ? AND status = 'pending'",
-                (
-                    decision,
-                    _now(),
-                    principal.subject,
-                    reason.strip(),
-                    approval_id,
-                    tenant_id,
-                ),
+                decision_values,
             )
             self._audit(
                 db,
@@ -497,9 +551,10 @@ class EvidenceStore:
                         "E_APPROVAL_REPLAY", "approval is bound to another action"
                     )
                 return dict(expected)
+            use_values = (approval["approval_id"], tenant_id, fingerprint, _now())
             db.execute(
                 "INSERT INTO workflow_approval_uses VALUES (?,?,?,?)",
-                (approval["approval_id"], tenant_id, fingerprint, _now()),
+                use_values,
             )
             self._audit(
                 db,

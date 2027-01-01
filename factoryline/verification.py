@@ -16,8 +16,19 @@ import stat
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from .assembly import rollup_receipts
-from .contract import Receipt
+from .repo_coordination import _check_git, _commit_diff, _index_changes
+from .attribution import rollup_attributions
+from . import contract as stage_contract
+from .contract import (
+    Receipt,
+    rollup_receipts,
+    _forge_receipt_lines,
+    _latest_forge_ship,
+    forge_stage_skippable,
+    decision_source,
+    _stage_source_inputs,
+    write_atomic_json,
+)
 from .protocol import ASSEMBLY_STAGE_KEYS, BASE_REQUIRED_MODULES, CONDITIONAL_STAGE_KEYS
 
 
@@ -76,6 +87,97 @@ def _declares_evidence(
         any(row["module"] == "specline" and row["stage"] == "evidence" for row in rows)
         or "specline:evidence" in declared
     )
+
+
+def metadata_only_review(args, report, snapshot):
+    """A Team review of policy-checked metadata has no changed code to test."""
+    if (
+        report.get("profile") != "team"
+        or args.agent
+        or args.task
+        or args.feature
+        or getattr(args, "require_complete", False)
+        or report["missions"]
+        or report["required_security"]
+    ):
+        return False
+    return any(
+        lane.get("lane") == "scan"
+        and lane.get("state") == "PASS"
+        and lane.get("metadata_checks", {}).get("files", {}).keys()
+        == set(snapshot["paths"])
+        for lane in report["lanes"]
+    )
+
+
+def _checked_metadata_files(policy, names, kinds):
+    if (
+        not names
+        or not names <= kinds.keys()
+        or policy.get("state") != "OBSERVED"
+        or policy.get("gaps") != 0
+        or policy.get("leads") != []
+    ):
+        return None
+    files = [f for f in policy.get("files", []) if f["path"] in names]
+    if len(files) != len(names) or {f["path"] for f in files} != names:
+        return None
+    if any(
+        f.get("handling") != kinds[f["path"]]
+        or f.get("language") != "data"
+        or type(f.get("rules_checked")) is not int
+        or f["rules_checked"] < 1
+        for f in files
+    ):
+        return None
+    return files
+
+
+def _metadata_blob_pin(root, deadline, path, oid, expected, kind):
+    from .security_sensors.fast_checks import (
+        _POLICY_MAX,
+        _policy_format,
+        _staged_text_problem,
+    )
+
+    if int(_check_git(root, deadline, "cat-file", "-s", oid)) > _POLICY_MAX:
+        return None
+    data = _check_git(root, deadline, "cat-file", "blob", oid)
+    if _staged_text_problem(data, "plain", None, path):
+        return None
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != expected:
+        # Windows checkouts can expand LF. Recheck the actual committed bytes.
+        expanded = hashlib.sha256(data.replace(b"\n", b"\r\n")).hexdigest()
+        if expanded != expected or _policy_format(data, path, {}) != (kind, []):
+            return None
+    return digest
+
+
+def bind_repository_metadata(root, deadline, snapshot, row):
+    """Bind reviewed metadata to regular blobs in the exact committed diff."""
+    base, head = snapshot.get("base"), snapshot.get("head")
+    if not base or not head or base == head:
+        return
+    kinds = {".gitignore": "gitignore", "LICENSE": "license_text"}
+    names = {p for p in snapshot["paths"] if not Path(p).suffix}
+    files = _checked_metadata_files(row.get("file_policy", {}), names, kinds)
+    if not files:
+        return
+    raw = _check_git(root, deadline, *_commit_diff(base, head))
+    if hashlib.sha256(raw).hexdigest() != snapshot["change_sha256"]:
+        return
+    blobs = [(p, oid) for p, oid in _index_changes(raw)[1] if p in names]
+    if {p for p, _ in blobs} != names:
+        return
+    expected = {f["path"]: f.get("sha256") for f in files}
+    pins = {}
+    for path, oid in blobs:
+        pin = _metadata_blob_pin(root, deadline, path, oid, expected[path], kinds[path])
+        if pin is None:
+            return
+        pins[path] = pin
+    row["metadata_checks"] = {"files": pins}
 
 
 def _required_stages(
@@ -319,11 +421,6 @@ def _next_verify_action(
 
 def _current_ship_intent(workspace: Path, feature: str, outputs: dict) -> bool:
     """Replay the same native intent and SpecLine evidence checked at ship."""
-    from .assembly import (
-        _forge_receipt_lines,
-        _latest_forge_ship,
-        _validated_forge_acceptance,
-    )
 
     trace = outputs.get("intent_trace") or {}
     latest = _latest_forge_ship(_forge_receipt_lines(workspace, feature) or [])
@@ -337,15 +434,13 @@ def _current_ship_intent(workspace: Path, feature: str, outputs: dict) -> bool:
         and receipt.get("shipped") is True
         and receipt.get("intent_hash") == intent_hash
         and isinstance(intent_hash, str)
-        and _validated_forge_acceptance(
+        and stage_contract._validated_forge_acceptance(
             workspace, feature, outputs.get("intent_evidence"), intent_hash
         )
     )
 
 
 def _stage_source_blockers(workspace, feature, rows, *, strict=False):
-    from .assembly import _stage_source_inputs
-
     blockers = []
     required = {
         "hsf:compile": {"decision", "goldens"},
@@ -432,8 +527,6 @@ def _verify_selected_run(
     sequence = verify_sequence(workspace, feature, run_id, stage_ids)
     if not sequence["ok"]:
         return sequence, sequence["blockers"]
-
-    from .assembly import rollup_attributions
 
     rows = rollup_attributions(sequence["stages"])["stages"]
     by_module = _stages_by_module(rows)
@@ -715,8 +808,6 @@ def _assembly_pause_path(root, feature):
 
 
 def _save_assembly_pause(root, feature, report, *, active=False):
-    from .contract import write_atomic_json
-
     path = _assembly_pause_path(root, feature)
     hold = (
         active
@@ -960,6 +1051,30 @@ def _sequence_native_row(root, manifest, position, events, receipts_seen):
     }
 
 
+def stage_record_matches(root, feature, run_id, row):
+    """Recheck one recorded stage only. No whole-run or current-source judgement."""
+    directory, manifest = _manifest(root, feature, run_id)
+    position = row["sequence_position"]
+    if not 1 <= position <= len(manifest["stages"]):
+        return False
+    receipts = root / "receipts"
+    if receipts.resolve() != receipts or receipts.is_symlink():
+        return False
+    events = _sequence_events(
+        directory, manifest, position, _time(manifest["declared_at"])
+    )
+    intent, outcome = events[:2]
+    if not intent or not outcome:
+        return False
+    name = outcome.get("receipt_path")
+    if not isinstance(name, str) or ":" in name or PureWindowsPath(name).is_reserved():
+        return False
+    native = _sequence_native_row(root, manifest, position, events, set())
+    return all(native[k] == row[k] for k in ("module", "stage", "status")) and all(
+        outcome[k] == row[k] for k in ("intent_sha256", "receipt_sha256")
+    )
+
+
 def _verify_sequence_positions(root, directory, manifest, result) -> None:
     previous = _time(manifest["declared_at"])
     receipts_seen: set[str] = set()
@@ -1009,7 +1124,12 @@ def verify_sequence(
     try:
         directory = _directory(root, feature, run_id)
         result["quarantined"] = _quarantine(directory, feature, run_id)
-        _, manifest = _manifest(root, feature, run_id)
+        try:
+            _, manifest = _manifest(root, feature, run_id)
+        except FileNotFoundError:
+            block("SEQUENCE_PLAN_MISSING", "no declared plan for this run")
+            result["status"] = "unverifiable"
+            return result
         stages = manifest["stages"]
         if not required_stages.issubset(set(stages)):
             raise ValueError("plan omits required native gates")
@@ -1057,7 +1177,6 @@ def _assembly_scope_requirements(root, feature):
 
 def _conditional_inputs_present(root, feature, stage) -> bool | None:
     """Whether an input-gated stage has its input; None for stages that are not input-gated."""
-    from .assembly import decision_source
 
     checks = {
         ("specline", "evidence"): lambda: (
@@ -1072,8 +1191,6 @@ def _conditional_inputs_present(root, feature, stage) -> bool | None:
 
 
 def _stage_applies(root, feature, stage) -> bool:
-    from .assembly import forge_stage_skippable
-
     if stage.stage_id == "prestige:states":
         return stage.required
     if forge_stage_skippable(root, feature, stage)[0]:
@@ -1137,16 +1254,17 @@ def _assembly_intent(root, feature, run_id, stage_id, report) -> dict | None:
         return None
 
 
-def _assembly_outcome(root, feature, run_id, binding, receipt_path, report) -> bool:
-    """Bind the durable native receipt before the next stage can start."""
+def _assembly_outcome(
+    root, feature, run_id, binding, receipt_path, report
+) -> dict | None:
+    """Return the durable sequence event for display without reopening the receipt."""
     try:
-        record_outcome(
+        return record_outcome(
             root, feature, run_id, binding["sequence_position"], receipt_path
         )
     except (OSError, ValueError) as error:
         _sequence_error(report, "sequence:outcome", error)
-        return False
-    return True
+        return None
 
 
 def _quarantine(directory: Path, feature: str, run_id: str) -> bool:
@@ -1335,7 +1453,16 @@ def _print_sequence_status(result: dict) -> None:
     """Display explicit and default sequence evidence without changing gate outputs."""
     whole = result["whole_run"]
     if result.get("strict_sequence"):
-        print(f"SEQUENCE {result['sequence']['status'].upper()}")
+        status = result["sequence"]["status"].upper()
+        missing = result["sequence"].get("missing_positions") or []
+        if missing:
+            for row in missing:
+                print(
+                    f"SEQUENCE {status} - position {row['position']} {row['stage']} "
+                    f"missing {', '.join(row['missing'])}"
+                )
+        else:
+            print(f"SEQUENCE {status}")
     elif whole["basis"]:
         print(f"SEQUENCE {whole['status'].upper()} (run {whole['basis']})")
     else:

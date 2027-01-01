@@ -1,4 +1,4 @@
-# TASK PACKET T1 — judgment-graph-safety-case
+# TASK PACKET T1 â€” judgment-graph-safety-case
 <!-- One session. Finish, verify, stop. Context resets after this. -->
 
 ## Your single task
@@ -7,7 +7,7 @@ Add strict Capsule validation, proposal, independent promotion, reconsideration,
 ## Slice (you may only create/modify files here + tests)
 judgment-store
 
-## Files in scope (R_f — read nothing else except context/PROGRESS.md)
+## Files in scope (R_f â€” read nothing else except context/PROGRESS.md)
 - (new files in slice)
 
 ## Governing spec excerpt
@@ -48,4 +48,4 @@ judgment-store
 ## CONSTITUTION DIGEST: one task only; read ONLY listed files; tests ship with code; never touch skeleton/; never add deps without ADR; never leave stubs; decision logic goes to the factory, not inline; stop and ask on ambiguity.
 
 ## Definition of done
-Run: `python -m pytest tests/test_judgment.py -q` — must pass. Then STOP and report the diff summary.
+Run: `python -m pytest tests/test_judgment.py -q` â€” must pass. Then STOP and report the diff summary.

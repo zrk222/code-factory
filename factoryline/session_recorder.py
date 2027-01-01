@@ -12,7 +12,7 @@ from . import canonical_json_compat_bytes as _canonical
 
 from base64 import b64decode
 from datetime import datetime, timezone
-import hashlib
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -28,10 +28,18 @@ from .attribution import FailureClass
 from .e2e_proof import _run_command
 from .run_admission import verify_admission
 from . import compat_sha as _sha
-from . import CodedError
+from . import file_sha256 as _file_sha
+from .agent_contract import (
+    SESSION_RECEIPT_SCHEMA as SESSION_RECEIPT_SCHEMA,
+    SessionRecorderError as SessionRecorderError,
+    session_relative as _relative,
+    _session_document,
+    inside_session_scope as _inside_scope,
+    load_session_input as _load_json,
+    verify_session_receipt as verify_session_receipt,
+)
 
 
-SESSION_RECEIPT_SCHEMA = "factory.observed-session.v1"
 VALIDATOR_MANIFEST_SCHEMA = "factory.session-recorder.validators.v1"
 VALIDATION_RECEIPT_SCHEMA = "factory.session-recorder.validation.v1"
 RESULT_RECEIPT_SCHEMA = "factory.session-recorder.result.v1"
@@ -53,44 +61,6 @@ _AUTHORITY = {
     "messaging": False,
     "credential": False,
 }
-
-
-class SessionRecorderError(CodedError):
-    pass
-
-
-def _file_sha(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(131072), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def _relative(root: Path, path: Path, field: str) -> tuple[Path, str]:
-    resolved = path.resolve()
-    try:
-        relative = resolved.relative_to(root).as_posix()
-    except ValueError as exc:
-        raise SessionRecorderError(
-            "SESSION_PATH_OUT_OF_SCOPE", f"{field} must stay inside the workspace"
-        ) from exc
-    return resolved, relative
-
-
-def _load_json(root: Path, path: Path, field: str) -> tuple[dict[str, Any], Path, str]:
-    resolved, relative = _relative(root, path, field)
-    try:
-        value = json.loads(resolved.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise SessionRecorderError(
-            "SESSION_INPUT_UNREADABLE", f"cannot read {field}: {relative}"
-        ) from exc
-    if not isinstance(value, dict):
-        raise SessionRecorderError(
-            "SESSION_INPUT_INVALID", f"{field} must be a JSON object"
-        )
-    return value, resolved, relative
 
 
 def _snapshot(root: Path) -> dict[str, str]:
@@ -222,14 +192,22 @@ def _validator_entry(item: Any, seen: set[str]) -> dict[str, Any]:
     }
 
 
-def _validators(root: Path, path: Path) -> tuple[str, list[dict[str, Any]], str, str]:
-    value, resolved, relative = _load_json(root, path, "validator manifest")
+def _validators(
+    root: Path, path: Path, expected_sha256: str | None = None
+) -> tuple[str, list[dict[str, Any]], str, str]:
+    value, _, relative, raw = _session_document(root, path, "validator manifest")
+    digest = sha256(raw).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise SessionRecorderError(
+            "SESSION_VALIDATOR_PIN_MISMATCH",
+            "validator manifest differs from the approved bytes",
+        )
     subject, entries = _validator_entries(value)
     normalized: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in entries:
         normalized.append(_validator_entry(item, seen))
-    return subject, normalized, relative, _file_sha(resolved)
+    return subject, normalized, relative, digest
 
 
 def _run(argv: list[str], root: Path, timeout: int) -> dict[str, Any]:
@@ -245,13 +223,6 @@ def _run(argv: list[str], root: Path, timeout: int) -> dict[str, Any]:
         "stderr_sha256": result["stderr_sha256"],
         "stderr_bytes": len(b64decode(captures["stderr"])),
     }
-
-
-def _inside_scope(path: str, scopes: list[str]) -> bool:
-    return any(
-        scope == "." or path == scope or path.startswith(scope.rstrip("/") + "/")
-        for scope in scopes
-    )
 
 
 def _write(path: Path, payload: dict[str, Any]) -> Path:
@@ -338,14 +309,17 @@ def _admission_timeout(request: dict[str, Any]) -> int:
 
 
 def _admission_context(
-    workspace: Path, admission_path: Path, validator_manifest_path: Path
+    workspace: Path,
+    admission_path: Path,
+    validator_manifest_path: Path,
+    validators_sha256: str | None = None,
 ) -> dict[str, Any]:
     request, admission_relative, ready = _load_ready_admission(
         workspace, admission_path
     )
     agent = _admission_agent(request)
     verifier, validators, manifest, manifest_sha256 = _validators(
-        workspace, validator_manifest_path
+        workspace, validator_manifest_path, validators_sha256
     )
     if verifier == agent["subject"]:
         raise SessionRecorderError(
@@ -575,6 +549,8 @@ def run_observed_session(
     validator_manifest_path: Path,
     command: list[str],
     run_id: str,
+    *,
+    validators_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Run an admitted command, observe its delta, validate, and record evidence."""
     workspace = Path(root).resolve()
@@ -591,7 +567,9 @@ def run_observed_session(
         raise SessionRecorderError(
             "SESSION_RUN_EXISTS", "the admitted run id has already been consumed"
         )
-    context = _admission_context(workspace, admission_path, validator_manifest_path)
+    context = _admission_context(
+        workspace, admission_path, validator_manifest_path, validators_sha256
+    )
     if context["request"].get("id") != run_id:
         raise SessionRecorderError(
             "SESSION_RUN_ID_MISMATCH",
@@ -604,44 +582,3 @@ def run_observed_session(
     return _record_session(
         workspace, run_id, context, observed, result_path, verification_path
     )
-
-
-def verify_session_receipt(root: Path, receipt_path: Path) -> dict[str, Any]:
-    """Verify the receipt digest and its bound result and validation files."""
-    workspace = Path(root).resolve()
-    value, _path, relative = _load_json(workspace, receipt_path, "session receipt")
-    digest = value.get("session_sha256")
-    core = {key: item for key, item in value.items() if key != "session_sha256"}
-    if value.get("schema") != SESSION_RECEIPT_SCHEMA or digest != _sha(core):
-        return {
-            "schema": SESSION_RECEIPT_SCHEMA,
-            "marker": "OBSERVED_SESSION_INVALID",
-            "ok": False,
-            "path": relative,
-        }
-    for name in ("result", "verification"):
-        binding = value.get(name)
-        if not isinstance(binding, dict) or set(binding) != {"path", "sha256"}:
-            return {
-                "schema": SESSION_RECEIPT_SCHEMA,
-                "marker": "OBSERVED_SESSION_INVALID",
-                "ok": False,
-                "path": relative,
-            }
-        bound, _ = _relative(workspace, workspace / binding["path"], name)
-        if not bound.is_file() or _file_sha(bound) != binding["sha256"]:
-            return {
-                "schema": SESSION_RECEIPT_SCHEMA,
-                "marker": "OBSERVED_SESSION_STALE",
-                "ok": False,
-                "path": relative,
-                "reason": name,
-            }
-    return {
-        "schema": SESSION_RECEIPT_SCHEMA,
-        "marker": "OBSERVED_SESSION_VERIFIED",
-        "ok": True,
-        "path": relative,
-        "session_sha256": digest,
-        "passed": value.get("passed"),
-    }

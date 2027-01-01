@@ -13,13 +13,20 @@ import sys
 import stat
 import threading  # noqa: F401
 import uuid
-import tempfile
+import tempfile as tempfile  # Shared with deep-audit adapters.
 import time
 import tokenize  # noqa: F401
 from collections import Counter
-from pathlib import Path, PureWindowsPath
-from urllib.parse import unquote
-from . import windows_reserved_segment as _windows_reserved
+from pathlib import Path
+from . import LIVE_RECEIPT, read_bounded
+from .runtime_audit_process import (
+    git_inventory_names,
+    LANGUAGES as LANGUAGES,
+    LANGUAGE_BY_SUFFIX as LANGUAGE_BY_SUFFIX,
+    DATA_BASENAMES as DATA_BASENAMES,
+    DEPENDENCY_BASENAMES as DEPENDENCY_BASENAMES,
+    source_language as source_language,
+)
 from .repository_checkpoint_audit import (
     _full_repository_checkpoint_identity as _full_repository_checkpoint_identity,
     _full_repository_checkpoint_rows as _full_repository_checkpoint_rows,
@@ -30,13 +37,16 @@ from .repository_checkpoint_audit import (
 )
 from .runtime_audit_common import (
     RuntimeAuditError,
+    local_file as local_file,
     canonical_bytes,
     exact_keys,  # noqa: F401
     require_digest,
     require_int,  # noqa: F401
-    require_str,
+    relative_path as relative_path,
+    require_str as require_str,
     sha256_bytes,
 )
+from . import repository_checkpoint_audit as checkpoint_admission
 
 LIMIT = 10_000_000
 NATIVE_COVERAGE_LIMIT = 8 * 1024 * 1024
@@ -50,62 +60,19 @@ def digest(value: object) -> str:
     return sha256_bytes(canonical_bytes(value))
 
 
-def relative_path(value: object) -> str:
-    """Require a canonical workspace path, rejecting ambiguous URI, Windows and traversal spellings."""
-    text = require_str(value, "path", maximum=512)
-    parts = text.split("/")
-    forbidden = ("\\", ":", "?", "#", '"', "*", "<", ">", "|")
-    if any(char in text for char in forbidden) or unquote(text) != text:
-        raise RuntimeAuditError("E_PATH_ESCAPE", "noncanonical path")
-    if any(
-        ord(char) < 32
-        or 0x7F <= ord(char) <= 0x9F
-        or char
-        in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u200c\u200d\ufeff"
-        for char in text
-    ):
-        raise RuntimeAuditError("E_PATH_ESCAPE", "control characters in path")
-    if PureWindowsPath(text).drive or any(part in {"", ".", ".."} for part in parts):
-        raise RuntimeAuditError("E_PATH_ESCAPE", "path must be workspace-relative")
-    if any(part.endswith((" ", ".")) or _windows_reserved(part) for part in parts):
-        raise RuntimeAuditError("E_PATH_ESCAPE", "ambiguous Windows path")
-    return text
-
-
-def local_file(root: Path, value: object) -> Path:
-    """Resolve one regular workspace file while rejecting symlinks and Windows reparse points throughout."""
-    root = Path(root).resolve()
-    candidate = root
-    for part in relative_path(value).split("/"):
-        candidate = candidate / part
-        try:
-            info = candidate.lstat()
-        except OSError as exc:
-            raise RuntimeAuditError(
-                "E_SOURCE_MISSING", "regular file required"
-            ) from exc
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
-            raise RuntimeAuditError("E_PATH_ESCAPE", "linked evidence is not supported")
-    candidate.resolve().relative_to(root)
-    if not candidate.is_file():
-        raise RuntimeAuditError("E_SOURCE_MISSING", "regular file required")
-    return candidate
-
-
-def bound_bytes(root: Path, binding: dict) -> bytes:
-    """Read at most the evidence byte budget and verify its caller-supplied SHA-256 binding."""
+def bound_bytes(root: Path, binding: dict, limit: int = LIMIT) -> bytes:
+    """Read up to ``limit`` bytes and verify their SHA-256."""
     expected = require_digest(binding["sha256"], "sha256")
     path = local_file(root, binding["path"])
     with path.open("rb") as stream:
         before = path.stat()
-        raw = stream.read(LIMIT + 1)
+        raw = read_bounded(stream, limit)
         after = path.stat()
-    if len(raw) > LIMIT:
+    if len(raw) > limit:
         raise RuntimeAuditError("E_REPORT_SIZE", "evidence exceeds byte budget")
-    if (before.st_ino, before.st_size, before.st_mtime_ns) != (
-        after.st_ino,
-        after.st_size,
-        after.st_mtime_ns,
+    if (
+        _full_repository_stat_identity(before)[1:]
+        != _full_repository_stat_identity(after)[1:]
     ):
         raise RuntimeAuditError("E_INPUT_CHANGED", "evidence changed during read")
     if sha256_bytes(raw) != expected:
@@ -155,9 +122,33 @@ _GENERATED_FACTORY_PREFIXES = (
 )
 
 
+_LIVE_DIR = r"\.factory/live(?:-[0-9a-f]{24})?/"
+_LIVE_OPERATION = r"operation-[0-9]{20}-(?:[0-9a-f]{16}-)?[0-9a-f]{32}"
+
+
 def _generated_factory_path(name: str) -> bool:
+    from . import PRIVATE_MCP_PATH, is_governor_output
+
     return (
-        name in {".factory/candidate.diff", ".factory/native-worker-config.json"}
+        is_governor_output(name)
+        or PRIVATE_MCP_PATH.search(name) is not None
+        or LIVE_RECEIPT.fullmatch(name) is not None
+        or name
+        in {
+            ".factory/candidate.diff",
+            ".factory/native-worker-config.json",
+            ".factory/cache/security-sensors.v1.json",
+        }
+        or re.fullmatch(
+            _LIVE_DIR
+            + r"(?:(?:viewer(?:-builds)?|panel|fleet-counts|bridge-report)\.json|"
+            + r"context/[0-9a-f]{64}\.json|popup-[0-9]{1,5}\.once|"
+            + r"(?:(?:checks|context)/)?\.cf-live-[a-z0-9_]{8}\.tmp|"
+            + r"telemetry\.sqlite3(?:-wal|-shm|-journal)?|"
+            + rf"(?:viewer|recheck)\.lock|{_LIVE_OPERATION}\.(?:json|daily))",
+            name,
+        )
+        is not None
         or re.fullmatch(
             r"\.factory/operator/(manifest|authorization|trust)\.json", name
         )
@@ -167,35 +158,6 @@ def _generated_factory_path(name: str) -> bool:
     )
 
 
-LANGUAGES = {
-    "python": ".py .pyi",
-    "javascript": ".js .jsx .mjs .cjs",
-    "typescript": ".ts .tsx .mts .cts",
-    "java": ".java",
-    "kotlin": ".kt .kts",
-    "go": ".go",
-    "rust": ".rs",
-    "swift": ".swift",
-    "c": ".c .h",
-    "cpp": ".cpp .cc .cxx .hpp",
-    "csharp": ".cs",
-    "ruby": ".rb .erb .gemspec",
-    "php": ".php .phtml",
-    "shell": ".sh .bash .zsh",
-    "powershell": ".ps1 .psm1 .psd1",
-    "web": ".html .htm .vue .svelte .css .scss",
-    "configuration": ".json .jsonc .yml .yaml .toml .ini .cfg .xml .gradle .tf .tfvars .properties .csproj .props .targets .sln .slnx",
-    "dependency": ".lock .sum .dll",
-    "notebook": ".ipynb",
-    "data": ".md .rst .txt .adoc .csv .tsv .png .jpg .jpeg .gif .ico .webp .pdf .woff .woff2 .ttf .mp4 .wav .mp3",
-    "document-code": ".svg",
-}
-LANGUAGE_BY_SUFFIX = {
-    ext: lang for lang, group in LANGUAGES.items() for ext in group.split()
-}
-DEPENDENCY_BASENAMES = frozenset(
-    "requirements.txt poetry.lock uv.lock package-lock.json yarn.lock go.mod go.sum cargo.lock packages.config packages.lock.json".split()
-)
 # Exact native grammar to inventory identities; these are pattern-limited capabilities.
 SEMGREP_SOURCE_LANGUAGES = frozenset(
     {
@@ -216,26 +178,12 @@ SEMGREP_SOURCE_LANGUAGES = frozenset(
 
 
 def _git_names(root: Path, tracked: bool, *, ignored: bool = False) -> set[str]:
-    from .runtime_audit_process import run_bounded_command
-
-    with tempfile.TemporaryDirectory(prefix="factory-inventory-") as scratch:
-        output = Path(scratch) / "paths"
-        argv = ["git", "-c", "core.fsmonitor=false", "ls-files", "-z"]
-        argv += ["--cached"] if tracked else ["--others", "--exclude-standard"]
-        if ignored:
-            argv += ["--ignored"]
-        facts = run_bounded_command(argv, root, 30, Path(scratch), stdout_path=output)
-        if (
-            facts["exit_code"] != 0
-            or facts["output_limit_exceeded"]
-            or not facts["cleanup_confirmed"]
-        ):
-            raise RuntimeAuditError(
-                "E_INVENTORY_LIMIT", "Git inventory failed or exceeded bounds"
-            )
-        return set(output.read_bytes().decode("utf-8", errors="strict").split("\0")) - {
-            ""
-        }
+    try:
+        return git_inventory_names(root, tracked, ignored=ignored)
+    except OSError as exc:
+        raise RuntimeAuditError(
+            "E_INVENTORY_LIMIT", "Git inventory failed or exceeded bounds"
+        ) from exc
 
 
 def _git_paths(root: Path) -> list[str]:
@@ -245,53 +193,23 @@ def _git_paths(root: Path) -> list[str]:
     return sorted(tracked | (untracked - generated))
 
 
-def source_language(name: str, raw: bytes) -> str:
-    """Classify source paths and interpreter markers."""
-    path = Path(name)
-    suffix, base = path.suffix.lower(), path.name.lower()
-    if base in {"dockerfile", "makefile", "justfile", "procfile"}:
-        return "configuration"
-    if base in DEPENDENCY_BASENAMES:
-        return "dependency"
-    if raw.startswith(b"#!"):
-        first = raw.split(b"\n", 1)[0].lower()
-        for language, marker in (
-            ("python", b"python"),
-            ("javascript", b"node"),
-            ("shell", b"sh"),
-        ):
-            if marker in first:
-                return language
-        for marker in (b"ruby", b"php"):
-            if marker in first.replace(b"/", b" ").split():
-                return marker.decode()
-        return "unknown"
-    if base in {
-        "license",
-        "notice",
-        "authors",
-        "codeowners",
-        ".gitignore",
-        ".gitattributes",
-        ".dockerignore",
-        ".editorconfig",
-    }:
-        return "data"
-    return LANGUAGE_BY_SUFFIX.get(suffix, "ruby" if base == "gemfile" else "unknown")
-
-
 def _source_bytes(root: Path, name: str) -> tuple[bytes, int]:
     source = local_file(root, name)
     with source.open("rb") as stream:
         before = os.fstat(stream.fileno())
-        raw = stream.read(SOURCE_LIMIT + 1)
+        raw = read_bounded(stream, SOURCE_LIMIT)
         after = os.fstat(stream.fileno())
     current = local_file(root, name).stat()
 
-    def identity(value):
-        return value.st_ino, value.st_size, value.st_mtime_ns
-
-    if identity(before) != identity(after) or identity(after) != identity(current):
+    if (
+        len(
+            {
+                _full_repository_stat_identity(info)[1:]
+                for info in (before, after, current)
+            }
+        )
+        != 1
+    ):
         raise RuntimeAuditError("E_INPUT_CHANGED", "source changed during inventory")
     if len(raw) > SOURCE_LIMIT:
         raise RuntimeAuditError("E_SOURCE_SIZE", "source exceeds file byte budget")
@@ -448,11 +366,37 @@ def _inventory_candidate_file(
     return item
 
 
+def _local_state_policy(root: Path, name: str) -> bool:
+    if not name.endswith("/.gitignore"):
+        return False
+    from . import PRIVATE_MCP_RULES
+    from .ops_telemetry import (
+        LEGACY_LIVE_IGNORE,
+        LIVE_IGNORE,
+        _LOCAL_POLICIES,
+        _PRE_GOVERNOR_STATE,
+    )
+
+    expected = _LOCAL_POLICIES.get(name)
+    legacy = _PRE_GOVERNOR_STATE if name == ".factory/.gitignore" else None
+    if re.fullmatch(_LIVE_DIR + r"\.gitignore", name):
+        expected, legacy = LIVE_IGNORE, LEGACY_LIVE_IGNORE
+    if expected is None:
+        return False
+    with local_file(root, name).open("rb") as stream:
+        actual = stream.read(len(expected) + len(PRIVATE_MCP_RULES) + 1)
+        if name == ".factory/.gitignore" and actual.endswith(PRIVATE_MCP_RULES):
+            actual = actual.removesuffix(PRIVATE_MCP_RULES)
+            if actual in (b"/.gitignore\n", b"/setup-state.json\n/.gitignore\n"):
+                return True
+        return actual in (expected, legacy)
+
+
 def _ignored_names(root: Path) -> list[str]:
     return sorted(
         name
         for name in _git_names(root, False, ignored=True)
-        if not _generated_factory_path(name)
+        if not _generated_factory_path(name) and not _local_state_policy(root, name)
     )
 
 
@@ -590,7 +534,7 @@ def read_run_json(directory: Path, name: str) -> dict:
     """Read bounded local run evidence and verify its integrity digest."""
     source = local_file(directory, name)
     with source.open("rb") as stream:
-        raw = stream.read(LIMIT + 1)
+        raw = read_bounded(stream, LIMIT)
     value = strict_json(raw)
     expected = value.pop("sha256", None)
     if expected != digest(value):
@@ -658,7 +602,7 @@ def _full_repository_scanner_file_identity(package: Path, source: Path) -> dict:
     try:
         with source.open("rb") as stream:
             before = os.fstat(stream.fileno())
-            raw = stream.read(LIMIT + 1)
+            raw = read_bounded(stream, LIMIT)
             after = os.fstat(stream.fileno())
         current = source.stat()
     except OSError as exc:
@@ -780,7 +724,7 @@ def _full_repository_configuration_binding(root: Path, name: str) -> dict:
         }
     with path.open("rb") as stream:
         before = os.fstat(stream.fileno())
-        raw = stream.read(LIMIT + 1)
+        raw = read_bounded(stream, LIMIT)
         after = os.fstat(stream.fileno())
     current = local_file(root, name).stat()
     if not (
@@ -831,7 +775,6 @@ def _full_repository_runtime_epoch(
     )
     # Owned profile helpers retain their live binding in the resume-cache identity.
     from . import runtime_audit_integrity as workspace_engine
-    from . import repository_checkpoint_audit as checkpoint_admission
 
     full_repository_workspace_scan_batch = (
         workspace_engine.full_repository_workspace_scan_batch
@@ -931,12 +874,9 @@ def _full_repository_regular_inventory_row(root: Path, name: str) -> dict:
         after = os.fstat(stream.fileno())
     current = local_file(root, name).stat()
 
-    def identity(item):
-        return item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns
-
     if (
-        identity(before) != identity(after)
-        or identity(after) != identity(current)
+        len({_full_repository_stat_identity(info) for info in (before, after, current)})
+        != 1
         or size != current.st_size
     ):
         raise RuntimeAuditError("E_INPUT_CHANGED", "source changed during inventory")
@@ -1115,24 +1055,16 @@ def _full_repository_scan_digest(
     return digest(payload)
 
 
-def _full_repository_generation(
-    root: Path, audit, context_profile="isolated-v1", defect_policy="legacy-v1"
-) -> dict:
-    root = Path(root).resolve()
-    files = audit._security_source_files(root)
-    inventory = _full_repository_inventory(root, files)
-    patterns, frame, collection_incomplete = _full_repository_profile_configuration(
-        root, audit, context_profile, files
-    )
+def _full_repository_config_identity(
+    patterns, frame, context_profile, source_retention_limit_bytes, defect_policy
+):
     config_identity = {
         "collection": patterns,
         "frame": frame,
         "tenant_reads": [],
         "oracle_context": None,
     }
-    source_retention_limit_bytes = audit.DEFAULT_ORACLE_SOURCE_RETENTION_BYTES
     if context_profile == FULL_REPOSITORY_CONTEXT_PROFILE:
-        source_retention_limit_bytes = FULL_REPOSITORY_WORKSPACE_SOURCE_RETENTION_LIMIT
         config_identity["context_profile"] = FULL_REPOSITORY_CONTEXT_PROFILE
         config_identity["context_profile_schema"] = FULL_REPOSITORY_CONTEXT_SCHEMA
         config_identity["source_retention_limit_bytes"] = source_retention_limit_bytes
@@ -1149,6 +1081,26 @@ def _full_repository_generation(
             "policy_sha256": policy["policy_sha256"],
             "finding_tier_policy_sha256": primitive.finding_tier_policy_sha256(),
         }
+    return config_identity
+
+
+def _full_repository_generation(
+    root: Path, audit, context_profile="isolated-v1", defect_policy="legacy-v1"
+) -> dict:
+    root = Path(root).resolve()
+    files = audit._security_source_files(root)
+    inventory = _full_repository_inventory(root, files)
+    patterns, frame, collection_incomplete = _full_repository_profile_configuration(
+        root, audit, context_profile, files
+    )
+    source_retention_limit_bytes = (
+        FULL_REPOSITORY_WORKSPACE_SOURCE_RETENTION_LIMIT
+        if context_profile == FULL_REPOSITORY_CONTEXT_PROFILE
+        else audit.DEFAULT_ORACLE_SOURCE_RETENTION_BYTES
+    )
+    config_identity = _full_repository_config_identity(
+        patterns, frame, context_profile, source_retention_limit_bytes, defect_policy
+    )
     configuration = digest(config_identity)
     source_configuration = digest(frame["candidates"])
     scanner, inventory_hash = _full_repository_scanner_identity(), digest(inventory)
@@ -1327,28 +1279,15 @@ def _full_repository_verify_generation(generation: dict, audit) -> None:
     patterns, frame, _collection_incomplete = _full_repository_profile_configuration(
         root, audit, generation["context_profile"], files
     )
-    config_identity = {
-        "collection": patterns,
-        "frame": frame,
-        "tenant_reads": [],
-        "oracle_context": None,
-    }
-    if generation["context_profile"] == FULL_REPOSITORY_CONTEXT_PROFILE:
-        config_identity["source_retention_limit_bytes"] = generation[
-            "source_retention_limit_bytes"
-        ]
-        config_identity["context_profile"] = FULL_REPOSITORY_CONTEXT_PROFILE
-        config_identity["context_profile_schema"] = FULL_REPOSITORY_CONTEXT_SCHEMA
-    if generation.get("defect_policy") == "trusted-core-v1":
-        from . import primitive_observation_binding as primitive
-
-        policy = primitive._trusted_core_policy_result()
-        config_identity["defect_policy"] = {
-            "policy_id": generation["defect_policy"],
-            "policy_sha256": policy["policy_sha256"],
-            "finding_tier_policy_sha256": primitive.finding_tier_policy_sha256(),
-        }
-    configuration = digest(config_identity)
+    configuration = digest(
+        _full_repository_config_identity(
+            patterns,
+            frame,
+            generation["context_profile"],
+            expected_retention_limit,
+            generation.get("defect_policy"),
+        )
+    )
     if (
         files != generation["files"]
         or inventory != generation["inventory"]
@@ -1591,15 +1530,8 @@ def full_repository_scan(
 if __name__ == "__main__":
     raise SystemExit(importlib.import_module(".deep_audit", __package__).adapter_main())
 
-_MOVED_EXPORT_MODULES = {
-    "contract": "deep_audit_contract",
-    "sarif": "deep_audit_sarif",
-    "attestation": "deep_audit_attestation",
-    "loop": "deep_audit_loop",
-    "deep_audit": "deep_audit",
-}
 _MOVED_EXPORTS = {
-    "contract": frozenset(
+    "deep_audit_contract": frozenset(
         """
         _FACTORY_CODEQL_QUERIES
         _adapter_argv_shape
@@ -1667,7 +1599,7 @@ _MOVED_EXPORTS = {
         verify_codeql_query_selection
         """.split()
     ),
-    "sarif": frozenset(
+    "deep_audit_sarif": frozenset(
         """
         _ZAP_TRACE_BOOTSTRAP
         _challenge_source_uri
@@ -1752,7 +1684,7 @@ _MOVED_EXPORTS = {
         zap_validate_source_trace
         """.split()
     ),
-    "attestation": frozenset(
+    "deep_audit_attestation": frozenset(
         """
         _atheris_challenge_retained_budget
         _attach_gitleaks_ledger
@@ -1835,7 +1767,7 @@ _MOVED_EXPORTS = {
         verify_trivy_rule_execution
         """.split()
     ),
-    "loop": frozenset(
+    "deep_audit_loop": frozenset(
         """
         _atheris_challenge_command
         _atheris_challenge_control
@@ -1988,8 +1920,6 @@ _MOVED_EXPORTS = {
 def __getattr__(name: str):
     for owner, exports in _MOVED_EXPORTS.items():
         if name in exports:
-            module = importlib.import_module(
-                f".{_MOVED_EXPORT_MODULES[owner]}", __package__
-            )
+            module = importlib.import_module(f".{owner}", __package__)
             return getattr(module, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

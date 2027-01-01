@@ -1,0 +1,22 @@
+{
+  "checks": [
+    {
+      "name": "empty_report_refused",
+      "kind": "python",
+      "run": "from factoryline.entitlement_http_server import _billing_transaction\nfrom types import SimpleNamespace\ncode,body=_billing_transaction(None,'/report',SimpleNamespace(sandbox=False),{})\nassert code==400 and body=={'error':'invalid_request'}\nprint(\"ISOLATED\")\n",
+      "expect_exit": 0,
+      "expect_stdout": "ISOLATED",
+      "timeout_s": 10,
+      "must_fail_on_stub": true
+    },
+    {
+      "name": "tip_cannot_deliver",
+      "kind": "python",
+      "run": "from factoryline.entitlement_http_server import _billing_transaction\nimport os\nos.environ['CF_REPORT_LINK_ID']='plink_report'\nevent={'type':'checkout.session.completed','created':1,'data':{'object':{'mode':'payment','payment_link':'plink_tip','payment_intent':'pi_tip','payment_status':'paid','currency':'usd','amount_total':2900}}}\ncode,body=_billing_transaction(None,'/stripe-webhook',None,event)\nassert code==200 and body['handled'] is False\nfrom types import SimpleNamespace\nclass Orders:\n    def execute(self, sql, args):\n        assert args[0].startswith('report:') and args[1].startswith('report:')\n        assert 'ON CONFLICT' in sql\nobj=event['data']['object']\nobj.update(payment_link='plink_report',id='cs_test_'+'a'*32,customer_details={'email':'buyer@example.test'})\ncode,body=_billing_transaction(Orders(),'/stripe-webhook',SimpleNamespace(sandbox=True),event)\nassert code==200 and body['handled'] is True\nprint(\"ISOLATED\")\n",
+      "expect_exit": 0,
+      "expect_stdout": "ISOLATED",
+      "timeout_s": 10,
+      "must_fail_on_stub": true
+    }
+  ]
+}
