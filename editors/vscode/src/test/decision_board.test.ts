@@ -49,6 +49,7 @@ test("verify binds the decision to the current feature, exit and v2 report", () 
   const clean = { state: "OBSERVED" as const, exitCode: 0, stdout: JSON.stringify({...report, shippable: true, blockers: []}) };
   assert.equal(featureOutcome("verify", "ship", clean)?.success, true);
   assert.equal(featureOutcome("verify", "ship", {...clean, stdout: failure.stdout}), undefined);
+  assert.equal(featureOutcome("verify", "ship", {...clean, stdout: JSON.stringify({...report, shippable: true})}), undefined);
 });
 
 test("only a real halted assembly offers a decision, never a pause or dry run", () => {
@@ -58,4 +59,10 @@ test("only a real halted assembly offers a decision, never a pause or dry run", 
   assert.equal(featureOutcome("assemble", "ship", { ...failure, stdout: JSON.stringify({...report, dry_run: true}) }), undefined);
   assert.equal(featureOutcome("assemble", "ship", { ...failure, exitCode: 3 }), undefined);
   assert.equal(featureOutcome("assemble", "ship", { ...failure, stdout: JSON.stringify({...report, status: "waiting_for_human"}) }), undefined);
+  const done = { ...report, status: "completed", halted_at: undefined };
+  const clean = { state: "OBSERVED" as const, exitCode: 0, stdout: JSON.stringify(done) };
+  assert.equal(featureOutcome("assemble", "ship", clean)?.success, true);
+  for (const invalid of [{ run_id: " " }, { halted_at: "check" }, { blocking_findings: 3 }]) {
+    assert.equal(featureOutcome("assemble", "ship", { ...clean, stdout: JSON.stringify({...done, ...invalid}) }), undefined);
+  }
 });
