@@ -449,12 +449,112 @@ def test_junie_inventory_follows_registered_extensions_and_keeps_specific_labels
         "tools/parse_gradle_log.kts": "kotlin",
         "settings.GRADLE.KTS": "gradle_kotlin",
         "tools/build.kts": "kotlin",
+        "types/price.PYI": "python",
+        "web/checkout.htm": "html",
         "objc/main.mm": "objc",
         "src.php/README": "other",
         ".ts": "other",
         "pkg/main.unknown": "other",
     }.items():
         assert _language(path) == label
+
+
+def test_junie_inventory_matches_first_proof_filename_hints(tmp_path, monkeypatch):
+    import shutil
+
+    from factoryline.adoption import first_proof_survey
+    from factoryline.cli_ide import _proof_routes
+    from factoryline.junie_review import _PathInventory
+
+    hints = {
+        "JavaScript/TypeScript": [
+            f"cart.{kind}.{ext}"
+            for kind in ("test", "spec")
+            for ext in ("js", "jsx", "cjs", "mjs", "ts", "tsx", "cts", "mts")
+        ]
+        + ["upper.SPEC.TS"],
+        "C": ["bill_test.c"],
+        "C++": ["bill_test.cxx", "BillTest.cpp"],
+        "Go": ["bill_test.go"],
+        "Java": ["BillTest.java", "BillTests.java"],
+        "Kotlin": ["BillTest.kt", "BillTests.kt"],
+        "PHP": ["BillTest.php"],
+        "Ruby": ["bill_test.rb", "bill_spec.rb"],
+        "Rust": ["tests.rs", "tests/bill.rs"],
+        "Swift": ["BillTest.swift", "BillTests.swift"],
+    }
+    tests = ["test_bill.py", *(path for group in hints.values() for path in group)]
+    paths = tests + [
+        "Contest.java",
+        "Latest.kt",
+        "Latest.swift",
+        "contest.php",
+        "cart.spec.mts.map",
+        "cart.go",
+        "cart.rs",
+        "spec",
+    ]
+    for path in paths:
+        file = tmp_path / path
+        file.parent.mkdir(exist_ok=True)
+        file.write_text("not executable", encoding="utf-8")
+    assert _PathInventory(paths).tests == tests
+    survey = first_proof_survey(tmp_path, inspect_tests=False)
+    assert survey["python_test_files"] == 1
+    assert survey["other_language_test_files"] == {
+        language: len(names) for language, names in hints.items()
+    }
+    monkeypatch.setattr(shutil, "which", lambda tool: "/php" if tool == "php" else None)
+    routes = {row["language"]: row for row in _proof_routes(survey)}
+    assert set(routes) == set(hints)
+    assert all(row["status"] == "MANIFEST_REQUIRED" for row in routes.values())
+    assert routes["PHP"]["tool"] == "phpunit"
+    assert routes["PHP"]["on_path"] is False
+
+
+def test_junie_inventory_reports_test_hints_without_promoting_evidence(
+    tmp_path, monkeypatch
+):
+    from factoryline import junie_review as review
+
+    _git_project(tmp_path)
+    paths = [
+        "BillTests.cs",
+        "Contest.cs",
+        "cart_test.sh",
+        "bill.Tests.ps1",
+        "store_test.go",
+        "store.go",
+        "cart.spec.mts",
+        "store.pyi",
+    ]
+    for path in paths:
+        (tmp_path / path).touch()
+    monkeypatch.setattr(
+        review, "_public_benchmark_measurement", lambda: {"state": "NOT_RUN"}
+    )
+    request = {"source": "jetbrains_active_changelist", "changed_paths": paths}
+    report = build_junie_review(tmp_path, request)
+    candidate = report["measurements"]["candidate"]
+    assert candidate["python_path_count"] == 1
+    assert candidate["non_python_path_count"] == len(paths) - 1
+    assert candidate["test_path_count"] == 5
+    assert candidate["test_language_path_counts"] == {
+        "csharp": 1,
+        "shell": 2,
+        "go": 1,
+        "typescript": 1,
+    }
+    assert report["evidence_state"] == "INCOMPLETE"
+    inventory = review._PathInventory(
+        [row["path"] for row in report["changed_files"]], workspace=tmp_path
+    )
+    review._check_report_inventory(report, inventory)
+    for key, bad in (("test_path_count", 6), ("test_language_path_counts", {"go": 5})):
+        with monkeypatch.context() as patch:
+            patch.setitem(candidate, key, bad)
+            with pytest.raises(JunieReviewError, match="language counts"):
+                review._check_report_inventory(report, inventory)
 
 
 def test_junie_inventory_uses_existing_bytes_for_extensionless_labels(

@@ -21,7 +21,7 @@ from .audit_taxonomy import (
 )
 from .benchmark_lab import run_public_benchmark
 from .protocol import polyglot_language
-from .runtime_coverage import read_runtime_coverage_report
+from .runtime_coverage import proof_test_language, read_runtime_coverage_report
 from . import canonical_sha as _hash
 
 
@@ -681,6 +681,7 @@ def _coverage_details(
 
 _REVIEW_SUFFIXES = {
     ".py": "python",
+    ".pyi": "python",
     ".c": "c",
     ".h": "c_header",
     ".m": "objc",
@@ -696,6 +697,7 @@ _REVIEW_SUFFIXES = {
     ".vue": "vue",
     ".svelte": "svelte",
     ".html": "html",
+    ".htm": "html",
     ".css": "css",
     ".scss": "css",
     ".less": "css",
@@ -769,7 +771,9 @@ class _PathInventory:
             for path, file in files.items()
         }
         self.tests = [
-            path for path in paths if _is_test_path(self.names[path], self.parts[path])
+            path
+            for path, file in files.items()
+            if _is_test_path(file, self.parts[path])
         ]
         self.sources = [
             path for path in paths if self.languages[path] in _SOURCE_LANGUAGES
@@ -850,6 +854,9 @@ def _measurements(
             "language_path_counts": dict(sorted(language_counts.items())),
             "source_path_count": len(source_paths),
             "test_path_count": len(test_paths),
+            "test_language_path_counts": dict(
+                sorted(Counter(inventory.languages[p] for p in test_paths).items())
+            ),
             "dependency_manifest_or_lock_path_count": len(dependency_paths),
             "configuration_or_infrastructure_path_count": len(configuration_paths),
             "unclassified_path_count": unclassified_path_count,
@@ -933,7 +940,7 @@ def _measurements(
                 else "COMPLETE_BY_EXTENSION",
                 0 if unclassified_path_count else len(paths),
                 len(paths),
-                "Files with unrecognized extensions are counted as unclassified; no binary/content sniffing is performed.",
+                "Language hints use filenames and supported interpreter lines on extensionless scripts. Unknown paths remain unclassified.",
                 "Classify each unrecognized path as source, generated, binary, data, or documentation and assign applicable audit lanes.",
             ),
             "runtime_statement_coverage": _evidence_measure(
@@ -1215,13 +1222,19 @@ def _aggregate_runtime_measure(
     }
 
 
-def _is_test_path(filename: str, lowered: tuple[str, ...]) -> bool:
+def _is_test_path(file: PurePosixPath, lowered: tuple[str, ...]) -> bool:
+    filename = lowered[-1]
     return (
-        any(part in {"test", "tests", "spec", "specs", "__tests__"} for part in lowered)
+        any(
+            part in {"test", "tests", "spec", "specs", "__tests__"}
+            for part in lowered[:-1]
+        )
         or filename.startswith(("test_", "spec_"))
         or filename.endswith(
-            ("_test.py", ".test.js", ".test.ts", ".spec.js", ".spec.ts")
+            ("_test.py", "_test.sh", "_test.bash", "_test.zsh", ".tests.ps1")
         )
+        or file.name.endswith(("Test.cs", "Tests.cs"))
+        or proof_test_language(file.name) is not None
     )
 
 
@@ -1417,6 +1430,9 @@ def _check_report_inventory(report: dict[str, Any], inventory: _PathInventory) -
         or candidate["language_path_counts"]
         != dict(Counter(inventory.languages.values()))
         or candidate["source_path_count"] != len(inventory.sources)
+        or candidate["test_path_count"] != len(inventory.tests)
+        or candidate["test_language_path_counts"]
+        != dict(Counter(inventory.languages[p] for p in inventory.tests))
     ):
         raise JunieReviewError(
             "Report files or language counts changed during review.",

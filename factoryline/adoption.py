@@ -119,6 +119,10 @@ from .repo_scan_lanes import (
     project_readiness as project_readiness,
     scan_gate as scan_gate,
 )
+from .runtime_coverage import (
+    FIRST_PROOF_OTHER_TEST_PATTERNS as FIRST_PROOF_OTHER_TEST_PATTERNS,
+    proof_test_language,
+)
 from . import is_sha256_hex, sha256_hex
 from .contract import write_atomic_json
 
@@ -1821,6 +1825,7 @@ def _first_proof_inventory(root: Path, test=None, *, sources=None, changed=None)
             sources.update(
                 LANGUAGE_BY_SUFFIX.get(Path(n).suffix.lower()) for n in names
             )
+        folder_name = os.path.basename(folder)
         for name in sorted(names):
             if name.endswith(".py") and (
                 name.startswith("test_") or name.endswith("_test.py")
@@ -1841,8 +1846,8 @@ def _first_proof_inventory(root: Path, test=None, *, sources=None, changed=None)
                     preferred.append(path)
                 elif len(files) < FIRST_PROOF_MAX_TEST_FILES:
                     files.append(path)
-            elif name.endswith(_PROOF_HINT_SUFFIXES):
-                _count_proof_hint(counts, folder, name)
+            elif language := proof_test_language(name, folder_name):
+                counts[language] += 1
     files = (preferred + files)[:FIRST_PROOF_MAX_TEST_FILES]
     return files, {
         "python_test_files": len(files),
@@ -1850,15 +1855,6 @@ def _first_proof_inventory(root: Path, test=None, *, sources=None, changed=None)
         "unreadable_directories": errors["unreadable"],
         "other_language_test_files": dict(sorted(counts.items())),
     }
-
-
-def _count_proof_hint(counts, folder, name):
-    for language, suffixes in FIRST_PROOF_OTHER_TEST_PATTERNS.items():
-        if name.endswith(suffixes):
-            counts[language] += 1
-            return
-    if name.endswith(".rs") and (name == "tests.rs" or Path(folder).name == "tests"):
-        counts["Rust"] += 1
 
 
 def _first_proof_bases(root: Path, test_path: Path) -> list[Path]:
@@ -2248,37 +2244,6 @@ def _proof_selection(root, changed=None, test=None):
     remaining = FIRST_PROOF_MAX_CANDIDATES - len(primary)
     primary.extend(sorted(repeats, key=_first_proof_rank)[:remaining])
     return primary, survey
-
-
-FIRST_PROOF_OTHER_TEST_PATTERNS = {
-    "JavaScript/TypeScript": (
-        ".test.js",
-        ".test.ts",
-        ".spec.js",
-        ".spec.ts",
-        ".test.tsx",
-        ".spec.tsx",
-        ".test.jsx",
-        ".test.mjs",
-        ".spec.mjs",
-        ".spec.jsx",
-        ".test.cjs",
-        ".spec.cjs",
-    ),
-    "C": ("_test.c", "Test.c"),
-    "C++": ("_test.cpp", "Test.cpp", "_test.cc", "_test.cxx"),
-    "Go": ("_test.go",),
-    "Java": ("Test.java", "Tests.java"),
-    "Ruby": ("_spec.rb", "_test.rb"),
-    "PHP": ("Test.php",),
-    "Kotlin": ("Test.kt", "Tests.kt"),
-    "Swift": ("Tests.swift", "Test.swift"),
-}
-
-
-_PROOF_HINT_SUFFIXES = tuple(
-    suffix for group in FIRST_PROOF_OTHER_TEST_PATTERNS.values() for suffix in group
-) + (".rs",)
 
 
 def _first_proof_matches(nodeid: str, wanted: str) -> bool:
