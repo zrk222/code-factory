@@ -249,3 +249,16 @@ def audit_files(
 def exit_code(state: str) -> int:
     """Exit status for a file-audit state."""
     return _STATE_EXIT.get(str(state), 2)
+
+
+def cli_audit_files(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
+    """`redteam audit-files` entry: run the audit and map its state to a code."""
+    res = audit_files(
+        workspace,
+        args.paths,
+        adapter=args.adapter,
+        timeout=args.timeout,
+        sarif=args.sarif,
+        max_files=args.max_files,
+    )
+    return res, exit_code(res.get("state", ""))

@@ -419,3 +419,20 @@ def deep_scan(
 def exit_code(state: str) -> int:
     """Exit status for a deep-scan state."""
     return _STATE_EXIT.get(str(state), 2)
+
+
+def cli_deep_scan(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
+    """`redteam deep-scan` entry: run the profile and map its state to a code."""
+    res = deep_scan(
+        workspace,
+        args.target,
+        profile=args.profile,
+        engagement_name=args.engagement_name,
+        token=args.token,
+        url=args.url,
+        timeout=args.timeout,
+        allow_remote=args.allow_remote,
+        max_wait=args.max_wait,
+        save=args.save,
+    )
+    return res, exit_code(res.get("state", ""))
