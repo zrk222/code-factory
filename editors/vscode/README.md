@@ -1,6 +1,14 @@
 # FactoryLine for VS Code
 
-Open one finding beside your code, then recheck the repair. For larger reviews, follow a diff through Live and use the companion CLI to assemble a feature against its acceptance criteria.
+**Review one edit in VS Code or a compatible Open VSX client.**
+[Try the browser example](https://zrk222.github.io/code-factory/playground/#first-proof) or open a trusted local project.
+
+1. Install the CLI separately with `uv tool install --python 3.11 factoryline-code-factory`.
+   Check `factory --version` in the editor terminal. Set `factoryline.command` if the editor cannot find it.
+2. Open a saved Python file. In the Command Palette choose **FactoryLine: Scan Current File**.
+   This static check sees only that file. Inspect any finding at its source, save the repair and repeat the check.
+3. To challenge a test, open a supported test file and choose **FactoryLine: Prove a Test Can Fail**.
+   Pick a test and review the two commands in the draft before running them.
 
 **Lower API costs with shorter reports.** On one Codex installation, 1,590 briefs
 contained **59,939,119 fewer tokens** than full reports. At $2 per million
@@ -23,25 +31,16 @@ Start at the highlighted line, inspect the evidence, then recheck the
 repair. See how the companion tools connect a requirement to a challenged
 test, a compiled rule, a design review and mobile build evidence.
 
-**See the code, the finding, and the evidence together.** FactoryLine 2.1.6
-pairs with Code Factory core 0.56.7. Install the CLI separately from the
-[signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.56.7)
-or PyPI, then configure the native workers you need.
+**See the code, the finding, and the evidence together.**
+Code Factory core 0.56.8 is available on [PyPI](https://pypi.org/project/factoryline-code-factory/0.56.8/).
+For offline setup, use the [release files](https://github.com/zrk222/code-factory/releases/tag/v0.56.8)
+and configure the native workers you need.
 
-Code Factory core 0.56.8 is a release candidate. The bundle linked above
-contains the published 0.56.7 CLI.
-
-Use **FactoryLine: Scan Current File** for supported single-file static checks,
-or **FactoryLine: Run CF + ForgeLine Audits** to start a broader review. Open
+For a broader review, run `factory scan --root .` from the project or choose
+**FactoryLine: Run CF + ForgeLine Audits** with ForgeLine installed. Open
 findings at their source and inspect what was checked before deciding what to
 repair. [Review coverage and benchmark evidence](https://github.com/zrk222/code-factory/blob/main/docs/RECALL_PRECISION.md).
-
-**Run First Proof** is a setup demonstration that checks the local
-CLI; it does not assess repository code. For a repository assessment, run
-`factory scan --root .` from the workspace, then review each result's coverage
-and evidence state before deciding what to accept. Missing or unbound evidence
-stays incomplete; these bounded checks do not claim exhaustive detection or
-measured accuracy.
+Check for missing evidence even when there are no findings.
 
 In a trusted local workspace, a verified blocked scan or check can open
 **Factory Live Activity** beside your code. If the editor misses a finish
@@ -109,9 +108,8 @@ agent message. It never uploads your workspace, code, or receipts.
 
 ## The proof path, in three moves
 
-1. **Check local setup.** Run `factory first-proof --root .` for a setup
-   demonstration. It does not assess repository code; use `factory scan --root .`
-   for a repository assessment.
+1. **Check local setup.** Run `factory --version` to confirm the CLI is available.
+   Use `factory first-proof --discover` to see supported tests and tools without running project tests.
 2. **Make the handoff inspectable.** If Junie, Copilot, CodeRabbit, Devin,
    Eve, Grok Build, or another agent supplied work, Agent Proof Bridge records
    the local before/after artifacts, sealed scope, checkpoints, and Oracle
@@ -130,7 +128,7 @@ see what it actually proves.
 **Review source evidence before accepting a change.** Run
 `factory scan --root .` for a repository assessment, then inspect the supported
 findings and coverage in **FactoryLine Evidence** or **Graph Ops**. Use
-`factory first-proof --root .` only as the local setup demonstration. The
+`factory first-proof` for the built-in example. It intentionally exits 1 when the sample test misses the break. The
 extension never calls a starter production-ready by itself.
 
 **Code Factory CLI:** the Python CLI is released separately from this
@@ -248,8 +246,8 @@ teams and enterprises, it is repeatable evidence with explicit human authority.
 Install the Code Factory CLI first:
 
 ```powershell
-pip install factoryline-code-factory
-factory first-proof --root .
+uv tool install --python 3.11 factoryline-code-factory
+factory --version
 factory scan --root .
 ```
 

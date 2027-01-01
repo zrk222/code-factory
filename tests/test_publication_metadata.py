@@ -408,7 +408,7 @@ def test_public_ctas_are_outcome_led_and_preserve_proof_boundaries():
     assert "Founding Proof Pro at $5.95" not in concise_readme
     assert (
         vscode_package["description"]
-        == "Review AI-assisted changes with source-bound findings and evidence from Code Factory."
+        == "Review AI edits beside your code. Scan a Python file, open findings at their source and recheck fixes with the local Code Factory CLI."
     )
     assert {
         "mvp",
@@ -419,6 +419,17 @@ def test_public_ctas_are_outcome_led_and_preserve_proof_boundaries():
         "design-review",
         "ui-quality",
     }.issubset(vscode_package["keywords"])
+    assert {"code review", "test quality", "static analysis", "python"}.issubset(
+        vscode_package["keywords"]
+    )
+    for title in (
+        "FactoryLine: Scan Current File",
+        "FactoryLine: Prove a Test Can Fail",
+    ):
+        assert title in vscode_readme.split("## VS Code", 1)[0]
+        assert title in {
+            item["title"] for item in vscode_package["contributes"]["commands"]
+        }
     assert "See the code, the finding, and the evidence together." in vscode_readme
     assert "inspect what was checked before deciding what to repair" in " ".join(
         vscode_readme.split()
@@ -1642,6 +1653,11 @@ def test_jetbrains_listing_is_outcome_led_and_first_proof_is_discoverable():
     assert description is not None
     description = description.group(1)
     assert "Review AI changes with evidence in view" in description
+    assert "Review AI code changes before you merge." in description
+    assert "Android Studio" in description
+    for action in ("Review Current Diff", "Review This File"):
+        assert action in description
+        assert f'text="{action}"' in plugin_xml
     assert "FactoryLine is free." in description
     assert latest_changelog_version == plugin_version
     assert f"Local evidence in {plugin_version}" in description

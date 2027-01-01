@@ -3,9 +3,13 @@
     <name>FactoryLine AI Proof</name>
     <vendor email="rkatz22@gmail.com" url="https://github.com/zrk222/code-factory">FactoryLine</vendor>
     <description><![CDATA[
+<p><strong>Review AI code changes before you merge.</strong></p>
+<p>In Android Studio, PyCharm or IntelliJ IDEA, open a Git diff and review the test evidence for your changes. See which checks still need attention. FactoryLine AI Proof connects your IDE to the free local Code Factory CLI.</p>
+<h3>Review a change in Android Studio</h3>
+<p>Suppose a Kotlin edit changes when a checkout button becomes available. Choose <strong>Tools → FactoryLine → Review Current Diff</strong>. Look for evidence tied to the changed file. If the new behavior is untested, add a test at the boundary, run it with your project tools and review the change again.</p>
+<p>Choose <strong>Review This File</strong> to focus on the open file. Keep your Gradle and device tests in the release process.</p>
+<p><a href="https://zrk222.github.io/code-factory/playground/#first-proof">Try the sample in your browser</a> · <a href="https://github.com/zrk222/code-factory/blob/main/editors/intellij/README.md#install">Install the CLI and plugin</a></p>
 <h3>Review AI changes with evidence in view</h3>
-<p>FactoryLine connects code changes, audit findings, tests, and repair candidates to local, source-bound receipts.</p>
-<p>Start with a single failing check or review a Change List before handing it back to your team. Run feature Assembly through the companion CLI.</p>
 <p><a href="https://github.com/zrk222/code-factory#10-reasons-for-beginners">10 reasons for beginners</a> · <a href="https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers">10 reasons for senior engineers</a></p>
 <h4>Local evidence in 2.1.6</h4>
 <p>Hand Junie the verdict first. In a <a href="https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session">three-report CLI sample</a>, CF briefs used 35,253 fewer input tokens (36,124 to 871) and kept all three verdicts.</p>

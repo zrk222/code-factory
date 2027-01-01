@@ -2,6 +2,11 @@
 
 Code Factory exposes the same local proof state through two complementary, read-only surfaces.
 
+**Try one handoff.** After a local staged check, ask which files the receipt covers
+and which check is missing. Compare the answer with the current change. If the
+files changed, rerun the local check before reusing the brief. Preview any
+shared text and leave out private paths, code and credentials.
+
 ## Ten-second value
 
 - **MCP:** an IDE or coding agent can inspect verified local facts through the existing stdio server.
