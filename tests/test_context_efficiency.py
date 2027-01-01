@@ -9477,13 +9477,9 @@ def test_zero_pickle_real_spawn_and_budget(tmp_path, monkeypatch):
     assert ras._WORKER_READER is None
 
 
-def _replica_capacity():
-    from factoryline import worker_budget
-
-    return worker_budget._SCAN_REPLICA_BYTES
-
-
 def test_bounded_spawn_keeps_one_replica_per_reserved_slot(monkeypatch):
+    from pkgutil import resolve_name
+
     from factoryline import worker_budget as budget
 
     monkeypatch.setattr(budget, "_SPAWN_POOL", None)
@@ -9492,8 +9488,13 @@ def test_bounded_spawn_keeps_one_replica_per_reserved_slot(monkeypatch):
     try:
         pool = budget.persistent_spawn_pool(1)
         assert pool._max_workers == 1
-        assert pool.submit(_replica_capacity).result(timeout=15) == 6
-        assert _replica_capacity() == 0
+        # The spawn initializer already imported the budget module. Avoid
+        # importing the entire pytest module again to read one child value.
+        probe = pool.submit(
+            resolve_name, "factoryline.worker_budget:_SCAN_REPLICA_BYTES"
+        )
+        assert probe.result(timeout=15) == 6
+        assert budget._SCAN_REPLICA_BYTES == 0
     finally:
         budget.retire_spawn_pool()
         budget._SCAN_STATS.reset(token)
