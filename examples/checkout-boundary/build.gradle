@@ -1,0 +1,14 @@
+plugins {
+    id 'org.jetbrains.kotlin.jvm' version '1.9.25'
+}
+
+repositories { mavenCentral() }
+
+kotlin { jvmToolchain(17) }
+
+test {
+    useJUnit()
+    testLogging { events 'passed', 'failed', 'skipped' }
+}
+
+dependencies { testImplementation 'junit:junit:4.13.2' }
