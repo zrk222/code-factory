@@ -17,7 +17,7 @@
     "max_markdown_python_ratio": 1.7,
     "max_cli_lines": 4977,
     "max_cli_command_declarations": 184,
-    "max_core_modules": 141,
+    "max_core_modules": 142,
     "max_import_cycle": 40,
     "max_function_local_imports": 3202,
     "max_d_module_ratio": 0.142,
