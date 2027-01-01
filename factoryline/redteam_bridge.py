@@ -602,6 +602,7 @@ _SUBCOMMANDS = (
     ("jobs", "list recent RED-TEAM worker jobs for this key"),
     ("report", "fetch a finished job_report Assurance Brief (optionally polling)"),
     ("drop-zone", "show the RED-TEAM worker Markdown report drop-zone directory"),
+    ("audit-files", "audit files this workspace is handling with the RED-TEAM adapter"),
 )
 
 
@@ -626,6 +627,12 @@ def _configure_subparser(p: Any, name: str) -> None:
         p.add_argument("job_id", help="RED-TEAM worker job_id")
         p.add_argument("--wait", action="store_true")
         p.add_argument("--max-wait", type=float, default=60.0)
+    if name == "audit-files":
+        p.add_argument("paths", nargs="*", help="workspace files or directories to audit")
+        p.add_argument("--adapter", default="", help="path to the RED-TEAM adapter")
+        p.add_argument("--sarif", action="store_true")
+        p.add_argument("--timeout", type=float, default=30.0)
+        p.add_argument("--max-files", type=int, default=0)
 
 
 def add_parser(sub: Any) -> None:
@@ -670,6 +677,18 @@ def _dispatch_cli(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
     if cmd == "doctor":
         res = doctor(workspace, args.url, args.timeout, args.allow_remote)
         return res, _EXIT.get(res["state"], 2)
+    if cmd == "audit-files":
+        from .redteam_file_audit import audit_files, exit_code
+
+        res = audit_files(
+            workspace,
+            args.paths,
+            adapter=args.adapter,
+            timeout=args.timeout,
+            sarif=args.sarif,
+            max_files=args.max_files,
+        )
+        return res, exit_code(res.get("state", ""))
     common = {
         "url": args.url,
         "timeout": args.timeout,
