@@ -454,8 +454,7 @@ def _sensor_slots(profile, count, reserved, cap, model_workers=0):
     cpu = max(0, profile["effective_cpus"] - 1)
     if (busy := profile.get("busy_percent")) is not None:
         cpu = min(cpu, max(0, (100 - busy) * profile["effective_cpus"] // 100))
-    tasks = profile.get("task_slots")
-    if tasks is not None:
+    if (tasks := profile.get("task_slots")) is not None:
         cpu = min(cpu, max(0, tasks - 4))
     if profile.get("override") is not None:
         cap = min(cap, profile["override"])
@@ -545,6 +544,7 @@ class _SensorWindow:
                 for task in done:
                     self.retain(task.result())
             if cache and not pending:
+                self.retire(())
                 self.prime(cache, pending)
         except Exception:  # noqa: BLE001 - abandon speculation on worker failure
             pass
@@ -552,7 +552,7 @@ class _SensorWindow:
             self.retire(pending)
 
     def prime(self, cache, pending):
-        """Reuse a single drained slot after both foreground phases are ready."""
+        """Wait without retaining idle children, then admit one cache worker."""
         if not self.analysis.wait(max(0, self.deadline - time.monotonic() - 30)):
             return
         if self.cancel.is_set() or self.deadline - time.monotonic() < 30:
@@ -560,11 +560,15 @@ class _SensorWindow:
         budget, root, locate, prepare = cache
         path = locate(root)
         models = getattr(budget._SPAWN_POOL, "_max_workers", 0)
-        limit = budget.optimal_worker_count(
-            "process_pool", env_var="FACTORY_SCAN_WORKERS"
-        )
-        if path is None or path.exists() or limit <= models + 1 or self.cancel.is_set():
+        slots = budget.optimal_worker_count
+        limit = slots("process_pool", env_var="FACTORY_SCAN_WORKERS")
+        if path is None or path.exists() or limit <= models + 1:
             return
+        with self.lock:
+            if self.cancel.is_set() or self.stopping:
+                return
+            context = multiprocessing.get_context("spawn")
+            self.pool = ProcessPoolExecutor(1, mp_context=context)
         pending.add(self.pool.submit(budget.prepare_file_cache, root, locate, prepare))
         while not self.cancel.is_set() and time.monotonic() < self.deadline:
             if wait(pending, timeout=0.05).done:
@@ -573,17 +577,19 @@ class _SensorWindow:
     def stop_once(self):
         # Scope exit may race the coordinator while it is already stopping.
         with self.lock:
-            if self.stopping:
+            if self.stopping or self.pool is None:
                 return
-            self.stopping = True
-        self.stop_workers(self.pool)
+            self.stopping, pool = True, self.pool
+        self.stop_workers(pool)
 
     def retire(self, pending):
         for task in pending:
             task.cancel()
         if any(not task.done() for task in pending):
             self.stop_once()
-        self.pool.shutdown(wait=False, cancel_futures=True)
+        if self.pool is not None:
+            self.pool.shutdown(wait=False, cancel_futures=True)
+            self.pool = None
 
 
 def _finish_sensors(window, thread, token, stats):
@@ -660,9 +666,8 @@ def _local_sensor_slots(files, stats, budget):
     capacity = getattr(budget._SPAWN_POOL, "_max_workers", 0)
     if stats.get("worker_prefetch") in ("pending", "ready"):
         capacity = max(capacity, 1)
-    return _sensor_slots(
-        budget.cpu_kernel_profile(), len(files), reserved, limit, capacity
-    )
+    profile = budget.cpu_kernel_profile()
+    return _sensor_slots(profile, len(files), reserved, limit, capacity)
 
 
 def prepare_local_sensors(root, files, stats, owner, sensors):
@@ -740,23 +745,18 @@ def _stable_const_repr(val):
     vt = type(val)
     if vt in (str, int, float, complex, bool, bytes, bytearray, type(None)):
         return repr((vt.__name__, val))
-    if vt in (tuple, list):
+    if vt in (tuple, list, frozenset, set):
         items = [_stable_const_repr(x) for x in val]
-        return None if any(x is None for x in items) else f"{vt.__name__}({items!r})"
-    if vt in (frozenset, set):
-        items = [_stable_const_repr(x) for x in val]
-        return (
-            None
-            if any(x is None for x in items)
-            else f"{vt.__name__}({sorted(items)!r})"
-        )
+        if None in items:
+            return None
+        if vt in (frozenset, set):
+            items.sort()
+        return f"{vt.__name__}({items!r})"
     if vt is dict:
         pairs = [(_stable_const_repr(k), _stable_const_repr(v)) for k, v in val.items()]
-        return (
-            None
-            if any(k is None or v is None for k, v in pairs)
-            else f"dict({sorted(pairs)!r})"
-        )
+        if any(k is None or v is None for k, v in pairs):
+            return None
+        return f"dict({sorted(pairs)!r})"
     code = getattr(val, "__code__", None)
     if type(code) is _CODE_OBJ_TYPE:
         sub = []
