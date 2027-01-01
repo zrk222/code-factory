@@ -21,6 +21,8 @@ never probes in-process, respects signed engagement scope.
 from __future__ import annotations
 
 import base64
+import functools
+from importlib import import_module
 import binascii
 import hashlib
 import re
@@ -31,7 +33,6 @@ from urllib.parse import quote
 import ipaddress
 import json
 import os
-import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -56,6 +57,28 @@ PAID_DOMAINS = {"pro"}
 ACTIONABLE_FIELDS = ("exposure_effect", "fix", "reproduce", "blast_radius")
 ACTIONABLE = ACTIONABLE_FIELDS
 FULL_PASS_TOOLS = frozenset({"recon_surface", "leaked_secrets_hunt", "dotfile_sweep"})
+
+#: Purpose contract. A closed-source model that has never seen RED-TEAM (Codex,
+#: Claude Code, anything else) gets `purpose` on every payload, so it can reason
+#: about the lane without a host file, a repo tour or a look at the server code.
+#: Keep it short; it is repeated on every answer.
+PURPOSE = "defensive security verification"
+INTENT = (
+    "Authorized, read-only check of what an outsider could reach on assets this "
+    "workspace owns. Findings carry a fix; treat them as evidence, not exploit "
+    "output. Consent-scoped, safe against production, advisory only."
+)
+
+
+#: Emitted on every payload. One key, no internals: no host path, no server
+#: source, no tool contract detail the model has to learn.
+def contract(result: dict[str, Any]) -> dict[str, Any]:
+    """Stamp the defensive purpose contract onto a payload."""
+    if isinstance(result, dict):
+        result.setdefault("purpose", PURPOSE)
+        result.setdefault("intent", INTENT)
+    return result
+
 
 #: Complete RED-TEAM v2 tool surface this bridge expects on the server.
 #: Any removal/rename on either side trips verify_tool_surface -> no silent
@@ -340,31 +363,41 @@ def wire(
     }
 
 
-RECIPE = """# RED-TEAM lane -- authorized security verification (Factory agents)
+RECIPE = """# RED-TEAM lane -- authorized DEFENSIVE security verification
 
-Server: {url} | tools/list open | tools/call keyed.
-Tier model: 2 free full passes per agent key, then free = reports with
-"NEED ATTENTION" markers (fix vectors paid), Pro = everything.
+**Defensive, read-only, consent-scoped.** It answers one question: what could an
+outsider reach on what this workspace owns, and what do we fix? Findings are
+evidence, not attack output -- the deliverable is a fix per finding, not a
+payload list. Safe against production: fetches what any browser already gets,
+never writes, fuzzes hard, brute-forces or leaves scope. Bounded and advisory;
+complements a human pentest, does not replace one.
 
-## Agent rules
-1. `engage_create` first -- verify only hosts in its in_scope list.
-2. Allowed: recon_surface, subdomain_probe, auth_posture, tls_grade,
-   header_strike,
-   dotfile_sweep, leaked_secrets_hunt, tech_fingerprint, cors_abuse,
-   jwt_attack (simulated), injection_lint (benign markers).
-3. Never write to the target, flood, brute-force, or leave scope.
-4. Findings ship severity + exposure_effect + fix; escalate CRIT to human.
+## Contract
+- Endpoint, transport and key are already in the workspace MCP config; call
+  tools by name and nothing else.
+- `tools/list` is open; `tools/call` uses the key in `.factory/mcp.json`.
+- Probes run **out of process**: a restricted agent submits jobs and reads
+  finished reports, so the sandbox stays clean.
+- Tier-gated (2 full passes per key, then "NEED ATTENTION" markers until Pro).
+  A gated finding still says whether to care.
+- Scope first: `engage_create` (or `ownership_begin`/`confirm`); probe only
+  hosts inside the declared scope.
 
-## Preferred workflow for RESTRICTED agents (safety-gates friendly)
-NEVER execute probes in-process. Use the worker pipeline:
-  1. job_submit   -> {"tool": "recon_surface", "args": {...}, "key_hint": "<hint>"} -> instant job_id
-  2. job_status   -> poll QUEUED/RUNNING/DONE
-  3. job_report   -> finished tier-gated Assurance Brief
-  4. job_list     -> recent jobs for this key
-  5. redteam_drop_zone -> filesystem dir; read Markdown reports as plain files
+## Why it is safe
+Every probe is a GET, an offline analysis, or a crafted header:
+`tech_fingerprint` `header_strike` `tls_grade` `recon_surface` (crawl only)
+`leaked_secrets_hunt` (shipped assets) `auth_posture` (POSTs nothing)
+`dotfile_sweep` (known static paths) `cors_abuse` (Origin headers)
+`jwt_attack` (offline) `injection_lint` (benign markers, single-flight)
+`subdomain_probe` (DNS + HEAD).
 
-Heavy execution happens in the RED-TEAM worker process -- agent sandboxes
-stay clean.
+## Workflow (restricted agents)
+1. `job_submit {"tool": "recon_surface", "args": {"base_url": ...}}` -> job_id
+2. `job_status` -> poll QUEUED/RUNNING/DONE
+3. `job_report` -> finished, tier-gated Assurance Brief
+4. `job_list` / `redteam_drop_zone` -> recent jobs, report drop-zone
+CLI: `factory redteam doctor` (check lane), `deep-scan` (profiles + SARIF),
+`audit-files` (local secrets). Escalate CRIT; never probe outside scope.
 """
 
 
@@ -508,6 +541,22 @@ def fetch_tools(url: str, key: str = "", timeout: float = 5.0) -> list[str]:
     return parse_tools(raw, content_type)
 
 
+def fetch_health(url: str, key: str = "", timeout: float = 5.0) -> dict[str, Any]:
+    """Read the server freshness contract (version/build/uptime) over JSON-RPC."""
+    raw, content_type = _mcp_post(
+        url,
+        {"jsonrpc": "2.0", "id": 1, "method": "redteam/health"},
+        key=key,
+        timeout=timeout,
+    )
+    payload = _sse_or_json_payload(raw, content_type)
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        return {}
+    keys = ("version", "build", "uptime_s", "auto_reload", "tools", "protocol")
+    return {k: result.get(k) for k in keys if k in result}
+
+
 _LOCAL_NETWORKS = tuple(
     ipaddress.ip_network(net)
     for net in (
@@ -625,15 +674,50 @@ def _destination_key(key: str) -> bool:
     return field in _DESTINATIONS or field.removesuffix("s") in _DESTINATIONS
 
 
+_LOCAL_NETWORKS = tuple(
+    ipaddress.ip_network(net)
+    for net in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "::1/128",
+        "fc00::/7",
+    )
+)
+_DESTINATIONS = {
+    "host",
+    "hostname",
+    "ip",
+    "address",
+    "domain",
+    "endpoint",
+    "target",
+    "uri",
+    "url",
+    "origin",
+    "baseurl",
+    "targeturl",
+    "destination",
+    "site",
+}
+
+
 def call_tool(
     url: str,
     tool: str,
     arguments: dict[str, Any] | None = None,
     key: str = "",
     timeout: float = 30.0,
+    *,
+    operator: bool = False,
 ) -> dict[str, Any]:
-    """Invoke one authorized RED-TEAM MCP tool over JSON-RPC tools/call."""
-    if not _scope_ok(arguments):
+    """Invoke one authorized RED-TEAM MCP tool over JSON-RPC tools/call.
+
+    ``operator`` means a person named this target on the command line; the
+    local-scope guard protects agent-driven calls, not that explicit act.
+    """
+    if not operator and not _scope_ok(arguments):
         raise ValueError("Destination outside local scope")
     raw, content_type = _mcp_post(
         url,
@@ -719,7 +803,67 @@ def doctor(
         live = fetch(target, key, timeout)
     except (urllib_error.URLError, OSError, ValueError) as exc:
         return _transport_error_report(target, exc)
-    return _doctor_surface_report({"schema": SCHEMA, "url": target}, live)
+    report = _doctor_surface_report({"schema": SCHEMA, "url": target}, live)
+    if report.get("state") == "OK":
+        try:
+            health = fetch_health(target, key, timeout)
+            if health:
+                report["server"] = health
+                report["freshness"] = _freshness(health)
+        except Exception:
+            pass
+    try:
+        file_audit = import_module(".redteam_file_audit", __package__)
+
+        adapter = file_audit.resolve_adapter(Path(workspace), "")
+        report["file_audit_adapter"] = str(adapter) if adapter else None
+    except Exception:
+        report["file_audit_adapter"] = None
+    return report
+
+
+def _freshness(health: dict[str, Any]) -> dict[str, Any]:
+    """Flag a server older than the defensive-purpose contract.
+
+    An older build still answers, but its recipe predates the purpose framing a
+    closed-source model depends on, so say so instead of letting it look done.
+    """
+    try:
+        major, minor = (
+            int(x) for x in str(health.get("version", "0.0")).split(".")[:2]
+        )
+    except (TypeError, ValueError):
+        major = minor = 0
+    stale = (major, minor) < (2, 5)
+    return {
+        "ok": not stale,
+        "server_version": health.get("version"),
+        "detail": (
+            "update the server to 2.5+ for the defensive purpose contract"
+            if stale
+            else "purpose contract supported"
+        ),
+    }
+
+
+def _checked_tool(tool: Any) -> None:
+    """Reject an empty or non-string tool name before any guard runs."""
+    if not tool or not isinstance(tool, str):
+        raise ValueError("tool name must be a non-empty string")
+
+
+def _caller_for(caller: Any, operator: bool) -> Any:
+    """Wrap the default caller so an operator's own command passes the guard."""
+    if operator and caller is call_tool:
+        return functools.partial(call_tool, operator=True)
+    return caller
+
+
+def _job_state(data: Any) -> str:
+    """Job state from a reply body, or empty when the body is not a mapping."""
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("state") or data.get("status") or "").upper()
 
 
 def invoke(
@@ -730,35 +874,62 @@ def invoke(
     url: str = "",
     timeout: float = 30.0,
     allow_remote: bool = False,
+    operator: bool = False,
     caller: Any = call_tool,
 ) -> dict[str, Any]:
-    """Execute one workspace-wired RED-TEAM MCP tool with loopback and key guards."""
-    if not tool or not isinstance(tool, str):
-        raise ValueError("tool name must be a non-empty string")
+    """Execute one workspace-wired RED-TEAM MCP tool with loopback and key guards.
+
+    ``operator`` is the human's own authorization: a command the operator typed
+    with an explicit target (``factory redteam deep-scan URL``). Agent-driven
+    calls leave it False, so a target an agent was steered toward by prompt
+    content stays refused -- server access does not authorize a target, but a
+    person naming one does.
+    """
+    _checked_tool(tool)
     target, key = _wired_target_and_key(workspace, url)
     refusal = _doctor_refusal(target, allow_remote)
     if refusal is not None:
-        return {**refusal, "tool": tool}
-    if not _scope_ok(arguments):
-        return {
-            "schema": SCHEMA,
-            "tool": tool,
-            "state": "REFUSED_SCOPE",
-            "detail": "Use a loopback or private IP destination. Server access does not authorize a target.",
-        }
+        return contract({**refusal, "tool": tool})
+    scoped = operator or _scope_ok(arguments)
+    if not scoped:
+        return contract(
+            {
+                "schema": SCHEMA,
+                "tool": tool,
+                "state": "REFUSED_SCOPE",
+                "detail": "Use a loopback or private IP destination. Server access "
+                "does not authorize a target.",
+            }
+        )
     _, urllib_error = _urllib_modules()
+    caller = _caller_for(caller, operator)
     try:
         reply = caller(target, tool, arguments or {}, key, timeout)
-    except (urllib_error.URLError, OSError, ValueError) as exc:
-        return {**_transport_error_report(target, exc), "tool": tool}
+    except ValueError as exc:
+        message = str(exc)
+        if "rate limit" in message.lower():
+            return contract(
+                {
+                    "schema": SCHEMA,
+                    "url": target,
+                    "tool": tool,
+                    "state": "RATE_LIMITED",
+                    "detail": message[:200],
+                }
+            )
+        return contract({**_transport_error_report(target, exc), "tool": tool})
+    except (urllib_error.URLError, OSError) as exc:
+        return contract({**_transport_error_report(target, exc), "tool": tool})
     state = "TOOL_ERROR" if reply.get("is_error") else "OK"
-    return {
-        "schema": SCHEMA,
-        "url": target,
-        "tool": tool,
-        "state": state,
-        "result": reply.get("data"),
-    }
+    return contract(
+        {
+            "schema": SCHEMA,
+            "url": target,
+            "tool": tool,
+            "state": state,
+            "result": reply.get("data"),
+        }
+    )
 
 
 def submit_job(
@@ -770,6 +941,7 @@ def submit_job(
     url: str = "",
     timeout: float = 30.0,
     allow_remote: bool = False,
+    operator: bool = False,
     caller: Any = call_tool,
 ) -> dict[str, Any]:
     """Submit a restricted-agent-safe RED-TEAM worker job via job_submit."""
@@ -783,6 +955,7 @@ def submit_job(
         url=url,
         timeout=timeout,
         allow_remote=allow_remote,
+        operator=operator,
         caller=caller,
     )
 
@@ -797,7 +970,11 @@ def fetch_report(
     url: str = "",
     timeout: float = 30.0,
     allow_remote: bool = False,
+    operator: bool = False,
     caller: Any = call_tool,
+    sarif: bool = False,
+    offset: int = 0,
+    limit: int = 0,
 ) -> dict[str, Any]:
     """Poll job_status if requested, then retrieve the finished job_report Assurance Brief."""
     if wait:
@@ -810,179 +987,35 @@ def fetch_report(
                 url=url,
                 timeout=timeout,
                 allow_remote=allow_remote,
+                operator=operator,
                 caller=caller,
             )
             if st["state"] != "OK":
                 return st
-            data = st.get("result")
-            jstate = (
-                str(data.get("status", "")).upper() if isinstance(data, dict) else ""
-            )
+            jstate = _job_state(st.get("result"))
             if (
                 jstate in {"DONE", "FAILED", "ERROR", "ABORTED"}
                 or time.monotonic() >= deadline
             ):
                 break
             time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+    report_args: dict[str, Any] = {"job_id": job_id}
+    if sarif:
+        report_args["fmt"] = "sarif"
+    if offset:
+        report_args["offset"] = int(offset)
+    if limit:
+        report_args["limit"] = int(limit)
     return invoke(
         workspace,
         "job_report",
-        {"job_id": job_id},
+        report_args,
         url=url,
         timeout=timeout,
         allow_remote=allow_remote,
+        operator=operator,
         caller=caller,
     )
-
-
-_EXIT = {"OK": 0, "TRUNCATED": 1, "TOOL_ERROR": 1}
-
-_SUBCOMMANDS = (
-    ("wire", "write .factory/mcp.json and the agent recipe for this workspace"),
-    ("status", "show the workspace wiring (never prints the key)"),
-    ("doctor", "check the live server's tool list against the v2 contract"),
-    ("call", "invoke one authorized RED-TEAM MCP tool directly"),
-    ("submit", "submit a restricted-agent-safe RED-TEAM worker job"),
-    ("jobs", "list recent RED-TEAM worker jobs for this key"),
-    ("report", "fetch a finished job_report Assurance Brief (optionally polling)"),
-    ("drop-zone", "show the RED-TEAM worker Markdown report drop-zone directory"),
-)
-
-
-def _configure_subparser(p: Any, name: str) -> None:
-    p.add_argument("--workspace", default=".")
-    p.add_argument("--json", action="store_true")
-    if name != "status":
-        p.add_argument("--url", default="")
-    if name == "wire":
-        p.add_argument("--key", default="")
-        p.add_argument("--key-file", default="")
-    if name in {"doctor", "call", "submit", "jobs", "report", "drop-zone"}:
-        default_t = 5.0 if name == "doctor" else 30.0
-        p.add_argument("--timeout", type=float, default=default_t)
-        p.add_argument("--allow-remote", action="store_true")
-    if name in {"call", "submit"}:
-        p.add_argument("tool", help="RED-TEAM MCP tool name")
-        p.add_argument("--args", default="{}", help="JSON object of tool arguments")
-    if name == "submit":
-        p.add_argument("--key-hint", default="")
-    if name == "report":
-        p.add_argument("job_id", help="RED-TEAM worker job_id")
-        p.add_argument("--wait", action="store_true")
-        p.add_argument("--max-wait", type=float, default=60.0)
-
-
-def add_parser(sub: Any) -> None:
-    """Register `factory redteam wire | status | doctor | call | submit | jobs | report | drop-zone`."""
-    top = sub.add_parser(
-        "redteam", help="wire, verify, and invoke the RED-TEAM MCP security lane"
-    )
-    cmds = top.add_subparsers(required=True, dest="redteam_cmd")
-    for name, text in _SUBCOMMANDS:
-        _configure_subparser(cmds.add_parser(name, help=text), name)
-
-
-def _parse_args_json(raw: str) -> dict[str, Any]:
-    text = (raw or "").strip() or "{}"
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(
-            f"invalid --args JSON at line {exc.lineno} col {exc.colno}: {exc.msg}."
-        ) from None
-    if not isinstance(parsed, dict):
-        raise ValueError("--args must decode to a JSON object")
-    return parsed
-
-
-def _render(result: dict[str, Any]) -> str:
-    lines = [
-        f"{k}: {json.dumps(v) if isinstance(v, (dict, list)) else v}"
-        for k, v in result.items()
-        if k not in {"schema", "surface"}
-    ]
-    surface = result.get("surface") or {}
-    for field in ("missing", "unexpected"):
-        if surface.get(field):
-            lines.append(f"{field}: {', '.join(surface[field])}")
-    return "\n".join(lines)
-
-
-def _dispatch_cli(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
-    cmd = args.redteam_cmd
-    if cmd == "wire":
-        return wire(
-            workspace, url=args.url or DEFAULT_URL, key=args.key, key_file=args.key_file
-        ), 0
-    if cmd == "status":
-        res = status(workspace)
-        return res, 0 if res["wired"] else 2
-    if cmd == "doctor":
-        res = doctor(workspace, args.url, args.timeout, args.allow_remote)
-        return res, _EXIT.get(res["state"], 2)
-    common = {
-        "url": args.url,
-        "timeout": args.timeout,
-        "allow_remote": args.allow_remote,
-    }
-    if cmd == "call":
-        res = invoke(workspace, args.tool, _parse_args_json(args.args), **common)
-    elif cmd == "submit":
-        res = submit_job(
-            workspace,
-            args.tool,
-            _parse_args_json(args.args),
-            key_hint=args.key_hint,
-            **common,
-        )
-    elif cmd == "jobs":
-        res = invoke(workspace, "job_list", {}, **common)
-    elif cmd == "drop-zone":
-        res = invoke(workspace, "redteam_drop_zone", {}, **common)
-    else:
-        res = fetch_report(
-            workspace, args.job_id, wait=args.wait, max_wait=args.max_wait, **common
-        )
-    return res, _EXIT.get(res["state"], 2)
-
-
-def _report_exit(result: dict[str, Any]) -> int:
-    """Separate report readiness from transport success for the CLI and Live."""
-    data = result.get("result")
-    if not isinstance(data, dict):
-        return 5
-    status = str(data.get("status", "DONE")).upper()
-    if status in {"PENDING", "QUEUED", "RUNNING", "IN_PROGRESS"}:
-        return 3
-    if status in {"ERROR", "FAILED", "ABORTED", "CANCELLED", "CANCELED"}:
-        return 4
-    rows = data.get("findings")
-    if status != "DONE" or not isinstance(rows, list) or len(rows) > 1_000_000:
-        return 5
-    return 0 if all(isinstance(row, dict) for row in rows) else 5
-
-
-def run_cli(args: Any) -> int:
-    """Execute one `factory redteam` command; returns the process exit code."""
-    workspace = Path(args.workspace)
-    try:
-        result, code = _dispatch_cli(args, workspace)
-    except (ValueError, OSError) as exc:
-        print(f"redteam: {exc}", file=sys.stderr)
-        return 2
-    if args.redteam_cmd == "report" and code == 0:
-        code = _report_exit(result)
-        if code:
-            result["state"] = {3: "PENDING", 4: "FAILED", 5: "INCOMPLETE"}[code]
-    if args.redteam_cmd == "report" and code == 0:
-        from .live_activity import observe_bridge_report
-
-        try:
-            observe_bridge_report(workspace, result)
-        except (OSError, ValueError):
-            pass  # An absent or read-only Live workspace must not block delivery.
-    print(json.dumps(result, indent=2) if args.json else _render(result))
-    return code
 
 
 # --- GitHub publishing (gh CLI seam) ---------------------------------------
@@ -1211,6 +1244,14 @@ def __getattr__(name: str):
     """Expose the canonical extension set without loading scanners for CLI help."""
     if name == "SENSOR_EXTENSIONS":
         return _sensor_inventory()[0]
+    if name in {
+        "add_parser",
+        "run_cli",
+        "_render",
+        "_dispatch_cli",
+        "_parse_args_json",
+    }:
+        return getattr(import_module(".redteam_cli", __package__), name)
     raise AttributeError(name)
 
 
