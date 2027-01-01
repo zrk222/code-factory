@@ -19,7 +19,7 @@ check the executable path there before changing the project.
 | Where you work | First action | What to look for |
 | --- | --- | --- |
 | [Android Studio or JetBrains](https://plugins.jetbrains.com/plugin/33009-factoryline-ai-proof) | In **Tools → FactoryLine**, run **Run First Proof** for setup, then **Review Current Diff** with a local change. | Find the changed path and the check that still needs evidence. [Installation](../editors/intellij/README.md#install) |
-| [VS Code](https://marketplace.visualstudio.com/items?itemName=zrk222.factoryline-vscode) or [Open VSX](https://open-vsx.org/extension/zrk222/factoryline-vscode) | Save a Python file and run **FactoryLine: Scan Current File** from the Command Palette. | Open any diagnostic at its source and repeat after editing. This check sees one file. [Setup](../editors/vscode/README.md#install) |
+| [VS Code](https://marketplace.visualstudio.com/items?itemName=zrk222.factoryline-vscode) or [Open VSX](https://open-vsx.org/extension/zrk222/factoryline-vscode) | Open a Python test. Choose **Prove this test can fail…** above the test or **FactoryLine: Prove a Test Can Fail** from the Command Palette. | Look for missing proof. Opening a new draft runs no tests. Fill in and review both commands. [Setup](../editors/vscode/README.md#install) |
 | Terminal | Stage one edit and run `factory check --staged`. | Check the file list, verdict and missing evidence. Run `factory first-proof --discover` to see supported test options. |
 | [T3 Code](T3_CODE.md) | Open Live beside the thread that produced the edit. | Match the workspace and the latest check to the current change. |
 

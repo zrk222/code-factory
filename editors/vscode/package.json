@@ -1,7 +1,7 @@
 {
   "name": "factoryline-vscode",
   "displayName": "FactoryLine",
-  "description": "Review AI edits beside your code. Scan a Python file, open findings at their source and recheck fixes with the local Code Factory CLI.",
+  "description": "Review AI code changes in your editor. Find missing test evidence and draft a check that can catch a broken feature with Code Factory.",
   "version": "2.1.6",
   "publisher": "zrk222",
   "sponsor": {

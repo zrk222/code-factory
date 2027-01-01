@@ -3,12 +3,15 @@
 **Review one edit in VS Code or a compatible Open VSX client.**
 [Try the browser example](https://zrk222.github.io/code-factory/playground/#first-proof) or open a trusted local project.
 
-1. Install the CLI separately with `uv tool install --python 3.11 factoryline-code-factory`.
+1. Open a Python test in a trusted local project. Look for **Prove this test can fail…** above the test.
+   You can also run **FactoryLine: Prove a Test Can Fail** from the Command Palette and select the test.
+2. Choose **Open proof draft**. A new draft starts unapproved. Opening it runs no tests.
+   Add the command that should pass and the one that should catch a deliberate break. Review both before running them.
+3. Install the CLI separately. With [uv](https://docs.astral.sh/uv/) installed, run `uv tool install --python 3.11 factoryline-code-factory`.
    Check `factory --version` in the editor terminal. Set `factoryline.command` if the editor cannot find it.
-2. Open a saved Python file. In the Command Palette choose **FactoryLine: Scan Current File**.
-   This static check sees only that file. Inspect any finding at its source, save the repair and repeat the check.
-3. To challenge a test, open a supported test file and choose **FactoryLine: Prove a Test Can Fail**.
-   Pick a test and review the two commands in the draft before running them.
+
+**FactoryLine: Scan Current File** checks one saved Python file. If the editor reports a failed
+scan or an invalid report, treat the file as unchecked. An empty Problems panel alone cannot confirm a pass.
 
 **Lower API costs with shorter reports.** On one Codex installation, 1,590 briefs
 contained **59,939,119 fewer tokens** than full reports. At $2 per million

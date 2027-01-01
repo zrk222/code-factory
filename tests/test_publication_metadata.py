@@ -408,7 +408,7 @@ def test_public_ctas_are_outcome_led_and_preserve_proof_boundaries():
     assert "Founding Proof Pro at $5.95" not in concise_readme
     assert (
         vscode_package["description"]
-        == "Review AI edits beside your code. Scan a Python file, open findings at their source and recheck fixes with the local Code Factory CLI."
+        == "Review AI code changes in your editor. Find missing test evidence and draft a check that can catch a broken feature with Code Factory."
     )
     assert {
         "mvp",
@@ -422,11 +422,15 @@ def test_public_ctas_are_outcome_led_and_preserve_proof_boundaries():
     assert {"code review", "test quality", "static analysis", "python"}.issubset(
         vscode_package["keywords"]
     )
+    opening = vscode_readme.split("## VS Code", 1)[0]
+    assert opening.index("Prove a Test Can Fail") < opening.index("Scan Current File")
+    assert "Opening it runs no tests" in opening
+    assert "treat the file as unchecked" in opening
     for title in (
         "FactoryLine: Scan Current File",
         "FactoryLine: Prove a Test Can Fail",
     ):
-        assert title in vscode_readme.split("## VS Code", 1)[0]
+        assert title in opening
         assert title in {
             item["title"] for item in vscode_package["contributes"]["commands"]
         }
