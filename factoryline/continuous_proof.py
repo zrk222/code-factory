@@ -575,7 +575,7 @@ def _markdown(receipt: dict[str, Any]) -> str:
         f"- `{item['path']}` - {'present' if item['exists'] else 'deleted'}"
         for item in receipt["changed_bindings"]
     )
-    return "\n".join(
+    body = "\n".join(
         (
             "# Continuous Proof Operations",
             "",
@@ -604,6 +604,9 @@ def _markdown(receipt: dict[str, Any]) -> str:
             "",
         )
     )
+    if receipt["route"] == "human_required":
+        body += "\n[Weigh the release decision in SUDHI](https://sudhi.app/?ref=cf-receipt)\n"
+    return body
 
 
 def _mermaid(receipt: dict[str, Any]) -> str:

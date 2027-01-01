@@ -721,18 +721,20 @@ def _await_cleanup(
     if terminate:
         _terminate_unit(child, unit)
     deadline = time.monotonic() + CLEANUP_TIMEOUT_SECONDS
-    retried = False
     while True:
         status = _unit_status(child, unit)
         escaped = _escaped_descendant_status(unit)
-        if escaped is False or (escaped is None and retried):
+        if escaped is False:
             return False
         if status is True and escaped is True:
             return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        delay = PROCESS_SNAPSHOT_INTERVAL_SECONDS if escaped is None else 0.01
+        time.sleep(min(delay, remaining))
         if time.monotonic() >= deadline:
             return False
-        retried |= escaped is None
-        time.sleep(0.01)
 
 
 def _stop(child: subprocess.Popen, unit: _CleanupUnit | None = None) -> bool:

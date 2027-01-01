@@ -492,6 +492,8 @@ def test_cleanup_accepts_later_confirmed_empty_state_after_terminate_failure(
     [
         ([None, True], True),
         ([None, False], False),
+        ([None, None, True], True),
+        ([None, None, False], False),
         ([None, None], False),
         ([False], False),
     ],
@@ -499,14 +501,19 @@ def test_cleanup_accepts_later_confirmed_empty_state_after_terminate_failure(
 def test_cleanup_requires_positive_descendant_snapshot(
     monkeypatch, snapshots, confirmed
 ):
-    pending = iter(snapshots)
+    pending = list(snapshots)
+    clock = SimpleNamespace(
+        monotonic=lambda: 0.0 if pending else assembly_process.CLEANUP_TIMEOUT_SECONDS,
+        sleep=lambda _: None,
+    )
+    monkeypatch.setattr(assembly_process, "time", clock)
     monkeypatch.setattr(assembly_process, "_unit_status", lambda *_: True)
     monkeypatch.setattr(
-        assembly_process, "_escaped_descendant_status", lambda _: next(pending)
+        assembly_process, "_escaped_descendant_status", lambda _: pending.pop(0)
     )
     unit = assembly_process._CleanupUnit(pgid=100)
     assert assembly_process._await_cleanup(None, unit, terminate=False) is confirmed
-    assert list(pending) == []
+    assert not pending
 
 
 @pytest.mark.parametrize(
@@ -736,6 +743,7 @@ def test_cleanup_rejects_live_or_unknown_escaped_descendant(
 
     unit = assembly_process._CleanupUnit(pgid=100)
     unit.observed_descendants[101] = "escaped"
+    monkeypatch.setattr(assembly_process, "CLEANUP_TIMEOUT_SECONDS", 0)
     monkeypatch.setattr(assembly_process, "os", SimpleNamespace(name="posix"))
     monkeypatch.setattr(assembly_process, "_posix_group_status", lambda pgid: True)
     monkeypatch.setattr(assembly_process, "_posix_processes", lambda: process_snapshot)
@@ -1455,6 +1463,7 @@ def test_ci_preserves_all_protected_status_identities():
         return yaml.safe_load((workflows / name).read_text())["jobs"]
 
     ci = jobs("ci.yml")
+    assert ci["windows-test"]["strategy"]["fail-fast"] is False
     scope = ci["registered-recall-scope"]
     assert scope["runs-on"] == "ubuntu-slim"
     assert scope["steps"][0]["with"]["persist-credentials"] is False

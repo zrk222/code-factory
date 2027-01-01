@@ -14,6 +14,7 @@ import pytest
 from factoryline.adoption import (
     FIRST_PROOF_CACHE_ENV,
     AdoptionError,
+    _card_markdown,
     _call_records,
     _proof_selection,
     _digest,
@@ -1793,6 +1794,31 @@ def test_direct_proof_card_writer_exports_the_same_verified_receipt(tmp_path: Pa
     assert saved["card"]["source_receipt_sha256"] == first["proof"]["receipt_sha256"]
     assert Path(saved["paths"]["json"]).is_file()
     assert Path(saved["paths"]["svg"]).is_file()
+    link = "[Weigh the release decision in SUDHI](https://sudhi.app/?ref=cf-receipt)"
+    assert Path(saved["paths"]["markdown"]).read_text(encoding="utf-8").count(link) == 1
+
+
+def test_proof_card_markdown_only_offers_sudhi_for_blocking_outcomes():
+    card = dict.fromkeys(
+        (
+            "headline",
+            "marker",
+            "positive_check_passed",
+            "negative_case_rejected",
+            "hollow_test_detected",
+            "source_receipt_sha256",
+            "card_sha256",
+            "scope_limit",
+        ),
+        "local",
+    )
+    assert "sudhi.app" not in _card_markdown(
+        dict(card, outcome="FAILURE_CASE_REJECTED")
+    )
+    assert "sudhi.app" not in _card_markdown(dict(card, outcome="UNKNOWN"))
+    for outcome in ("HOLLOW_TEST_DETECTED", "PROOF_BLOCKED"):
+        text = _card_markdown(dict(card, outcome=outcome))
+        assert text.count("https://sudhi.app/?ref=cf-receipt)") == 1
 
 
 def test_local_adoption_funnel_withholds_provider_metrics_and_never_stores_identity(

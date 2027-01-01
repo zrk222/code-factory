@@ -234,6 +234,10 @@ let intentChoice = "status";
 let intentConfirm = false;
 let remoteIntentHost: string | undefined;
 let intentConfigReads = 0;
+let verifyFixture = false;
+const notifications: string[][] = [];
+const openedLinks: string[] = [];
+let acceptBoard = false;
 const intentAnswers: string[] = [];
 const disposable = { dispose() { disposedResources += 1; } };
 async function waitForDiagnostics(uri: string): Promise<void> {
@@ -255,7 +259,7 @@ const fakeWatcher = {
 };
 const fakeVscode = {
   EventEmitter: FakeEventEmitter,
-  env: { get remoteName() { return remoteIntentHost; } },
+  env: { get remoteName() { return remoteIntentHost; }, openExternal: async (url: string) => openedLinks.push(url) },
   ViewColumn: { Beside: -2 },
   StatusBarAlignment: { Left: 1 },
   ProgressLocation: { Notification: 15 },
@@ -267,7 +271,10 @@ const fakeVscode = {
     onDidCloseTextDocument: (handler: (document: any) => void) => { workspaceEvents.set("close", handler); return disposable; },
     onDidSaveTextDocument: (handler: (document: any) => void) => { workspaceEvents.set("save", handler); return disposable; },
     getConfiguration: () => ({
-      get: (key: string, fallback: unknown) => intentFixture && key === "command" ? "untrusted-project-command.exe" : fallback,
+      get: (key: string, fallback: unknown) => {
+        if (verifyFixture && key === "command") return process.execPath;
+        return intentFixture && key === "command" ? "untrusted-project-command.exe" : fallback;
+      },
       inspect: () => {
         intentConfigReads += 1;
         return { globalValue: process.execPath, workspaceValue: "untrusted-project-command.exe" };
@@ -288,7 +295,9 @@ const fakeVscode = {
     },
     showQuickPick: async (items: { value?: string }[]) => intentFixture ? items.find(item => item.value === intentChoice) : items[0],
     showInputBox: async () => intentAnswers.shift(),
-    showInformationMessage: async () => undefined,
+    createWebviewPanel: () => ({ webview: { html: "" } }),
+    showInformationMessage: async (...args: string[]) => { notifications.push(args); },
+    showErrorMessage: async (...args: string[]) => { notifications.push(args); return acceptBoard ? "Open SUDHI" : undefined; },
     withProgress: async (_options: unknown, task: (...args: unknown[]) => unknown) =>
       task(undefined, { onCancellationRequested: () => disposable }),
     showTextDocument: async () => { openedDocuments += 1; },
@@ -310,7 +319,7 @@ const fakeVscode = {
   },
   Diagnostic: class { constructor(..._args: unknown[]) {} },
   DiagnosticSeverity: { Warning: 2, Information: 3 },
-  Uri: { file: (fsPath: string) => ({ scheme: "file", fsPath, toString: () => `file://${fsPath}` }) },
+  Uri: { parse: (value: string) => value, file: (fsPath: string) => ({ scheme: "file", fsPath, toString: () => `file://${fsPath}` }) },
   CodeLens: class { constructor(..._args: unknown[]) {} },
   Range: class { constructor(..._args: unknown[]) {} },
 };
@@ -362,7 +371,11 @@ void (async () => {
     (fakeVscode.workspace.textDocuments as unknown[]).push(doc);
     activeDocument = doc;
     const workspaceState = new Map();
-    const context = { subscriptions: [] as unknown[], workspaceState };
+    const prompts = new Map<string, string>();
+    const context = {
+      subscriptions: [] as unknown[], workspaceState, extension: { packageJSON: { version: "2.1.7" } },
+      globalState: { get: (key: string) => prompts.get(key), update: async (key: string, version: string) => prompts.set(key, version) },
+    };
     activate(context);
     assert.ok(registeredProviders.includes("factorylineEvidence"));
     assert.ok(registeredCommands.has("factoryline.assemble"));
@@ -410,6 +423,35 @@ void (async () => {
       await draftCommand(activeDocument.uri, 0, "test_lifecycle");
       assert.equal(await fs.readFile(manifest, "utf8"), original);
       assert.equal(openedDocuments, 2, "each click opens the same local proof beside the test");
+      const verify = registeredCommands.get("factoryline.verify");
+      assert.ok(verify);
+      verifyFixture = true;
+      await fs.mkdir(path.join(proofRoot, "receipts"), { recursive: true });
+      await fs.writeFile(path.join(proofRoot, "receipts", "stale.json"), '{"blocking_findings":99}');
+      await fs.writeFile(path.join(proofRoot, "verify"), [
+        'if (!process.argv.includes("--json")) process.exit(2);',
+        'const feature = process.argv[2], shippable = feature === "clean";',
+        'console.log(JSON.stringify({schema:"factory.verify.v2", feature, shippable, blockers: shippable ? [] : [{code:"STOP"}]}));',
+        'process.exitCode = shippable ? 0 : 1;',
+      ].join("\n"));
+      notifications.length = 0;
+      intentAnswers.push("clean", "blocked", "blocked", "blocked");
+      await verify();
+      assert.ok(notifications.some(row => row.includes("Star Code Factory")));
+      assert.ok(!notifications.some(row => row.includes("Open SUDHI")));
+      notifications.length = 0;
+      await verify();
+      await verify();
+      assert.equal(notifications.length, 2);
+      assert.match(notifications[0][0], /1 blocker\./);
+      assert.deepEqual(notifications[0].slice(1), ["Open SUDHI", "Not now"]);
+      assert.match(notifications[1][0], /blocked this run/);
+      assert.deepEqual(openedLinks, []);
+      context.extension.packageJSON.version = "2.1.8";
+      acceptBoard = true;
+      await verify();
+      assert.deepEqual(openedLinks, ["https://sudhi.app/?ref=cf-vscode"]);
+      acceptBoard = verifyFixture = false;
       const manageIntent = registeredCommands.get("factoryline.continuePersisted");
       assert.ok(manageIntent);
       const transcript = path.join(proofRoot, "intent-calls.jsonl");
@@ -451,7 +493,7 @@ void (async () => {
         show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} };
       Object.assign(fakeVscode.window, { createStatusBarItem: (_alignment: unknown, priority: number) =>
         priority === 24 ? intentStatus : undefined });
-      activate({ subscriptions: [], workspaceState } as typeof context);
+      activate({ ...context, subscriptions: [] });
       assert.match(intentStatus.text, /editor-layer.*Last checked: Review required/);
       assert.match(intentStatus.tooltip, /architecture approval/);
       assert.equal(intentConfigReads, configBeforeReload);
@@ -463,7 +505,7 @@ void (async () => {
       assert.match(intentStatus.text, /Last checked: Stale$/);
       assert.doesNotMatch(intentStatus.text, /ready/i);
       remoteIntentHost = "ssh-remote";
-      activate({ subscriptions: [], workspaceState } as typeof context);
+      activate({ ...context, subscriptions: [] });
       assert.equal(intentStatus.visible, false);
       const beforeRemote = (await calls()).length;
       await registeredCommands.get("factoryline.continuePersisted")!();

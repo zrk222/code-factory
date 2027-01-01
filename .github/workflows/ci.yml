@@ -856,6 +856,7 @@ jobs:
     needs: [registered-recall-scope, windows-shards]
     if: ${{ always() }}
     strategy:
+      fail-fast: false
       matrix:
         python: ["3.11", "3.12"]
     steps:
