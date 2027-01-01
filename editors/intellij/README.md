@@ -1,6 +1,12 @@
 # FactoryLine for JetBrains IDEs
 
-New to the project? Follow a finding from the active file to its next check. Reviewing a busy branch? Scope Junie to a Change List and compare results in Live. The companion CLI runs Assembly.
+**Review a change in Android Studio, IntelliJ IDEA or PyCharm.**
+[Try the checkout example in your browser](https://zrk222.github.io/code-factory/playground/#first-proof) or [install the CLI and plugin](#install).
+FactoryLine AI Proof 2.1.6 lists Android Studio Otter 2025.2.1 and later.
+
+1. Open a trusted local Git project with an edit. **Tools → FactoryLine → Run First Proof** checks setup.
+2. Choose **Review Current Diff** from the same menu. Pick a changed file and check what evidence applies.
+3. For a Kotlin button that should enable at three items, test two, three and four with your project runner. Recheck the diff after the fix. A local review alone cannot establish device behavior.
 
 **Lower API costs with shorter reports.** On one Codex installation, 1,590 briefs
 contained **59,939,119 fewer tokens** than full reports. At $2 per million
@@ -93,7 +99,7 @@ proof reviewer. Use `factory junie manifest --root . --json` to inspect its
 paths and hashes.
 
 1. Install the Code Factory CLI in the Python environment your JetBrains IDE uses.
-2. Install **FactoryLine AI Proof** from the [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/33009-factoryline) and restart the IDE.
+2. Install **FactoryLine AI Proof** from the [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/33009-factoryline-ai-proof) and restart the IDE.
 3. Open the **FactoryLine** tool window or **Tools > FactoryLine**. If `factory` is not discoverable, set its absolute executable path under **Settings > Tools > FactoryLine**.
 4. Use **Run First Proof** to check local setup; run `factory scan --root .` when you want a repository assessment.
 

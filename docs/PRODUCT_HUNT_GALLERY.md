@@ -3,6 +3,17 @@
 Use this gallery only on the existing **Code Factory** Product Hunt product.
 It is not a duplicate-launch kit.
 
+## Lead with the checkout
+
+**Two passing checkouts. One charges the wrong fee.**
+
+[Try the checkout in your browser](https://zrk222.github.io/code-factory/playground/#first-proof). Run the same test on both versions.
+See which assertion catches an extra shipping charge on a $60 order. Then
+[review a change in your editor](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md#start-in-your-editor).
+
+Use the same question for the opening shot of a demonstration. Label
+sample results clearly and keep real project details out of the recording.
+
 ## Approved current media
 
 Use the files in this exact order:

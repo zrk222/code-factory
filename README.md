@@ -6,8 +6,12 @@
 [![License](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-b45309)](LICENSE)
 
 **Your tests pass. Would they catch a broken feature?**
-Stage an edit in a trusted Git project. Check it locally, then see whether
-a passing test would catch a deliberate change to your code.
+Two checkouts pass the same test. One charges shipping on a $60 order
+that qualifies for free delivery.
+[Find the broken checkout in your browser](https://zrk222.github.io/code-factory/playground/#first-proof) — no install or sign-in.
+
+[Start in Android Studio, VS Code or your coding assistant](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md#start-in-your-editor)
+or stage an edit in a trusted Git project and check it locally.
 
 **Python 3.11 or newer is required for core 0.56.8.** Python 3.10 cannot
 install this release. An unpinned install on 3.10 can select the older 0.54.0
@@ -637,7 +641,7 @@ the full workspace passed.
 - **MCP and Antigravity.** Reuse a verified brief when the staged files still match the receipt. A brief cannot approve a merge or replace a required check.
 - **Demo tooling.** The Remotion video project now uses js-yaml 4.3.3. The Python package gains no new dependency.
 
-- [Changelog](CHANGELOG.md) · [Release notes after publication](https://github.com/zrk222/code-factory/releases/tag/v0.56.8)
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.56.8)
 
 Check the [published files on PyPI](https://pypi.org/project/factoryline-code-factory/#files) before pinning a version.
 
