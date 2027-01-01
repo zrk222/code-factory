@@ -4,6 +4,53 @@ Check an edit with one command. To build from a brief, choose Assembly. In Live,
 
 [10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
 
+## Start in your editor
+
+[Try the checkout example in your browser](https://zrk222.github.io/code-factory/playground/#first-proof) before installing anything.
+Free shipping starts at $50. Both versions return a Boolean, so both pass
+the first test. See what happens when the test requires free shipping on a $60 order.
+
+For your own code, install the CLI separately in the environment that holds
+your trusted Git project. With [uv](https://docs.astral.sh/uv/) installed, run
+`uv tool install --python 3.11 factoryline-code-factory` and confirm
+`factory --version` in the editor terminal. If the command is missing,
+check the executable path there before changing the project.
+
+| Where you work | First action | What to look for |
+| --- | --- | --- |
+| [Android Studio or JetBrains](https://plugins.jetbrains.com/plugin/33009-factoryline-ai-proof) | In **Tools → FactoryLine**, run **Run First Proof** for setup, then **Review Current Diff** with a local change. | Find the changed path and the check that still needs evidence. [Installation](../editors/intellij/README.md#install) |
+| [VS Code](https://marketplace.visualstudio.com/items?itemName=zrk222.factoryline-vscode) or [Open VSX](https://open-vsx.org/extension/zrk222/factoryline-vscode) | Open a Python test. Choose **Prove this test can fail…** above the test or **FactoryLine: Prove a Test Can Fail** from the Command Palette. | Look for missing proof. Opening a new draft runs no tests. Fill in and review both commands. [Setup](../editors/vscode/README.md#install) |
+| Terminal | Stage one edit and run `factory check --staged`. | Check the file list, verdict and missing evidence. Run `factory first-proof --discover` to see supported test options. |
+| [T3 Code](T3_CODE.md) | Open Live beside the thread that produced the edit. | Match the workspace and the latest check to the current change. |
+
+### Ask your coding assistant
+
+In Codex, Claude Code or Antigravity, start with the [local MCP guide](MCP_REGISTRY.md).
+After a staged check, ask **“Which check applies to this edit, what is still
+unverified, and what should I run next?”** Share a short verdict first.
+Reuse a brief only while its receipt matches the current staged files.
+[WebMCP](MCP_WEBMCP.md) lets a compatible browser agent inspect local evidence.
+Preview the handoff before choosing what to share.
+
+- [Muse](https://cf.wizeme.app/meta-connector/) — compare the two sample assertions, then use the setup guide for a local review.
+- [OpenCode](../plugins/code-factory-opencode/README.md) — install the project plugin from source and start with `/cf-ready`.
+- [LangGraph](../plugins/code-factory-langgraph/README.md) — compare a reference run with a resumed run.
+- [DeepSeek Harness](../plugins/code-factory-deepseek-harness/README.md) — request readiness before a repair.
+- For a Devin handoff, request the changed paths, commands and evidence for the same revision. [Check the integration status](RELEASE_CHANNELS.md) before assuming a directory install.
+
+### Hand a result to a teammate
+
+Start with one example. If a Kotlin checkout button should enable at three
+items, run your project tests at two, three and four. Share the reviewed
+revision, the three results and any missing device checks. Run your normal
+build and device tests before shipping.
+
+For a larger feature, connect the acceptance condition in SpecLine to a
+ForgeLine check, use HSF for a repeated decision and review the first
+screen with Prestige. [Install the full toolchain](#install-the-full-toolchain)
+when you need those steps. [Team operations](ENTERPRISE_TEAMS_OPERATIONS.md)
+covers the review handoff.
+
 ## Choose a workflow
 
 For an approved feature with existing ForgeLine targets, set
