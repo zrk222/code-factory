@@ -846,6 +846,26 @@ def _freshness(health: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _checked_tool(tool: Any) -> None:
+    """Reject an empty or non-string tool name before any guard runs."""
+    if not tool or not isinstance(tool, str):
+        raise ValueError("tool name must be a non-empty string")
+
+
+def _caller_for(caller: Any, operator: bool) -> Any:
+    """Wrap the default caller so an operator's own command passes the guard."""
+    if operator and caller is call_tool:
+        return functools.partial(call_tool, operator=True)
+    return caller
+
+
+def _job_state(data: Any) -> str:
+    """Job state from a reply body, or empty when the body is not a mapping."""
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("state") or data.get("status") or "").upper()
+
+
 def invoke(
     workspace: Path,
     tool: str,
@@ -865,8 +885,7 @@ def invoke(
     content stays refused -- server access does not authorize a target, but a
     person naming one does.
     """
-    if not tool or not isinstance(tool, str):
-        raise ValueError("tool name must be a non-empty string")
+    _checked_tool(tool)
     target, key = _wired_target_and_key(workspace, url)
     refusal = _doctor_refusal(target, allow_remote)
     if refusal is not None:
@@ -883,8 +902,7 @@ def invoke(
             }
         )
     _, urllib_error = _urllib_modules()
-    if operator and caller is call_tool:
-        caller = functools.partial(call_tool, operator=True)
+    caller = _caller_for(caller, operator)
     try:
         reply = caller(target, tool, arguments or {}, key, timeout)
     except ValueError as exc:
@@ -974,12 +992,7 @@ def fetch_report(
             )
             if st["state"] != "OK":
                 return st
-            data = st.get("result")
-            jstate = str(
-                (data.get("state") or data.get("status") or "")
-                if isinstance(data, dict)
-                else ""
-            ).upper()
+            jstate = _job_state(st.get("result"))
             if (
                 jstate in {"DONE", "FAILED", "ERROR", "ABORTED"}
                 or time.monotonic() >= deadline
@@ -1231,7 +1244,13 @@ def __getattr__(name: str):
     """Expose the canonical extension set without loading scanners for CLI help."""
     if name == "SENSOR_EXTENSIONS":
         return _sensor_inventory()[0]
-    if name in {"add_parser", "run_cli", "_render", "_dispatch_cli"}:
+    if name in {
+        "add_parser",
+        "run_cli",
+        "_render",
+        "_dispatch_cli",
+        "_parse_args_json",
+    }:
         return getattr(import_module(".redteam_cli", __package__), name)
     raise AttributeError(name)
 

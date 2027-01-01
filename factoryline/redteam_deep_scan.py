@@ -308,55 +308,21 @@ def _write_artifacts(workspace: Path, result: dict) -> None:
         result["artifacts"] = {"error": str(exc)[:160]}
 
 
-def deep_scan(
-    workspace: Path,
-    target: str,
-    *,
-    profile: str = "standard",
-    engagement_name: str = "",
-    token: str = "",
-    url: str = "",
-    timeout: float = 120.0,
-    allow_remote: bool = False,
-    max_wait: float = 90.0,
-    save: bool = False,
-) -> dict[str, Any]:
-    """Run a profile of deep MCP probes and aggregate a CF evidence packet."""
-    target = (target or "").strip()
+def _target_and_host(raw: str) -> tuple[str, str] | None:
+    """Normalize a target to (https URL, host), or None when it is not usable."""
+    target = (raw or "").strip()
     if not target or "://" not in target:
         target = ("https://" + target) if target else ""
     host = _host_of(target)
     if not target or not host:
-        return {
-            "schema": SCHEMA,
-            "state": "invalid",
-            "detail": "target must be a URL or hostname",
-        }
-    if profile not in _PROFILE_TOOLS:
-        return {
-            "schema": SCHEMA,
-            "state": "invalid",
-            "detail": f"unknown profile {profile!r}",
-        }
-    # The operator typed this target on the command line, which is the
-    # authorization the bridge's scope guard asks for.
-    common = {
-        "url": url,
-        "timeout": timeout,
-        "allow_remote": allow_remote,
-        "operator": True,
-    }
+        return None
+    return target, host
 
-    health = rb.invoke(workspace, "platform_health", {}, **common)
-    if health.get("state") != "OK":
-        return {
-            "schema": SCHEMA,
-            "state": "unavailable",
-            "target": target,
-            "detail": f"MCP preflight failed: {health.get('state')}",
-            "preflight": health,
-        }
 
+def _engagement_id(
+    workspace: Path, engagement_name: str, host: str, common: dict
+) -> str:
+    """Create the engagement for this scan and return its id (or empty)."""
     eng = rb.invoke(
         workspace,
         "engage_create",
@@ -367,13 +333,23 @@ def deep_scan(
         },
         **common,
     )
-    engagement_id = ""
     if eng.get("state") == "OK" and isinstance(eng.get("result"), dict):
-        engagement_id = str(eng["result"].get("engagement_id") or "")
+        return str(eng["result"].get("engagement_id") or "")
+    return ""
 
-    lanes, findings, incomplete = _collect_lanes(
-        workspace, profile, target, host, token, common, max_wait
-    )
+
+def _finish_scan(
+    workspace: Path,
+    target: str,
+    host: str,
+    profile: str,
+    engagement_id: str,
+    lanes: list[dict],
+    findings: list[dict],
+    incomplete: bool,
+    save: bool,
+) -> dict[str, Any]:
+    """Sort, count and package the collected findings into the scan packet."""
     findings.sort(
         key=lambda r: (
             _SEV_ORDER.get(r["severity"], 9),
@@ -414,6 +390,69 @@ def deep_scan(
     if save:
         _write_artifacts(workspace, result)
     return result
+
+
+def deep_scan(
+    workspace: Path,
+    target: str,
+    *,
+    profile: str = "standard",
+    engagement_name: str = "",
+    token: str = "",
+    url: str = "",
+    timeout: float = 120.0,
+    allow_remote: bool = False,
+    max_wait: float = 90.0,
+    save: bool = False,
+) -> dict[str, Any]:
+    """Run a profile of deep MCP probes and aggregate a CF evidence packet."""
+    parsed = _target_and_host(target)
+    if parsed is None:
+        return {
+            "schema": SCHEMA,
+            "state": "invalid",
+            "detail": "target must be a URL or hostname",
+        }
+    target, host = parsed
+    if profile not in _PROFILE_TOOLS:
+        return {
+            "schema": SCHEMA,
+            "state": "invalid",
+            "detail": f"unknown profile {profile!r}",
+        }
+    # The operator typed this target on the command line, which is the
+    # authorization the bridge's scope guard asks for.
+    common = {
+        "url": url,
+        "timeout": timeout,
+        "allow_remote": allow_remote,
+        "operator": True,
+    }
+
+    health = rb.invoke(workspace, "platform_health", {}, **common)
+    if health.get("state") != "OK":
+        return {
+            "schema": SCHEMA,
+            "state": "unavailable",
+            "target": target,
+            "detail": f"MCP preflight failed: {health.get('state')}",
+            "preflight": health,
+        }
+    engagement_id = _engagement_id(workspace, engagement_name, host, common)
+    lanes, findings, incomplete = _collect_lanes(
+        workspace, profile, target, host, token, common, max_wait
+    )
+    return _finish_scan(
+        workspace,
+        target=target,
+        host=host,
+        profile=profile,
+        engagement_id=engagement_id,
+        lanes=lanes,
+        findings=findings,
+        incomplete=incomplete,
+        save=save,
+    )
 
 
 def exit_code(state: str) -> int:

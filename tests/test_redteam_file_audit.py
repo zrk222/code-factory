@@ -136,3 +136,13 @@ def test_real_adapter_when_present(tmp_path):
     assert out["state"] == "findings"
     assert out["findings"][0]["class"] == "stripe-secret-key"
     assert sample not in json.dumps(out)
+
+
+def test_cli_audit_files_maps_state_to_exit_code(tmp_path):
+    from types import SimpleNamespace
+
+    from factoryline.redteam_file_audit import cli_audit_files
+
+    args = SimpleNamespace(paths=["a"], adapter="", timeout=5, sarif=False, max_files=0)
+    res, code = cli_audit_files(args, tmp_path / "missing")
+    assert res["state"] == "INVALID" and code == 2

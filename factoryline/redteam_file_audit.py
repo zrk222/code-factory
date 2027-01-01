@@ -132,33 +132,18 @@ def _adapter_command(
     return cmd, stdin_payload
 
 
-def audit_files(
-    workspace: Path,
-    paths: list[str] | None = None,
-    *,
-    adapter: str = "",
-    timeout: float = DEFAULT_TIMEOUT_S,
-    sarif: bool = False,
-    max_files: int = 0,
-) -> dict[str, Any]:
-    """Run the RED-TEAM adapter against files the workspace is handling."""
-    ws = Path(workspace).resolve()
-    if not ws.is_dir():
-        return {
-            "schema": SCHEMA,
-            "state": "INVALID",
-            "detail": f"workspace missing: {ws}",
-        }
-    adapter_path = resolve_adapter(ws, adapter)
-    if adapter_path is None:
-        return {
-            "schema": SCHEMA,
-            "state": "UNAVAILABLE",
-            "workspace": str(ws),
-            "detail": DETAIL_UNAVAILABLE,
-        }
-    selected = [str(p) for p in (paths or []) if isinstance(p, str) and p.strip()]
-    cmd, stdin_payload = _adapter_command(adapter_path, ws, selected, sarif, max_files)
+def _selected_paths(paths: list[str] | None) -> list[str]:
+    """Only non-blank string paths are sent to the adapter."""
+    return [str(p) for p in (paths or []) if isinstance(p, str) and p.strip()]
+
+
+def _run_adapter(
+    cmd: list[str],
+    ws: Path,
+    stdin_payload: str | None,
+    timeout: float,
+) -> tuple[Any, str | None]:
+    """Run the adapter subprocess; returns (proc, failure detail)."""
     env = {k: v for k, v in os.environ.items() if k not in {"FACTORY_REDTEAM_KEY"}}
     try:
         proc = subprocess.run(
@@ -174,52 +159,56 @@ def audit_files(
             env=env,
         )
     except subprocess.TimeoutExpired:
-        return {
-            "schema": SCHEMA,
-            "state": "UNAVAILABLE",
-            "workspace": str(ws),
-            "adapter": adapter_path.name,
-            "detail": "adapter timed out",
-        }
+        return None, "adapter timed out"
     except OSError as exc:
-        return {
-            "schema": SCHEMA,
-            "state": "UNAVAILABLE",
-            "workspace": str(ws),
-            "adapter": adapter_path.name,
-            "detail": str(exc)[:200],
-        }
+        return None, str(exc)[:200]
+    return proc, None
+
+
+def _adapter_data(proc: Any) -> tuple[dict | None, str | None]:
+    """Parse the adapter stdout into a dict, or explain why it did not parse."""
     stdout = (proc.stdout or "")[:MAX_STDOUT_BYTES]
     data = _parse_json_output(stdout)
-    if not isinstance(data, dict):
-        detail = (proc.stderr or stdout or "no structured adapter output").strip()
-        return {
-            "schema": SCHEMA,
-            "state": "INVALID",
-            "workspace": str(ws),
-            "adapter": adapter_path.name,
-            "detail": detail[:300],
-        }
-    if data.get("state") == "INVALID":
-        err = data.get("error") if isinstance(data.get("error"), dict) else {}
-        return {
-            "schema": SCHEMA,
-            "state": "INVALID",
-            "workspace": str(ws),
-            "adapter": adapter_path.name,
-            "detail": str(err.get("detail") or "adapter rejected the request")[:300],
-        }
-    if sarif and isinstance(data.get("runs"), list):
-        results = (data.get("runs") or [{}])[0].get("results") or []
-        state = "findings" if results else "passed"
-        return {
-            "schema": SCHEMA,
-            "state": state,
-            "workspace": str(ws),
-            "adapter": adapter_path.name,
-            "findings_total": len(results),
-            "sarif": data,
-        }
+    if isinstance(data, dict):
+        return data, None
+    detail = (proc.stderr or stdout or "no structured adapter output").strip()
+    return None, detail[:300]
+
+
+def _audit_error(
+    state: str, ws: Path, detail: str, adapter_name: str = ""
+) -> dict[str, Any]:
+    """An audit result carrying a terminal state and the reason for it."""
+    out: dict[str, Any] = {"schema": SCHEMA, "state": state, "workspace": str(ws)}
+    if adapter_name:
+        out["adapter"] = adapter_name
+    out["detail"] = detail
+    return out
+
+
+def _audit_invalid(ws: Path, adapter_path: Path, data: dict) -> dict[str, Any]:
+    """The adapter rejected the request; surface its detail, bounded."""
+    err = data.get("error") if isinstance(data.get("error"), dict) else {}
+    detail = str(err.get("detail") or "adapter rejected the request")
+    return _audit_error("INVALID", ws, detail[:300], adapter_path.name)
+
+
+def _sarif_report(ws: Path, adapter_path: Path, data: dict) -> dict[str, Any]:
+    """The audit packet for a SARIF response: counts plus the document."""
+    results = (data.get("runs") or [{}])[0].get("results") or []
+    state = "findings" if results else "passed"
+    return {
+        "schema": SCHEMA,
+        "state": state,
+        "workspace": str(ws),
+        "adapter": adapter_path.name,
+        "findings_total": len(results),
+        "sarif": data,
+    }
+
+
+def _findings_report(ws: Path, adapter_path: Path, data: dict) -> dict[str, Any]:
+    """The audit packet for a findings response, with the purpose contract."""
     rows = data.get("findings") or []
     state = "findings" if rows else "passed"
     return {
@@ -244,6 +233,38 @@ def audit_files(
             "not a release, compliance, or full-depth verdict."
         ),
     }
+
+
+def audit_files(
+    workspace: Path,
+    paths: list[str] | None = None,
+    *,
+    adapter: str = "",
+    timeout: float = DEFAULT_TIMEOUT_S,
+    sarif: bool = False,
+    max_files: int = 0,
+) -> dict[str, Any]:
+    """Run the RED-TEAM adapter against files the workspace is handling."""
+    ws = Path(workspace).resolve()
+    if not ws.is_dir():
+        return _audit_error("INVALID", ws, f"workspace missing: {ws}")
+    adapter_path = resolve_adapter(ws, adapter)
+    if adapter_path is None:
+        return _audit_error("UNAVAILABLE", ws, DETAIL_UNAVAILABLE)
+    cmd, stdin_payload = _adapter_command(
+        adapter_path, ws, _selected_paths(paths), sarif, max_files
+    )
+    proc, failure = _run_adapter(cmd, ws, stdin_payload, timeout)
+    if failure:
+        return _audit_error("UNAVAILABLE", ws, failure, adapter_path.name)
+    data, failure = _adapter_data(proc)
+    if failure:
+        return _audit_error("INVALID", ws, failure, adapter_path.name)
+    if data.get("state") == "INVALID":
+        return _audit_invalid(ws, adapter_path, data)
+    if sarif and isinstance(data.get("runs"), list):
+        return _sarif_report(ws, adapter_path, data)
+    return _findings_report(ws, adapter_path, data)
 
 
 def exit_code(state: str) -> int:

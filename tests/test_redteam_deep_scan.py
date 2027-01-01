@@ -210,3 +210,23 @@ def test_cli_deep_scan_registered(tmp_path, capsys):
     assert rc == 0 and out["state"] == "passed"
     assert out["engagement_id"] == "eng-cli"
     assert "header_strike" in calls and "tls_grade" in calls
+
+
+def test_cli_deep_scan_maps_state_to_exit_code(tmp_path):
+    from types import SimpleNamespace
+
+    from factoryline.redteam_deep_scan import cli_deep_scan
+
+    args = SimpleNamespace(
+        target="",
+        profile="quick",
+        engagement_name="",
+        token="",
+        url="",
+        timeout=5,
+        allow_remote=False,
+        max_wait=5,
+        save=False,
+    )
+    res, code = cli_deep_scan(args, tmp_path)
+    assert res["state"] == "invalid" and code == 2
