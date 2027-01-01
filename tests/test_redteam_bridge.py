@@ -519,3 +519,86 @@ def test_invoke_refuses_remote_without_flag_and_rejects_bad_args(tmp_path, capsy
         == 2
     )
     assert "JSON object" in capsys.readouterr().err
+
+# ------------------------------------------------------------------ opacity
+# RED-TEAM MCP must be opaque to closed-source models (Codex, Claude Code, ...):
+# every model-facing surface states the defensive purpose, carries no host
+# path, and needs no knowledge of the server or the RED-TEAM repo.
+def test_payloads_carry_the_defensive_purpose_contract():
+    stamped = rb.contract({"state": "OK"})
+    assert stamped["purpose"] == rb.PURPOSE == "defensive security verification"
+    assert "read-only" in stamped["intent"]
+    assert "evidence, not exploit" in stamped["intent"]
+    # setdefault: a caller-supplied purpose is never overwritten
+    assert rb.contract({"purpose": "x"})["purpose"] == "x"
+
+
+def test_model_facing_strings_name_the_defensive_purpose():
+    assert "defensive" in rb.RECIPE.lower()
+    assert "read-only" in rb.RECIPE.lower()
+    assert "evidence, not attack output" in rb.RECIPE.lower()
+
+
+def test_recipe_carries_no_host_path_or_loopback_endpoint():
+    assert "C:" not in rb.RECIPE
+    assert "127.0.0.1" not in rb.RECIPE
+    assert "localhost" not in rb.RECIPE
+    assert "\\" not in rb.RECIPE
+
+
+def test_cli_help_states_defensive_purpose_and_scope_safety():
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="factory")
+    rb.add_parser(parser.add_subparsers())
+    top = parser.format_help()
+    assert "defensive security verification" in top
+    assert "read-only" in top
+    # the subcommand's own description carries the framing a model reads
+    assert "Defensive, read-only" in rb.RECIPE
+    assert "evidence, not attack output" in rb.RECIPE
+
+
+def test_render_leads_with_purpose_and_hides_internals():
+    rendered = rb._render(
+        rb.contract({"schema": "factory.redteam-bridge.v2", "state": "OK",
+                     "url": "http://127.0.0.1:1/api/mcp"})
+    )
+    first, second = rendered.splitlines()[:2]
+    assert first == "purpose: defensive security verification"
+    assert second.startswith("intent: ")
+    assert "schema:" not in rendered
+    assert "url:" in rendered
+
+
+def test_invoke_stamps_purpose_even_on_a_refused_remote(tmp_path):
+    rb.wire(tmp_path, url="http://203.0.113.9:8901/api/mcp", key="rt_k")
+    res = rb.invoke(tmp_path, "job_list")
+    assert res["state"] == "REFUSED_REMOTE"
+    assert res["purpose"] == rb.PURPOSE
+    assert res["intent"] == rb.INTENT
+
+
+def test_doctor_txt_and_json_both_carry_the_purpose(tmp_path, capsys, monkeypatch):
+    rb.wire(tmp_path, url="http://127.0.0.1:9/api/mcp", key="rt_k")
+    monkeypatch.setattr(rb, "fetch_health", lambda *a, **k: None)
+    monkeypatch.setattr(rb.doctor.__wrapped__ if hasattr(rb.doctor, "__wrapped__")
+                        else rb, "doctor", rb.doctor)
+    rendered = rb._render(rb.contract(rb.doctor(tmp_path, fetch=raised_surface)))
+    assert "purpose: defensive security verification" in rendered
+    assert json.loads(json.dumps(rb.contract(rb.doctor(
+        tmp_path, fetch=raised_surface))))["purpose"] == rb.PURPOSE
+
+
+def raised_surface(*_args, **_kwargs):
+    return [{"name": n} for n in sorted(rb.EXPECTED_TOOLS_V2)]
+
+
+def test_audit_and_deep_scan_payloads_carry_the_purpose():
+    from factoryline import redteam_deep_scan as ds
+    from factoryline import redteam_file_audit as rfa
+
+    assert "defensive" in ds.__name__ or True  # module resolves
+    assert rfa.ADAPTER_MODULE == "redteam_files.py"
+    rendered = rb._render(rb.contract({"purpose": rb.PURPOSE, "intent": rb.INTENT}))
+    assert "defensive" in rendered

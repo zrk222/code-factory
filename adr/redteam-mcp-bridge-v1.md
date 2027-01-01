@@ -10,6 +10,20 @@ reports configuration without printing the key; doctor compares the live
 `tools/list` response with the pinned tool contract and does not invoke a
 security tool.
 
+## Amendment: the lane must be opaque and self-explaining
+
+A closed-source model (Codex, Claude Code, and the rest) has never read this
+repository, so the lane has to explain what it is for on its own. The purpose is
+therefore stated, not implied: `purpose: defensive security verification` and an
+`intent` line are stamped on every payload, the CLI description and recipe lead
+with read-only/scope-safe behaviour, a `redteam-lane` skill frames the loop, and
+the recipe carries no host path. `doctor` reports a `freshness` verdict and
+flags a server older than the purpose contract (2.5) rather than passing it.
+
+The contract is a *defensive* label, not extra authority: results stay advisory,
+bounded and single-opinion. Nothing here proves the service is safe to point at
+production; it only says what the tool is meant to do.
+
 The change raises the Python file ceiling from 474 to 476 and the core module
 ceiling from 138 to 140, the measured counts for this addition.
 

@@ -226,6 +226,10 @@ def deep_scan(
     result = {
         "schema": SCHEMA,
         "state": state,
+        "purpose": "defensive external-attack-surface scan",
+        "intent": ("Read-only, scope-safe probe profile against an authorized "
+                   "target: what an outsider could reach right now. Advisory "
+                   "evidence with a fix per finding; not a full-depth cert."),
         "target": target,
         "host": host,
         "profile": profile,

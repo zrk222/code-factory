@@ -19,6 +19,7 @@ SCHEMA = "factory.redteam-file-audit.v1"
 ADAPTER_ENV = "REDTEAM_CF_ADAPTER"
 HOME_ENV = "REDTEAM_HOME"
 ADAPTER_MODULE = "redteam_files.py"
+VENDORED_DIR = "vendor-redteam"
 MAX_STDOUT_BYTES = 2_000_000
 DEFAULT_TIMEOUT_S = 30.0
 MAX_FINDINGS_RETURNED = 200
@@ -47,6 +48,8 @@ def _adapter_candidates(workspace: Path, adapter: str = "") -> list[Path]:
     for parent in (resolved, *resolved.parents):
         cands.append(parent / "RED-TEAM" / ADAPTER_MODULE)
         cands.append(parent / ADAPTER_MODULE)
+        # vendored layout: the deck carried inside Code Factory itself
+        cands.append(parent / "factoryline" / VENDORED_DIR / ADAPTER_MODULE)
     try:
         cands.append(Path.home() / "RED-TEAM" / ADAPTER_MODULE)
     except (KeyError, RuntimeError):
@@ -168,6 +171,10 @@ def audit_files(
     return {
         "schema": SCHEMA,
         "state": state,
+        "purpose": "defensive secret / classified-data audit",
+        "intent": ("Local, read-only scan of the files this workspace handles for "
+                   "material meant to stay server-side (keys, DB URIs, treasury "
+                   "config). Samples are masked; leads are advisory, not a verdict."),
         "workspace": str(ws),
         "adapter": adapter_path.name,
         "files_scanned": int(data.get("files_scanned") or 0),

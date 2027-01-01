@@ -126,6 +126,11 @@ establish complete coverage. The default command can return 0 with
   now supports `wire`, `status`, `doctor`, `call`, `submit`, `jobs`, `report`,
   and `drop-zone`, with explicit `UNAUTHORIZED` HTTP 401/403 remediation and
   Graph Ops proof-link bindings (#629).
+- **RED-TEAM lane is first-class and opaque to the model:** a `redteam-lane`
+  skill states the defensive, read-only, scope-safe purpose up front, and every
+  payload repeats `purpose`/`intent`. The emitted recipe carries no host path,
+  the CLI description names the purpose, and `doctor` flags a server older than
+  the purpose contract. Closed-source models get the framing without a repo tour.
 - **Polyglot First Proof, updated `[factory]` pins & Sigstore attestations
   (#637, #632, #638):** hardened 5-language First Proof performance & accuracy,
   updated brick pins (`0.6.1`/`0.10.10`/`0.6.1`/`0.9.1`), Sigstore OIDC
