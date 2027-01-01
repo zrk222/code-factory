@@ -228,7 +228,7 @@ def test_tombstones_mask_head_for_edit_rename_and_delete(tmp_path):
     ] == "delta"
 
 
-def test_incremental_ten_file_delta_is_fast_and_reuses_unchanged(tmp_path):
+def test_incremental_ten_file_delta_is_fast_and_reuses_unchanged(tmp_path, monkeypatch):
     files = {f"pkg/m{i}.py": f"def f{i}(x):\n    return x + {i}\n" for i in range(40)}
     repo = _repo(tmp_path, files)
     index = hr.HybridIndex(repo, "t", "s")
@@ -238,9 +238,18 @@ def test_incremental_ten_file_delta_is_fast_and_reuses_unchanged(tmp_path):
             f"def f{i}(x):\n    return x + {i}\n\ndef g{i}():\n    return {i}\n",
             newline="\n",
         )
+    calls = []
+    git = hr._git
+
+    def record(root, command, *args, **kwargs):
+        calls.append(command)
+        return git(root, command, *args, **kwargs)
+
+    monkeypatch.setattr(hr, "_git", record)
     started = time.perf_counter()
     stats = index.sync()
     elapsed = time.perf_counter() - started
+    assert sorted(calls) == ["ls-tree", "status"]
     assert stats["head"]["reindexed_files"] == 0
     assert stats["delta"]["reindexed_files"] == 10
     # Per file: f(), the blank gap and the trailing empty line keep their
@@ -249,6 +258,23 @@ def test_incremental_ten_file_delta_is_fast_and_reuses_unchanged(tmp_path):
     assert (
         elapsed < 2.0
     )  # bounded on slow CI; the measured local figure is reported separately
+
+
+def test_incremental_head_revalidates_both_git_and_the_stored_partition(tmp_path):
+    repo = _repo(tmp_path, {"a.py": "def first(): return 1\n"})
+    index = hr.HybridIndex(repo, "t", "s")
+    first = index.sync()["head"]["root_sha256"]
+    other = hr.HybridIndex(repo, "t", "s")
+    other.sync_tier("head", {"extra.py": b"x = 3\n"}, ())
+    repaired = index.sync()["head"]
+    assert repaired["root_sha256"] == first and repaired["removed_files"] == 1
+    (repo / "a.py").write_text("def second(): return 2\n", newline="\n")
+    _git(repo, "add", "a.py")
+    _git(repo, "commit", "-qm", "second")
+    committed = index.sync()
+    assert committed["head"]["root_sha256"] != first
+    assert committed["head"]["reindexed_files"] == 1 and not committed["tombstones"]
+    assert index.query("second")[0]["symbol"] == "second"
 
 
 def test_partitions_are_physically_isolated(tmp_path):
