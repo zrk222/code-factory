@@ -367,7 +367,7 @@ def _db_adapter_sources():
         "tests.test_commercial_packaging": "3d04e63ddb3e0b3d1960c79faa6e79c5d6df62498432bc5d8534ebd8653b77db",
         "tests.test_hosted_postgres": "acdf9cbb63589e2002f46f5ef6210ef56f10ed5109431260eacd33e6f5c32e07",
         "factoryline.hosted_storage": "cf832cf4951926eefd76224ae983c3d363396bdcaf87729f0b2eebfe7b7f636a",
-        "factoryline.hosted_control": "dd7366c66761f0bd8835a440fbb5d22bd77d275a44db970a6a4a38d1e1b7be23",
+        "factoryline.hosted_control": "7f71aa69d0ef27bb492f3f86f87b982052a1954a8e655924956be87213a91b26",
         "factoryline.entitlement_http_server": "668ed9e158660eef34e21288b0e8440e0d2bff69be59c4d2405a170de0226d2a",
         "factoryline.meta_connector_api": "4db6359e5bc5f3d763e5e588a6b7c2ff7eec876dacfe5e9d4d2f527e63c7216b",
         "api.index": "36f4c4ac5a4bd339c17a334811e1c0d6bf3c200791ef7a86d1e9e211f00bc864",
