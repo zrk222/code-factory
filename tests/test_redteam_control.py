@@ -1,4 +1,5 @@
 """First-class Code Factory controls over the RED-TEAM MCP (engage/report/doctor)."""
+
 from __future__ import annotations
 
 import json
@@ -31,18 +32,29 @@ def _serve(handler_fn):
 
 
 def _ok(payload):
-    return {"jsonrpc": "2.0", "id": 1,
-            "result": {"content": [{"type": "text", "text": json.dumps(payload)}],
-                       "isError": False}}
+    return {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "content": [{"type": "text", "text": json.dumps(payload)}],
+            "isError": False,
+        },
+    }
 
 
 def _tool(payload):
     return (
         200,
-        json.dumps({"jsonrpc": "2.0", "id": 1,
-                    "result": {"content": [{"type": "text",
-                                            "text": json.dumps(payload)}],
-                               "isError": False}}),
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps(payload)}],
+                    "isError": False,
+                },
+            }
+        ),
     )
 
 
@@ -57,30 +69,70 @@ def test_engage_create_abort_status_cli(tmp_path, capsys):
                 return _ok({"engagement_id": "eng-9", "state": "OPEN"})
             if params["name"] == "engage_abort":
                 return _ok({"engagement_id": "eng-9", "aborted": True})
-            return _ok({"engagement_id": "eng-9", "state": "OPEN",
-                        "in_scope": ["example.com"]})
+            return _ok(
+                {"engagement_id": "eng-9", "state": "OPEN", "in_scope": ["example.com"]}
+            )
         return {"jsonrpc": "2.0", "id": 1, "result": {}}
 
     server, url = _serve(rpc)
     try:
         rb.wire(tmp_path, key="rt_key")
-        rc = factory_main(["redteam", "engage", "create", "--workspace", str(tmp_path),
-                           "--url", url, "--name", "acme", "--host", "example.com",
-                           "--aggression", "loud", "--json"])
+        rc = factory_main(
+            [
+                "redteam",
+                "engage",
+                "create",
+                "--workspace",
+                str(tmp_path),
+                "--url",
+                url,
+                "--name",
+                "acme",
+                "--host",
+                "example.com",
+                "--aggression",
+                "loud",
+                "--json",
+            ]
+        )
         assert rc == 0
         assert json.loads(capsys.readouterr().out)["result"]["engagement_id"] == "eng-9"
         assert calls[0][0] == "engage_create"
         assert calls[0][1]["in_scope_hosts"] == ["example.com"]
         assert calls[0][1]["aggression"] == "loud"
 
-        rc = factory_main(["redteam", "engage", "abort", "eng-9", "--workspace",
-                           str(tmp_path), "--url", url, "--reason", "stop", "--json"])
+        rc = factory_main(
+            [
+                "redteam",
+                "engage",
+                "abort",
+                "eng-9",
+                "--workspace",
+                str(tmp_path),
+                "--url",
+                url,
+                "--reason",
+                "stop",
+                "--json",
+            ]
+        )
         assert rc == 0 and calls[1][0] == "engage_abort"
         assert calls[1][1] == {"engagement_id": "eng-9", "reason": "stop"}
         capsys.readouterr()
 
-        rc = factory_main(["redteam", "engage", "status", "eng-9", "--workspace",
-                           str(tmp_path), "--url", url, "--json"])
+        rc = factory_main(
+            [
+                "redteam",
+                "engage",
+                "status",
+                "eng-9",
+                "--workspace",
+                str(tmp_path),
+                "--url",
+                url,
+                "--json",
+            ]
+        )
         assert rc == 0 and calls[2][0] == "engage_run_status"
         assert json.loads(capsys.readouterr().out)["result"]["state"] == "OPEN"
     finally:
@@ -100,27 +152,53 @@ def test_report_passes_sarif_and_paging_arguments(tmp_path, capsys):
     server, url = _serve(rpc)
     try:
         rb.wire(tmp_path, key="rt_key")
-        rc = factory_main(["redteam", "report", "job-1", "--workspace", str(tmp_path),
-                           "--url", url, "--wait", "--max-wait", "1",
-                           "--sarif", "--offset", "20", "--limit", "10", "--json"])
+        rc = factory_main(
+            [
+                "redteam",
+                "report",
+                "job-1",
+                "--workspace",
+                str(tmp_path),
+                "--url",
+                url,
+                "--wait",
+                "--max-wait",
+                "1",
+                "--sarif",
+                "--offset",
+                "20",
+                "--limit",
+                "10",
+                "--json",
+            ]
+        )
         assert rc == 0
     finally:
         server.shutdown()
     report_args = [args for name, args in seen if name == "job_report"][0]
-    assert report_args == {"job_id": "job-1", "fmt": "sarif",
-                           "offset": 20, "limit": 10}
+    assert report_args == {"job_id": "job-1", "fmt": "sarif", "offset": 20, "limit": 10}
     assert json.loads(capsys.readouterr().out)["result"]["version"] == "2.1.0"
 
 
 def test_doctor_reports_server_freshness_and_adapter(tmp_path):
     def handler(req, auth):
         if req.get("method") == "redteam/health":
-            return {"jsonrpc": "2.0", "id": 1,
-                    "result": {"version": "2.4.0", "build": "abc123",
-                               "uptime_s": 5, "tools": 25}}
+            return {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "version": "2.4.0",
+                    "build": "abc123",
+                    "uptime_s": 5,
+                    "tools": 25,
+                },
+            }
         names = sorted(rb.EXPECTED_TOOLS_V2)
-        return {"jsonrpc": "2.0", "id": 1,
-                "result": {"tools": [{"name": n} for n in names]}}
+        return {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"tools": [{"name": n} for n in names]},
+        }
 
     server, url = _serve(handler)
     try:
@@ -143,18 +221,42 @@ def test_deep_scan_save_writes_workspace_artifacts(tmp_path, capsys):
         if name == "engage_create":
             return _ok({"engagement_id": "eng-save"})
         if name == "job_submit":
-            return _ok({"job_id": "job-s", "status": "DONE",
-                        "report": {"findings": [
-                            {"finding_id": "f-s", "severity": "HIGH",
-                             "title": "HSTS absent", "fix": "add hsts"}]}})
+            return _ok(
+                {
+                    "job_id": "job-s",
+                    "status": "DONE",
+                    "report": {
+                        "findings": [
+                            {
+                                "finding_id": "f-s",
+                                "severity": "HIGH",
+                                "title": "HSTS absent",
+                                "fix": "add hsts",
+                            }
+                        ]
+                    },
+                }
+            )
         return _ok({})
 
     server, url = _serve(rpc)
     try:
         rb.wire(tmp_path, key="rt_key")
-        rc = factory_main(["redteam", "deep-scan", "https://example.com",
-                           "--profile", "quick", "--workspace", str(tmp_path),
-                           "--url", url, "--save", "--json"])
+        rc = factory_main(
+            [
+                "redteam",
+                "deep-scan",
+                "https://example.com",
+                "--profile",
+                "quick",
+                "--workspace",
+                str(tmp_path),
+                "--url",
+                url,
+                "--save",
+                "--json",
+            ]
+        )
     finally:
         server.shutdown()
     assert rc == 1

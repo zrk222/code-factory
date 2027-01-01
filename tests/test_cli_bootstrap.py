@@ -9609,7 +9609,6 @@ def test_app_handoff_rejects_workspace_editor(tmp_path, monkeypatch, capsys):
     assert "PATH" in capsys.readouterr().err
 
 
-
 # --- RED-TEAM lane: defensive purpose contract, tiering and transport ---
 from factoryline import redteam_bridge as rb  # noqa: E402
 import os  # noqa: E402
@@ -10070,7 +10069,9 @@ def test_redteam_cli_call_submit_jobs_report_and_drop_zone_end_to_end(tmp_path, 
         assert sub_out["result"]["job_id"] == "job-42"
 
         direct_sub = rb.submit_job(
-            tmp_path, "recon_surface", {"target": "http://127.0.0.1:3000"},
+            tmp_path,
+            "recon_surface",
+            {"target": "http://127.0.0.1:3000"},
             key_hint="k1",
         )
         assert (
@@ -10097,10 +10098,7 @@ def test_redteam_cli_call_submit_jobs_report_and_drop_zone_end_to_end(tmp_path, 
             and polls["count"] == 2
         )
 
-        assert (
-            main(["redteam", "report", "job-42", "--workspace", ws, "--json"])
-            == 0
-        )
+        assert main(["redteam", "report", "job-42", "--workspace", ws, "--json"]) == 0
         assert json.loads(capsys.readouterr().out)["result"]["job_id"] == "job-42"
     finally:
         server.shutdown()
@@ -10125,6 +10123,7 @@ def test_invoke_refuses_remote_without_flag_and_rejects_bad_args(tmp_path, capsy
         == 2
     )
     assert "JSON object" in capsys.readouterr().err
+
 
 # ------------------------------------------------------------------ opacity
 # RED-TEAM MCP must be opaque to closed-source models (Codex, Claude Code, ...):
@@ -10167,8 +10166,13 @@ def test_cli_help_states_defensive_purpose_and_scope_safety():
 
 def test_render_leads_with_purpose_and_hides_internals():
     rendered = rb._render(
-        rb.contract({"schema": "factory.redteam-bridge.v2", "state": "OK",
-                     "url": "http://127.0.0.1:1/api/mcp"})
+        rb.contract(
+            {
+                "schema": "factory.redteam-bridge.v2",
+                "state": "OK",
+                "url": "http://127.0.0.1:1/api/mcp",
+            }
+        )
     )
     first, second = rendered.splitlines()[:2]
     assert first == "purpose: defensive security verification"
@@ -10188,12 +10192,19 @@ def test_invoke_stamps_purpose_even_on_a_refused_remote(tmp_path):
 def test_doctor_txt_and_json_both_carry_the_purpose(tmp_path, capsys, monkeypatch):
     rb.wire(tmp_path, url="http://127.0.0.1:9/api/mcp", key="rt_k")
     monkeypatch.setattr(rb, "fetch_health", lambda *a, **k: None)
-    monkeypatch.setattr(rb.doctor.__wrapped__ if hasattr(rb.doctor, "__wrapped__")
-                        else rb, "doctor", rb.doctor)
+    monkeypatch.setattr(
+        rb.doctor.__wrapped__ if hasattr(rb.doctor, "__wrapped__") else rb,
+        "doctor",
+        rb.doctor,
+    )
     rendered = rb._render(rb.contract(rb.doctor(tmp_path, fetch=raised_surface)))
     assert "purpose: defensive security verification" in rendered
-    assert json.loads(json.dumps(rb.contract(rb.doctor(
-        tmp_path, fetch=raised_surface))))["purpose"] == rb.PURPOSE
+    assert (
+        json.loads(json.dumps(rb.contract(rb.doctor(tmp_path, fetch=raised_surface))))[
+            "purpose"
+        ]
+        == rb.PURPOSE
+    )
 
 
 def raised_surface(*_args, **_kwargs):

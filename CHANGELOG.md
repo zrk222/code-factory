@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **RED-TEAM lane is first-class and opaque to the model:** a redteam-lane skill states the defensive, read-only, scope-safe purpose up front, and every payload repeats purpose/intent. The emitted recipe carries no host path, the CLI description names the purpose, and doctor flags a server older than the purpose contract.
+
 ## 0.56.8 (2026-12-31)
 
 **Core release candidate.** This patch focuses on repeat checks, scan scheduling and the Live panel. The latest published package at the start of this release cycle was 0.56.7.

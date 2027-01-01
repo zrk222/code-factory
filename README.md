@@ -623,32 +623,6 @@ the full workspace passed.
 
 **Code Factory 0.56.8**
 
-- **RED-TEAM lane is first-class and opaque to the model:** a redteam-lane skill states the defensive, read-only, scope-safe purpose up front, and every payload repeats purpose/intent. The emitted recipe carries no host path, the CLI description names the purpose, and doctor flags a server older than the purpose contract.
-- **Held-out recall & precision optimization (`hunter.v5`, #639):** hybrid
-  static-anchor seeding, overlapping monolith chunking (>180 lines), expanded
-  Q9 source scope (C/C++, Go, Java, Kotlin, C#, Swift, Rust, Perl, Elixir,
-  Scala, Lua, Shell), 1-hop cross-file caller packets, deterministic family
-  normalization, and high-precision confirmation (`confirm.md`).
-- **Full RED-TEAM MCP CLI & auth diagnostics (#640, #631):** `factory redteam`
-  now supports `wire`, `status`, `doctor`, `call`, `submit`, `jobs`, `report`,
-  and `drop-zone`, with explicit `UNAUTHORIZED` HTTP 401/403 remediation and
-  Graph Ops proof-link bindings (#629).
-- **RED-TEAM lane is first-class and opaque to the model:** a `redteam-lane`
-  skill states the defensive, read-only, scope-safe purpose up front, and every
-  payload repeats `purpose`/`intent`. The emitted recipe carries no host path,
-  the CLI description names the purpose, and `doctor` flags a server older than
-  the purpose contract. Closed-source models get the framing without a repo tour.
-- **Polyglot First Proof, updated `[factory]` pins & Sigstore attestations
-  (#637, #632, #638):** hardened 5-language First Proof performance & accuracy,
-  updated brick pins (`0.6.1`/`0.10.10`/`0.6.1`/`0.9.1`), Sigstore OIDC
-  `.sigstore.json` bundles and GitHub Build Provenance on release artifacts,
-  plus `nesbot/carbon` 3.15.2 security patch in the Blade test runtime.
-- **Faster scanning, doctor probes, testing, live Studio UX & hardening
-  (#636, #615, #627, #628):** content-keyed protocol catalog caching, parallel
-  `factory doctor` probes, live brick-to-brick Studio handoffs and KPI cards,
-  clearer blocked/incomplete scan explanations, entitlement hardening, and
-  complete fail-closed offline audit-surface coverage.
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.6)
 - **Solo and Team.** Solo checks staged files offline. Team compares a clean branch with `origin/main` in strict mode. Copy the command from Live and run it in your terminal.
 - **Repository metadata.** Team checks the committed contents of `.gitignore` and `LICENSE`. When these are the only changes, a successful metadata check can pass without running project tests. Changes to code still require proof.
 - **Recovery.** Hooks recognize equivalent commands from Live. A changed base or worktree requires fresh evidence. A staged or non-strict result cannot resolve a strict Team failure.

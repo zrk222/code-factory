@@ -6,6 +6,7 @@ contract. The adapter audits with the RED-TEAM CLASSIFIED rule deck and returns
 masked classified-data findings (or SARIF 2.1.0). No shell, no network, no
 source edits; paths remain relative to the workspace root.
 """
+
 from __future__ import annotations
 
 import json
@@ -58,6 +59,7 @@ def _adapter_candidates(workspace: Path, adapter: str = "") -> list[Path]:
 
 
 def resolve_adapter(workspace: Path, adapter: str = "") -> Path | None:
+    """Find the RED-TEAM file-audit adapter, or None."""
     for cand in _adapter_candidates(Path(workspace), adapter):
         try:
             if cand.is_file():
@@ -90,16 +92,18 @@ def _normalize_findings(rows: Any) -> list[dict[str, Any]]:
     for row in rows[:MAX_FINDINGS_RETURNED]:
         if not isinstance(row, dict):
             continue
-        out.append({
-            "finding_id": row.get("finding_id", ""),
-            "severity": row.get("severity", ""),
-            "class": row.get("class") or row.get("title") or "",
-            "path": row.get("path", ""),
-            "line": row.get("line") if isinstance(row.get("line"), int) else 0,
-            "sample": row.get("sample", ""),
-            "fix": row.get("fix", ""),
-            "breach_effect": row.get("breach_effect", ""),
-        })
+        out.append(
+            {
+                "finding_id": row.get("finding_id", ""),
+                "severity": row.get("severity", ""),
+                "class": row.get("class") or row.get("title") or "",
+                "path": row.get("path", ""),
+                "line": row.get("line") if isinstance(row.get("line"), int) else 0,
+                "sample": row.get("sample", ""),
+                "fix": row.get("fix", ""),
+                "breach_effect": row.get("breach_effect", ""),
+            }
+        )
     return out
 
 
@@ -115,12 +119,19 @@ def audit_files(
     """Run the RED-TEAM adapter against files the workspace is handling."""
     ws = Path(workspace).resolve()
     if not ws.is_dir():
-        return {"schema": SCHEMA, "state": "INVALID",
-                "detail": f"workspace missing: {ws}"}
+        return {
+            "schema": SCHEMA,
+            "state": "INVALID",
+            "detail": f"workspace missing: {ws}",
+        }
     adapter_path = resolve_adapter(ws, adapter)
     if adapter_path is None:
-        return {"schema": SCHEMA, "state": "UNAVAILABLE",
-                "workspace": str(ws), "detail": DETAIL_UNAVAILABLE}
+        return {
+            "schema": SCHEMA,
+            "state": "UNAVAILABLE",
+            "workspace": str(ws),
+            "detail": DETAIL_UNAVAILABLE,
+        }
     selected = [str(p) for p in (paths or []) if isinstance(p, str) and p.strip()]
     cmd = [sys.executable, str(adapter_path), "audit", "--root", str(ws)]
     if sarif:
@@ -129,52 +140,85 @@ def audit_files(
         cmd.extend(["--max-files", str(int(max_files))])
     stdin_payload = None
     if selected:
-        stdin_payload = json.dumps({
-            "schema": "factory.deep-adapter-input.v1",
-            "inventory": {"files": [{"path": p} for p in selected]},
-        })
+        stdin_payload = json.dumps(
+            {
+                "schema": "factory.deep-adapter-input.v1",
+                "inventory": {"files": [{"path": p} for p in selected]},
+            }
+        )
         cmd.append("--stdin-inventory")
-    env = {k: v for k, v in os.environ.items()
-           if k not in {"FACTORY_REDTEAM_KEY"}}
+    env = {k: v for k, v in os.environ.items() if k not in {"FACTORY_REDTEAM_KEY"}}
     try:
         proc = subprocess.run(
-            cmd, cwd=str(ws), input=stdin_payload, capture_output=True,
-            text=True, encoding="utf-8", errors="replace", shell=False,
+            cmd,
+            cwd=str(ws),
+            input=stdin_payload,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            shell=False,
             timeout=max(1.0, min(float(timeout or DEFAULT_TIMEOUT_S), 300.0)),
             env=env,
         )
     except subprocess.TimeoutExpired:
-        return {"schema": SCHEMA, "state": "UNAVAILABLE", "workspace": str(ws),
-                "adapter": adapter_path.name, "detail": "adapter timed out"}
+        return {
+            "schema": SCHEMA,
+            "state": "UNAVAILABLE",
+            "workspace": str(ws),
+            "adapter": adapter_path.name,
+            "detail": "adapter timed out",
+        }
     except OSError as exc:
-        return {"schema": SCHEMA, "state": "UNAVAILABLE", "workspace": str(ws),
-                "adapter": adapter_path.name, "detail": str(exc)[:200]}
+        return {
+            "schema": SCHEMA,
+            "state": "UNAVAILABLE",
+            "workspace": str(ws),
+            "adapter": adapter_path.name,
+            "detail": str(exc)[:200],
+        }
     stdout = (proc.stdout or "")[:MAX_STDOUT_BYTES]
     data = _parse_json_output(stdout)
     if not isinstance(data, dict):
         detail = (proc.stderr or stdout or "no structured adapter output").strip()
-        return {"schema": SCHEMA, "state": "INVALID", "workspace": str(ws),
-                "adapter": adapter_path.name, "detail": detail[:300]}
+        return {
+            "schema": SCHEMA,
+            "state": "INVALID",
+            "workspace": str(ws),
+            "adapter": adapter_path.name,
+            "detail": detail[:300],
+        }
     if data.get("state") == "INVALID":
         err = data.get("error") if isinstance(data.get("error"), dict) else {}
-        return {"schema": SCHEMA, "state": "INVALID", "workspace": str(ws),
-                "adapter": adapter_path.name,
-                "detail": str(err.get("detail") or "adapter rejected the request")[:300]}
+        return {
+            "schema": SCHEMA,
+            "state": "INVALID",
+            "workspace": str(ws),
+            "adapter": adapter_path.name,
+            "detail": str(err.get("detail") or "adapter rejected the request")[:300],
+        }
     if sarif and isinstance(data.get("runs"), list):
         results = (data.get("runs") or [{}])[0].get("results") or []
         state = "findings" if results else "passed"
-        return {"schema": SCHEMA, "state": state, "workspace": str(ws),
-                "adapter": adapter_path.name,
-                "findings_total": len(results), "sarif": data}
+        return {
+            "schema": SCHEMA,
+            "state": state,
+            "workspace": str(ws),
+            "adapter": adapter_path.name,
+            "findings_total": len(results),
+            "sarif": data,
+        }
     rows = data.get("findings") or []
     state = "findings" if rows else "passed"
     return {
         "schema": SCHEMA,
         "state": state,
         "purpose": "defensive secret / classified-data audit",
-        "intent": ("Local, read-only scan of the files this workspace handles for "
-                   "material meant to stay server-side (keys, DB URIs, treasury "
-                   "config). Samples are masked; leads are advisory, not a verdict."),
+        "intent": (
+            "Local, read-only scan of the files this workspace handles for "
+            "material meant to stay server-side (keys, DB URIs, treasury "
+            "config). Samples are masked; leads are advisory, not a verdict."
+        ),
         "workspace": str(ws),
         "adapter": adapter_path.name,
         "files_scanned": int(data.get("files_scanned") or 0),
@@ -183,10 +227,13 @@ def audit_files(
         "findings": _normalize_findings(rows),
         "truncated": bool(data.get("truncated")),
         "limits": data.get("limits") or {},
-        "authority": ("Advisory classified-data leads from the RED-TEAM adapter; "
-                      "not a release, compliance, or full-depth verdict."),
+        "authority": (
+            "Advisory classified-data leads from the RED-TEAM adapter; "
+            "not a release, compliance, or full-depth verdict."
+        ),
     }
 
 
 def exit_code(state: str) -> int:
+    """Exit status for a file-audit state."""
     return _STATE_EXIT.get(str(state), 2)

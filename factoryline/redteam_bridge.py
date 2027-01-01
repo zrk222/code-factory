@@ -21,6 +21,8 @@ never probes in-process, respects signed engagement scope.
 from __future__ import annotations
 
 import base64
+import functools
+from importlib import import_module
 import binascii
 import hashlib
 import re
@@ -68,13 +70,16 @@ INTENT = (
     "output. Consent-scoped, safe against production, advisory only."
 )
 
+
 #: Emitted on every payload. One key, no internals: no host path, no server
 #: source, no tool contract detail the model has to learn.
 def contract(result: dict[str, Any]) -> dict[str, Any]:
+    """Stamp the defensive purpose contract onto a payload."""
     if isinstance(result, dict):
         result.setdefault("purpose", PURPOSE)
         result.setdefault("intent", INTENT)
     return result
+
 
 #: Complete RED-TEAM v2 tool surface this bridge expects on the server.
 #: Any removal/rename on either side trips verify_tool_surface -> no silent
@@ -397,7 +402,6 @@ CLI: `factory redteam doctor` (check lane), `deep-scan` (profiles + SARIF),
 """
 
 
-
 # ----------------------------------------------------------- status / doctor
 def _config_entry(workspace: Path) -> tuple[Path, dict[str, Any] | None]:
     cfg_path = Path(workspace).resolve() / ".factory" / "mcp.json"
@@ -552,6 +556,8 @@ def fetch_health(url: str, key: str = "", timeout: float = 5.0) -> dict[str, Any
         return {}
     keys = ("version", "build", "uptime_s", "auto_reload", "tools", "protocol")
     return {k: result.get(k) for k in keys if k in result}
+
+
 _LOCAL_NETWORKS = tuple(
     ipaddress.ip_network(net)
     for net in (
@@ -896,9 +902,9 @@ def doctor(
         except Exception:
             pass
     try:
-        from .redteam_file_audit import resolve_adapter
+        file_audit = import_module(".redteam_file_audit", __package__)
 
-        adapter = resolve_adapter(Path(workspace), "")
+        adapter = file_audit.resolve_adapter(Path(workspace), "")
         report["file_audit_adapter"] = str(adapter) if adapter else None
     except Exception:
         report["file_audit_adapter"] = None
@@ -912,15 +918,20 @@ def _freshness(health: dict[str, Any]) -> dict[str, Any]:
     closed-source model depends on, so say so instead of letting it look done.
     """
     try:
-        major, minor = (int(x) for x in str(health.get("version", "0.0")).split(".")[:2])
+        major, minor = (
+            int(x) for x in str(health.get("version", "0.0")).split(".")[:2]
+        )
     except (TypeError, ValueError):
         major = minor = 0
     stale = (major, minor) < (2, 5)
     return {
         "ok": not stale,
         "server_version": health.get("version"),
-        "detail": ("update the server to 2.5+ for the defensive purpose contract"
-                   if stale else "purpose contract supported"),
+        "detail": (
+            "update the server to 2.5+ for the defensive purpose contract"
+            if stale
+            else "purpose contract supported"
+        ),
     }
 
 
@@ -951,36 +962,45 @@ def invoke(
         return contract({**refusal, "tool": tool})
     scoped = operator or _scope_ok(arguments)
     if not scoped:
-        return contract({
-            "schema": SCHEMA,
-            "tool": tool,
-            "state": "REFUSED_SCOPE",
-            "detail": "Use a loopback or private IP destination. Server access "
-                      "does not authorize a target.",
-        })
+        return contract(
+            {
+                "schema": SCHEMA,
+                "tool": tool,
+                "state": "REFUSED_SCOPE",
+                "detail": "Use a loopback or private IP destination. Server access "
+                "does not authorize a target.",
+            }
+        )
     _, urllib_error = _urllib_modules()
     if operator and caller is call_tool:
-        from functools import partial
-
-        caller = partial(call_tool, operator=True)
+        caller = functools.partial(call_tool, operator=True)
     try:
         reply = caller(target, tool, arguments or {}, key, timeout)
     except ValueError as exc:
         message = str(exc)
         if "rate limit" in message.lower():
-            return contract({"schema": SCHEMA, "url": target, "tool": tool,
-                             "state": "RATE_LIMITED", "detail": message[:200]})
+            return contract(
+                {
+                    "schema": SCHEMA,
+                    "url": target,
+                    "tool": tool,
+                    "state": "RATE_LIMITED",
+                    "detail": message[:200],
+                }
+            )
         return contract({**_transport_error_report(target, exc), "tool": tool})
     except (urllib_error.URLError, OSError) as exc:
         return contract({**_transport_error_report(target, exc), "tool": tool})
     state = "TOOL_ERROR" if reply.get("is_error") else "OK"
-    return contract({
-        "schema": SCHEMA,
-        "url": target,
-        "tool": tool,
-        "state": state,
-        "result": reply.get("data"),
-    })
+    return contract(
+        {
+            "schema": SCHEMA,
+            "url": target,
+            "tool": tool,
+            "state": state,
+            "result": reply.get("data"),
+        }
+    )
 
 
 def submit_job(
@@ -1044,10 +1064,11 @@ def fetch_report(
             if st["state"] != "OK":
                 return st
             data = st.get("result")
-            jstate = (
-                str((data.get("state") or data.get("status") or "") if isinstance(data, dict) else "")
-                .upper()
-            )
+            jstate = str(
+                (data.get("state") or data.get("status") or "")
+                if isinstance(data, dict)
+                else ""
+            ).upper()
             if (
                 jstate in {"DONE", "FAILED", "ERROR", "ABORTED"}
                 or time.monotonic() >= deadline
@@ -1098,9 +1119,10 @@ def _configure_subparser(p: Any, name: str) -> None:
     if name == "wire":
         p.add_argument("--key", default="")
         p.add_argument("--key-file", default="")
-    if name in {"doctor", "call", "submit", "jobs", "report", "drop-zone",
-                "deep-scan"}:
-        default_t = 5.0 if name == "doctor" else (120.0 if name == "deep-scan" else 30.0)
+    if name in {"doctor", "call", "submit", "jobs", "report", "drop-zone", "deep-scan"}:
+        default_t = (
+            5.0 if name == "doctor" else (120.0 if name == "deep-scan" else 30.0)
+        )
         p.add_argument("--timeout", type=float, default=default_t)
         p.add_argument("--allow-remote", action="store_true")
     if name in {"call", "submit"}:
@@ -1112,26 +1134,38 @@ def _configure_subparser(p: Any, name: str) -> None:
         p.add_argument("job_id", help="RED-TEAM worker job_id")
         p.add_argument("--wait", action="store_true")
         p.add_argument("--max-wait", type=float, default=60.0)
-        p.add_argument("--sarif", action="store_true",
-                       help="return SARIF 2.1.0 instead of the Assurance Brief")
+        p.add_argument(
+            "--sarif",
+            action="store_true",
+            help="return SARIF 2.1.0 instead of the Assurance Brief",
+        )
         p.add_argument("--offset", type=int, default=0)
         p.add_argument("--limit", type=int, default=0)
     if name == "audit-files":
-        p.add_argument("paths", nargs="*", help="workspace files or directories to audit")
-        p.add_argument("--adapter", default="",
-                       help="adapter path (omit to auto-locate)")
+        p.add_argument(
+            "paths", nargs="*", help="workspace files or directories to audit"
+        )
+        p.add_argument(
+            "--adapter", default="", help="adapter path (omit to auto-locate)"
+        )
         p.add_argument("--sarif", action="store_true")
         p.add_argument("--timeout", type=float, default=30.0)
         p.add_argument("--max-files", type=int, default=0)
     if name == "deep-scan":
         p.add_argument("target", help="authorized target URL or host")
-        p.add_argument("--profile", choices=("quick", "standard", "deep"),
-                       default="standard")
+        p.add_argument(
+            "--profile", choices=("quick", "standard", "deep"), default="standard"
+        )
         p.add_argument("--engagement-name", default="")
-        p.add_argument("--token", default="", help="JWT to analyze offline (jwt_attack)")
+        p.add_argument(
+            "--token", default="", help="JWT to analyze offline (jwt_attack)"
+        )
         p.add_argument("--max-wait", type=float, default=90.0)
-        p.add_argument("--save", action="store_true",
-                       help="write JSON + SARIF artifacts under .factory/redteam/")
+        p.add_argument(
+            "--save",
+            action="store_true",
+            help="write JSON + SARIF artifacts under .factory/redteam/",
+        )
 
 
 def add_parser(sub: Any) -> None:
@@ -1151,19 +1185,24 @@ def add_parser(sub: Any) -> None:
         if name == "engage":
             ep = cmds.add_parser("engage", help=text)
             esub = ep.add_subparsers(required=True, dest="engage_cmd")
-            create = esub.add_parser("create", help="declare an engagement + in-scope hosts")
+            create = esub.add_parser(
+                "create", help="declare an engagement + in-scope hosts"
+            )
             create.add_argument("--workspace", default=".")
             create.add_argument("--json", action="store_true")
             create.add_argument("--url", default="")
             create.add_argument("--name", required=True)
             create.add_argument("--host", action="append", required=True)
-            create.add_argument("--aggression",
-                                choices=("prompt", "active", "loud"), default="active")
+            create.add_argument(
+                "--aggression", choices=("prompt", "active", "loud"), default="active"
+            )
             create.add_argument("--notes", default="")
             create.add_argument("--timeout", type=float, default=30.0)
             create.add_argument("--allow-remote", action="store_true")
-            for cname, chelp in (("abort", "abort an engagement immediately"),
-                                 ("status", "show engagement state and scope")):
+            for cname, chelp in (
+                ("abort", "abort an engagement immediately"),
+                ("status", "show engagement state and scope"),
+            ):
                 cp = esub.add_parser(cname, help=chelp)
                 cp.add_argument("--workspace", default=".")
                 cp.add_argument("--json", action="store_true")
@@ -1221,9 +1260,8 @@ def _dispatch_cli(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
         res = doctor(workspace, args.url, args.timeout, args.allow_remote)
         return res, _EXIT.get(res["state"], 2)
     if cmd == "audit-files":
-        from .redteam_file_audit import audit_files, exit_code
-
-        res = audit_files(
+        file_audit = import_module(".redteam_file_audit", __package__)
+        res = file_audit.audit_files(
             workspace,
             args.paths,
             adapter=args.adapter,
@@ -1231,11 +1269,10 @@ def _dispatch_cli(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
             sarif=args.sarif,
             max_files=args.max_files,
         )
-        return res, exit_code(res.get("state", ""))
+        return res, file_audit.exit_code(res.get("state", ""))
     if cmd == "deep-scan":
-        from .redteam_deep_scan import deep_scan, exit_code
-
-        res = deep_scan(
+        deep = import_module(".redteam_deep_scan", __package__)
+        res = deep.deep_scan(
             workspace,
             args.target,
             profile=args.profile,
@@ -1247,28 +1284,46 @@ def _dispatch_cli(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
             max_wait=args.max_wait,
             save=args.save,
         )
-        return res, exit_code(res.get("state", ""))
+        return res, deep.exit_code(res.get("state", ""))
     if cmd == "engage":
-        common = {"url": args.url, "timeout": args.timeout,
-                  "allow_remote": args.allow_remote, "operator": True}
+        common = {
+            "url": args.url,
+            "timeout": args.timeout,
+            "allow_remote": args.allow_remote,
+            "operator": True,
+        }
         if args.engage_cmd == "create":
-            res = invoke(workspace, "engage_create", {
-                "name": args.name, "in_scope_hosts": args.host,
-                "aggression": args.aggression, "notes": args.notes},
-                **common)
+            res = invoke(
+                workspace,
+                "engage_create",
+                {
+                    "name": args.name,
+                    "in_scope_hosts": args.host,
+                    "aggression": args.aggression,
+                    "notes": args.notes,
+                },
+                **common,
+            )
         elif args.engage_cmd == "abort":
-            res = invoke(workspace, "engage_abort", {
-                "engagement_id": args.engagement_id, "reason": args.reason},
-                **common)
+            res = invoke(
+                workspace,
+                "engage_abort",
+                {"engagement_id": args.engagement_id, "reason": args.reason},
+                **common,
+            )
         else:
-            res = invoke(workspace, "engage_run_status", {
-                "engagement_id": args.engagement_id}, **common)
+            res = invoke(
+                workspace,
+                "engage_run_status",
+                {"engagement_id": args.engagement_id},
+                **common,
+            )
         return res, _EXIT.get(res.get("state"), 2)
     common = {
         "url": args.url,
         "timeout": args.timeout,
         "allow_remote": args.allow_remote,
-        "operator": True,        # a person typed this command and its target
+        "operator": True,  # a person typed this command and its target
     }
     if cmd == "call":
         res = invoke(workspace, args.tool, _parse_args_json(args.args), **common)
@@ -1286,8 +1341,14 @@ def _dispatch_cli(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
         res = invoke(workspace, "redteam_drop_zone", {}, **common)
     else:
         res = fetch_report(
-            workspace, args.job_id, wait=args.wait, max_wait=args.max_wait,
-            sarif=args.sarif, offset=args.offset, limit=args.limit, **common
+            workspace,
+            args.job_id,
+            wait=args.wait,
+            max_wait=args.max_wait,
+            sarif=args.sarif,
+            offset=args.offset,
+            limit=args.limit,
+            **common,
         )
     return res, _EXIT.get(res["state"], 2)
 

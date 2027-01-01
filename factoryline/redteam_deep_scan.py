@@ -6,6 +6,7 @@ the findings and projects them into Code Factory's evidence + SARIF shape.
 Communication is JSON-RPC only (no RED-TEAM imports, no shell, no direct
 probe execution in this process).
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -21,16 +22,43 @@ SCHEMA = "factory.redteam-deep-scan.v1"
 MAX_FINDINGS_RETURNED = 300
 _PROFILE_TOOLS: dict[str, tuple[str, ...]] = {
     "quick": ("header_strike", "tls_grade", "tech_fingerprint"),
-    "standard": ("header_strike", "tls_grade", "tech_fingerprint",
-                 "auth_posture", "dotfile_sweep", "cors_abuse"),
-    "deep": ("recon_surface", "header_strike", "tls_grade", "tech_fingerprint",
-             "auth_posture", "dotfile_sweep", "cors_abuse", "leaked_secrets_hunt",
-             "subdomain_probe", "injection_lint"),
+    "standard": (
+        "header_strike",
+        "tls_grade",
+        "tech_fingerprint",
+        "auth_posture",
+        "dotfile_sweep",
+        "cors_abuse",
+    ),
+    "deep": (
+        "recon_surface",
+        "header_strike",
+        "tls_grade",
+        "tech_fingerprint",
+        "auth_posture",
+        "dotfile_sweep",
+        "cors_abuse",
+        "leaked_secrets_hunt",
+        "subdomain_probe",
+        "injection_lint",
+    ),
 }
-_SEV_ORDER = {"CRIT-CONFISCATION": 0, "CRIT": 0, "HIGH": 1, "MED": 2,
-              "LOW": 3, "INFO": 4}
-_SARIF_LEVEL = {"CRIT": "error", "CRIT-CONFISCATION": "error", "HIGH": "error",
-                "MED": "warning", "LOW": "note", "INFO": "note"}
+_SEV_ORDER = {
+    "CRIT-CONFISCATION": 0,
+    "CRIT": 0,
+    "HIGH": 1,
+    "MED": 2,
+    "LOW": 3,
+    "INFO": 4,
+}
+_SARIF_LEVEL = {
+    "CRIT": "error",
+    "CRIT-CONFISCATION": "error",
+    "HIGH": "error",
+    "MED": "warning",
+    "LOW": "note",
+    "INFO": "note",
+}
 _STATE_EXIT = {"passed": 0, "findings": 1}
 
 
@@ -67,22 +95,27 @@ def _norm_findings(tool: str, rows: Any) -> list[dict]:
             continue
         fid = str(row.get("finding_id") or "")
         if not fid:
-            basis = f"{tool}|{row.get('title') or row.get('class') or ''}|" \
-                    f"{row.get('path') or ''}|{row.get('line') or ''}"
+            basis = (
+                f"{tool}|{row.get('title') or row.get('class') or ''}|"
+                f"{row.get('path') or ''}|{row.get('line') or ''}"
+            )
             fid = "cf" + hashlib.sha1(basis.encode()).hexdigest()[:12]
-        out.append({
-            "finding_id": fid,
-            "tool": tool,
-            "severity": str(row.get("severity") or "INFO"),
-            "title": str(row.get("title") or row.get("class") or "finding"),
-            "class": row.get("class") or row.get("title") or "",
-            "path": row.get("path") or row.get("located") or "",
-            "line": row.get("line") if isinstance(row.get("line"), int) else 0,
-            "breach_effect": str(row.get("breach_effect")
-                                 or row.get("exposure_effect") or ""),
-            "fix": str(row.get("fix") or ""),
-            "reproduce": str(row.get("reproduce") or ""),
-        })
+        out.append(
+            {
+                "finding_id": fid,
+                "tool": tool,
+                "severity": str(row.get("severity") or "INFO"),
+                "title": str(row.get("title") or row.get("class") or "finding"),
+                "class": row.get("class") or row.get("title") or "",
+                "path": row.get("path") or row.get("located") or "",
+                "line": row.get("line") if isinstance(row.get("line"), int) else 0,
+                "breach_effect": str(
+                    row.get("breach_effect") or row.get("exposure_effect") or ""
+                ),
+                "fix": str(row.get("fix") or ""),
+                "reproduce": str(row.get("reproduce") or ""),
+            }
+        )
     return out
 
 
@@ -92,39 +125,50 @@ def _sarif(target: str, findings: list[dict]) -> dict:
         rid = str(f.get("class") or f.get("title") or "finding")[:80]
         if rid not in seen:
             seen.add(rid)
-            rules.append({"id": rid, "shortDescription": {"text": rid},
-                          "help": {"text": f.get("fix", "")}})
+            rules.append(
+                {
+                    "id": rid,
+                    "shortDescription": {"text": rid},
+                    "help": {"text": f.get("fix", "")},
+                }
+            )
         msg = f"{f.get('title')}: {f.get('breach_effect', '')}".strip()
         if f.get("fix"):
             msg += f" Fix: {f['fix']}"
         if f.get("reproduce"):
             msg += f" Reproduce: {f['reproduce']}"
-        results.append({
-            "ruleId": rid,
-            "level": _SARIF_LEVEL.get(f.get("severity", ""), "note"),
-            "message": {"text": msg[:1000]},
-            "properties": {
-                "severity": f.get("severity"),
-                "tool": f.get("tool"),
-                "finding_id": f.get("finding_id"),
-                "breach_effect": f.get("breach_effect"),
-                "fix": f.get("fix"),
-                "reproduce": f.get("reproduce"),
-            },
-        })
+        results.append(
+            {
+                "ruleId": rid,
+                "level": _SARIF_LEVEL.get(f.get("severity", ""), "note"),
+                "message": {"text": msg[:1000]},
+                "properties": {
+                    "severity": f.get("severity"),
+                    "tool": f.get("tool"),
+                    "finding_id": f.get("finding_id"),
+                    "breach_effect": f.get("breach_effect"),
+                    "fix": f.get("fix"),
+                    "reproduce": f.get("reproduce"),
+                },
+            }
+        )
     return {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
-        "runs": [{
-            "tool": {"driver": {
-                "name": "RED-TEAM-MCP-Deep-Scan",
-                "informationUri": "https://github.com/zrk222/RED-TEAM",
-                "rules": rules,
-            }},
-            "automationDetails": {"id": f"redteam/deep-scan/{target}"[:120]},
-            "results": results,
-            "properties": {"target": target, "findings_total": len(findings)},
-        }],
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "RED-TEAM-MCP-Deep-Scan",
+                        "informationUri": "https://github.com/zrk222/RED-TEAM",
+                        "rules": rules,
+                    }
+                },
+                "automationDetails": {"id": f"redteam/deep-scan/{target}"[:120]},
+                "results": results,
+                "properties": {"target": target, "findings_total": len(findings)},
+            }
+        ],
     }
 
 
@@ -147,27 +191,46 @@ def deep_scan(
         target = ("https://" + target) if target else ""
     host = _host_of(target)
     if not target or not host:
-        return {"schema": SCHEMA, "state": "invalid",
-                "detail": "target must be a URL or hostname"}
+        return {
+            "schema": SCHEMA,
+            "state": "invalid",
+            "detail": "target must be a URL or hostname",
+        }
     if profile not in _PROFILE_TOOLS:
-        return {"schema": SCHEMA, "state": "invalid",
-                "detail": f"unknown profile {profile!r}"}
+        return {
+            "schema": SCHEMA,
+            "state": "invalid",
+            "detail": f"unknown profile {profile!r}",
+        }
     # The operator typed this target on the command line, which is the
     # authorization the bridge's scope guard asks for.
-    common = {"url": url, "timeout": timeout, "allow_remote": allow_remote,
-              "operator": True}
+    common = {
+        "url": url,
+        "timeout": timeout,
+        "allow_remote": allow_remote,
+        "operator": True,
+    }
 
     health = rb.invoke(workspace, "platform_health", {}, **common)
     if health.get("state") != "OK":
-        return {"schema": SCHEMA, "state": "unavailable", "target": target,
-                "detail": f"MCP preflight failed: {health.get('state')}",
-                "preflight": health}
+        return {
+            "schema": SCHEMA,
+            "state": "unavailable",
+            "target": target,
+            "detail": f"MCP preflight failed: {health.get('state')}",
+            "preflight": health,
+        }
 
-    eng = rb.invoke(workspace, "engage_create", {
-        "name": engagement_name or f"cf-deep-scan {host}",
-        "in_scope_hosts": [host],
-        "aggression": "active",
-    }, **common)
+    eng = rb.invoke(
+        workspace,
+        "engage_create",
+        {
+            "name": engagement_name or f"cf-deep-scan {host}",
+            "in_scope_hosts": [host],
+            "aggression": "active",
+        },
+        **common,
+    )
     engagement_id = ""
     if eng.get("state") == "OK" and isinstance(eng.get("result"), dict):
         engagement_id = str(eng["result"].get("engagement_id") or "")
@@ -181,33 +244,58 @@ def deep_scan(
         if tool == "jwt_attack" and not token:
             continue
         submitted = rb.invoke(
-            workspace, "job_submit",
-            {"tool": tool, "args": args,
-             "wait_s": int(max(0, min(max_wait, 120)))},
+            workspace,
+            "job_submit",
+            {"tool": tool, "args": args, "wait_s": int(max(0, min(max_wait, 120)))},
             **common,
         )
-        if submitted.get("state") != "OK" or not isinstance(submitted.get("result"), dict):
-            lanes.append({"tool": tool, "state": "unavailable",
-                          "detail": submitted.get("state", "submit_failed")})
+        if submitted.get("state") != "OK" or not isinstance(
+            submitted.get("result"), dict
+        ):
+            lanes.append(
+                {
+                    "tool": tool,
+                    "state": "unavailable",
+                    "detail": submitted.get("state", "submit_failed"),
+                }
+            )
             incomplete = True
             continue
         sub = submitted["result"]
         job_id = str(sub.get("job_id") or "")
         payload = sub.get("report") if isinstance(sub.get("report"), dict) else None
         if payload is None:
-            report = rb.fetch_report(workspace, job_id, wait=True,
-                                     poll_interval=0.2, max_wait=max_wait, **common)
-            if report.get("state") != "OK" or not isinstance(report.get("result"), dict):
-                lanes.append({"tool": tool, "job_id": job_id,
-                              "state": "incomplete",
-                              "detail": report.get("state", "report_failed")})
+            report = rb.fetch_report(
+                workspace,
+                job_id,
+                wait=True,
+                poll_interval=0.2,
+                max_wait=max_wait,
+                **common,
+            )
+            if report.get("state") != "OK" or not isinstance(
+                report.get("result"), dict
+            ):
+                lanes.append(
+                    {
+                        "tool": tool,
+                        "job_id": job_id,
+                        "state": "incomplete",
+                        "detail": report.get("state", "report_failed"),
+                    }
+                )
                 incomplete = True
                 continue
             payload = report["result"]
         if payload.get("state") in ("QUEUED", "RUNNING", "UNKNOWN", "FAILED"):
-            lanes.append({"tool": tool, "job_id": job_id,
-                          "state": str(payload.get("state")).lower(),
-                          "detail": payload.get("detail") or payload.get("error")})
+            lanes.append(
+                {
+                    "tool": tool,
+                    "job_id": job_id,
+                    "state": str(payload.get("state")).lower(),
+                    "detail": payload.get("detail") or payload.get("error"),
+                }
+            )
             incomplete = True
             continue
         rows = _norm_findings(tool, payload.get("findings"))
@@ -216,11 +304,24 @@ def deep_scan(
                 continue
             seen_ids.add(row["finding_id"])
             findings.append(row)
-        lanes.append({"tool": tool, "job_id": job_id, "state": "ok",
-                      "findings": len(rows), "tier": payload.get("tier")})
+        lanes.append(
+            {
+                "tool": tool,
+                "job_id": job_id,
+                "state": "ok",
+                "findings": len(rows),
+                "tier": payload.get("tier"),
+            }
+        )
 
-    findings.sort(key=lambda r: (_SEV_ORDER.get(r["severity"], 9),
-                                 r["tool"], r["title"], r["path"]))
+    findings.sort(
+        key=lambda r: (
+            _SEV_ORDER.get(r["severity"], 9),
+            r["tool"],
+            r["title"],
+            r["path"],
+        )
+    )
     counts: dict[str, int] = {}
     for row in findings:
         counts[row["severity"]] = counts.get(row["severity"], 0) + 1
@@ -230,9 +331,11 @@ def deep_scan(
         "schema": SCHEMA,
         "state": state,
         "purpose": "defensive external-attack-surface scan",
-        "intent": ("Read-only, scope-safe probe profile against an authorized "
-                   "target: what an outsider could reach right now. Advisory "
-                   "evidence with a fix per finding; not a full-depth cert."),
+        "intent": (
+            "Read-only, scope-safe probe profile against an authorized "
+            "target: what an outsider could reach right now. Advisory "
+            "evidence with a fix per finding; not a full-depth cert."
+        ),
         "target": target,
         "host": host,
         "profile": profile,
@@ -243,8 +346,10 @@ def deep_scan(
         "findings": capped,
         "truncated": len(findings) > len(capped),
         "sarif": _sarif(target, capped),
-        "authority": ("Bounded RED-TEAM MCP probe reports aggregated by Code "
-                      "Factory; advisory leads, not a full-depth certification."),
+        "authority": (
+            "Bounded RED-TEAM MCP probe reports aggregated by Code "
+            "Factory; advisory leads, not a full-depth certification."
+        ),
     }
     if save:
         try:
@@ -254,10 +359,12 @@ def deep_scan(
             stamp = time.strftime("%Y%m%d-%H%M%S")
             json_path = out_dir / f"deep-scan-{stamp}.json"
             sarif_path = out_dir / f"deep-scan-{stamp}.sarif"
-            json_path.write_text(json.dumps(result, indent=2, default=str),
-                                 encoding="utf-8")
-            sarif_path.write_text(json.dumps(result["sarif"], indent=2),
-                                  encoding="utf-8")
+            json_path.write_text(
+                json.dumps(result, indent=2, default=str), encoding="utf-8"
+            )
+            sarif_path.write_text(
+                json.dumps(result["sarif"], indent=2), encoding="utf-8"
+            )
             result["artifacts"] = {
                 "json": json_path.relative_to(ws).as_posix(),
                 "sarif": sarif_path.relative_to(ws).as_posix(),
@@ -268,4 +375,5 @@ def deep_scan(
 
 
 def exit_code(state: str) -> int:
+    """Exit status for a deep-scan state."""
     return _STATE_EXIT.get(str(state), 2)

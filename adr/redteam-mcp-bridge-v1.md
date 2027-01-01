@@ -41,7 +41,18 @@ service, its sandbox, or its operational controls.
 
 ## Consequences
 
-- CI enforces ceilings of 476 Python files and 140 core modules.
+- CI enforces ceilings of 476 Python files and 141 core modules.
 - Future client-side work should extend `redteam_bridge.py` unless a distinct
   domain warrants a separate module.
 - Removing this client should decrement the ceilings symmetrically.
+
+## Amendment: core-module budget 141
+
+The lane's two helper modules — `redteam_deep_scan.py` (the `deep-scan`
+profile orchestration) and `redteam_file_audit.py` (the `audit-files` local
+adapter) — are part of this client, and main was at the 140 ceiling. The
+budget moves to 141 for the same reason the original bridge raised it from 138
+to 140: the RED-TEAM client is a multi-module capability, not a one-file one.
+Per the policy's own governance this records the decision, the budget change
+and the test evidence (`test_architecture_health.py`,
+`test_assembly_process.py`, the `ci.yml` pin) in one change.

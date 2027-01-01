@@ -6,8 +6,8 @@ import argparse
 import os
 import json
 import logging
-import sys
 from importlib import import_module
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from datetime import datetime, timezone
@@ -625,118 +625,6 @@ def _commercial_usage_payload(args: Any, now: datetime, policy: Any) -> dict:
     }
 
 
-def _import_service_activation_payload(
-    payload: dict[str, Any],
-    *,
-    service_url: str,
-    license_key: str,
-    home: str | Path | None = None,
-    save_binding: bool = True,
-) -> tuple[Any, bool]:
-    import tempfile
-
-    from .enterprise_receipts import import_entitlement, save_activation_binding
-
-    with tempfile.TemporaryDirectory() as tmp:
-        envelope_path = Path(tmp) / "entitlement.json"
-        trust_root_path = Path(tmp) / "trust-root.json"
-        envelope_path.write_text(json.dumps(payload["envelope"]), encoding="utf-8")
-        trust_root_path.write_text(json.dumps(payload["trust_root"]), encoding="utf-8")
-        entitlement = import_entitlement(
-            envelope_path, trust_root_path=trust_root_path, home=home
-        )
-    saved = False
-    if save_binding:
-        save_activation_binding(
-            service_url=service_url,
-            license_key=license_key,
-            subject=entitlement.subject,
-            entitlement_id=entitlement.entitlement_id,
-            not_after=entitlement.not_after.isoformat(),
-            home=home,
-        )
-        saved = True
-    return entitlement, saved
-
-
-def _latest_entitlement_not_after(home: str | Path | None = None) -> str | None:
-    from .enterprise_receipts import load_entitlements
-
-    items = load_entitlements(home)
-    if not items:
-        return None
-    return max(items, key=lambda item: item.not_after).not_after.isoformat()
-
-
-def _resolve_refresh_credentials(
-    service_url: str | None,
-    license_key: str | None,
-    home: str | Path | None,
-) -> tuple[str, str]:
-    """Resolve activation service URL and license key from args, env, or saved binding."""
-    from .enterprise_enforcement import DEFAULT_ENTITLEMENT_SERVICE_URL
-    from .enterprise_receipts import load_activation_binding
-
-    binding = load_activation_binding(home) or {}
-    url_candidates = (
-        (service_url or "").strip(),
-        os.environ.get("FACTORY_ENTITLEMENT_SERVICE_URL", "").strip(),
-        str(binding.get("service_url") or "").strip(),
-        DEFAULT_ENTITLEMENT_SERVICE_URL,
-    )
-    key_candidates = (
-        (license_key or "").strip(),
-        os.environ.get("FACTORY_LICENSE_KEY", "").strip(),
-        str(binding.get("license_key") or "").strip(),
-    )
-    resolved_url = next(
-        (v for v in url_candidates if v), DEFAULT_ENTITLEMENT_SERVICE_URL
-    )
-    resolved_key = next((v for v in key_candidates if v), "")
-    if not resolved_key:
-        raise ValueError(
-            "no license key configured for refresh; run `factory commercial "
-            "activate --license-key <key> --service-url <url>` first"
-        )
-    return resolved_url, resolved_key
-
-
-def refresh_entitlement_from_service(
-    *,
-    service_url: str | None = None,
-    license_key: str | None = None,
-    home: str | Path | None = None,
-    timeout: float = 10.0,
-) -> dict[str, Any]:
-    """Redeem the saved or supplied license key to import any renewed entitlement."""
-    from .enterprise_enforcement import _import_service_activation_payload, activate_with_license_key
-    from .enterprise_receipts import resolve_commercial_subject_info
-
-    resolved_url, resolved_key = _resolve_refresh_credentials(
-        service_url, license_key, home
-    )
-    previous_not_after = _latest_entitlement_not_after(home)
-    payload = activate_with_license_key(
-        service_url=resolved_url, license_key=resolved_key, timeout=timeout
-    )
-    entitlement, _ = _import_service_activation_payload(
-        payload,
-        service_url=resolved_url,
-        license_key=resolved_key,
-        home=home,
-        save_binding=True,
-    )
-    new_not_after = entitlement.not_after.isoformat()
-    alignment = resolve_commercial_subject_info(home=home)
-    return {
-        "refreshed": True,
-        "changed": previous_not_after != new_not_after,
-        "previous_not_after": previous_not_after,
-        "entitlement": entitlement.as_dict(),
-        "subject_alignment": alignment,
-    }
-
-
 def _print_activation_service_error(service_url: str, exc: Exception) -> None:
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if status == 404:
@@ -756,12 +644,13 @@ def _print_activation_service_error(service_url: str, exc: Exception) -> None:
 
 def _commercial_activate(args: Any) -> int:
     """Redeem a license key against the entitlement service and import it."""
+    from .enterprise_receipts import resolve_commercial_subject_info
+
     from .enterprise_enforcement import (
         DEFAULT_ENTITLEMENT_SERVICE_URL,
         _import_service_activation_payload,
         activate_with_license_key,
     )
-    from .enterprise_receipts import resolve_commercial_subject_info
 
     default_url = (
         "https://code-factory-entitlements.vercel.app"

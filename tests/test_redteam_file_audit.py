@@ -1,4 +1,5 @@
 """Pin the Code Factory -> RED-TEAM file-audit adapter contract."""
+
 from __future__ import annotations
 
 import json
@@ -55,15 +56,19 @@ def test_audit_files_normalizes_findings_and_masks(tmp_path):
 def test_audit_files_passed_and_unavailable_and_invalid(tmp_path):
     clean = _fake_adapter(
         tmp_path,
-        {"schema": "redteam.file.audit.v1", "state": "passed",
-         "files_scanned": 2, "findings": [], "findings_total": 0},
+        {
+            "schema": "redteam.file.audit.v1",
+            "state": "passed",
+            "files_scanned": 2,
+            "findings": [],
+            "findings_total": 0,
+        },
     )
     out = rfa.audit_files(tmp_path, [], adapter=str(clean))
     assert out["state"] == "passed" and rfa.exit_code("passed") == 0
     missing = rfa.audit_files(tmp_path, [], adapter=str(tmp_path / "nope.py"))
     assert missing["state"] == "UNAVAILABLE" and rfa.exit_code("UNAVAILABLE") == 2
-    bad = _fake_adapter(tmp_path, {"state": "INVALID",
-                                   "error": {"detail": "bad root"}})
+    bad = _fake_adapter(tmp_path, {"state": "INVALID", "error": {"detail": "bad root"}})
     out2 = rfa.audit_files(tmp_path, [], adapter=str(bad))
     assert out2["state"] == "INVALID" and "bad root" in out2["detail"]
 
@@ -83,15 +88,37 @@ def test_audit_files_sarif_projection(tmp_path):
 def test_cli_audit_files_exit_codes(tmp_path, capsys):
     adapter = _fake_adapter(
         tmp_path,
-        {"schema": "redteam.file.audit.v1", "state": "findings",
-         "findings": [{"severity": "HIGH", "class": "x", "path": "a", "line": 1}]},
+        {
+            "schema": "redteam.file.audit.v1",
+            "state": "findings",
+            "findings": [{"severity": "HIGH", "class": "x", "path": "a", "line": 1}],
+        },
     )
-    rc = factory_main(["redteam", "audit-files", "a", "--workspace", str(tmp_path),
-                       "--adapter", str(adapter), "--json"])
+    rc = factory_main(
+        [
+            "redteam",
+            "audit-files",
+            "a",
+            "--workspace",
+            str(tmp_path),
+            "--adapter",
+            str(adapter),
+            "--json",
+        ]
+    )
     assert rc == 1
     assert json.loads(capsys.readouterr().out)["state"] == "findings"
-    rc2 = factory_main(["redteam", "audit-files", "--workspace", str(tmp_path),
-                        "--adapter", str(tmp_path / "missing.py"), "--json"])
+    rc2 = factory_main(
+        [
+            "redteam",
+            "audit-files",
+            "--workspace",
+            str(tmp_path),
+            "--adapter",
+            str(tmp_path / "missing.py"),
+            "--json",
+        ]
+    )
     assert rc2 == 2
     assert json.loads(capsys.readouterr().out)["state"] == "UNAVAILABLE"
 
