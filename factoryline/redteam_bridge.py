@@ -261,8 +261,15 @@ NEVER execute probes in-process. Use the worker pipeline:
   4. job_list     -> recent jobs for this key
   5. redteam_drop_zone -> filesystem dir; read Markdown reports as plain files
 
-Heavy execution happens in the RED-TEAM worker process -- agent sandboxes
-stay clean.
+Heavy execution happens in the RED-TEAM worker process -- agent
+sandboxes stay clean.
+
+## Tight Code Factory integration (CLI, no hand-rolled MCP calls)
+  factory redteam doctor      -- tool surface + file-audit adapter check
+  factory redteam deep-scan URL --profile quick|standard|deep --json
+      -> engage_create + job_submit/job_report per probe, deduped findings + SARIF
+  factory redteam audit-files PATH... --workspace .
+      -> local classified-data audit (masked samples) via the RED-TEAM adapter
 """
 
 
@@ -393,6 +400,22 @@ def fetch_tools(url: str, key: str = "", timeout: float = 5.0) -> list[str]:
     return parse_tools(raw, content_type)
 
 
+def fetch_health(url: str, key: str = "", timeout: float = 5.0) -> dict[str, Any]:
+    """Read the server freshness contract (version/build/uptime) over JSON-RPC."""
+    raw, content_type = _mcp_post(
+        url,
+        {"jsonrpc": "2.0", "id": 1, "method": "redteam/health"},
+        key=key,
+        timeout=timeout,
+    )
+    payload = _sse_or_json_payload(raw, content_type)
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        return {}
+    keys = ("version", "build", "uptime_s", "auto_reload", "tools", "protocol")
+    return {k: result.get(k) for k in keys if k in result}
+
+
 def call_tool(
     url: str,
     tool: str,
@@ -483,7 +506,22 @@ def doctor(
         live = fetch(target, key, timeout)
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return _transport_error_report(target, exc)
-    return _doctor_surface_report({"schema": SCHEMA, "url": target}, live)
+    report = _doctor_surface_report({"schema": SCHEMA, "url": target}, live)
+    if report.get("state") == "OK":
+        try:
+            health = fetch_health(target, key, timeout)
+            if health:
+                report["server"] = health
+        except Exception:
+            pass
+    try:
+        from .redteam_file_audit import resolve_adapter
+
+        adapter = resolve_adapter(Path(workspace), "")
+        report["file_audit_adapter"] = str(adapter) if adapter else None
+    except Exception:
+        report["file_audit_adapter"] = None
+    return report
 
 
 def invoke(
@@ -505,7 +543,13 @@ def invoke(
         return {**refusal, "tool": tool}
     try:
         reply = caller(target, tool, arguments or {}, key, timeout)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except ValueError as exc:
+        message = str(exc)
+        if "rate limit" in message.lower():
+            return {"schema": SCHEMA, "url": target, "tool": tool,
+                    "state": "RATE_LIMITED", "detail": message[:200]}
+        return {**_transport_error_report(target, exc), "tool": tool}
+    except (urllib.error.URLError, OSError) as exc:
         return {**_transport_error_report(target, exc), "tool": tool}
     state = "TOOL_ERROR" if reply.get("is_error") else "OK"
     return {
@@ -554,6 +598,9 @@ def fetch_report(
     timeout: float = 30.0,
     allow_remote: bool = False,
     caller: Any = call_tool,
+    sarif: bool = False,
+    offset: int = 0,
+    limit: int = 0,
 ) -> dict[str, Any]:
     """Poll job_status if requested, then retrieve the finished job_report Assurance Brief."""
     if wait:
@@ -572,7 +619,8 @@ def fetch_report(
                 return st
             data = st.get("result")
             jstate = (
-                str(data.get("status", "")).upper() if isinstance(data, dict) else ""
+                str((data.get("state") or data.get("status") or "") if isinstance(data, dict) else "")
+                .upper()
             )
             if (
                 jstate in {"DONE", "FAILED", "ERROR", "ABORTED"}
@@ -580,10 +628,17 @@ def fetch_report(
             ):
                 break
             time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+    report_args: dict[str, Any] = {"job_id": job_id}
+    if sarif:
+        report_args["fmt"] = "sarif"
+    if offset:
+        report_args["offset"] = int(offset)
+    if limit:
+        report_args["limit"] = int(limit)
     return invoke(
         workspace,
         "job_report",
-        {"job_id": job_id},
+        report_args,
         url=url,
         timeout=timeout,
         allow_remote=allow_remote,
@@ -591,7 +646,7 @@ def fetch_report(
     )
 
 
-_EXIT = {"OK": 0, "TRUNCATED": 1, "TOOL_ERROR": 1}
+_EXIT = {"OK": 0, "TRUNCATED": 1, "TOOL_ERROR": 1, "RATE_LIMITED": 2}
 
 _SUBCOMMANDS = (
     ("wire", "write .factory/mcp.json and the agent recipe for this workspace"),
@@ -603,6 +658,8 @@ _SUBCOMMANDS = (
     ("report", "fetch a finished job_report Assurance Brief (optionally polling)"),
     ("drop-zone", "show the RED-TEAM worker Markdown report drop-zone directory"),
     ("audit-files", "audit files this workspace is handling with the RED-TEAM adapter"),
+    ("deep-scan", "run a tight RED-TEAM MCP deep dynamic audit profile for a target"),
+    ("engage", "manage engagement scope and lifecycle (create/abort/status)"),
 )
 
 
@@ -614,8 +671,9 @@ def _configure_subparser(p: Any, name: str) -> None:
     if name == "wire":
         p.add_argument("--key", default="")
         p.add_argument("--key-file", default="")
-    if name in {"doctor", "call", "submit", "jobs", "report", "drop-zone"}:
-        default_t = 5.0 if name == "doctor" else 30.0
+    if name in {"doctor", "call", "submit", "jobs", "report", "drop-zone",
+                "deep-scan"}:
+        default_t = 5.0 if name == "doctor" else (120.0 if name == "deep-scan" else 30.0)
         p.add_argument("--timeout", type=float, default=default_t)
         p.add_argument("--allow-remote", action="store_true")
     if name in {"call", "submit"}:
@@ -627,12 +685,25 @@ def _configure_subparser(p: Any, name: str) -> None:
         p.add_argument("job_id", help="RED-TEAM worker job_id")
         p.add_argument("--wait", action="store_true")
         p.add_argument("--max-wait", type=float, default=60.0)
+        p.add_argument("--sarif", action="store_true",
+                       help="return SARIF 2.1.0 instead of the Assurance Brief")
+        p.add_argument("--offset", type=int, default=0)
+        p.add_argument("--limit", type=int, default=0)
     if name == "audit-files":
         p.add_argument("paths", nargs="*", help="workspace files or directories to audit")
         p.add_argument("--adapter", default="", help="path to the RED-TEAM adapter")
         p.add_argument("--sarif", action="store_true")
         p.add_argument("--timeout", type=float, default=30.0)
         p.add_argument("--max-files", type=int, default=0)
+    if name == "deep-scan":
+        p.add_argument("target", help="authorized target URL or host")
+        p.add_argument("--profile", choices=("quick", "standard", "deep"),
+                       default="standard")
+        p.add_argument("--engagement-name", default="")
+        p.add_argument("--token", default="", help="JWT to analyze offline (jwt_attack)")
+        p.add_argument("--max-wait", type=float, default=90.0)
+        p.add_argument("--save", action="store_true",
+                       help="write JSON + SARIF artifacts under .factory/redteam/")
 
 
 def add_parser(sub: Any) -> None:
@@ -642,6 +713,32 @@ def add_parser(sub: Any) -> None:
     )
     cmds = top.add_subparsers(required=True, dest="redteam_cmd")
     for name, text in _SUBCOMMANDS:
+        if name == "engage":
+            ep = cmds.add_parser("engage", help=text)
+            esub = ep.add_subparsers(required=True, dest="engage_cmd")
+            create = esub.add_parser("create", help="declare an engagement + in-scope hosts")
+            create.add_argument("--workspace", default=".")
+            create.add_argument("--json", action="store_true")
+            create.add_argument("--url", default="")
+            create.add_argument("--name", required=True)
+            create.add_argument("--host", action="append", required=True)
+            create.add_argument("--aggression",
+                                choices=("prompt", "active", "loud"), default="active")
+            create.add_argument("--notes", default="")
+            create.add_argument("--timeout", type=float, default=30.0)
+            create.add_argument("--allow-remote", action="store_true")
+            for cname, chelp in (("abort", "abort an engagement immediately"),
+                                 ("status", "show engagement state and scope")):
+                cp = esub.add_parser(cname, help=chelp)
+                cp.add_argument("--workspace", default=".")
+                cp.add_argument("--json", action="store_true")
+                cp.add_argument("--url", default="")
+                cp.add_argument("engagement_id")
+                cp.add_argument("--timeout", type=float, default=30.0)
+                cp.add_argument("--allow-remote", action="store_true")
+                if cname == "abort":
+                    cp.add_argument("--reason", required=True)
+            continue
         _configure_subparser(cmds.add_parser(name, help=text), name)
 
 
@@ -689,6 +786,37 @@ def _dispatch_cli(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
             max_files=args.max_files,
         )
         return res, exit_code(res.get("state", ""))
+    if cmd == "deep-scan":
+        from .redteam_deep_scan import deep_scan, exit_code
+
+        res = deep_scan(
+            workspace,
+            args.target,
+            profile=args.profile,
+            engagement_name=args.engagement_name,
+            token=args.token,
+            url=args.url,
+            timeout=args.timeout,
+            allow_remote=args.allow_remote,
+            max_wait=args.max_wait,
+            save=args.save,
+        )
+        return res, exit_code(res.get("state", ""))
+    if cmd == "engage":
+        common = {"url": args.url, "timeout": args.timeout,
+                  "allow_remote": args.allow_remote}
+        if args.engage_cmd == "create":
+            res = invoke(workspace, "engage_create", {
+                "name": args.name, "in_scope_hosts": args.host,
+                "aggression": args.aggression, "notes": args.notes}, **common)
+        elif args.engage_cmd == "abort":
+            res = invoke(workspace, "engage_abort", {
+                "engagement_id": args.engagement_id, "reason": args.reason},
+                **common)
+        else:
+            res = invoke(workspace, "engage_run_status", {
+                "engagement_id": args.engagement_id}, **common)
+        return res, _EXIT.get(res.get("state"), 2)
     common = {
         "url": args.url,
         "timeout": args.timeout,
@@ -710,7 +838,8 @@ def _dispatch_cli(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
         res = invoke(workspace, "redteam_drop_zone", {}, **common)
     else:
         res = fetch_report(
-            workspace, args.job_id, wait=args.wait, max_wait=args.max_wait, **common
+            workspace, args.job_id, wait=args.wait, max_wait=args.max_wait,
+            sarif=args.sarif, offset=args.offset, limit=args.limit, **common
         )
     return res, _EXIT.get(res["state"], 2)
 
