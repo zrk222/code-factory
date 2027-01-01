@@ -188,7 +188,7 @@
   },
   "scripts": {
     "compile": "tsc -p . && node scripts/bundle.mjs",
-    "test": "node --test scripts/audit-lockfile.test.mjs scripts/packaging-glob.test.cjs && node --test ../proof-client/test/client.test.cjs && npm run compile && node ./dist/test/receipt.test.js && node --test ./dist/test/live.test.js",
+    "test": "node --test scripts/audit-lockfile.test.mjs scripts/packaging-glob.test.cjs && node --test ../proof-client/test/client.test.cjs && npm run compile && node ./dist/test/receipt.test.js && node ./dist/test/decision_board.test.js && node --test ./dist/test/live.test.js",
     "audit": "node scripts/audit-lockfile.mjs",
     "package": "npm run test && vsce package --no-dependencies"
   },

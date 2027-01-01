@@ -8,6 +8,7 @@ import { meterHtml, savingsHtml } from "./meter";
 import { factoryExecutable, factoryStudioUrl, isFeatureName, persistedIntentStatus, validIntentPath } from "./runner";
 import { createUnapprovedRequirementProofDraft, findRequirementEvidence, MAX_TEST_DECLARATIONS_PER_DOCUMENT, MAX_TEST_PROOF_DOCUMENT_BYTES, MAX_TEST_PROOF_DOCUMENT_CHARS, readTestProofManifest, requirementIds, requirementProofManifestPath, testDeclarations, testProofId } from "./requirement";
 import { GITHUB_REPOSITORY_URL, shouldOfferGitHubStar, starPromptKey } from "./star_prompt";
+import { blockingFindingCount, DECISION_BOARD_URL, decisionBoardMessage, decisionBoardPromptKey, shouldOfferDecisionBoard } from "./decision_board";
 import { registerEvidence } from "./evidence";
 import { registerScanOnSave } from "./scan_on_save";
 import { nativeLiveHost, registerLivePanel } from "./live";
@@ -224,6 +225,28 @@ async function offerGitHubStar(context: vscode.ExtensionContext): Promise<void> 
   }
 }
 
+async function offerDecisionBoard(context: vscode.ExtensionContext, receiptFile: string): Promise<void> {
+  const installedVersion = String(context.extension.packageJSON.version);
+  const key = decisionBoardPromptKey();
+  if (!shouldOfferDecisionBoard(1, context.globalState.get<string>(key), installedVersion)) {
+    return;
+  }
+  let blocking = 0;
+  try {
+    blocking = blockingFindingCount(JSON.parse(await fs.readFile(receiptFile, "utf8")));
+  } catch {
+    return;
+  }
+  if (blocking <= 0) {
+    return;
+  }
+  await context.globalState.update(key, installedVersion);
+  const choice = await vscode.window.showInformationMessage(decisionBoardMessage(blocking), "Weigh the release call", "Not now");
+  if (choice === "Weigh the release call") {
+    await vscode.env.openExternal(vscode.Uri.parse(DECISION_BOARD_URL));
+  }
+}
+
 function parseMeterSnapshot(outputText: string): unknown {
   for (const line of outputText.trim().split(/\r?\n/).reverse()) {
     try {
@@ -335,6 +358,9 @@ async function runFeature(context: vscode.ExtensionContext, command: "assemble" 
     }
     void vscode.window.showInformationMessage(`FactoryLine ${command} completed for ${feature}.`);
     await offerGitHubStar(context);
+    if (latest) {
+      await offerDecisionBoard(context, latest);
+    }
   } catch (error) {
     void vscode.window.showErrorMessage(`${error instanceof Error ? error.message : String(error)} See the FactoryLine output channel.`);
   }

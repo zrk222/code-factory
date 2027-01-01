@@ -602,6 +602,9 @@ def _markdown(receipt: dict[str, Any]) -> str:
             "",
             "This record did not run a command, apply a patch, approve, commit, merge, publish, deploy, sign, send a message, access credentials, or grant a connector.",
             "",
+            "Decision pending? Weigh this evidence with a board that records why:",
+            "https://sudhi.app/?ref=cf-receipt",
+            "",
         )
     )
 

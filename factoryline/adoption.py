@@ -345,6 +345,9 @@ def _card_markdown(card: dict[str, Any]) -> str:
             "",
             "https://github.com/zrk222/code-factory",
             "",
+            "Decision pending? Weigh this evidence with a board that records why:",
+            "https://sudhi.app/?ref=cf-receipt",
+            "",
         ]
     )
 
