@@ -586,6 +586,28 @@ def test_swift_native_trial_leaves_xctest_discovery_to_swiftpm(tmp_path, monkeyp
     assert result["observation"] == "incomplete"
 
 
+def test_first_proof_ci_runs_every_registered_native_runner_and_node_format():
+    import json
+    import shutil
+    import subprocess
+
+    from factoryline.e2e_proof import _NATIVE_SUFFIX
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for the installed CLI fixture inventory")
+    script = Path(__file__).with_name("qualify_native_first_proof.mjs")
+    output = subprocess.check_output([node, str(script), "--list"], timeout=20)
+    names = json.loads(output)
+    assert len(names) == len(set(names))
+    assert set(names) == set(_NATIVE_SUFFIX) | {"js", "mjs", "cjs", "ts", "mts", "cts"}
+    workflow = script.parents[1] / ".github/workflows/ci.yml"
+    commands = {
+        line.strip() for line in workflow.read_text(encoding="utf-8").splitlines()
+    }
+    assert "node tests/qualify_native_first_proof.mjs --all" in commands
+
+
 def test_maven_fixture_retries_only_transient_dependency_transfers(tmp_path):
     import shutil
     import subprocess

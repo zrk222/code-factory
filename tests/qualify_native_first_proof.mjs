@@ -7,7 +7,31 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
+function compiledProject(extension) {
+  return {
+    source: [`shipping.${extension}`, "int shipping_free(int total) { return total >= 50; }\n"],
+    test: [`shipping_test.${extension}`, "int shipping_free(int);\nint test_free(void) { return shipping_free(50) ? 0 : 1; }\n"],
+    name: "test_free",
+  };
+}
+
+function nodeProject(extension) {
+  const common = extension.startsWith("c");
+  const source = `shipping.${extension}`;
+  const typed = extension.endsWith("ts") ? ": number" : "";
+  const load = common ? `const { free } = require('./${source}');` : `import { free } from './${source}';`;
+  return {
+    source: [source, `${common ? "" : "export "}function free(total${typed}) { return total >= 50; }\n${common ? "module.exports = { free };\n" : ""}`],
+    test: [`shipping.test.${extension}`, `${load}\nif (!free(50)) throw new Error("expected free shipping");\n`],
+    extra: { "package.json": JSON.stringify({ type: common ? "commonjs" : "module" }) },
+    name: "free", node: true,
+  };
+}
+
 const projects = {
+  c: compiledProject("c"),
+  cpp: compiledProject("cpp"),
+  ...Object.fromEntries(["js", "mjs", "cjs", "ts", "mts", "cts"].map(ext => [ext, nodeProject(ext)])),
   rust: {
     source: ["src/lib.rs", "pub fn free(total: i32) -> bool { total >= 50 }\n"],
     test: ["tests/shipping.rs", "#[test]\nfn test_free() {\n    assert!(shipping::free(50));\n}\n"],
@@ -98,7 +122,7 @@ export async function warmMaven(root, execute = run, pause = delay) {
 
 async function qualify(language) {
   const project = projects[language];
-  assert.ok(project, "select ruby, go, php, java, kotlin, rust or swift");
+  assert.ok(Object.hasOwn(projects, language), `unknown fixture: ${language}`);
   const root = mkdtempSync(join(tmpdir(), "cf-native-project-"));
   try {
     const [source, original] = project.source;
@@ -106,7 +130,11 @@ async function qualify(language) {
     for (const [name, data] of Object.entries(project.extra ?? {})) write(root, name, data);
     write(root, source, original);
     write(root, test, assertion);
-    write(root, "review.json", JSON.stringify({
+    write(root, "review.json", JSON.stringify(project.node ? {
+      schema: "forgeline.typescript_mutants.v1",
+      mutants: [{name: project.name, path: source, replace_regex: "total >= 50",
+        replacement: "total > 50", command: `node --test ${test}`}],
+    } : {
       schema: "factory.native-mutant.v1", language, source_path: source, test_path: test,
       test_name: project.name, original: "total >= 50", replacement: "total > 50", timeout_s: 120,
     }));
@@ -116,22 +144,37 @@ async function qualify(language) {
     if (language === "java" || language === "kotlin") {
       await warmMaven(root);
     }
+    const receipts = new Set();
     for (const [expected, exitCode, testBody] of [
       ["CAUGHT", 0, assertion],
       ["MISSED", 1, assertion.replace("(50)", "(51)")],
     ]) {
       write(root, test, testBody);
       const result = JSON.parse(run(root, "factory", [
-        "first-proof", "--native-manifest", "review.json", "--json",
+        "first-proof", project.node ? "--typescript-manifest" : "--native-manifest", "review.json", "--json",
       ], exitCode, language === "kotlin" ? 600000 : 300000));
       assert.equal(result.status, expected);
-      assert.equal(result.language, language);
+      assert.equal(result.source_path, source);
+      if (project.node) {
+        assert.equal(result.schema, "factory.first-proof.typescript.v1");
+      } else {
+        assert.equal(result.language, language);
+        assert.equal(result.test_path, test);
+        assert.deepEqual(result.phases.map(row => [row.phase, row.observation]), [
+          ["baseline", "passed"], ["mutant", expected === "CAUGHT" ? "assertion" : "passed"], ["recheck", "passed"],
+        ]);
+      }
+      assert.match(result.receipt_sha256, /^[a-f0-9]{64}$/);
+      assert.ok(!receipts.has(result.receipt_sha256), "both controls used the same receipt");
+      receipts.add(result.receipt_sha256);
       assert.equal(readFileSync(join(root, source), "utf8"), original);
       assert.equal(readFileSync(join(root, test), "utf8"), testBody);
       const reportDirectory = process.env.CF_NATIVE_TEST_REPORTS;
+      const receipt = readFileSync(result.receipt_path, "utf8");
+      const { receipt_path: receiptPath, ...sealed } = result;
+      assert.ok(receiptPath);
+      assert.deepEqual(JSON.parse(receipt), sealed);
       if (reportDirectory) {
-        const receipt = readFileSync(result.receipt_path, "utf8");
-        assert.equal(JSON.parse(receipt).receipt_sha256, result.receipt_sha256);
         write(reportDirectory, `${language}-${expected.toLowerCase()}.json`, receipt);
       }
       console.log(JSON.stringify({ language, expected, receipt: result.receipt_sha256 }));
@@ -142,8 +185,14 @@ async function qualify(language) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const languages = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === "--list") {
+    console.log(JSON.stringify(Object.keys(projects)));
+    process.exit(0);
+  }
+  const languages = args.length === 1 && args[0] === "--all" ? Object.keys(projects) : args;
   assert.ok(languages.length, "select at least one native language");
+  assert.equal(new Set(languages).size, languages.length, "duplicate proof fixture");
   for (const language of languages) {
     try {
       await qualify(language);
