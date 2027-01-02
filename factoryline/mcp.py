@@ -28,13 +28,6 @@ from threading import RLock
 from typing import Any, Callable, NamedTuple, TextIO
 
 from . import __version__
-from . import mcp_mrt
-from .mcp_mrt import (
-    McpMrtError,
-    evaluate_factory_loop_step as evaluate_factory_loop_step,
-    release_gate_completed,
-    release_gate_input_required,
-)
 from .mcp_setup import (
     ANTIGRAVITY_APP_MIME,
     ANTIGRAVITY_APP_URI,
@@ -1777,6 +1770,7 @@ def _codex_metadata_audit(root: Path, arguments: object) -> dict[str, object]:
 def _release_decision_status(root: Path, arguments: object) -> dict[str, object]:
     from .release_integrity import release_decision_card
 
+    mcp_mrt = import_module(".mcp_mrt", __package__)
     allowed = {"feature", "human_input", "tool_call_id", "proof_card_hash"}
     if (
         not isinstance(arguments, dict)
@@ -1794,17 +1788,13 @@ def _release_decision_status(root: Path, arguments: object) -> dict[str, object]
     human_input = arguments.get("human_input")
     if human_input is not None:
         try:
-            completed = release_gate_completed(
+            completed = mcp_mrt.release_gate_completed(
                 card,
                 human_input,
-                tool_call_id=arguments.get("tool_call_id")
-                if "tool_call_id" in arguments
-                else None,
-                proof_card_hash=arguments.get("proof_card_hash")
-                if "proof_card_hash" in arguments
-                else None,
+                tool_call_id=arguments.get("tool_call_id"),
+                proof_card_hash=arguments.get("proof_card_hash"),
             )
-        except McpMrtError as exc:
+        except mcp_mrt.McpMrtError as exc:
             raise McpError(str(exc), marker=exc.marker) from exc
         return {
             "marker": "MCP_RELEASE_DECISION_COMPLETED",
@@ -1817,7 +1807,7 @@ def _release_decision_status(root: Path, arguments: object) -> dict[str, object]
         "marker": "MCP_RELEASE_DECISION_READ_ONLY",
         "action_summary": "Project one stateless MCP2 input-required challenge without executing a provider, repair, or release action.",
         "card": card,
-        "mcp2": release_gate_input_required(card),
+        "mcp2": mcp_mrt.release_gate_input_required(card),
         "scope": "Read-only local classification; provider state remains unobserved and no publication, approval, deployment, signing, credential, connector, or repair action ran.",
     }
 
@@ -2770,6 +2760,22 @@ def _context_brief(root: Path, arguments: object) -> dict[str, object]:
     return brief
 
 
+def evaluate_factory_loop_step(
+    response: dict[str, Any],
+    *,
+    iteration: int,
+    previous_ids: set[str] | None = None,
+    max_iterations: int = 5,
+) -> dict[str, Any]:
+    """Evaluate convergence without loading a backend at server startup."""
+    return import_module(".mcp_mrt", __package__).evaluate_factory_loop_step(
+        response,
+        iteration=iteration,
+        previous_ids=previous_ids,
+        max_iterations=max_iterations,
+    )
+
+
 def list_findings(
     root: Path,
     *,
@@ -2781,30 +2787,10 @@ def list_findings(
     from . import agui
 
     workspace = _workspace_root(root)
-    records, scanned_staged = mcp_mrt._collect_finding_records(
-        workspace, staged_only, agui
+    mcp_mrt = import_module(".mcp_mrt", __package__)
+    return mcp_mrt._loop_findings(
+        workspace, agui, _MAX_RECEIPT_BYTES, staged_only, unaddressed_only, limit
     )
-    items = mcp_mrt._ordered_loop_findings(records, unaddressed_only)
-    bounded = items[: max(1, min(int(limit), 100))]
-    receipt_sha, receipt_verdict, coverage = mcp_mrt._latest_staged_receipt_info(
-        workspace, _MAX_RECEIPT_BYTES
-    )
-    if scanned_staged and coverage == "limited" and not bounded:
-        coverage = "complete"
-    if any(f["severity"] in {"HIGH", "MEDIUM"} for f in bounded):
-        verdict = "BLOCKED"
-    elif receipt_verdict == "BLOCK":
-        verdict = "BLOCKED"
-    elif receipt_verdict == "INCOMPLETE" or coverage != "complete":
-        verdict = "INCOMPLETE"
-    else:
-        verdict = "PASS"
-    return {
-        "verdict": verdict,
-        "semantic_coverage": coverage,
-        "receipt_sha": receipt_sha,
-        "findings": bounded,
-    }
 
 
 def _list_findings_tool(root: Path, arguments: object) -> dict[str, object]:

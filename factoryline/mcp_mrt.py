@@ -463,16 +463,16 @@ def _newest_receipt_file(root: Path) -> Path | None:
     return newest[1] if newest is not None else None
 
 
-def _latest_staged_receipt_info(root: Path, receipt_limit: int) -> tuple[str | None, str | None, str]:
+def _latest_staged_receipt_info(
+    root: Path, receipt_limit: int
+) -> tuple[str | None, str | None, str]:
     """Read newest cached staged check receipt if present; return (sha, verdict, coverage)."""
     path = _newest_receipt_file(root)
     if path is None:
         return None, None, "limited"
     try:
         raw = path.read_bytes()
-        doc = (
-            json.loads(raw.decode("utf-8")) if len(raw) <= receipt_limit else None
-        )
+        doc = json.loads(raw.decode("utf-8")) if len(raw) <= receipt_limit else None
     except (OSError, UnicodeDecodeError, ValueError):
         return None, None, "limited"
     if not isinstance(doc, dict):
@@ -532,3 +532,30 @@ def _ordered_loop_findings(records, unaddressed_only):
         )
     )
     return items
+
+
+def _loop_findings(
+    workspace, agui, receipt_limit, staged_only, unaddressed_only, limit
+):
+    records, scanned_staged = _collect_finding_records(workspace, staged_only, agui)
+    items = _ordered_loop_findings(records, unaddressed_only)
+    bounded = items[: max(1, min(int(limit), 100))]
+    receipt_sha, receipt_verdict, coverage = _latest_staged_receipt_info(
+        workspace, receipt_limit
+    )
+    if scanned_staged and coverage == "limited" and not bounded:
+        coverage = "complete"
+    if any(f["severity"] in {"HIGH", "MEDIUM"} for f in bounded):
+        verdict = "BLOCKED"
+    elif receipt_verdict == "BLOCK":
+        verdict = "BLOCKED"
+    elif receipt_verdict == "INCOMPLETE" or coverage != "complete":
+        verdict = "INCOMPLETE"
+    else:
+        verdict = "PASS"
+    return {
+        "verdict": verdict,
+        "semantic_coverage": coverage,
+        "receipt_sha": receipt_sha,
+        "findings": bounded,
+    }

@@ -14,8 +14,7 @@ This module is the CLIENT mirror of the server-side gate (private RED-TEAM
 repo tiers.py); both sides must agree. Also patches the workspace
 .factory/mcp.json so Factory agents authenticate automatically.
 
-Defensive framing throughout: delegates over localhost HTTP to the MCP,
-never probes in-process, respects signed engagement scope.
+Defensive framing throughout: delegates over localhost HTTP to the MCP, never probes in-process, respects signed engagement scope.
 """
 
 from __future__ import annotations
@@ -43,6 +42,7 @@ from .update_notifier import assert_trusted_endpoint
 def _urllib_modules():
     import urllib.error
     import urllib.request
+
     return urllib.request, urllib.error
 
 
