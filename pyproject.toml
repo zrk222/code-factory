@@ -217,13 +217,15 @@ type = "independence"
 modules = ["factory_assembly", "factory_mcp", "factory_ui"]
 
 [tool.setuptools]
-packages = ["factoryline", "factoryline.factory_core", "factoryline.builtin_packs", "factoryline.security_sensors"]
+packages = ["appforge", "factoryline", "factoryline.factory_core", "factoryline.builtin_packs", "factoryline.security_sensors"]
 include-package-data = false
 
 [tool.setuptools.package-data]
+appforge = ["rules/*.json"]
 factoryline = ["builtin_packs/**/*.json", "builtin_packs/**/*.yaml", "data/*.json", "data/cf-plan-intake/SKILL.md", "data/cf-plan-intake/agents/openai.yaml", "data/janitor/specs/janitor-rotation.yml", "data/janitor/goldens/janitor_rotation/cases.jsonl", "hosted_console.html", "graph_ops.html", "studio_audit.js", "mutation_registry.html", "mutation_proof.mjs", "studio_janitor.html", "studio_activity.html", "studio_live.html", "studio_integrations.html", "antigravity_live.html", "appforge_gallery.html"]
 
 [tool.setuptools.exclude-package-data]
+appforge = ["**/__pycache__/*", "**/*.py[cod]"]
 factoryline = ["**/__pycache__/*", "**/*.py[cod]"]
 
 [tool.setuptools.data-files]

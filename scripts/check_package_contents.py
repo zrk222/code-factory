@@ -31,6 +31,7 @@ SDIST_ROOTS = frozenset(
         "PKG-INFO",
         "PUBLICATION_GUIDE.md",
         "README.md",
+        "appforge",
         "commercial-policy.v1.json",
         "deploy",
         "docs",
@@ -49,7 +50,7 @@ SDIST_ROOTS = frozenset(
         "tests",
     }
 )
-WHEEL_PACKAGES = frozenset({"factoryline"})
+WHEEL_PACKAGES = frozenset({"appforge", "factoryline"})
 LICENSE_FILES = ("LICENSE", "LICENSE-APACHE", "LICENSE-MIT", "NOTICE")
 FORBIDDEN_PARTS = frozenset(
     {
