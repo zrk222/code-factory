@@ -1,0 +1,120 @@
+name: junie-operations
+language: python
+modules:
+- name: junie_taxonomy
+  path: factoryline/junie_taxonomy.py
+  language: python
+  functions:
+  - name: junie_manifest
+    args:
+    - 'root: Path | str'
+    returns: dict[str, object]
+  - name: junie_taxonomy
+    args:
+    - 'root: Path | str'
+    returns: dict[str, object]
+  - name: _installed_guidance
+    args:
+    - pack
+    - version
+    returns: object
+  - name: install_junie_factoryline_pack
+    args:
+    - 'root: Path | str'
+    - 'confirmation: str'
+    returns: dict[str, object]
+  - name: review_pages
+    args:
+    - root
+    - paths
+    returns: object
+- name: junie_review
+  path: factoryline/junie_review.py
+  language: python
+  functions:
+  - name: review_batches
+    args:
+    - root
+    - paths
+    returns: object
+  - name: build_junie_review
+    args:
+    - 'root: Path | str'
+    - 'arguments: object'
+    returns: dict[str, Any]
+- name: cli_integrations
+  path: factoryline/cli_integrations.py
+  language: python
+  functions:
+  - name: _junie_status
+    args:
+    - root
+    - taxonomy
+    - args
+    returns: object
+  - name: _junie_drift_file
+    args:
+    - root
+    - entry
+    - legacy
+    - taxonomy
+    returns: object
+  - name: _review_pages
+    args:
+    - root
+    - paths
+    - taxonomy
+    returns: object
+  - name: _policy_status
+    args:
+    - args
+    - root
+    - manifest
+    - taxonomy
+    returns: object
+- name: cli_foundations
+  path: factoryline/cli_foundations.py
+  language: python
+  functions:
+  - name: _add_junie_parser
+    args:
+    - sub
+    returns: object
+dependencies:
+- from: cli_integrations
+  to: cli_foundations
+- from: cli_integrations
+  to: junie_taxonomy
+- from: junie_review
+  to: junie_taxonomy
+- from: junie_taxonomy
+  to: junie_review
+invariants:
+- name: local_pack_read_only_status
+  forbid_pattern: (?i)\b(requests|httpx|urlopen|subprocess|eval|exec|publish|deploy|merge)\b
+  scopes:
+  - module: cli_integrations
+    symbol: _junie_status
+    max_lines: 120
+  - module: junie_taxonomy
+    symbol: junie_manifest
+    max_lines: 120
+  - module: junie_taxonomy
+    symbol: junie_taxonomy
+    max_lines: 120
+  - module: junie_review
+    symbol: review_batches
+    max_lines: 120
+review_scopes:
+- module: cli_foundations
+  symbol: CommandParser
+  max_lines: 17
+- module: cli_foundations
+  symbol: add_integrations_parser
+  max_lines: 116
+- module: cli_foundations
+  symbol: _add_junie_parser
+  max_lines: 25
+- module: cli_foundations
+  symbol: _check_options
+  max_lines: 166

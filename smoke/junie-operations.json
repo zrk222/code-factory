@@ -1,0 +1,13 @@
+{
+  "checks": [
+    {
+      "name": "junie_pack_manifest",
+      "kind": "python",
+      "run": "from pathlib import Path\nfrom tempfile import TemporaryDirectory\nfrom factoryline.junie_taxonomy import junie_manifest, install_junie_factoryline_pack, PACK_CONFIRMATION\nwith TemporaryDirectory() as d:\n    root = Path(d)\n    before = junie_manifest(root)\n    result = install_junie_factoryline_pack(root, PACK_CONFIRMATION)\n    assert result['state'] == 'installed'\n    assert result['manifest']['sha256'] == before['manifest_sha256']\n    assert install_junie_factoryline_pack(root, PACK_CONFIRMATION)['state'] == 'already_current'\n    assert (root / '.junie/AGENTS.md').stat().st_size <= 4096\nprint('JUNIE_PACK_OK')\n",
+      "expect_exit": 0,
+      "expect_stdout": "JUNIE_PACK_OK",
+      "timeout_s": 30,
+      "must_fail_on_stub": true
+    }
+  ]
+}

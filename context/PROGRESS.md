@@ -1265,3 +1265,11 @@ Durable SpecLine gate receipts for focused feature work.
 - [2027-01-02 10:12] DONE junie-operations T4 verify_pass=true receipt_seal=e1bd5e1dd6550a1a8aca91553d891c75d8a9bbcb250430c4c313044888a789b3
 - [2027-01-02 10:17] DONE junie-operations T3 verify_pass=true receipt_seal=67b4fcab147c5590dd7b1f02904d584a87aef693aa13b7c60421659d61cddbc3
 - [2027-01-02 10:20] DONE junie-operations T6 verify_pass=true receipt_seal=8706735120e86b748cf696c368600d08aa1cfd0a0ffafdef77be1de99b88b700
+- [2027-01-02 10:52] GATE spec junie-operations approver=zrk222 strict=True sha=ad44a9bedda33158
+- [2027-01-02 10:52] GATE plan junie-operations approver=zrk222 tasks=6 sha=ad44a9bedda33158
+- [2027-01-02 10:54] DONE junie-operations T1 verify_pass=true receipt_seal=a76fc984f7eaad9b8ebfcb2441fc259328059ae6cde2b68aeac12cefefedfda7
+- [2027-01-02 10:54] DONE junie-operations T2 verify_pass=true receipt_seal=029692ca73c496909aa16c61ee176c3d06458f9522c59f1496da7e0980c93b5a
+- [2027-01-02 10:55] DONE junie-operations T4 verify_pass=true receipt_seal=c4331ca5550979894ae291f1be7e997e14124c9da436dc01d0f15ad66f6b35e4
+- [2027-01-02 10:56] DONE junie-operations T5 verify_pass=true receipt_seal=505c845703e605da66980dbf2aba4b9224edfb8884ab0e32505efd7d03466268
+- [2027-01-02 11:00] DONE junie-operations T3 verify_pass=true receipt_seal=83dfccd25bfd1ecbf7899bb28f8e09aba2b7a6fab8e6866ecebb911fd9414c8b
+- [2027-01-02 11:03] DONE junie-operations T6 verify_pass=true receipt_seal=fec7559418ac45daeb5a07978df1039589f8a05beb0579e4c61e091df57a2408

@@ -1,0 +1,42 @@
+workflow_spec: junie_operations_decisions
+version: 1
+metadata:
+  owner: specline
+  compliance: []
+inputs:
+  input_data:
+    text: string
+steps:
+- id: extract_facts
+  type: bounded_invocation
+  schema:
+    absent: boolean
+    customized: boolean
+    obsolete: boolean
+  on_out_of_bounds: human_review
+- id: decide
+  type: branch
+  rules:
+  - if: customized == true
+    then:
+      status: MODIFIED
+      reason: Preserve custom content
+  - if: absent == true
+    then:
+      status: MISSING
+      reason: Absent file
+  - if: obsolete == true
+    then:
+      status: STALE
+      reason: Known prior template
+  - if: customized == false and absent == false and obsolete == false
+    then:
+      status: CURRENT
+      reason: Managed content matches
+  - else:
+      status: HUMAN_REVIEW
+      reason: No rule matched
+outputs:
+  AuthResult:
+    status: enum[CURRENT, DENIED, HUMAN_REVIEW, MISSING, MODIFIED, STALE]
+    reason: string

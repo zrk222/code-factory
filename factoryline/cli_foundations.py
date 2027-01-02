@@ -27,8 +27,8 @@ class CommandParser(ArgumentParser, ABC):
 
     @abstractmethod
     def render_error(self, message: str) -> str:
-        """Return a user-facing message for an invalid command line."""
-        raise NotImplementedError
+        """Provide a safe fallback for subclasses that cannot classify an error."""
+        return f"{self.prog}: invalid arguments. Run with --help.\n"
 
     def error(self, message: str):
         """Print a short error with the closest command or flag, then exit with 2."""
