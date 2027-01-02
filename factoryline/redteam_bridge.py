@@ -36,7 +36,6 @@ import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
-
 from . import LEGACY_PRIVATE_MCP_RULES, PRIVATE_MCP_RULES
 from .update_notifier import assert_trusted_endpoint
 
@@ -44,7 +43,6 @@ from .update_notifier import assert_trusted_endpoint
 def _urllib_modules():
     import urllib.error
     import urllib.request
-
     return urllib.request, urllib.error
 
 

@@ -23,12 +23,18 @@ import os
 from pathlib import Path
 import re
 import stat
-import subprocess
 import sys
 from threading import RLock
 from typing import Any, Callable, NamedTuple, TextIO
 
 from . import __version__
+from . import mcp_mrt
+from .mcp_mrt import (
+    McpMrtError,
+    evaluate_factory_loop_step as evaluate_factory_loop_step,
+    release_gate_completed,
+    release_gate_input_required,
+)
 from .mcp_setup import (
     ANTIGRAVITY_APP_MIME,
     ANTIGRAVITY_APP_URI,
@@ -1769,11 +1775,6 @@ def _codex_metadata_audit(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _release_decision_status(root: Path, arguments: object) -> dict[str, object]:
-    from .mcp_mrt import (
-        McpMrtError,
-        release_gate_completed,
-        release_gate_input_required,
-    )
     from .release_integrity import release_decision_card
 
     allowed = {"feature", "human_input", "tool_call_id", "proof_card_hash"}
@@ -2769,155 +2770,6 @@ def _context_brief(root: Path, arguments: object) -> dict[str, object]:
     return brief
 
 
-_FINDING_SEVERITY_MAP = {
-    "CRITICAL": "HIGH",
-    "CRIT": "HIGH",
-    "HIGH": "HIGH",
-    "ERROR": "HIGH",
-    "MEDIUM": "MEDIUM",
-    "MED": "MEDIUM",
-    "WARN": "MEDIUM",
-    "WARNING": "MEDIUM",
-    "LOW": "ADVISORY",
-    "INFO": "ADVISORY",
-    "ADVISORY": "ADVISORY",
-}
-
-
-def _finding_severity(raw: object) -> str:
-    return _FINDING_SEVERITY_MAP.get(str(raw or "").upper(), "MEDIUM")
-
-
-def _finding_priority_rank(rule_id: str, severity: str) -> int:
-    upper = rule_id.upper()
-    if severity == "HIGH" and not upper.startswith(("FIRST_PROOF", "QUALITY_HOLLOW")):
-        return 0
-    if any(tag in upper for tag in ("FIRST_PROOF", "MUTATION", "HOLLOW_TEST")):
-        return 1
-    if severity == "MEDIUM":
-        return 2
-    return 3
-
-
-def _stable_finding_id(rule_id: str, file_path: str, line: int, message: str) -> str:
-    key = f"{rule_id}|{file_path}|{line}|{message}".encode("utf-8")
-    return sha256(key).hexdigest()[:16]
-
-
-def _normalize_loop_finding(
-    file_path: str, row: dict[str, Any]
-) -> tuple[bool, dict[str, Any]]:
-    rule_id = str(row.get("rule_id") or row.get("code") or "UNKNOWN_RULE")
-    severity = _finding_severity(row.get("severity"))
-    raw_line = row.get("line")
-    line = raw_line if type(raw_line) is int and raw_line >= 0 else 0
-    message = str(row.get("message") or row.get("title") or rule_id).strip()[:240]
-    evidence = str(
-        row.get("evidence") or row.get("snippet") or row.get("sample") or ""
-    ).strip()[:240]
-    fix_hint = str(
-        row.get("fix_hint") or row.get("fix") or row.get("remediation") or ""
-    ).strip()[:240]
-    if not fix_hint:
-        fix_hint = f"Resolve {rule_id} at {file_path}:{line} and re-run staged check."
-    addressed = bool(row.get("addressed") is True or row.get("new") is False)
-    item = {
-        "id": _stable_finding_id(rule_id, file_path, line, message),
-        "rule_id": rule_id,
-        "severity": severity,
-        "file": file_path,
-        "line": line,
-        "message": message,
-        "evidence": evidence,
-        "fix_hint": fix_hint,
-    }
-    return addressed, item
-
-
-def _staged_paths_for_findings(root: Path) -> list[str] | None:
-    try:
-        done = subprocess.run(
-            ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"],
-            cwd=root,
-            capture_output=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if done.returncode != 0:
-        return None
-    return [
-        p
-        for p in done.stdout.decode("utf-8", errors="replace").split("\0")
-        if p and (root / p).is_file()
-    ]
-
-
-def _newest_receipt_file(root: Path) -> Path | None:
-    newest: tuple[int, Path] | None = None
-    for rel in (".factory/live/checks", ".factory/first-lap", ".factory/proofs"):
-        folder = root / rel
-        if not folder.is_dir():
-            continue
-        for item in folder.glob("*.json"):
-            try:
-                mtime = item.stat().st_mtime_ns
-            except OSError:
-                continue
-            if newest is None or mtime > newest[0]:
-                newest = (mtime, item)
-    return newest[1] if newest is not None else None
-
-
-def _latest_staged_receipt_info(root: Path) -> tuple[str | None, str | None, str]:
-    """Read newest cached staged check receipt if present; return (sha, verdict, coverage)."""
-    path = _newest_receipt_file(root)
-    if path is None:
-        return None, None, "limited"
-    try:
-        raw = path.read_bytes()
-        doc = (
-            json.loads(raw.decode("utf-8")) if len(raw) <= _MAX_RECEIPT_BYTES else None
-        )
-    except (OSError, UnicodeDecodeError, ValueError):
-        return None, None, "limited"
-    if not isinstance(doc, dict):
-        return None, None, "limited"
-    sha = doc.get("receipt_sha256")
-    receipt_sha = sha if isinstance(sha, str) and len(sha) == 64 else None
-    verdict = str(doc.get("verdict") or "").upper() or None
-    lanes = doc.get("lanes") if isinstance(doc.get("lanes"), list) else []
-    if lanes and all(
-        isinstance(lane, dict) and lane.get("complete") is True for lane in lanes
-    ):
-        return receipt_sha, verdict, "complete"
-    return receipt_sha, verdict, ("partial" if lanes else "limited")
-
-
-def _collect_finding_records(
-    root: Path, staged_only: bool, agui_mod: Any
-) -> tuple[list[tuple[str, dict[str, Any]]], bool]:
-    """Collect (file_path, raw_finding) pairs from staged files or panel state."""
-    records: list[tuple[str, dict[str, Any]]] = []
-    if staged_only:
-        staged = _staged_paths_for_findings(root)
-        if staged is not None:
-            for rel in staged[:25]:
-                rep = agui_mod.antigravity_audit(root, rel)
-                for row in rep.get("findings") or []:
-                    if isinstance(row, dict):
-                        records.append((rel, row))
-            return records, True
-    panel = agui_mod.antigravity_panel(root)
-    for entry in panel.get("files") or []:
-        rel = str(entry.get("path") or "")
-        for row in entry.get("findings") or []:
-            if isinstance(row, dict):
-                records.append((rel, row))
-    return records, False
-
-
 def list_findings(
     root: Path,
     *,
@@ -2929,28 +2781,14 @@ def list_findings(
     from . import agui
 
     workspace = _workspace_root(root)
-    records, scanned_staged = _collect_finding_records(workspace, staged_only, agui)
-    items: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    for file_path, row in records:
-        addressed, item = _normalize_loop_finding(file_path, row)
-        if unaddressed_only and addressed:
-            continue
-        if item["id"] in seen_ids:
-            continue
-        seen_ids.add(item["id"])
-        items.append(item)
-    items.sort(
-        key=lambda f: (
-            _finding_priority_rank(f["rule_id"], f["severity"]),
-            f["file"],
-            f["line"],
-            f["rule_id"],
-            f["id"],
-        )
+    records, scanned_staged = mcp_mrt._collect_finding_records(
+        workspace, staged_only, agui
     )
+    items = mcp_mrt._ordered_loop_findings(records, unaddressed_only)
     bounded = items[: max(1, min(int(limit), 100))]
-    receipt_sha, receipt_verdict, coverage = _latest_staged_receipt_info(workspace)
+    receipt_sha, receipt_verdict, coverage = mcp_mrt._latest_staged_receipt_info(
+        workspace, _MAX_RECEIPT_BYTES
+    )
     if scanned_staged and coverage == "limited" and not bounded:
         coverage = "complete"
     if any(f["severity"] in {"HIGH", "MEDIUM"} for f in bounded):
@@ -2966,48 +2804,6 @@ def list_findings(
         "semantic_coverage": coverage,
         "receipt_sha": receipt_sha,
         "findings": bounded,
-    }
-
-
-def evaluate_factory_loop_step(
-    response: dict[str, Any],
-    *,
-    iteration: int,
-    previous_ids: set[str] | None = None,
-    max_iterations: int = 5,
-) -> dict[str, Any]:
-    """Deterministic convergence guard for the /factory-loop skill."""
-    verdict = str(response.get("verdict") or "INCOMPLETE")
-    coverage = str(response.get("semantic_coverage") or "limited")
-    findings = list(response.get("findings") or [])
-    current_ids = [str(item["id"]) for item in findings if isinstance(item, dict)]
-    if verdict == "PASS" and coverage == "complete" and not current_ids:
-        return {
-            "action": "STOP_PASS",
-            "iteration": iteration,
-            "receipt_sha": response.get("receipt_sha"),
-        }
-    repeated = sorted(set(current_ids) & set(previous_ids or ()))
-    if repeated or iteration >= max_iterations:
-        reason = "repeated_unchanged_finding" if repeated else "max_iterations_reached"
-        return {
-            "action": "HALT_SUDHI",
-            "reason": reason,
-            "iteration": iteration,
-            "repeated_ids": repeated,
-            "unresolved_ids": current_ids,
-            "receipt_sha": response.get("receipt_sha"),
-            "handoff": (
-                f"SUDHI human handoff ({reason}) at iteration {iteration}/{max_iterations}: "
-                f"{len(current_ids)} unresolved finding(s)."
-            ),
-        }
-    return {
-        "action": "FIX_AND_RETRY",
-        "iteration": iteration,
-        "next_iteration": iteration + 1,
-        "seen_ids": current_ids,
-        "findings": findings,
     }
 
 
