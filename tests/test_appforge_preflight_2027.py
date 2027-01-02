@@ -1,0 +1,567 @@
+"""Offline acceptance matrix for AppForge's 2027 store preflight."""
+
+import hashlib
+import io
+import json
+import plistlib
+import struct
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from appforge.preflight import (
+    DEFAULT_RULES_PATH,
+    load_rules,
+    run_appforge_preflight_argv,
+    run_store_preflight,
+)
+from appforge.preflight_binary import inspect_elf64_16kb
+from factoryline.appforge_quality_audit import run_store_preflight as audit_preflight
+from factoryline.architecture_health import _module_classification
+
+ROOT = Path(__file__).resolve().parents[1]
+AS_OF = "2027-09-01"
+BINARY = {"android_binary_16kb_elf", "android_binary_dex_size"}
+VITALS = {"android_play_vitals_dex", "android_play_vitals_memory"}
+CONSENT = "APPLE_5_1_2_I_AI_CONSENT_MISSING"
+DISCLOSURE = "APPLE_5_1_2_I_PROVIDER_UNDISCLOSED"
+REVOCATION = "APPLE_5_1_2_I_NO_REVOCATION"
+ELF = "PLAY_16KB_ELF_MISALIGNED"
+DEX = "PLAY_DEX_EXCEEDS_10MB_UNOPTIMIZED"
+SCORE = "PLAY_DEX_SCORE_BELOW_25"
+MEMORY = "PLAY_MEMORY_THRESHOLD_EXCEEDED"
+SCORES = {
+    "dex_optimization_score": 25,
+    "dex_shrinking_score": 25,
+    "dex_obfuscation_score": 25,
+}
+MEMORY_LIMITS = {
+    "bitmap_p90_background_mb": 200,
+    "bitmap_p90_services_mb": 200,
+    "bitmap_p90_cached_mb": 400,
+    "rss_swap_8gb_foreground_mb": 2250,
+    "rss_swap_8gb_background_mb": 1500,
+}
+GATE = """@AppStorage("allow") var aiConsentGranted = false
+func ask() {
+    guard aiConsentGranted else { return }
+    sendPrompt()
+}
+"""
+REVOKE = "func revokeAIConsent() { aiConsentGranted = false }\n"
+NOTICE = 'Text("Your prompts are sent to OpenAI")\n'
+REPORT = """func reportAIContent() { saveReport() }
+func blockContent() { hideMessage() }
+Button("Report") { reportAIContent() }
+Button("Block") { blockContent() }
+"""
+
+
+def _write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _run(root, platform="ios", **options):
+    options.setdefault("as_of_date", AS_OF)
+    return run_store_preflight(root, platform=platform, **options)
+
+
+def _ids(report):
+    return {finding["rule_id"] for finding in report["findings"]}
+
+
+def _severity(report):
+    return {row["rule_id"]: row["severity"] for row in report["findings"]}
+
+
+def _assert_receipt(report):
+    payload = {key: value for key, value in report.items() if key != "receipt_sha256"}
+    wire = json.dumps(
+        payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    )
+    assert report["receipt_sha256"] == hashlib.sha256(wire.encode()).hexdigest()
+    assert report["summary"]["total"] == len(report["findings"])
+    assert report["summary"]["blockers"] == sum(
+        f["severity"] == "BLOCKED" for f in report["findings"]
+    )
+    assert report["summary"]["upcoming_warnings"] == sum(
+        f["severity"] == "WARNING_UPCOMING" for f in report["findings"]
+    )
+    assert all(f["store_citation"] and f["evidence"] for f in report["findings"])
+    assert report["semantic_coverage"] == (
+        "partial" if report["unevaluated_lanes"] else "complete"
+    )
+
+
+def test_architecture_and_custom_catalog(tmp_path):
+    adapter = ROOT / "factoryline/appforge_quality_audit.py"
+    assert len(adapter.read_text(encoding="utf-8").splitlines()) <= 1000
+    paths = [
+        p.relative_to(ROOT).as_posix() for p in (ROOT / "factoryline").rglob("*.py")
+    ]
+    domains, _ = _module_classification(ROOT, paths)
+    policy = json.loads((ROOT / "architecture-policy.json").read_text())
+    assert domains["core"] <= policy["budgets"]["max_core_modules"] <= 140
+    rules = load_rules(DEFAULT_RULES_PATH)
+    assert (rules["schema_version"], rules["rules_version"]) == ("1", "2027.01")
+    rules["ai_sdks"]["ios"] = [
+        {"provider": "CustomAcmeAI", "dependency_markers": ["AcmeSDK"], "hosts": []}
+    ]
+    catalog = _write(tmp_path / "custom.json", json.dumps(rules))
+    _write(tmp_path / "Package.swift", '.package(url: "https://example.test/AcmeSDK")')
+    _write(tmp_path / "View.swift", 'Text("Hello")')
+    assert _run(tmp_path)["verdict"] == "PREFLIGHT_PASS"
+    report = audit_preflight(
+        tmp_path, platform="ios", rules_path=catalog, as_of_date=AS_OF
+    )
+    assert {CONSENT, DISCLOSURE, REVOCATION} <= _ids(report)
+    assert report["exit_code"] == 2
+    _assert_receipt(report)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("import OpenAI", {CONSENT, DISCLOSURE, REVOCATION}),
+        (GATE + REVOKE + 'Text("Your prompts go to a cloud service")', {DISCLOSURE}),
+        (GATE + NOTICE, {REVOCATION}),
+        (GATE + REVOKE + NOTICE, set()),
+        (GATE + REVOKE + NOTICE + "sendPrompt()", {CONSENT, REVOCATION}),
+        (
+            GATE.replace('@AppStorage("allow") ', "") + REVOKE + NOTICE,
+            {CONSENT, REVOCATION},
+        ),
+        (GATE + REVOKE + 'let log = "Your prompts are sent to OpenAI"', {DISCLOSURE}),
+    ],
+)
+def test_apple_consent(tmp_path, source, expected):
+    _write(
+        tmp_path / "Package.swift", '.package(url: "https://github.com/MacPaw/OpenAI")'
+    )
+    _write(tmp_path / "ChatView.swift", source)
+    report = _run(tmp_path)
+    assert _ids(report) == expected
+    assert report["exit_code"] == (2 if expected else 0)
+    _assert_receipt(report)
+
+
+def test_on_device_models(tmp_path):
+    _write(tmp_path / "Local.swift", "import CoreML\nimport FoundationModels\n")
+    assert _run(tmp_path)["verdict"] == "PREFLIGHT_PASS"
+
+
+def test_privacy_manifest_truth(tmp_path):
+    _write(tmp_path / "Podfile", "pod 'FirebaseCrashlytics'\n")
+    _write(tmp_path / "Prefs.swift", 'let v = UserDefaults.standard.bool(forKey: "k")')
+    manifest = tmp_path / "PrivacyInfo.xcprivacy"
+    assert "IOS_PRIVACY_MANIFEST_MISSING" in _ids(_run(tmp_path))
+    payload = {
+        "NSPrivacyTracking": True,
+        "NSPrivacyTrackingDomains": [],
+        "NSPrivacyCollectedDataTypes": [],
+        "NSPrivacyAccessedAPITypes": [],
+    }
+    manifest.write_bytes(plistlib.dumps(payload))
+    assert {
+        "IOS_REQUIRED_REASON_API_UNDECLARED",
+        "IOS_PRIVACY_TRACKING_DOMAINS_EMPTY",
+        "IOS_PRIVACY_SDK_DATA_MISMATCH",
+    } <= _ids(_run(tmp_path))
+    payload.update(
+        NSPrivacyTracking=False,
+        NSPrivacyCollectedDataTypes=[
+            {"NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeCrashData"}
+        ],
+        NSPrivacyAccessedAPITypes=[
+            {
+                "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
+                "NSPrivacyAccessedAPITypeReasons": ["CA92.1"],
+            }
+        ],
+    )
+    manifest.write_bytes(plistlib.dumps(payload))
+    assert _run(tmp_path)["verdict"] == "PREFLIGHT_PASS"
+    payload["NSPrivacyAccessedAPITypes"][0]["NSPrivacyAccessedAPITypeReasons"] = [
+        "invalid"
+    ]
+    manifest.write_bytes(plistlib.dumps(payload))
+    assert "IOS_REQUIRED_REASON_API_UNDECLARED" in _ids(_run(tmp_path))
+
+
+def test_tracking_and_ignored_api_text(tmp_path):
+    _write(tmp_path / "Notes.swift", '// UserDefaults.standard\nlet s = "UserDefaults"')
+    assert _run(tmp_path)["verdict"] == "PREFLIGHT_PASS"
+    _write(tmp_path / "Podfile", "pod 'FirebaseAnalytics'")
+    manifest = tmp_path / "PrivacyInfo.xcprivacy"
+    manifest.write_bytes(plistlib.dumps({"NSPrivacyTracking": False}))
+    assert "IOS_PRIVACY_TRACKING_CONTRADICTION" in _ids(_run(tmp_path))
+    manifest.write_bytes(b"invalid plist")
+    assert "ios_privacy_manifest" in _run(tmp_path)["unevaluated_lanes"]
+
+
+def _android(root, target="37", feature="", attributes=""):
+    _write(
+        root / "app/build.gradle.kts",
+        f"""plugins {{ id("com.android.application") version "8.5.1" }}
+android {{
+    ndkVersion = "28.0.0"
+    defaultConfig {{ targetSdk = {target} }}
+    buildTypes {{
+        release {{ isMinifyEnabled = true; isShrinkResources = true }}
+    }}
+}}
+""",
+    )
+    _write(
+        root / "app/src/main/AndroidManifest.xml",
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+        f'{feature}<application><activity android:name=".Main" {attributes}/>'
+        "</application></manifest>",
+    )
+    return root
+
+
+@pytest.mark.parametrize(
+    ("sdk", "feature", "blocked"),
+    [
+        ("35", "", True),
+        ("35", "android.hardware.type.watch", False),
+        ("35", "android.hardware.type.automotive", False),
+        ("34", "android.software.leanback", False),
+    ],
+)
+def test_android_floors(tmp_path, sdk, feature, blocked):
+    marker = f'<uses-feature android:name="{feature}"/>' if feature else ""
+    report = _run(_android(tmp_path, sdk, marker), "android")
+    assert ("PLAY_TARGET_SDK_BELOW_36" in _ids(report)) is blocked
+    if not blocked:
+        assert "PLAY_TARGET_SDK_37_UPCOMING" not in _ids(report)
+
+
+def test_api_37_dates_and_locks(tmp_path):
+    _android(tmp_path, "libs.versions.targetSdk.get().toInt()")
+    _write(tmp_path / "gradle/libs.versions.toml", '[versions]\ntargetSdk = "36"')
+    report = _run(tmp_path, "android", as_of_date="2027-02-01")
+    assert _severity(report)["PLAY_TARGET_SDK_37_UPCOMING"] == "WARNING_UPCOMING"
+    assert (
+        _severity(_run(tmp_path, "android"))["PLAY_TARGET_SDK_37_UPCOMING"] == "BLOCKED"
+    )
+    _android(tmp_path, "37", attributes='android:screenOrientation="portrait"')
+    manifest = tmp_path / "app/src/main/AndroidManifest.xml"
+    prop = (
+        '<property android:name="android.window.'
+        'PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY" android:value="true"/>'
+    )
+    _write(
+        manifest,
+        manifest.read_text().replace("</application>", prop + "</application>"),
+    )
+    assert {
+        "PLAY_API36_LARGE_SCREEN_LOCK",
+        "PLAY_API37_OPT_OUT_REMOVED",
+    } <= _ids(_run(tmp_path, "android"))
+
+
+def test_android_ext_and_properties(tmp_path):
+    _android(tmp_path, "ext.targetApi")
+    _write(tmp_path / "gradle.properties", "targetApi=35")
+    assert "PLAY_TARGET_SDK_BELOW_36" in _ids(_run(tmp_path, "android"))
+    _write(tmp_path / "gradle.properties", "targetApi=37")
+    assert "PLAY_TARGET_SDK_BELOW_36" not in _ids(_run(tmp_path, "android"))
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ('val url = "mailto:help@example.test"', "STORE_AI_REPORTING_EXTERNAL_ONLY"),
+        ("val method = ACTION_SENDTO", "STORE_AI_REPORTING_EXTERNAL_ONLY"),
+        ("", "STORE_AI_IN_APP_REPORTING_MISSING"),
+        (
+            "fun reportAIContent() {}; reportAIContent()",
+            "STORE_AI_IN_APP_REPORTING_MISSING",
+        ),
+        ("fun reportAIContent() { saveReport() }; reportAIContent()", None),
+    ],
+)
+def test_android_reporting(tmp_path, source, expected):
+    _android(tmp_path)
+    _write(
+        tmp_path / "Chat.kt", "val reply = client.generateContent(prompt)\n" + source
+    )
+    assert _ids(_run(tmp_path, "android")) == ({expected} if expected else set())
+
+
+def test_ios_reporting_and_blocking(tmp_path):
+    path = tmp_path / "Chat.swift"
+    _write(path, "let output = AIResponse()\n" + REPORT)
+    assert _run(tmp_path)["verdict"] == "PREFLIGHT_PASS"
+    _write(path, "let output = AIResponse()\nreportAIContent()")
+    assert "STORE_AI_IN_APP_REPORTING_MISSING" in _ids(_run(tmp_path))
+
+
+def test_static_android_checks(tmp_path):
+    _android(tmp_path)
+    _write(
+        tmp_path / "build.gradle",
+        'agp="8.4.0"\nndkVersion="27.0"\nexternalNativeBuild {}',
+    )
+    _write(tmp_path / "app/proguard-rules.pro", "-dontoptimize\n")
+    _write(
+        tmp_path / "Main.java", "static Bitmap icon; BitmapFactory.decodeFile(path);"
+    )
+    assert {
+        "PLAY_16KB_BUILD_TOOLCHAIN_OLD",
+        "PLAY_DEX_R8_DISABLED_OR_WEAKENED",
+        "PLAY_MEMORY_STATIC_BITMAP_LEAK",
+        "PLAY_MEMORY_NO_BITMAP_TRIM",
+    } <= _ids(_run(tmp_path, "android"))
+
+
+def _elf(align=0x4000, relro=0x4000, load_end=0x4000, address=0):
+    header = bytearray(64)
+    header[:7] = b"\x7fELF\x02\x01\x01"
+    struct.pack_into("<HHI", header, 16, 3, 183, 1)
+    struct.pack_into("<Q", header, 32, 64)
+    struct.pack_into("<HHH", header, 52, 64, 56, 2 if relro else 1)
+    header.extend(struct.pack("<IIQQQQQQ", 1, 5, 0, address, 0, 64, load_end, align))
+    if relro:
+        header.extend(
+            struct.pack("<IIQQQQQQ", 0x6474E552, 4, 0, address, 0, 64, relro, 1)
+        )
+    return bytes(header)
+
+
+def _archive(path, entries, compression=zipfile.ZIP_DEFLATED):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", compression=compression) as archive:
+        for name, data in entries:
+            archive.writestr(name, data)
+    path.write_bytes(stream.getvalue())
+    return path
+
+
+def _vitals(path, data=None):
+    return _write(path, json.dumps(SCORES | MEMORY_LIMITS if data is None else data))
+
+
+def _evidence(root):
+    project = _android(root / "project")
+    artifact = _archive(root / "test.apk", [("classes.dex", b"dex")])
+    vitals = _vitals(root / "vitals.json")
+    return project, {"artifact_path": artifact, "vitals_json": vitals}
+
+
+def test_elf_load_and_relro_boundaries():
+    assert not inspect_elf64_16kb(_elf())
+    assert not inspect_elf64_16kb(_elf(relro=0x3000, load_end=0x3000))
+    assert inspect_elf64_16kb(_elf(relro=0x3000))
+    assert inspect_elf64_16kb(_elf(align=0x1000))
+    assert inspect_elf64_16kb(_elf(align=0x6000))
+    assert inspect_elf64_16kb(_elf(address=0x1000))
+    assert inspect_elf64_16kb(_elf()[:64])
+    assert inspect_elf64_16kb(_elf(relro=0x5000))
+
+
+@pytest.mark.parametrize(
+    ("suffix", "compression", "blocked"),
+    [
+        ("apk", zipfile.ZIP_STORED, True),
+        ("apk", zipfile.ZIP_DEFLATED, False),
+        ("aab", zipfile.ZIP_STORED, False),
+    ],
+)
+def test_zip_alignment(tmp_path, suffix, compression, blocked):
+    project, options = _evidence(tmp_path)
+    prefix = "base/" if suffix == "aab" else ""
+    library = prefix + "lib/x86_64/native.so"
+    options["artifact_path"] = _archive(
+        tmp_path / f"test.{suffix}", [(library, _elf())], compression
+    )
+    report = _run(project, "android", **options)
+    assert _ids(report) == ({ELF} if blocked else set())
+    assert report["exit_code"] == (2 if blocked else 0)
+    assert report["unevaluated_lanes"] == []
+
+
+def test_multiple_dex_and_mapping(tmp_path):
+    project, options = _evidence(tmp_path)
+    entries = [
+        ("base/dex/classes.dex", b"a" * (6 * 1024 * 1024)),
+        ("feature/dex/classes2.dex", b"b" * (5 * 1024 * 1024)),
+    ]
+    bundle = tmp_path / "app.aab"
+    options["artifact_path"] = _archive(bundle, entries)
+    assert _ids(_run(project, "android", **options)) == {DEX}
+    assert _run(project, "android", category="game", **options)["exit_code"] == 0
+    _archive(bundle, entries + [("mapping.txt", b"a.b -> c.d:\n")])
+    assert _run(project, "android", **options)["exit_code"] == 0
+    _write(project / "app/proguard-rules.pro", "-dontobfuscate\n")
+    assert {DEX, "PLAY_DEX_R8_DISABLED_OR_WEAKENED"} <= _ids(
+        _run(project, "android", **options)
+    )
+
+
+def test_february_enforcement_dates(tmp_path):
+    project, options = _evidence(tmp_path)
+    _write(project / "app/proguard-rules.pro", "-dontobfuscate\n")
+    _archive(
+        options["artifact_path"],
+        [
+            ("lib/arm64-v8a/native.so", _elf(align=0x1000)),
+            ("classes.dex", b"x" * (11 * 1024 * 1024)),
+        ],
+    )
+    _vitals(
+        options["vitals_json"],
+        SCORES
+        | MEMORY_LIMITS
+        | {"dex_obfuscation_score": 24, "bitmap_p90_cached_mb": 401},
+    )
+    rules = {ELF, DEX, SCORE, MEMORY, "PLAY_DEX_R8_DISABLED_OR_WEAKENED"}
+    earlier = _run(project, "android", as_of_date="2027-01-02", **options)
+    assert _severity(earlier) == dict.fromkeys(rules, "WARNING_UPCOMING")
+    assert earlier["exit_code"] == 0
+    assert (
+        _run(project, "android", strict=True, as_of_date="2027-01-02", **options)[
+            "exit_code"
+        ]
+        == 2
+    )
+    february = _run(project, "android", as_of_date="2027-02-01", **options)
+    assert _severity(february)[ELF] == "BLOCKED"
+    assert _severity(february)[DEX] == "WARNING_UPCOMING"
+    later = _run(project, "android", as_of_date="2027-02-15", **options)
+    assert _severity(later) == dict.fromkeys(rules, "BLOCKED")
+    assert later["exit_code"] == 2
+
+
+@pytest.mark.parametrize("field", [*SCORES, *MEMORY_LIMITS])
+def test_each_vitals_boundary(tmp_path, field):
+    project, options = _evidence(tmp_path)
+    data = SCORES | MEMORY_LIMITS
+    assert _run(project, "android", **options)["exit_code"] == 0
+    data[field] += -1 if field in SCORES else 1
+    _vitals(options["vitals_json"], data)
+    expected = {SCORE} if field in SCORES else {MEMORY}
+    for category in ("app", "game"):
+        assert _ids(_run(project, "android", category=category, **options)) == expected
+
+
+@pytest.mark.parametrize("bad", [None, True, -1, 101, "25", float("nan")])
+def test_missing_or_invalid_score(tmp_path, bad):
+    project, options = _evidence(tmp_path)
+    _vitals(
+        options["vitals_json"], SCORES | MEMORY_LIMITS | {"dex_shrinking_score": bad}
+    )
+    report = _run(project, "android", **options)
+    assert report["unevaluated_lanes"] == ["android_play_vitals_dex"]
+    assert report["exit_code"] == 4
+
+
+def test_partial_and_invalid_evidence(tmp_path):
+    project, options = _evidence(tmp_path)
+    for absent, lanes in [("artifact_path", BINARY), ("vitals_json", VITALS)]:
+        partial = _run(
+            project, "android", **{k: v for k, v in options.items() if k != absent}
+        )
+        assert set(partial["unevaluated_lanes"]) == lanes
+        assert partial["exit_code"] == 4
+    _archive(options["artifact_path"], [])
+    _write(options["vitals_json"], "{bad")
+    report = _run(project, "android", **options)
+    assert set(report["unevaluated_lanes"]) == BINARY | VITALS
+    assert report["exit_code"] == 4
+    _assert_receipt(report)
+    options["artifact_path"].write_bytes(b"invalid ZIP")
+    _vitals(options["vitals_json"], SCORES)
+    report = _run(project, "android", **options)
+    assert set(report["unevaluated_lanes"]) == BINARY | {"android_play_vitals_memory"}
+    _archive(options["artifact_path"], [("lib/arm64-v8a/native.so", b"invalid")])
+    assert (
+        "android_binary_16kb_elf"
+        in _run(project, "android", **options)["unevaluated_lanes"]
+    )
+
+
+def test_cli_coverage_and_receipt(tmp_path, capsys):
+    project, options = _evidence(tmp_path)
+    argv = ["--root", str(project), "--platform", "android", "--as-of", AS_OF, "--json"]
+    for extra, code in [([], 4), (["--strict"], 2)]:
+        assert run_appforge_preflight_argv(argv + extra) == code
+        report = json.loads(capsys.readouterr().out)
+        assert set(report["unevaluated_lanes"]) == BINARY | VITALS
+        assert report["exit_code"] == code
+        _assert_receipt(report)
+    argv.extend(
+        [
+            "--artifact",
+            str(options["artifact_path"]),
+            "--vitals-json",
+            str(options["vitals_json"]),
+        ]
+    )
+    assert run_appforge_preflight_argv(argv) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["verdict"] == "PREFLIGHT_PASS"
+    assert report["unevaluated_lanes"] == []
+    assert report == _run(project, "android", **options)
+    assert run_appforge_preflight_argv(argv) == 0
+    assert json.loads(capsys.readouterr().out) == report
+    _assert_receipt(report)
+    _write(project / "app/proguard-rules.pro", "-dontshrink")
+    upcoming = [arg if arg != AS_OF else "2027-01-02" for arg in argv]
+    assert run_appforge_preflight_argv(upcoming) == 0
+    assert json.loads(capsys.readouterr().out)["summary"]["upcoming_warnings"] == 1
+    assert run_appforge_preflight_argv(upcoming + ["--strict"]) == 2
+    assert json.loads(capsys.readouterr().out)["strict"] is True
+    assert run_appforge_preflight_argv(argv) == 2
+    blocked = json.loads(capsys.readouterr().out)
+    assert blocked["receipt_sha256"] != report["receipt_sha256"]
+    _assert_receipt(blocked)
+
+
+def test_custom_threshold_and_invalid_rules(tmp_path, capsys):
+    project, options = _evidence(tmp_path)
+    rules = load_rules(DEFAULT_RULES_PATH)
+    rules["google_play_feb_2027"]["dex_optimization"]["min_vitals_score"] = 26
+    path = _write(tmp_path / "rules.json", json.dumps(rules))
+    report = _run(project, "android", rules_path=path, **options)
+    assert _ids(report) == {SCORE}
+    assert report["rules_sha256"] != _run(project, "android", **options)["rules_sha256"]
+    _write(path, '{"schema_version":"invalid"}')
+    assert (
+        run_appforge_preflight_argv(["--root", str(project), "--rules", str(path)]) == 2
+    )
+    assert capsys.readouterr().out == ""
+
+
+def test_aligned_stored_apk_and_second_library(tmp_path):
+    project, options = _evidence(tmp_path)
+    entry = zipfile.ZipInfo("lib/arm64-v8a/native.so")
+    pad = 0x4000 - 30 - len(entry.filename.encode())
+    entry.extra = struct.pack("<HH", 0xCAFE, pad - 4) + bytes(pad - 4)
+    artifact = options["artifact_path"]
+    with zipfile.ZipFile(artifact, "w") as archive:
+        archive.writestr(entry, _elf())
+    assert _run(project, "android", **options)["exit_code"] == 0
+    with zipfile.ZipFile(artifact, "a") as archive:
+        archive.writestr("lib/x86_64/other.so", _elf(align=4096), zipfile.ZIP_DEFLATED)
+    report = _run(project, "android", **options)
+    assert _ids(report) == {ELF}
+    assert report["findings"][0]["file"] == "lib/x86_64/other.so"
+
+
+def test_partial_vitals_does_not_erase_known_breach(tmp_path):
+    project, options = _evidence(tmp_path)
+    _vitals(
+        options["vitals_json"],
+        {"dex_shrinking_score": 24, "rss_swap_8gb_background_mb": 1501},
+    )
+    report = _run(project, "android", **options)
+    assert set(report["unevaluated_lanes"]) == VITALS
+    assert _ids(report) == {SCORE, MEMORY}
+    assert report["exit_code"] == 2
+    _assert_receipt(report)
