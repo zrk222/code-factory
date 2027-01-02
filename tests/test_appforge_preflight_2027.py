@@ -702,3 +702,336 @@ def test_check_google_play_feb_2027_preserves_static_breach_with_missing_evidenc
     findings = list(check_google_play_feb_2027(ctx))
     assert [f["rule_id"] for f in findings] == ["PLAY_DEX_R8_DISABLED_OR_WEAKENED"]
     assert set(ctx["unevaluated_lanes"]) == BINARY | VITALS
+
+
+def _release_ref(root, path):
+    return {
+        "path": path.relative_to(root).as_posix(),
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+
+
+def _release_fixture(root, platform="android"):
+    _android(root)
+    artifact = _archive(root / "candidate.apk", [("classes.dex", b"dex")])
+    return {
+        "schema_version": "1",
+        "platform": platform,
+        "candidate": {
+            "bundle_identifier": "com.example.fixture",
+            "source_commit": "a" * 40,
+            "version": "1.2.3",
+            "build_number": "17",
+        },
+        "artifact": _release_ref(root, artifact),
+    }
+
+
+def _release_run(root, manifest, **overrides):
+    path = _write(root / "evidence.json", json.dumps(manifest))
+    args = {
+        "release_evidence_path": path,
+        "release_evidence_sha256": _release_ref(root, path)["sha256"],
+        "artifact_path": root / "candidate.apk",
+        "vitals_json": _vitals(root / "vitals.json"),
+    }
+    return _run(root, "android", **(args | overrides))
+
+
+def _assert_unverified(report):
+    _assert_receipt(report)
+    evidence = report["release_evidence"]
+    for key in ("physical_execution", "store_submission", "store_approval"):
+        assert evidence[key] == "UNVERIFIED"
+    assert evidence["next_actions"]
+    return evidence
+
+
+def test_release_evidence_is_opt_in_and_hash_bound(tmp_path):
+    manifest = _release_fixture(tmp_path)
+    report = _release_run(tmp_path, manifest)
+    evidence = _assert_unverified(report)
+    assert evidence["candidate"] == manifest["candidate"]
+    assert evidence["artifact_sha256"] == manifest["artifact"]["sha256"]
+    assert evidence["approved_artifact"] == "UNVERIFIED"
+    assert all(row["state"] == "MISSING" for row in evidence["evidence"].values())
+    default = _run(
+        tmp_path,
+        "android",
+        artifact_path=tmp_path / "candidate.apk",
+        vitals_json=tmp_path / "vitals.json",
+    )
+    assert default["verdict"] == report["verdict"] == "PREFLIGHT_PASS"
+    assert "release_evidence" not in default
+    assert default["receipt_sha256"] != report["receipt_sha256"]
+
+
+@pytest.mark.parametrize(
+    "field", ["bundle_identifier", "version", "source_commit", "build_number"]
+)
+def test_missing_release_identity_is_unavailable(tmp_path, field):
+    manifest = _release_fixture(tmp_path)
+    del manifest["candidate"][field]
+    evidence = _assert_unverified(_release_run(tmp_path, manifest))
+    assert evidence["manifest"] == "INVALID_OR_MISMATCH"
+    assert evidence["app_identifier"] == "UNAVAILABLE"
+    assert evidence["candidate"] is None
+
+
+def test_candidate_and_artifact_are_separate_requirements(tmp_path):
+    manifest = _release_fixture(tmp_path)
+    del manifest["artifact"]
+    evidence = _assert_unverified(_release_run(tmp_path, manifest))
+    assert evidence["app_identifier"] == "SUPPLIED"
+    assert evidence["approved_artifact"] == "UNAVAILABLE"
+    assert evidence["artifact_sha256"] is None
+
+
+def test_release_manifest_and_artifact_tampering(tmp_path):
+    manifest = _release_fixture(tmp_path)
+    stale = _release_run(tmp_path, manifest, release_evidence_sha256="0" * 64)
+    assert _assert_unverified(stale)["manifest"] == "INVALID_OR_MISMATCH"
+    _archive(tmp_path / "candidate.apk", [("classes.dex", b"replacement")])
+    evidence = _assert_unverified(_release_run(tmp_path, manifest))
+    assert evidence["artifact_sha256"] is None
+    assert evidence["approved_artifact"] == "INVALID_OR_MISMATCH"
+    manifest["artifact"] = {"path": "../outside.apk", "sha256": "0" * 64}
+    assert (
+        _assert_unverified(_release_run(tmp_path, manifest))["artifact_sha256"] is None
+    )
+
+
+def test_release_evidence_rejects_untrusted_success_flags(tmp_path):
+    manifest = _release_fixture(tmp_path)
+    manifest["store_approval"] = "APPROVED"
+    evidence = _assert_unverified(_release_run(tmp_path, manifest))
+    assert evidence["manifest"] == "INVALID_OR_MISMATCH"
+    del manifest["store_approval"]
+    forged = {"candidate": manifest["candidate"], "ok": True, "marker": "APPROVED"}
+    forged["receipt_sha256"] = hashlib.sha256(
+        json.dumps(forged, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    path = _write(tmp_path / "mobile-evidence.json", json.dumps(forged))
+    manifest["mobile_evidence"] = _release_ref(tmp_path, path)
+    evidence = _assert_unverified(_release_run(tmp_path, manifest))
+    assert evidence["evidence"]["mobile_evidence"]["state"] == "INVALID_OR_MISMATCH"
+
+
+def _run_ref(root, phase, index, device, binary, source):
+    mutant = phase == "mutant"
+    failure = '<failure message="APPFORGE_ASSERTION:restore"/>' if mutant else ""
+    xml = (
+        f'<testsuite name="{phase}"><testcase classname="Flow" name="check">'
+        f"{failure}</testcase></testsuite>"
+    )
+    report = _write(root / f"{phase}.xml", xml)
+    return {
+        **device,
+        "phase": phase,
+        "run_id": phase,
+        "started_at": f"2027-01-01T0{index}:00:00Z",
+        "finished_at": f"2027-01-01T0{index}:01:00Z",
+        "returncode": int(mutant),
+        "binary": binary,
+        "source_snapshot": source,
+        "report": _release_ref(root, report),
+    }
+
+
+def _device_fixture(root, manifest, kind):
+    profile = {
+        "candidate": manifest["candidate"],
+        "platform": "android",
+        "runner": "espresso",
+    }
+    device = {"device_id": "fixture", "device_kind": kind, "os_version": "15"}
+    binaries = [
+        manifest["artifact"],
+        _release_ref(root, _write(root / "mutant.apk", "changed")),
+    ]
+    sources = [
+        _release_ref(root, _write(root / f"{name}.tar", name))
+        for name in ("base", "mutant")
+    ]
+    approval = {
+        **profile,
+        "schema": "factory.appforge.device-first-proof-approval.v1",
+        "approved_by": "fixture",
+        "approved_at": "2027-01-01T00:00:00Z",
+        "test_classname": "Flow",
+        "test_name": "check",
+        "assertion": "restore",
+        "baseline_binary_sha256": binaries[0]["sha256"],
+        "mutant_binary_sha256": binaries[1]["sha256"],
+        "baseline_source_sha256": sources[0]["sha256"],
+        "mutant_source_sha256": sources[1]["sha256"],
+    }
+    proof = {
+        **profile,
+        **device,
+        "schema": "factory.appforge.device-first-proof.v1",
+        "approval": _release_ref(
+            root, _write(root / "approval.json", json.dumps(approval))
+        ),
+        "runs": [
+            _run_ref(
+                root,
+                phase,
+                i,
+                device,
+                binaries[phase == "mutant"],
+                sources[phase == "mutant"],
+            )
+            for i, phase in enumerate(("baseline", "mutant", "restore"), 1)
+        ],
+    }
+    return _release_ref(root, _write(root / "device.json", json.dumps(proof)))
+
+
+@pytest.mark.parametrize("kind", ["physical", "virtual"])
+def test_imported_device_replay_never_claims_execution(tmp_path, kind):
+    manifest = _release_fixture(tmp_path)
+    manifest["device_first_proof"] = _device_fixture(tmp_path, manifest, kind)
+    evidence = _assert_unverified(_release_run(tmp_path, manifest))
+    proof = evidence["evidence"]["device_first_proof"]
+    assert proof["state"] == "REPLAYED_LOCAL"
+    assert proof["outcome"] == "CAUGHT"
+    assert proof["reported_device_kind"] == kind
+    assert evidence["approved_artifact"] == "UNVERIFIED"
+    _write(tmp_path / "restore.xml", "modified")
+    stale = _assert_unverified(_release_run(tmp_path, manifest))
+    assert stale["evidence"]["device_first_proof"]["state"] == "INVALID_OR_MISMATCH"
+
+
+@pytest.mark.parametrize(
+    "key", ["bundle_identifier", "build_number", "version", "source_commit"]
+)
+def test_device_replay_rejects_other_candidate(tmp_path, key):
+    manifest = _release_fixture(tmp_path)
+    manifest["device_first_proof"] = _device_fixture(tmp_path, manifest, "physical")
+    manifest["candidate"][key] = "b" * 40 if key == "source_commit" else "com.other.app"
+    evidence = _assert_unverified(_release_run(tmp_path, manifest))
+    assert evidence["evidence"]["device_first_proof"]["state"] == "INVALID_OR_MISMATCH"
+
+
+def test_release_evidence_cli_pins_manifest(tmp_path, capsys):
+    manifest = _release_fixture(tmp_path)
+    path = _write(tmp_path / "evidence.json", json.dumps(manifest))
+    args = [
+        "--root",
+        str(tmp_path),
+        "--platform",
+        "android",
+        "--artifact",
+        str(tmp_path / "candidate.apk"),
+        "--vitals-json",
+        str(_vitals(tmp_path / "vitals.json")),
+        "--as-of",
+        AS_OF,
+        "--release-evidence",
+        str(path),
+    ]
+    assert run_appforge_preflight_argv(args) == 0
+    assert (
+        _assert_unverified(json.loads(capsys.readouterr().out))["manifest"]
+        == "INVALID_OR_MISMATCH"
+    )
+    assert (
+        run_appforge_preflight_argv(
+            args + ["--release-evidence-sha256", _release_ref(tmp_path, path)["sha256"]]
+        )
+        == 0
+    )
+    assert (
+        _assert_unverified(json.loads(capsys.readouterr().out))["manifest"]
+        == "HASH_MATCH"
+    )
+
+
+def test_provider_replay_requires_matching_platform_and_artifact(tmp_path, monkeypatch):
+    from factoryline import appforge_mobile_evidence
+
+    manifest = _release_fixture(tmp_path)
+    path = _write(tmp_path / "mobile-evidence.json", "{}")
+    manifest["mobile_evidence"] = _release_ref(tmp_path, path)
+    returned = {
+        "provider": "codemagic:android",
+        "binary_sha256": manifest["artifact"]["sha256"],
+        "state": "BOUND",
+    }
+
+    def verified(root, receipt):
+        assert root == tmp_path and receipt == path
+        return {
+            "ok": True,
+            "candidate": manifest["candidate"],
+            "receipt_sha256": "f" * 64,
+            "provider_returns": [returned],
+        }
+
+    monkeypatch.setattr(
+        appforge_mobile_evidence, "verify_mobile_evidence_receipt", verified
+    )
+    evidence = _assert_unverified(_release_run(tmp_path, manifest))
+    assert evidence["evidence"]["mobile_evidence"]["providers"] == ["codemagic:android"]
+    for changes in ({"provider": "codemagic:ios"}, {"binary_sha256": "0" * 64}):
+        returned.update(
+            provider="codemagic:android", binary_sha256=manifest["artifact"]["sha256"]
+        )
+        returned.update(changes)
+        evidence = _assert_unverified(_release_run(tmp_path, manifest))
+        assert evidence["evidence"]["mobile_evidence"]["state"] == "INVALID_OR_MISMATCH"
+
+
+def test_local_app_review_receipt_is_only_metadata(tmp_path):
+    from factoryline.app_review_gate import RULES, verify_app_review_readiness
+
+    manifest = _release_fixture(tmp_path, "ios")
+    _write(tmp_path / "View.swift", 'Text("Local")')
+    artifact = _write(tmp_path / "candidate.ipa", "fixture")
+    manifest["artifact"] = _release_ref(tmp_path, artifact)
+    contract = {
+        "candidate": manifest["candidate"],
+        "applicability": {
+            key: {
+                "status": "required",
+                "reviewed_by": "fixture",
+                "rationale": "Fixture",
+            }
+            for key, _, mode, _, _ in RULES
+            if mode == "conditional"
+        },
+    }
+    inputs = {
+        "candidate": manifest["candidate"],
+        "checks": {row[0]: True for row in RULES},
+    }
+    path = tmp_path / "app-review.json"
+    verify_app_review_readiness(
+        tmp_path,
+        _write(tmp_path / "contract.json", json.dumps(contract)),
+        _write(tmp_path / "review.json", json.dumps(inputs)),
+        path,
+    )
+    manifest["app_review"] = _release_ref(tmp_path, path)
+    request = _write(tmp_path / "manifest.json", json.dumps(manifest))
+    report = _run(
+        tmp_path,
+        release_evidence_path=request,
+        release_evidence_sha256=_release_ref(tmp_path, request)["sha256"],
+    )
+    assert (
+        _assert_unverified(report)["evidence"]["app_review"]["state"]
+        == "LOCAL_METADATA_ONLY"
+    )
+
+
+def test_device_reality_receipt_needs_matching_hash_and_identity(tmp_path):
+    manifest = _release_fixture(tmp_path)
+    path = _write(tmp_path / "device-reality.json", "{}")
+    manifest["device_reality"] = _release_ref(tmp_path, path)
+    result = _assert_unverified(_release_run(tmp_path, manifest))
+    assert result["evidence"]["device_reality"]["state"] == "INVALID_OR_MISMATCH"
+    path.write_text('{"marker":"APPFORGE_DEVICE_REALITY_READY"}')
+    stale = _assert_unverified(_release_run(tmp_path, manifest))
+    assert stale["evidence"]["device_reality"]["state"] == "INVALID_OR_MISMATCH"
