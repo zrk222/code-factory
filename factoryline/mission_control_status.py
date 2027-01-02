@@ -7,7 +7,10 @@ it cannot approve, execute, repair, merge, publish, or access credentials.
 
 from __future__ import annotations
 
+from concurrent.futures import Future, wait
+from contextvars import copy_context
 from pathlib import Path
+from threading import Thread
 from typing import Any
 import hashlib
 import json
@@ -26,9 +29,12 @@ from .audit_action_refs import (
     _bind_security_scan_collection_observation,
     _capture_security_scan_collection,
     _security_scan_hash,
+    static_scan_cache_stats,
     security_scan_pytest_collection_snapshot as security_scan_pytest_collection_snapshot,
 )
 from .runtime_audit_common import (
+    RuntimeAuditError,
+    local_file,
     _stable_read_identity,
     canonical_bytes,
     parse_json_bytes,
@@ -40,8 +46,6 @@ class _FrameRead:
     """One bounded, read-only producer. Never retain its result for later callers."""
 
     def __init__(self, key, timeout):
-        from concurrent.futures import Future
-
         self.key = key
         self.deadline = time.monotonic() + timeout
         self.future = Future()
@@ -50,8 +54,6 @@ class _FrameRead:
     def wait(self, owner, cancelled, timeout):
         if cancelled is None and not owner:
             return self.future.result(timeout=timeout)
-        from concurrent.futures import wait
-
         deadline = min(self.deadline, time.monotonic() + timeout)
         while cancelled is None or not cancelled.is_set():
             remaining = deadline - time.monotonic()
@@ -80,9 +82,6 @@ class _FrameRead:
 
 def shared_frame(server, slot, key, capture, lock, *, cancelled=None, timeout=2.5):
     """A departing client releases only its own interest. Never queue stale work."""
-    from contextvars import copy_context
-    from threading import Thread
-
     if cancelled is not None and cancelled.is_set():
         raise TimeoutError("Live read cancelled")
     with lock:
@@ -110,7 +109,6 @@ def shared_frame(server, slot, key, capture, lock, *, cancelled=None, timeout=2.
 
 
 def live_ops_metrics(root):
-    from .audit_action_refs import static_scan_cache_stats
     from .ops_telemetry import active_workspace_leases
 
     return {
@@ -712,8 +710,6 @@ def _security_scan_receipt_directory(root: Path, *, create: bool) -> Path:
 
 def write_security_scan_receipt(root: Path, report: dict[str, Any]) -> dict[str, str]:
     """Atomically store one explicit CLI scan report as unsigned local evidence."""
-    from .deep_audit_io import canonical_bytes, local_file
-
     error = _security_scan_report_error(report)
     if error is not None:
         raise ValueError(f"security scan report is not sealed: {error}")
@@ -732,8 +728,6 @@ def write_security_scan_receipt(root: Path, report: dict[str, Any]) -> dict[str,
     try:
         local_file(Path(root).resolve(), SECURITY_SCAN_RECEIPT_PATH)
     except Exception as exc:
-        from .deep_audit_io import RuntimeAuditError
-
         if not isinstance(exc, RuntimeAuditError) or exc.code != "E_SOURCE_MISSING":
             raise ValueError(
                 "existing security scan receipt is not a regular file"
@@ -788,7 +782,7 @@ def _security_scan_unknown(
 
 
 def _security_scan_read_receipt(root: Path) -> tuple[dict[str, Any] | None, bool]:
-    from .deep_audit_io import RuntimeAuditError, local_file, strict_json
+    from .deep_audit_io import strict_json
 
     try:
         path = local_file(root, SECURITY_SCAN_RECEIPT_PATH)
@@ -846,7 +840,6 @@ def _security_scan_coverage(report: dict[str, Any]) -> tuple[dict[str, Any], boo
 def _security_scan_verify_one_binding(
     root: Path, row: dict[str, Any], total: int
 ) -> tuple[str | None, int]:
-    from .deep_audit_io import RuntimeAuditError, local_file
     from .review_audits import MAX_BYTES
 
     try:
@@ -1184,8 +1177,6 @@ def _security_scan_receipt_report(
 
 
 def _security_scan_read_error(exc: Exception) -> dict[str, Any]:
-    from .deep_audit_io import RuntimeAuditError
-
     if isinstance(exc, RuntimeAuditError) and exc.code == "E_SOURCE_MISSING":
         return _security_scan_unknown("NOT_RUN", "no receipt found")
     return _security_scan_unknown("INVALID", "receipt could not be verified")

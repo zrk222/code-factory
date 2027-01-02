@@ -30,14 +30,21 @@ function matches(p,r) {
     r.toolchain===p.toolchain && platforms.includes(p.platform) && r.platform===p.platform;
 }
 
+function availableWorker(p,h,now) {
+  return sameProject(p,h) && allowed(p,h.peer,'worker',now) && h.draining===false &&
+    count(h.heartbeat) && h.heartbeat<=now && now-h.heartbeat<15000;
+}
+
+function fitsBuild(p,h) {
+  return h.platform===p.platform && h.toolchain===p.toolchain &&
+    positive(h.slots) && count(h.availableMiB) && h.availableMiB>=p.requiredMiB;
+}
+
 export function selectHost(p,hosts,previous,now) {
   if (!Array.isArray(hosts) || hosts.length>128 || !positive(p?.requiredMiB)) return null;
   const eligible=[];
   for (const h of hosts) {
-    if (!sameProject(p,h) || !allowed(p,h.peer,'worker',now) || h.draining!==false ||
-        !count(h.heartbeat) || h.heartbeat>now || now-h.heartbeat>=15000 ||
-        h.platform!==p.platform || h.toolchain!==p.toolchain ||
-        !positive(h.slots) || !count(h.availableMiB) || h.availableMiB<p.requiredMiB) continue;
+    if (!availableWorker(p,h,now) || !fitsBuild(p,h)) continue;
     const ms=timing(h);
     if (Number.isFinite(ms)) eligible.push({peer:h.peer,path:h.path,ms});
   }

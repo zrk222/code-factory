@@ -9,6 +9,12 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {listen} from './server.mjs';
 
+test('listen rejects invalid ports before creating a server',()=>{
+  for (const port of [-1,65536,1.5,'443']) {
+    assert.throws(()=>listen({enabled:true,policy:()=>({enabled:true}),ca:'x',cert:'x',key:'x',
+      observation:()=>null,port}),/disabled/);
+  }
+});
 test('no listener without both opt-ins',()=>{
   for (const enabled of [true,false,'true']) {
     assert.throws(()=>listen({enabled,policy:()=>({enabled:false}),ca:'x',cert:'x',key:'x',

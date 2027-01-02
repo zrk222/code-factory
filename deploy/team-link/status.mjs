@@ -14,20 +14,32 @@ export function allowed(policy, peer, role, now) {
       && count(grant.expiresAt) && now < grant.expiresAt);
 }
 
+function fresh(policy, observation, now) {
+  const {generation,observedAt} = observation;
+  return revision(policy.revision) && observation.revision === policy.revision
+    && count(generation) && generation === policy.generation && count(observedAt)
+    && observedAt <= now && now-observedAt < 30_000;
+}
+
+function validFields({check,scope,verdict,failed,waiting}) {
+  return ['check','scan','assembly','build','device'].includes(check)
+    && ['staged','branch','workspace','candidate'].includes(scope)
+    && ['PASS','FAIL','BLOCK','WARN','INCOMPLETE','RUNNING','INVALID'].includes(verdict)
+    && count(failed) && count(waiting);
+}
+
+function displayState(verified, {failed,waiting,verdict}) {
+  return verified && !failed && !waiting && verdict === 'PASS' ? 'CURRENT' : 'ATTENTION';
+}
+
 export function summary(policy, peer, observation, now) {
   if (!allowed(policy, peer, 'viewer', now) || !sameProject(policy, observation)) {
     return {state:'DENY'};
   }
-  const {project,check,scope,verdict,failed,waiting,receipt,observedAt,generation} = observation;
-  if (!revision(policy.revision) || observation.revision !== policy.revision ||
-      !count(generation) || generation !== policy.generation || !count(observedAt) ||
-      observedAt > now || now-observedAt >= 30_000 ||
-      !['check','scan','assembly','build','device'].includes(check) ||
-      !['staged','branch','workspace','candidate'].includes(scope) ||
-      !['PASS','FAIL','BLOCK','WARN','INCOMPLETE','RUNNING','INVALID'].includes(verdict) ||
-      !count(failed) || !count(waiting)) return {state:'REFRESH'};
+  const {project,check,scope,verdict,failed,waiting,receipt,observedAt} = observation;
+  if (!fresh(policy, observation, now) || !validFields(observation)) return {state:'REFRESH'};
   const verified = digest(receipt) && observation.verified === true;
-  const state = verified && !failed && !waiting && verdict === 'PASS' ? 'CURRENT' : 'ATTENTION';
+  const state = displayState(verified, observation);
   return {state,project,revision:policy.revision,check,scope,verdict,failed,waiting,
     ageMs:now-observedAt,receipt:verified ? receipt : null};
 }

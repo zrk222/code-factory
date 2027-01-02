@@ -20,33 +20,42 @@ function specFor(item: ScanFinding, base: string): DiagnosticSpec | null {
     code: String(item.code ?? "FACTORY_FINDING"), level: LEVELS[String(item.severity ?? "").toUpperCase()] ?? "information" };
 }
 
+type ScanReport = {
+  state?: string; verdict?: string;
+  schema?: string; gate?: { decision?: string; semantic_coverage?: { status?: string } };
+  static_security?: { state?: string; findings?: unknown; audit_coverage?: { complete?: boolean; files_audited?: number } };
+};
+
+function acceptsScanState(result: ScanReport): boolean {
+  // A complete one-file static result can coexist with unmeasured workspace lanes.
+  const verifiedFile = result.schema === "factory.repo-scan.v1" && result.static_security?.state === "CLEAN" &&
+    result.gate?.decision === "PASS" && result.gate.semantic_coverage?.status === "complete";
+  return [result.state, result.verdict].every(value =>
+    !value || value === "PASS" || (value === "INCOMPLETE" && verifiedFile));
+}
+
+function cleanFileCoverage(result: ScanReport): boolean {
+  const coverage = result.static_security?.audit_coverage;
+  if (coverage?.complete !== true || coverage.files_audited !== 1) return false;
+  if (result.gate && result.gate.decision !== "PASS") return false;
+  const semantic = result.gate?.semantic_coverage;
+  if (semantic !== undefined && semantic?.status !== "complete") return false;
+  const state = result.static_security?.state;
+  return (!state || state === "CLEAN") && acceptsScanState(result);
+}
+
 /** Map `factory scan --json` findings for one file to editor ranges; null when the output is not a scan report.
  * The scanner reports 1-based lines and 0-based columns with an exclusive end, which is what the editor uses. */
 export function scanDiagnosticSpecs(output: string, fileName: string, exitCode = 0): DiagnosticSpec[] | null {
   let report: unknown;
   try { report = JSON.parse(output); } catch { return null; }
-  const result = report as {
-    state?: string; verdict?: string;
-    schema?: string; gate?: { decision?: string; semantic_coverage?: { status?: string } };
-    static_security?: { state?: string; findings?: unknown; audit_coverage?: { complete?: boolean; files_audited?: number } };
-  };
+  const result = report as ScanReport;
   const findings = result?.static_security?.findings;
   if (!Array.isArray(findings)) return null;
   const base = path.basename(fileName);
   const specs = (findings as ScanFinding[]).map(item => specFor(item, base)).filter((spec): spec is DiagnosticSpec => spec !== null);
-  // An error exit or an unverified empty report is never permission to erase prior diagnostics.
-  if (!specs.length) {
-    const coverage = result.static_security?.audit_coverage;
-    if (exitCode !== 0 || findings.length || coverage?.complete !== true || coverage.files_audited !== 1) return null;
-    // A complete one-file static result can coexist with unmeasured workspace lanes.
-    const verifiedFile = result.schema === "factory.repo-scan.v1" && result.static_security?.state === "CLEAN" &&
-      result.gate?.decision === "PASS" && result.gate.semantic_coverage?.status === "complete";
-    if (result.gate && result.gate.decision !== "PASS") return null;
-    const semantic = result.gate?.semantic_coverage;
-    if (semantic !== undefined && semantic?.status !== "complete") return null;
-    if (result.static_security?.state && result.static_security.state !== "CLEAN") return null;
-    if ([result.state, result.verdict].some(value => value && value !== "PASS" && !(value === "INCOMPLETE" && verifiedFile))) return null;
-  }
+  // Never clear prior diagnostics on an error or an unverified empty result.
+  if (!specs.length && (exitCode !== 0 || findings.length || !cleanFileCoverage(result))) return null;
   return specs.slice(0, 200);
 }
 

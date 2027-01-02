@@ -13985,6 +13985,15 @@ def _ops_http(addr, method, path, headers=None, body=None):
     return resp.status, json.loads(raw) if raw else {}
 
 
+def test_live_ops_metrics_returns_only_cache_and_workspace_leases(tmp_path):
+    from factoryline.mission_control_status import live_ops_metrics
+
+    metrics = live_ops_metrics(tmp_path)
+    assert set(metrics) == {"scan_cache", "agent_leases"}
+    assert metrics["agent_leases"]["active_count"] == 0
+    assert isinstance(metrics["scan_cache"], dict)
+
+
 def test_live_ops_health_and_semi_autonomous_circuit_breaker(tmp_path):
     """Verify /api/live/ops-health, /api/live/ops policy validation, and circuit breaker."""
     import time

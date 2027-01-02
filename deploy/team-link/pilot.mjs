@@ -22,22 +22,34 @@ function stats(rows,key) {
     peakMiB:p95(items.map(r=>r.peakMiB))};
 }
 
-export function compare(report) {
+function validateReport(report) {
   const {kind,path,temperature,pairs}=report;
   if (!['simulation','operator-records'].includes(kind) || !['direct','relay'].includes(path)
       || !['cold','warm'].includes(temperature) || !Array.isArray(pairs) || pairs.length>1000 ||
       !digest(report.project) || !revision(report.revision) || !digest(report.toolchain))
     throw new TypeError('Expected one bounded project, revision, toolchain, route and cache condition');
+}
+
+function matchesTrial(report,item) {
+  return elapsed(item)!==null && item.project===report.project &&
+    item.revision===report.revision && item.toolchain===report.toolchain &&
+    item.temperature===report.temperature;
+}
+
+function matchingPair(report,{local,remote}) {
+  return matchesTrial(report,local) && matchesTrial(report,remote) &&
+    local.path==='local' && remote.path===report.path && local.output===remote.output;
+}
+
+export function compare(report) {
+  validateReport(report);
+  const {kind,path,temperature,pairs}=report;
   const ids=new Set(),orders=new Set(),valid=[];
   for (const row of pairs) {
     if (!digest(row?.id) || ids.has(row.id)) continue;
     ids.add(row.id);
     if (!['local-first','remote-first'].includes(row.order)) continue;
-    const {local,remote}=row;
-    if (![local,remote].every(item=>elapsed(item)!==null && item.project===report.project &&
-      item.revision===report.revision && item.toolchain===report.toolchain &&
-      item.temperature===temperature) || local.path!=='local' || remote.path!==path ||
-      local.output!==remote.output) continue;
+    if (!matchingPair(report,row)) continue;
     valid.push(row);
     orders.add(row.order);
   }

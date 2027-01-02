@@ -1,12 +1,16 @@
 import {createServer} from 'node:https';
 import {allowed,summary} from './status.mjs';
 
+function validPort(port) {
+  return Number.isInteger(port) && port>=0 && port<=65535;
+}
+
 // Local synchronous providers expose the latest policy and observation only.
 // Never route into Studio, accept forwarded identity headers or start on import.
 export function listen({enabled,policy,observation,ca,key,cert,port=0}) {
   if (enabled!==true || !ca || !key || !cert || typeof policy!=='function' ||
       typeof observation!=='function' || policy()?.enabled!==true ||
-      !Number.isInteger(port) || port<0 || port>65535) throw new Error('Team status disabled');
+      !validPort(port)) throw new Error('Team status disabled');
   const server=createServer({
     key,cert,ca,minVersion:'TLSv1.3',requestCert:true,rejectUnauthorized:true,
     handshakeTimeout:3000,headersTimeout:4000,requestTimeout:5000,maxHeaderSize:4096

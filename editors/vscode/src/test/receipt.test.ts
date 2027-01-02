@@ -548,6 +548,10 @@ test("single-file scan findings map to editor ranges as the scanner reports them
   const scoped = { schema: "factory.repo-scan.v1", state: "INCOMPLETE", verdict: "INCOMPLETE",
     gate: { decision: "PASS", semantic_coverage: { status: "complete" } }, static_security: { ...clean, state: "CLEAN" } };
   assert.deepEqual(scanDiagnosticSpecs(JSON.stringify(scoped), "loader.py"), []);
+  for (const change of [{ verdict: "BLOCK" }, { schema: "other" }, { static_security: { ...clean, state: "UNKNOWN" } },
+    { static_security: { ...clean, audit_coverage: { complete: true, files_audited: 2 } } }]) {
+    assert.equal(scanDiagnosticSpecs(JSON.stringify({ ...scoped, ...change }), "loader.py"), null);
+  }
   scoped.gate.semantic_coverage.status = "partial";
   assert.equal(scanDiagnosticSpecs(JSON.stringify(scoped), "loader.py"), null);
   assert.equal(scanDiagnosticSpecs(JSON.stringify({ ...scoped, state: "PASS", verdict: "PASS" }), "loader.py"), null);

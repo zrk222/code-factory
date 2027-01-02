@@ -96,9 +96,13 @@ export function summarize(rows, readers) {
     eligible:valid.length>=30 && valid.length===rows.length,stats};
 }
 
-export function measure({pairs=30, readers=8, seed=133}={}) {
+function validateTrialBounds(pairs, readers, seed) {
   if (![pairs,readers,seed].every(Number.isSafeInteger) || pairs<1 || pairs>200 ||
       readers<2 || readers>20) throw new RangeError('Invalid trial bounds');
+}
+
+export function measure({pairs=30, readers=8, seed=133}={}) {
+  validateTrialBounds(pairs, readers, seed);
   const result=spawnSync(process.env.PYTHON || (process.platform==='win32'?'python':'python3'),
     ['-B','-c',runner,String(pairs),String(readers),String(seed)],
     {cwd:fileURLToPath(new URL('../',import.meta.url)),encoding:'utf8',timeout:120000,windowsHide:true});

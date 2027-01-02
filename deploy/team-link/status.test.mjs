@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {summary} from './status.mjs';
+import {allowed,sameProject,summary} from './status.mjs';
 
 const peer = 'c'.repeat(64), now = 100000;
 const project = {project:'a'.repeat(64),tenant:'b'.repeat(64)};
@@ -9,6 +9,20 @@ const policy = {...project,enabled:true,revision:'e'.repeat(40),generation:5,gra
 const sample = {...policy,observedAt:now-1000,check:'check',scope:'staged',verdict:'PASS',
   failed:0,waiting:0,receipt:'f'.repeat(64),verified:true,logs:'private',user:'private'};
 
+test('sameProject requires matching tenant and project digests',()=>{
+  assert.equal(sameProject(policy,grant),true);
+  assert.equal(sameProject(policy,null),false);
+  for (const field of ['tenant','project']) {
+    assert.equal(sameProject(policy,{...grant,[field]:peer}),false);
+    const invalid = {...project,[field]:'invalid'};
+    assert.equal(sameProject(invalid,invalid),false);
+  }
+});
+test('allowed requires an active grant for the requested role',()=>{
+  assert.equal(allowed(policy,peer,'viewer',now),true);
+  assert.equal(allowed(policy,peer,'worker',now),false);
+  assert.equal(allowed(policy,peer,'viewer',grant.expiresAt),false);
+});
 test('only named public fields leave a verified observation',()=>{
   assert.deepEqual(summary(policy,peer,sample,now),{
     state:'CURRENT',project:policy.project,revision:policy.revision,ageMs:1000,
@@ -24,7 +38,7 @@ test('authorization precedes freshness and is checked on each read',()=>{
 });
 test('stale and invalid data never echo observation fields',()=>{
   for (const delta of [{revision:'0'.repeat(40)},{generation:4},{observedAt:now-30000},
-    {observedAt:now+1},{check:'private'},{failed:-1},{waiting:NaN},{scope:'path'}])
+    {observedAt:now+1},{check:'private'},{failed:-1},{waiting:NaN},{scope:'path'},{verdict:'unknown'}])
     assert.deepEqual(summary(policy,peer,{...sample,...delta},now),{state:'REFRESH'});
 });
 test('unresolved and missing evidence are actionable',()=>{
