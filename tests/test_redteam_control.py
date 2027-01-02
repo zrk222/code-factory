@@ -268,3 +268,29 @@ def test_deep_scan_save_writes_workspace_artifacts(tmp_path, capsys):
     saved = json.loads((tmp_path / artifacts["json"]).read_text(encoding="utf-8"))
     assert saved["state"] == "findings"
     assert saved["sarif"]["version"] == "2.1.0"
+
+
+def test_report_exit_honors_state_and_live_observes_sarif(tmp_path):
+    from factoryline import live_activity as la
+    from factoryline.redteam_cli import _report_exit
+
+    assert _report_exit({"result": {"state": "RUNNING"}}) == 3
+    assert _report_exit({"result": {"state": "FAILED"}}) == 4
+    assert _report_exit({"result": {"state": "DONE", "findings": []}}) == 0
+
+    la.live_directory(tmp_path, create=True)
+    la.observe_bridge_report(
+        tmp_path,
+        {
+            "state": "OK",
+            "result": {
+                "version": "2.1.0",
+                "tier": "pro",
+                "runs": [{"results": [{"ruleId": "A"}, {"ruleId": "B"}]}],
+            },
+        },
+    )
+    brief = la._bridge_report(tmp_path)
+    assert brief is not None
+    assert brief["items"] == 2
+    assert brief["tier"] == "pro"

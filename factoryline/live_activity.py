@@ -1988,16 +1988,22 @@ def observe_bridge_report(root: Path, result: dict) -> None:
     payload = result.get("result")
     if result.get("state") != "OK" or not isinstance(payload, dict):
         return
-    findings = payload.get("findings")
-    if (
-        not isinstance(findings, list)
-        or str(payload.get("status", "DONE")).upper() != "DONE"
-    ):
-        return
+    if payload.get("version") == "2.1.0" and isinstance(payload.get("runs"), list):
+        item_count = sum(
+            len(r["results"])
+            for r in payload["runs"]
+            if isinstance(r, dict) and isinstance(r.get("results"), list)
+        )
+    else:
+        findings = payload.get("findings")
+        done = str(payload.get("status") or payload.get("state") or "DONE").upper()
+        if not isinstance(findings, list) or done != "DONE":
+            return
+        item_count = len(findings)
     tier = payload.get("tier")
     if isinstance(tier, str) and tier.startswith("free-trial ("):
         tier = "free-trial"
-    fields = _brief_fields({"tier": tier, "items": len(findings)})
+    fields = _brief_fields({"tier": tier, "items": item_count})
     write_live_record(
         live_directory(root) / "bridge-report.json",
         {"schema": "factory.live-brief.v1", "received_at": _now(), **fields},

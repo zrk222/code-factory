@@ -631,11 +631,33 @@ _REPORT_FIELDS = {
 }
 
 
+_JWT_SEG_RE = re.compile(r"^[A-Za-z0-9_-]*$")
+
+
+def is_compact_jwt(value: Any) -> bool:
+    """True when value is a structurally valid compact JWS/JWE (JSON header)."""
+    if not isinstance(value, str) or not (10 <= len(value) <= 16_384):
+        return False
+    parts = value.split(".")
+    if len(parts) not in (3, 5) or not parts[0] or not parts[1]:
+        return False
+    if not all(_JWT_SEG_RE.fullmatch(part) for part in parts):
+        return False
+    try:
+        padded = parts[0] + "=" * (-len(parts[0]) % 4)
+        header = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+    except (ValueError, binascii.Error, UnicodeDecodeError):
+        return False
+    return isinstance(header, dict)
+
+
 def _field_in_scope(key, value):
     if not isinstance(key, str):
         return False
     if _destination_key(key):
         return _scope_ok(value, True)
+    if key == "token" and is_compact_jwt(value):
+        return True
     pattern = _REPORT_FIELDS.get(key)
     if (
         pattern
@@ -668,35 +690,6 @@ def _destination_key(key: str) -> bool:
     name = key.lower().replace("-", "_").strip()
     field = name.rsplit("_", 1)[-1]
     return field in _DESTINATIONS or field.removesuffix("s") in _DESTINATIONS
-
-
-_LOCAL_NETWORKS = tuple(
-    ipaddress.ip_network(net)
-    for net in (
-        "127.0.0.0/8",
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "::1/128",
-        "fc00::/7",
-    )
-)
-_DESTINATIONS = {
-    "host",
-    "hostname",
-    "ip",
-    "address",
-    "domain",
-    "endpoint",
-    "target",
-    "uri",
-    "url",
-    "origin",
-    "baseurl",
-    "targeturl",
-    "destination",
-    "site",
-}
 
 
 def call_tool(
@@ -804,7 +797,7 @@ def doctor(
     except (urllib_error.URLError, OSError, ValueError) as exc:
         return _transport_error_report(target, exc)
     report = _doctor_surface_report({"schema": SCHEMA, "url": target}, live)
-    if report.get("state") == "OK":
+    if report.get("state") == "OK" and fetch is fetch_tools:
         try:
             health = fetch_health(target, key, timeout)
             if health:

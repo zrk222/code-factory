@@ -2532,14 +2532,24 @@ def test_redteam_browser_demo_contract_and_safety() -> None:
     assert "Download Code Factory" in page
     assert "not a full-depth verdict" in page
     assert "0 bytes uploaded" in page
+    assert 'data-preset="jwt"' in page
+    assert "Authorized owned code" in page
+    assert page.count(".rt-section {") == 1
 
-    # Safe DOM construction only: never write untrusted code via innerHTML.
+    # Safe DOM construction only: never write untrusted code via innerHTML or fetch.
     assert ".innerHTML" not in demo_js
     assert "eval(" not in demo_js
     assert "new Function" not in demo_js
-    # Demo tokens are assembled dynamically; no literal secret prefixes in source.
+    assert "fetch(" not in demo_js
+    # Demo tokens are assembled dynamically; no literal secret or JWT prefixes.
     assert ("sk_live" + "_94") not in demo_js
     assert ("AKIA" + "IOSFODNN7EXAMPLE") not in demo_js
     assert ("-----BEGIN " + "RSA PRIVATE KEY-----") not in demo_js
+    assert ("eyJ" + "hbGci") not in demo_js
+    assert "RT-JWT-ALG-NONE" in demo_js
+    assert "RT-JWT-KID-TRAVERSAL" in demo_js
+    assert "RT-JWT-MISSING-EXP" in demo_js
+    assert "RT-JWT-NO-ALG-ALLOWLIST" in demo_js
+    assert "--profile jwt --token-env" in demo_js
     assert "factory.redteam-browser-demo.v1" in demo_js
     assert "https://json.schemastore.org/sarif-2.1.0.json" in demo_js

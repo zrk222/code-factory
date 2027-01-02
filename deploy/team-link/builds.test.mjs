@@ -87,3 +87,15 @@ test('exclusive generation survives coordinator restart and denies missing stora
   assert.equal(next.finish(a,result(lease)),'DENY');
   assert.equal(old.pending(),null);
 });
+
+test('advancing generation immediately supersedes an unexpired prior-generation lease',t=>{
+  let now=50000, p=config;
+  const c=coordinator(()=>p,ledger(t),()=>now);
+  const first=c.claim(submit,p,[host(a,10)]);
+  assert.ok(first);
+  p={...p,generation:2};
+  const second=c.claim(submit,p,[host(b,10)]);
+  assert.ok(second);
+  assert.equal(second.generation,2);
+  assert.equal(c.finish(a,result(first)),'DENY');
+});

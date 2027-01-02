@@ -36,7 +36,9 @@ argument is needed -- do not hand-roll MCP calls.
    or for a one-off owned host `factory redteam call ownership_begin --args '{"host": "..."}'`
    then `ownership_confirm`. Loopback and private targets need no proof.
 4. **Scan by profile** -- `factory redteam deep-scan <url> --profile standard --json`
-   (start `quick`, go `deep` once the target tolerates it).
+   (start `quick`, go `deep` once the target tolerates it; for offline JWT
+   verification use `--profile jwt --token-env <VAR>` or `--token-file <path>`,
+   or add `--token-env <VAR>` to any profile without putting tokens on argv).
 5. **Triage** -- order CRIT, HIGH, MED. Each finding carries `breach_effect`,
    `fix` and `reproduce`. Apply the fix, then re-run the same profile to prove
    the delta; a closed finding disappears, a new one appears.

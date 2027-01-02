@@ -266,3 +266,191 @@ def test_deep_scan_save_ignores_redteam_reports_and_keeps_worktree_clean(tmp_pat
         )
         is False
     )
+
+
+def _synthetic_jwt() -> str:
+    import base64
+
+    def b64(obj: dict) -> str:
+        raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    return f"{b64({'alg': 'HS256', 'typ': 'JWT'})}.{b64({'sub': 'demo'})}.sig123"
+
+
+def test_deep_scan_rejects_bad_scheme_runs_jwt_with_token_and_fails_closed(tmp_path):
+    assert (
+        ds.deep_scan(tmp_path, "file:///etc/passwd", profile="quick")["state"]
+        == "invalid"
+    )
+    assert (
+        ds.deep_scan(
+            tmp_path, "https://example.com", profile="quick", token="not-a-jwt"
+        )["state"]
+        == "invalid"
+    )
+    submitted: list[str] = []
+    jwt = _synthetic_jwt()
+
+    def rpc(req, auth):
+        params = req.get("params") or {}
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        if name == "platform_health":
+            return _rpc({"backend_state": "UP"})
+        if name == "engage_create":
+            return _rpc({"engagement_id": "eng-jwt"})
+        if name == "job_submit":
+            tool = args["tool"]
+            submitted.append(tool)
+            if tool == "jwt_attack":
+                assert args["args"]["token"] == jwt
+                assert args["args"]["base_url"] == "https://example.com"
+                return _rpc(
+                    {
+                        "job_id": "job-jwt",
+                        "report": {"status": "ABORTED", "detail": f"aborted {jwt}"},
+                    }
+                )
+            return _rpc({"job_id": f"job-{tool}", "report": {"findings": []}})
+        return _rpc({})
+
+    server, url = _serve(rpc)
+    try:
+        rb.wire(tmp_path, url=url, key="rt_key")
+        out = ds.deep_scan(
+            tmp_path,
+            "https://example.com",
+            profile="quick",
+            token=f"Bearer {jwt}",
+            url=url,
+            timeout=5,
+            max_wait=5,
+        )
+    finally:
+        server.shutdown()
+    assert "jwt_attack" in submitted
+    assert out["token_analyzed"] is True
+    assert out["state"] == "incomplete"
+    assert ds.exit_code(out["state"]) == 2
+    assert jwt not in json.dumps(out)
+
+
+def test_offline_jwt_profile_env_file_scrubbing_and_bridge_scope(
+    tmp_path, monkeypatch, capsys
+):
+    jwt = _synthetic_jwt()
+    # Bridge scope guard accepts structurally valid compact JWT in "token"
+    # while still rejecting hostnames like "api.example.com".
+    assert rb._scope_ok({"token": jwt}) is True
+    assert rb._scope_ok({"token": "api.example.com"}) is False
+
+    # Missing token for profile=jwt fails cleanly.
+    assert ds.deep_scan(tmp_path, profile="jwt")["state"] == "invalid"
+    # Conflicting token sources fail cleanly.
+    monkeypatch.setenv("CF_TEST_JWT", jwt)
+    assert (
+        ds.deep_scan(tmp_path, profile="jwt", token=jwt, token_env="CF_TEST_JWT")[
+            "state"
+        ]
+        == "invalid"
+    )
+
+    calls: list[tuple[str, dict]] = []
+
+    def rpc(req, auth):
+        params = req.get("params") or {}
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        calls.append((name, args))
+        if name == "platform_health":
+            return _rpc({"backend_state": "UP"})
+        if name == "job_submit":
+            assert args["tool"] == "jwt_attack"
+            assert args["args"] == {"token": jwt}
+            return _rpc(
+                {
+                    "job_id": "job-jwt-offline",
+                    "report": {
+                        "findings": [
+                            {
+                                "finding_id": "f-jwt",
+                                "severity": "HIGH",
+                                "title": "Weak JWT alg",
+                                "reproduce": f"curl -H 'Authorization: Bearer {jwt}'",
+                                "fix": "Enforce RS256 with explicit alg allowlist",
+                            }
+                        ]
+                    },
+                }
+            )
+        return _rpc({})
+
+    token_file = tmp_path / "jwt.txt"
+    token_file.write_text(f"Bearer {jwt}\n", encoding="utf-8")
+
+    server, url = _serve(rpc)
+    try:
+        rb.wire(tmp_path, url=url, key="rt_key")
+        rc = factory_main(
+            [
+                "redteam",
+                "deep-scan",
+                "--profile",
+                "jwt",
+                "--token-file",
+                str(token_file),
+                "--workspace",
+                str(tmp_path),
+                "--url",
+                url,
+                "--save",
+                "--json",
+            ]
+        )
+    finally:
+        server.shutdown()
+    raw_out = capsys.readouterr().out
+    assert rc == 1
+    assert jwt not in raw_out
+    out = json.loads(raw_out)
+    assert out["state"] == "findings"
+    assert out["target"] == "offline://jwt"
+    assert out["host"] == "offline"
+    assert out["token_analyzed"] is True
+    assert "[REDACTED_JWT]" in out["findings"][0]["reproduce"]
+    assert all(name != "engage_create" for name, _ in calls)
+    saved_text = (tmp_path / out["artifacts"]["json"]).read_text(encoding="utf-8")
+    assert jwt not in saved_text
+
+
+def test_deep_scan_save_stays_ignored_when_factory_gitignore_is_committed(tmp_path):
+    import subprocess
+
+    from factoryline.repo_coordination import _check_dirty
+
+    git = ["git", "-C", str(tmp_path)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "config", "user.email", "t@example.com"], check=True)
+    subprocess.run([*git, "config", "user.name", "Test"], check=True)
+    (tmp_path / ".factory").mkdir()
+    committed_ignore = tmp_path / ".factory" / ".gitignore"
+    committed_ignore.write_text("/setup-state.json\n", encoding="utf-8")
+    subprocess.run([*git, "add", ".factory/.gitignore"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "commit repo ignore"], check=True)
+
+    result = {"state": "passed", "sarif": {"version": "2.1.0", "runs": []}}
+    ds._write_artifacts(tmp_path, result)
+    assert "json" in result["artifacts"] and "sarif" in result["artifacts"]
+    assert committed_ignore.read_text(encoding="utf-8") == "/setup-state.json\n"
+    json_rel = result["artifacts"]["json"]
+    sarif_rel = result["artifacts"]["sarif"]
+    for rel in (json_rel, sarif_rel, ".factory/redteam/.gitignore"):
+        subprocess.run([*git, "check-ignore", "-q", "--", rel], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    assert not subprocess.check_output([*git, "ls-files", "--", ".factory/redteam"])
+    assert not subprocess.check_output([*git, "status", "--porcelain"]).strip()
+    assert (
+        _check_dirty(lambda *args: subprocess.check_output([*git, *args]), False)
+        is False
+    )

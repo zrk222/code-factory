@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -20,7 +23,9 @@ from . import redteam_bridge as rb
 
 SCHEMA = "factory.redteam-deep-scan.v1"
 MAX_FINDINGS_RETURNED = 300
+MAX_TOKEN_BYTES = 16_384
 _PROFILE_TOOLS: dict[str, tuple[str, ...]] = {
+    "jwt": ("jwt_attack",),
     "quick": ("header_strike", "tls_grade", "tech_fingerprint"),
     "standard": (
         "header_strike",
@@ -82,8 +87,73 @@ def _lane_arguments(tool: str, target: str, host: str, token: str = "") -> dict:
     if tool == "injection_lint":
         return {"base_url": base, "endpoint_paths": ["/", "/search"]}
     if tool == "jwt_attack":
-        return {"token": token, "base_url": base}
+        args = {"token": token}
+        if base and not base.startswith("offline://"):
+            args["base_url"] = base
+        return args
     return {"base_url": base}
+
+
+def _clean_token(raw: str) -> str:
+    text = (raw or "").strip()
+    if text.lower().startswith("bearer "):
+        text = text[7:].strip()
+    return text
+
+
+def _read_token_file(raw_path: str) -> tuple[str | None, str | None]:
+    if raw_path == "-":
+        return sys.stdin.read(MAX_TOKEN_BYTES + 1), None
+    path = Path(raw_path)
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None, "token file must be an existing regular non-symlink file"
+        data = path.read_bytes()
+    except OSError as exc:
+        return None, f"could not read token file: {exc.strerror or exc}"
+    if len(data) > MAX_TOKEN_BYTES:
+        return None, f"token file exceeds {MAX_TOKEN_BYTES} bytes"
+    return data.decode("utf-8", errors="strict"), None
+
+
+def _resolve_token(
+    token: str = "", token_env: str = "", token_file: str = ""
+) -> tuple[str, str | None]:
+    """Resolve at most one safe JWT source and validate its compact JWT shape."""
+    sources = sum(bool((v or "").strip()) for v in (token, token_env, token_file))
+    if sources > 1:
+        return "", "specify at most one of --token, --token-env, or --token-file"
+    raw = token
+    if token_env:
+        raw = os.environ.get(token_env.strip(), "")
+        if not raw.strip():
+            return (
+                "",
+                f"token environment variable {token_env.strip()!r} is unset or empty",
+            )
+    elif token_file:
+        loaded, err = _read_token_file(token_file.strip())
+        if err is not None:
+            return "", err
+        raw = loaded or ""
+    cleaned = _clean_token(raw)
+    if not cleaned:
+        return "", None
+    if not rb.is_compact_jwt(cleaned):
+        return "", "token is not a valid compact JWT (header.payload.signature)"
+    return cleaned, None
+
+
+def _scrub_value(value: Any, token: str) -> Any:
+    if not token:
+        return value
+    if isinstance(value, str):
+        return value.replace(token, "[REDACTED_JWT]")
+    if isinstance(value, list):
+        return [_scrub_value(v, token) for v in value]
+    if isinstance(value, dict):
+        return {k: _scrub_value(v, token) for k, v in value.items()}
+    return value
 
 
 def _norm_findings(tool: str, rows: Any) -> list[dict]:
@@ -221,18 +291,14 @@ def _lane_payload(
                     tool, "incomplete", report.get("state") or "report_failed", job_id
                 ),
             )
-    if str(payload.get("state", "")).upper() in (
-        "QUEUED",
-        "RUNNING",
-        "UNKNOWN",
-        "FAILED",
-    ):
+    lane_state = str(payload.get("state") or payload.get("status") or "").upper()
+    if lane_state not in ("", "DONE", "OK") or payload.get("error"):
         return (
             job_id,
             None,
             _lane_error(
                 tool,
-                str(payload.get("state")).lower(),
+                (lane_state or "failed").lower(),
                 payload.get("detail") or payload.get("error"),
                 job_id,
             ),
@@ -262,7 +328,10 @@ def _collect_lanes(
     findings: list[dict] = []
     seen_ids: set[str] = set()
     incomplete = False
-    for tool in _PROFILE_TOOLS[profile]:
+    tools = list(_PROFILE_TOOLS[profile])
+    if token and "jwt_attack" not in tools:
+        tools.append("jwt_attack")
+    for tool in tools:
         if tool == "jwt_attack" and not token:
             continue
         args = _lane_arguments(tool, target, host, token)
@@ -287,35 +356,72 @@ def _collect_lanes(
     return lanes, findings, incomplete
 
 
+def _write_private_atomic(path: Path, body: str) -> None:
+    """Write UTF-8 text atomically with private file permissions."""
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(body)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _ensure_redteam_dir_ignore(ws: Path, out_dir: Path) -> None:
+    """Keep .factory/redteam/ reports ignored even when .factory/.gitignore is tracked."""
+    ignore = out_dir / ".gitignore"
+    if ignore.is_symlink():
+        raise OSError("refusing to write .factory/redteam/.gitignore through a symlink")
+    if not ignore.exists():
+        _write_private_atomic(ignore, "*\n")
+    if rb._in_git(ws):
+        probe = ".factory/redteam/deep-scan-probe.json"
+        if rb._wire_git(ws, "check-ignore", "-q", "--", probe).returncode != 0:
+            raise OSError(
+                "Git does not ignore .factory/redteam/; add /redteam/ to .factory/.gitignore"
+            )
+
+
 def _write_artifacts(workspace: Path, result: dict) -> None:
-    """Write the JSON + SARIF artifacts for a saved deep scan."""
+    """Write the JSON + SARIF artifacts for a saved deep scan safely."""
     try:
         ws = Path(workspace).resolve()
+        fac_dir = ws / ".factory"
+        out_dir = fac_dir / "redteam"
+        if fac_dir.is_symlink() or out_dir.is_symlink():
+            raise OSError("refusing to write deep-scan artifacts through a symlink")
         rb.ensure_private_ignore(ws)
-        out_dir = ws / ".factory" / "redteam"
         out_dir.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime("%Y%m%d-%H%M%S")
+        if out_dir.resolve().parent != fac_dir.resolve():
+            raise OSError("deep-scan artifact directory escapes .factory")
+        _ensure_redteam_dir_ignore(ws, out_dir)
+        stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
         json_path = out_dir / f"deep-scan-{stamp}.json"
         sarif_path = out_dir / f"deep-scan-{stamp}.sarif"
-        json_path.write_text(
-            json.dumps(result, indent=2, default=str), encoding="utf-8"
-        )
-        sarif_path.write_text(json.dumps(result["sarif"], indent=2), encoding="utf-8")
+        _write_private_atomic(json_path, json.dumps(result, indent=2, default=str))
+        _write_private_atomic(sarif_path, json.dumps(result["sarif"], indent=2))
         result["artifacts"] = {
             "json": json_path.relative_to(ws).as_posix(),
             "sarif": sarif_path.relative_to(ws).as_posix(),
         }
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         result["artifacts"] = {"error": str(exc)[:160]}
 
 
 def _target_and_host(raw: str) -> tuple[str, str] | None:
-    """Normalize a target to (https URL, host), or None when it is not usable."""
+    """Normalize a target to (http(s) URL, host), or None when unusable."""
     target = (raw or "").strip()
-    if not target or "://" not in target:
-        target = ("https://" + target) if target else ""
+    if not target:
+        return None
+    if "://" not in target:
+        target = "https://" + target
+    parsed = urlparse(target)
+    if parsed.scheme.lower() not in ("http", "https"):
+        return None
     host = _host_of(target)
-    if not target or not host:
+    if not host:
         return None
     return target, host
 
@@ -349,8 +455,11 @@ def _finish_scan(
     findings: list[dict],
     incomplete: bool,
     save: bool,
+    token: str = "",
 ) -> dict[str, Any]:
     """Sort, count and package the collected findings into the scan packet."""
+    findings = _scrub_value(findings, token)
+    lanes = _scrub_value(lanes, token)
     findings.sort(
         key=lambda r: (
             _SEV_ORDER.get(r["severity"], 9),
@@ -377,6 +486,7 @@ def _finish_scan(
         "target": target,
         "host": host,
         "profile": profile,
+        "token_analyzed": bool(token),
         "engagement_id": engagement_id,
         "lanes": lanes,
         "findings_total": len(findings),
@@ -395,13 +505,49 @@ def _finish_scan(
     return result
 
 
+def _validate_scan_inputs(
+    target: str,
+    profile: str,
+    token: str,
+    token_env: str,
+    token_file: str,
+) -> tuple[tuple[str, str, str] | None, dict[str, Any] | None]:
+    if profile not in _PROFILE_TOOLS:
+        return None, {
+            "schema": SCHEMA,
+            "state": "invalid",
+            "detail": f"unknown profile {profile!r}",
+        }
+    clean_token, token_err = _resolve_token(token, token_env, token_file)
+    if token_err is not None:
+        return None, {"schema": SCHEMA, "state": "invalid", "detail": token_err}
+    if profile == "jwt" and not clean_token:
+        return None, {
+            "schema": SCHEMA,
+            "state": "invalid",
+            "detail": "profile 'jwt' requires --token, --token-env, or --token-file",
+        }
+    if profile == "jwt" and not (target or "").strip():
+        return ("offline://jwt", "offline", clean_token), None
+    parsed = _target_and_host(target)
+    if parsed is None:
+        return None, {
+            "schema": SCHEMA,
+            "state": "invalid",
+            "detail": "target must be a URL or hostname",
+        }
+    return (parsed[0], parsed[1], clean_token), None
+
+
 def deep_scan(
     workspace: Path,
-    target: str,
+    target: str = "",
     *,
     profile: str = "standard",
     engagement_name: str = "",
     token: str = "",
+    token_env: str = "",
+    token_file: str = "",
     url: str = "",
     timeout: float = 120.0,
     allow_remote: bool = False,
@@ -409,29 +555,16 @@ def deep_scan(
     save: bool = False,
 ) -> dict[str, Any]:
     """Run a profile of deep MCP probes and aggregate a CF evidence packet."""
-    parsed = _target_and_host(target)
-    if parsed is None:
-        return {
-            "schema": SCHEMA,
-            "state": "invalid",
-            "detail": "target must be a URL or hostname",
-        }
-    target, host = parsed
-    if profile not in _PROFILE_TOOLS:
-        return {
-            "schema": SCHEMA,
-            "state": "invalid",
-            "detail": f"unknown profile {profile!r}",
-        }
-    # The operator typed this target on the command line, which is the
-    # authorization the bridge's scope guard asks for.
+    resolved, err = _validate_scan_inputs(target, profile, token, token_env, token_file)
+    if err is not None:
+        return err
+    target, host, clean_token = resolved
     common = {
         "url": url,
         "timeout": timeout,
         "allow_remote": allow_remote,
         "operator": True,
     }
-
     health = rb.invoke(workspace, "platform_health", {}, **common)
     if health.get("state") != "OK":
         return {
@@ -441,9 +574,13 @@ def deep_scan(
             "detail": f"MCP preflight failed: {health.get('state')}",
             "preflight": health,
         }
-    engagement_id = _engagement_id(workspace, engagement_name, host, common)
+    engagement_id = (
+        ""
+        if host == "offline"
+        else _engagement_id(workspace, engagement_name, host, common)
+    )
     lanes, findings, incomplete = _collect_lanes(
-        workspace, profile, target, host, token, common, max_wait
+        workspace, profile, target, host, clean_token, common, max_wait
     )
     return _finish_scan(
         workspace,
@@ -455,6 +592,7 @@ def deep_scan(
         findings=findings,
         incomplete=incomplete,
         save=save,
+        token=clean_token,
     )
 
 
@@ -467,10 +605,12 @@ def cli_deep_scan(args: Any, workspace: Path) -> tuple[dict[str, Any], int]:
     """`redteam deep-scan` entry: run the profile and map its state to a code."""
     res = deep_scan(
         workspace,
-        args.target,
+        getattr(args, "target", ""),
         profile=args.profile,
         engagement_name=args.engagement_name,
-        token=args.token,
+        token=getattr(args, "token", ""),
+        token_env=getattr(args, "token_env", ""),
+        token_file=getattr(args, "token_file", ""),
         url=args.url,
         timeout=args.timeout,
         allow_remote=args.allow_remote,

@@ -82,7 +82,7 @@ export function coordinator(policy,directory,clock=Date.now) {
       const {p,now}=read();
       if (!matches(p,request) || !allowed(p,peer,'submitter',now) ||
           completed?.generation===p.generation) return null;
-      if (active && now<active.expiresAt) return null;
+      if (active && active.generation===p.generation && now<active.expiresAt) return null;
       const host=selectHost(p,hosts,previous,now);
       if (!host) return null;
       if (highest===p.generation ? !matches(p,active) : !reserve(directory,p)) return null;

@@ -274,3 +274,51 @@ def test_adapter_runs_isolated_outside_workspace_without_ambient_secrets(
     assert str(ws.resolve()) not in info["sys_path"]
     assert info["leaked"] == []
     assert not pwn_marker.exists()
+
+
+def test_audit_files_fails_closed_on_error_payload_and_counts_all_sarif_runs(tmp_path):
+    ws = _workspace(tmp_path)
+    probe_dir = tmp_path / "adapters"
+    probe_dir.mkdir()
+
+    # 1. Error JSON without state=='INVALID' must NOT false-pass.
+    err_adapter = probe_dir / "err_adapter.py"
+    err_adapter.write_text(
+        "import json\nprint(json.dumps({'state': 'ERROR', 'detail': 'boom'}))\n",
+        encoding="utf-8",
+    )
+    out = rfa.audit_files(
+        ws, ["src/ok.py", "../escape.py", "/etc/passwd"], adapter=str(err_adapter)
+    )
+    assert out["state"] == "INVALID"
+
+    # 2. Missing findings list with exit 0 must NOT false-pass.
+    empty_adapter = probe_dir / "empty_adapter.py"
+    empty_adapter.write_text("import json\nprint(json.dumps({}))\n", encoding="utf-8")
+    out2 = rfa.audit_files(ws, [], adapter=str(empty_adapter))
+    assert out2["state"] == "INVALID"
+
+    # 3. Non-zero exit code >= 2 must fail closed even if JSON prints findings=[].
+    rc2_adapter = probe_dir / "rc2_adapter.py"
+    rc2_adapter.write_text(
+        "import json, sys\nprint(json.dumps({'findings': []}))\nsys.exit(2)\n",
+        encoding="utf-8",
+    )
+    out3 = rfa.audit_files(ws, [], adapter=str(rc2_adapter))
+    assert out3["state"] == "UNAVAILABLE"
+
+    # 4. Multi-run SARIF sums results across all runs.
+    sarif_adapter = probe_dir / "sarif_adapter.py"
+    sarif_adapter.write_text(
+        "import json\nprint(json.dumps({'version': '2.1.0', 'runs': ["
+        "{'results': []}, {'results': [{'ruleId': 'R1'}, {'ruleId': 'R2'}]}]}))\n",
+        encoding="utf-8",
+    )
+    out4 = rfa.audit_files(ws, [], adapter=str(sarif_adapter), sarif=True)
+    assert out4["state"] == "findings"
+    assert out4["findings_total"] == 2
+
+    # 5. _selected_paths rejects absolute and escaping paths.
+    assert rfa._selected_paths(
+        ws, ["app.py", "../outside.py", str(tmp_path / "x.py")]
+    ) == ["app.py"]

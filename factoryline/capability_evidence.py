@@ -513,10 +513,8 @@ class _SensorWindow:
         self.pool, self.slots = pool, slots
         self.deadline, self.stop_workers = deadline, stop_workers
         self.cancel, self.analysis = threading.Event(), threading.Event()
-        self.stopping = False
-        self.lock = threading.Lock()
-        self.ready, self.used = {}, set()
-        self.remaining = _SENSOR_RESULT_BYTES
+        self.stopping, self.lock = False, threading.Lock()
+        self.ready, self.used, self.remaining = {}, set(), _SENSOR_RESULT_BYTES
 
     def retain(self, result):
         pid, version, batch = result
@@ -552,44 +550,51 @@ class _SensorWindow:
             self.retire(pending)
 
     def prime(self, cache, pending):
-        """Wait without retaining idle children, then admit one cache worker."""
-        if not self.analysis.wait(max(0, self.deadline - time.monotonic() - 30)):
-            return
-        if self.cancel.is_set() or self.deadline - time.monotonic() < 30:
+        wait_s = max(0, self.deadline - time.monotonic() - 30)
+        if not self.analysis.wait(wait_s) or self.cancel.is_set():
             return
         budget, root, locate, prepare = cache
         path = locate(root)
         models = getattr(budget._SPAWN_POOL, "_max_workers", 0)
-        slots = budget.optimal_worker_count
-        limit = slots("process_pool", env_var="FACTORY_SCAN_WORKERS")
-        if path is None or path.exists() or limit <= models + 1:
+        limit = budget.optimal_worker_count(
+            "process_pool", env_var="FACTORY_SCAN_WORKERS"
+        )
+        if (
+            self.deadline - time.monotonic() < 30
+            or not path
+            or path.exists()
+            or limit <= models + 1
+        ):
             return
         with self.lock:
             if self.cancel.is_set() or self.stopping:
                 return
-            context = multiprocessing.get_context("spawn")
-            self.pool = ProcessPoolExecutor(1, mp_context=context)
-        pending.add(self.pool.submit(budget.prepare_file_cache, root, locate, prepare))
+            ctx = multiprocessing.get_context("spawn")
+            self.pool = ProcessPoolExecutor(1, mp_context=ctx)
+            try:
+                fn = budget.prepare_file_cache
+                pending.add(self.pool.submit(fn, root, locate, prepare))
+            except RuntimeError:
+                return
         while not self.cancel.is_set() and time.monotonic() < self.deadline:
             if wait(pending, timeout=0.05).done:
                 break
 
     def stop_once(self):
-        # Scope exit may race the coordinator while it is already stopping.
         with self.lock:
-            if self.stopping or self.pool is None:
-                return
-            self.stopping, pool = True, self.pool
-        self.stop_workers(pool)
+            already, pool, self.stopping = self.stopping, self.pool, True
+        if not already and pool is not None:
+            self.stop_workers(pool)
 
     def retire(self, pending):
         for task in pending:
             task.cancel()
         if any(not task.done() for task in pending):
             self.stop_once()
-        if self.pool is not None:
-            self.pool.shutdown(wait=False, cancel_futures=True)
-            self.pool = None
+        with self.lock:
+            pool, self.pool = self.pool, None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _finish_sensors(window, thread, token, stats):
@@ -941,42 +946,35 @@ def write_ast_disk_entries(path, snapshot, max_bytes, replace):
 
 def _sources_cache_digest(payload):
     if isinstance(payload, dict):
-        if any(
-            not isinstance(p, Path) or type(raw) is not bytes
-            for p, raw in payload.items()
-        ):
+        bad = any(
+            not isinstance(p, Path) or type(r) is not bytes for p, r in payload.items()
+        )
+        if bad:
             return None
         parts = sorted(
-            (str(p), hashlib.sha256(raw).hexdigest()) for p, raw in payload.items()
+            (str(p), hashlib.sha256(r).hexdigest()) for p, r in payload.items()
         )
         return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
-    if (
-        isinstance(payload, tuple)
-        and len(payload) == 2
-        and isinstance(payload[0], dict)
-        and isinstance(payload[1], dict)
-        and payload[0].keys() == payload[1].keys()
-    ):
-        return _packed_sources_digest(payload[0], payload[1])
+    if isinstance(payload, tuple) and len(payload) == 2:
+        a, b = payload
+        if isinstance(a, dict) and isinstance(b, dict) and a.keys() == b.keys():
+            return _packed_sources_digest(a, b)
     return None
 
 
 def _packed_sources_digest(bindings, packed):
     parts = []
     for p in sorted(bindings, key=str):
-        entry, raw = bindings[p], packed[p]
+        e, raw = bindings[p], packed[p]
+        ok = isinstance(p, Path) and isinstance(e, tuple) and len(e) == 2
         if (
-            not isinstance(p, Path)
-            or not isinstance(entry, tuple)
-            or len(entry) != 2
-            or type(entry[0]) is not int
-            or type(entry[1]) is not bytes
+            not ok
+            or type(e[0]) is not int
+            or type(e[1]) is not bytes
             or type(raw) is not bytes
         ):
             return None
-        parts.append(
-            (str(p), entry[0], entry[1].hex(), hashlib.sha256(raw).hexdigest())
-        )
+        parts.append((str(p), e[0], e[1].hex(), hashlib.sha256(raw).hexdigest()))
     return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
 
 
@@ -987,12 +985,12 @@ def _precomputed_cache_digest(precomputed):
         return None
     parts = []
     for k, fp in precomputed.items():
-        if (
-            not isinstance(k, tuple)
-            or len(k) != 2
-            or not isinstance(k[0], Path)
-            or type(k[1]) is not str
-            or type(fp) is not str
+        if not (
+            isinstance(k, tuple)
+            and len(k) == 2
+            and isinstance(k[0], Path)
+            and type(k[1]) is str
+            and type(fp) is str
         ):
             return None
         parts.append((str(k[0]), k[1], fp))
