@@ -24,7 +24,7 @@ from .import_context import (
     _bound_names as _bound_names,
     provider_imports,
 )
-from .context_protocol_audit import _reset_scan_tree_sidecars
+from .proof_reuse import _reset_scan_tree_sidecars
 from collections import Counter, OrderedDict
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
@@ -32,7 +32,6 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 from .worker_budget import _SCAN_STATS, scan_file_progress, scan_identity, scan_progress
-import operator
 import os as os
 from pathlib import Path, PureWindowsPath
 import re
@@ -119,7 +118,16 @@ from .review_integrity import test_execution_findings
 from .runtime_audit_integrity import oracle_bound_row
 from .runtime_audit_integrity import reconcile_runtime_oracles
 from .runtime_audit_integrity import tenant_scope_read, validate_tenant_scopes
-from .security_configuration import _keyword
+from .oracle_leaf_audit import (
+    _UNKNOWN_CONSTANT as _UNKNOWN_CONSTANT,
+    _body_nodes as _body_nodes,
+    _boolean_operation_value as _boolean_operation_value,
+    _comparison_value as _comparison_value,
+    _constant_binary_value as _constant_binary_value,
+    _constant_truth_value as _constant_truth_value,
+    _constant_value as _constant_value,
+    _keyword as _keyword,
+)
 from . import capability_evidence as _local, security_sensors as _sensors
 from .semantic_credential_sensor import (
     configuration_and_credential_findings as configuration_findings,
@@ -266,27 +274,6 @@ def _name(node: ast.AST) -> str:
 
 _BODY_SKIP = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-
-
-def _body_nodes(node: ast.AST):
-    """Nested functions/classes/lambdas are not calls in the inspected body."""
-    ast_cls, list_cls, skip = ast.AST, list, _BODY_SKIP
-    stack = [node]
-    pop, append = stack.pop, stack.append
-    while stack:
-        current = pop()
-        yield current
-        if isinstance(current, skip) or not (fields := current._fields):
-            continue
-        ndict = current.__dict__
-        for field in reversed(fields):
-            val = ndict.get(field)
-            if type(val) is list_cls:
-                for child in reversed(val):
-                    if isinstance(child, ast_cls):
-                        append(child)
-            elif isinstance(val, ast_cls):
-                append(val)
 
 
 def _calls(body: list[ast.stmt]) -> set[str]:
@@ -1484,106 +1471,6 @@ def _security_source_files(root: Path) -> list[Path]:
             if Path(name).match("*.py") and (path.is_file() or path.is_symlink()):
                 files.append(path)
     return sorted(files, key=lambda path: path.relative_to(root).as_posix())
-
-
-_UNKNOWN_CONSTANT = object()
-
-
-def _boolean_operation_value(node: ast.BoolOp, known: dict[str, Any]) -> Any:
-    stop = isinstance(node.op, ast.Or)
-    for expression in node.values:
-        value = _constant_value(expression, known)
-        if value is _UNKNOWN_CONSTANT or bool(value) is stop:
-            return value
-    return value
-
-
-def _comparison_value(node: ast.Compare, known: dict[str, Any]) -> Any:
-    if len(node.ops) != 1:
-        return _UNKNOWN_CONSTANT
-    left = _constant_value(node.left, known)
-    right = _constant_value(node.comparators[0], known)
-    if left is _UNKNOWN_CONSTANT or right is _UNKNOWN_CONSTANT:
-        return _UNKNOWN_CONSTANT
-    operations = {
-        ast.Eq: operator.eq,
-        ast.NotEq: operator.ne,
-        ast.Is: operator.is_,
-        ast.IsNot: operator.is_not,
-        ast.Lt: operator.lt,
-        ast.LtE: operator.le,
-        ast.Gt: operator.gt,
-        ast.GtE: operator.ge,
-        ast.In: lambda value, container: operator.contains(container, value),
-        ast.NotIn: lambda value, container: not operator.contains(container, value),
-    }
-    function = operations.get(type(node.ops[0]))
-    if function is None:
-        return _UNKNOWN_CONSTANT
-    try:
-        return function(left, right)
-    except (TypeError, ValueError):
-        return _UNKNOWN_CONSTANT
-
-
-def _constant_truth_value(node: ast.expr, known: dict[str, Any]) -> bool | None:
-    value = _constant_value(node, known)
-    return None if value is _UNKNOWN_CONSTANT else bool(value)
-
-
-def _constant_value(node: ast.expr, known: dict[str, Any] | None = None) -> Any:
-    known = known or {}
-    if isinstance(node, ast.Name):
-        return known.get(node.id, _UNKNOWN_CONSTANT)
-    if isinstance(node, ast.Attribute):
-        return known.get(ast.dump(node), _UNKNOWN_CONSTANT)
-    if isinstance(node, ast.BinOp):
-        return _constant_binary_value(node, known)
-    if isinstance(node, ast.BoolOp):
-        return _boolean_operation_value(node, known)
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
-        truth = _constant_truth_value(node.operand, known)
-        return _UNKNOWN_CONSTANT if truth is None else not truth
-    if isinstance(node, ast.Compare):
-        return _comparison_value(node, known)
-    try:
-        return ast.literal_eval(node)
-    except (ValueError, TypeError, SyntaxError, RecursionError):
-        return _UNKNOWN_CONSTANT
-
-
-def _constant_binary_value(node: ast.BinOp, known: dict[str, Any]) -> Any:
-    """Fold small numeric expressions without evaluating arbitrary Python."""
-    left = _constant_value(node.left, known)
-    right = _constant_value(node.right, known)
-    if (
-        left is _UNKNOWN_CONSTANT
-        or right is _UNKNOWN_CONSTANT
-        or type(left) not in {int, float}
-        or type(right) not in {int, float}
-        or abs(left) > 1_000_000_000_000
-        or abs(right) > 1_000_000_000_000
-    ):
-        return _UNKNOWN_CONSTANT
-    operations = {
-        ast.Add: operator.add,
-        ast.Sub: operator.sub,
-        ast.Mult: operator.mul,
-        ast.Div: operator.truediv,
-        ast.FloorDiv: operator.floordiv,
-        ast.Mod: operator.mod,
-        ast.Pow: operator.pow,
-    }
-    function = operations.get(type(node.op))
-    if function is None or (isinstance(node.op, ast.Pow) and abs(right) > 12):
-        return _UNKNOWN_CONSTANT
-    try:
-        value = function(left, right)
-    except (ArithmeticError, OverflowError, TypeError, ValueError):
-        return _UNKNOWN_CONSTANT
-    if type(value) not in {int, float} or abs(value) > 1_000_000_000_000:
-        return _UNKNOWN_CONSTANT
-    return value
 
 
 def _direct_test_vacuous_assertions(node: ast.AST, aliases=None) -> set[int]:
@@ -4349,7 +4236,7 @@ def _build_oracle_context(
 
             contexts[path]["callback_invokers"] = (
                 oracle_misuse.source_callback_invokers(
-                    imports, snapshots, callback_summaries
+                    imports, snapshots, callback_summaries, sys.modules[__name__]
                 )
             )
             contexts[path]["helpers"], contexts[path]["weak_helpers"] = (
@@ -4428,7 +4315,11 @@ def _weak_assertion_reason(
     from .test_oracle_misuse import weak_assertion_reason
 
     return weak_assertion_reason(
-        node, aliases or {}, _universal_type_check, _mock_argument_oracle
+        node,
+        aliases or {},
+        _universal_type_check,
+        _mock_argument_oracle,
+        integrity.weak_assertion_call_reason,
     )
 
 
@@ -4463,7 +4354,9 @@ def _weak_test_oracle_finding(
     from . import test_oracle_misuse as oracle_misuse
     from . import mock_fixture_provenance
 
-    uninvoked = oracle_misuse.uninvoked_click_callback(node, aliases, helper_names)
+    uninvoked = oracle_misuse.uninvoked_click_callback(
+        node, aliases, helper_names, sys.modules[__name__]
+    )
 
     weak = [
         (
@@ -4580,7 +4473,9 @@ def _hollow_test_finding(
                 type_intent_hollow.captured_provider_context_closed
             ),
         )
-        or oracle_misuse.source_hollow_completion(node, oracle_context or {})
+        or oracle_misuse.source_hollow_completion(
+            node, oracle_context or {}, sys.modules[__name__]
+        )
     ):
         return _security_finding(
             "QUALITY_HOLLOW_TEST",

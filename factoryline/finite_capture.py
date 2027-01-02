@@ -3,7 +3,7 @@
 from itertools import islice
 import ast
 import sys
-from .context_protocol_audit import _merge_structural_maps
+from .proof_reuse import _merge_structural_maps
 from .import_context import (
     security_literal_branch_blocks as security_literal_branch_blocks,
 )

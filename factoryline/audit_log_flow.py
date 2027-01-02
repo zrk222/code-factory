@@ -5,27 +5,12 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 from itertools import chain
-from .semantic_credential_sensor import log_percent_slots, log_scalar_metadata
-from .captured_security_audit import captured_log_field_text_closed
-from .intent_quality import bound_sink_argument
-from . import credential_role_paths as log_evidence, review_audits as audit
-from .semantic_credential_sensor import log_security_provider_stable
 
 _LOGGING_LEVELS = frozenset("debug info warning error critical exception log".split())
 
 
-def audit_log_source_findings(relative, tree, nodes, aliases):
+def audit_log_source_findings(relative, tree, nodes, aliases, deps):
     """Find unneutralized input values passed to proven stdlib logging calls."""
-    from .review_integrity import (
-        _security_django_request_parameter,
-        _security_flask_request_collection,
-        _security_flow_bindings,
-        _security_module_scope,
-        _security_scope_local_names,
-        _security_ast_span_contains,
-        security_call_name,
-    )
-
     tree._security_log_provider_stable = None
     findings = []
     for scope in nodes:
@@ -37,20 +22,25 @@ def audit_log_source_findings(relative, tree, nodes, aliases):
             scope,
             aliases,
             findings,
-            audit,
-            _security_django_request_parameter,
-            _security_flask_request_collection,
-            _security_flow_bindings,
-            security_call_name,
-            _security_module_scope,
-            _security_scope_local_names,
-            _security_ast_span_contains,
+            deps.audit,
+            deps.django_source,
+            deps.flask_source,
+            deps.flow_bindings,
+            deps.resolve,
+            deps.module_scope,
+            deps.module_names,
+            deps.span_contains,
             calls_by_statement,
             tuple(chain.from_iterable(calls_by_statement.values())),
+            deps.log_evidence,
+            deps.bound_sink_argument,
+            deps.log_percent_slots,
+            deps.log_scalar_metadata,
+            deps.captured_log_field_text_closed,
         )
         if any(map(reader._logging_name, reader.scope_calls)):
             if tree._security_log_provider_stable is None:
-                stable = log_security_provider_stable(tree, aliases, nodes)
+                stable = deps.log_security_provider_stable(tree, aliases, nodes)
                 tree._security_log_provider_stable = stable
             reader._block(scope.body, {})
     return findings
@@ -74,6 +64,11 @@ class _LogReader:
     span_contains: object
     calls_by_statement: dict
     scope_calls: tuple
+    log_evidence: object
+    bound_sink_argument: object
+    log_percent_slots: object
+    log_scalar_metadata: object
+    captured_log_field_text_closed: object
 
     def _block(self, body, tainted, snapshots=None):
         for statement in body:
@@ -93,7 +88,7 @@ class _LogReader:
                 self._block(statement.body, branches[0], snapshots)
                 self._block(statement.orelse, branches[1], snapshots)
                 tainted.clear()
-                tainted.update(log_evidence.logging_merge_log_flow(branches))
+                tainted.update(self.log_evidence.logging_merge_log_flow(branches))
                 continue
             if isinstance(statement, (ast.With, ast.AsyncWith)):
                 self._with_block(statement, tainted, snapshots)
@@ -129,7 +124,7 @@ class _LogReader:
         self._block(statement.body, body)
         self._block(statement.orelse, body)
         tainted.clear()
-        tainted.update(log_evidence.logging_merge_log_flow([entry, body]))
+        tainted.update(self.log_evidence.logging_merge_log_flow([entry, body]))
 
     def _try_block(self, statement, tainted):
         normal, snapshots = dict(tainted), []
@@ -139,13 +134,13 @@ class _LogReader:
         outcomes = [normal]
         for handler in statement.handlers:
             state = (
-                log_evidence.logging_merge_log_flow(snapshots)
+                self.log_evidence.logging_merge_log_flow(snapshots)
                 if snapshots and _catches_value_error(handler.type)
                 else dict(tainted)
             )
             self._block(handler.body, state)
             outcomes.append(state)
-        merged = log_evidence.logging_merge_log_flow(outcomes)
+        merged = self.log_evidence.logging_merge_log_flow(outcomes)
         self._block(statement.finalbody, merged)
         tainted.clear()
         tainted.update(merged)
@@ -171,7 +166,7 @@ class _LogReader:
                         call=name,
                         source="input_or_request_parameter",
                         cwe="CWE-117",
-                        **log_evidence.logging_security_precondition(
+                        **self.log_evidence.logging_security_precondition(
                             module, call, source_value, name, self.aliases, tainted
                         ),
                     )
@@ -198,7 +193,7 @@ class _LogReader:
         index = 1 if name == "logging.log" else 0
         offset = index + 1
         positional = len(call.args) > index
-        message = bound_sink_argument(call, index, ("msg",))
+        message = self.bound_sink_argument(call, index, ("msg",))
         if message is None:
             return None
         values = [message, *(call.args[offset:] if positional else [])]
@@ -213,7 +208,7 @@ class _LogReader:
                 for value in values
                 if self._flow(value, tainted)
                 and not self._safe(value, tainted)
-                and not log_evidence.logging_domain_guarded(value, call, self, tainted)
+                and not self.log_evidence.logging_domain_guarded(value, call, self, tainted)
             ),
             None,
         )
@@ -224,7 +219,7 @@ class _LogReader:
             return (
                 node.id in tainted if provenance else getattr(value, "tainted", value)
             )
-        if log_scalar_metadata(node, self):
+        if self.log_scalar_metadata(node, self):
             return False
         if self._source(node):
             return True
@@ -233,7 +228,7 @@ class _LogReader:
             return any(self._flow(child, tainted, True) for child in children)
         if any(self._flow(child, tainted, True) for child in children):
             return not (
-                self._safe(node, tainted) or captured_log_field_text_closed(node)
+                self._safe(node, tainted) or self.captured_log_field_text_closed(node)
             )
         return any(self._flow(child, tainted) for child in children)
 
@@ -282,7 +277,7 @@ class _LogReader:
             and isinstance(node.left, ast.Constant)
             and isinstance(node.left.value, str)
         ):
-            slots = log_percent_slots(node.left.value)
+            slots = self.log_percent_slots(node.left.value)
             return (
                 bool(slots)
                 and all(code == "r" for code in slots)
@@ -319,7 +314,7 @@ class _LogReader:
     def _percent_repr(self, message, values, tainted):
         if not isinstance(message, ast.Constant) or not isinstance(message.value, str):
             return False
-        slots = log_percent_slots(message.value)
+        slots = self.log_percent_slots(message.value)
         return (
             bool(slots)
             and all(code == "r" for code in slots)
@@ -368,14 +363,14 @@ class _LogReader:
         )
         if (
             snapshots is not None
-            and log_scalar_metadata(value, self)
+            and self.log_scalar_metadata(value, self)
             and any(self._flow(arg, tainted, True) for arg in value.args)
         ):
             snapshots.append(dict(tainted))
         marked = isinstance(value, ast.AST) and self._flow(value, tainted, True)
         unsafe = isinstance(value, ast.AST) and self._flow(value, tainted)
         trace = (
-            log_evidence.logging_input_value_trace(value, tainted, "LOCAL_ASSIGN")
+            self.log_evidence.logging_input_value_trace(value, tainted, "LOCAL_ASSIGN")
             if unsafe
             else None
         )

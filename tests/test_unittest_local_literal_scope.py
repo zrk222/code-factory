@@ -469,7 +469,9 @@ def test_proof_inventory_binds_exact_scanner_consumers():
 
     argument_helpers = argument_role_proof_helpers()
     program_helpers = xonsh_program_role_helpers()
-    assert audit_log_flow.captured_log_field_text_closed in argument_helpers
+    assert captured_operand_audit.captured_log_field_text_closed in argument_helpers
+    assert audit_log_flow._LogReader._flow in argument_helpers
+    assert audit_log_flow._LogReader._unsafe in argument_helpers
     assert captured_operand_audit.cookie_name_trace in argument_helpers
     assert captured_operand_audit.captured_command_operand_proof in argument_helpers
     assert (
