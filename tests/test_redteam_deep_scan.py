@@ -233,3 +233,50 @@ def test_cli_deep_scan_maps_state_to_exit_code(tmp_path):
     )
     res, code = cli_deep_scan(args, tmp_path)
     assert res["state"] == "invalid" and code == 2
+
+
+def test_deep_scan_rejects_bad_scheme_runs_jwt_with_token_and_fails_closed(tmp_path):
+    assert (
+        ds.deep_scan(tmp_path, "file:///etc/passwd", profile="quick")["state"]
+        == "invalid"
+    )
+    submitted: list[str] = []
+
+    def rpc(req, auth):
+        params = req.get("params") or {}
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        if name == "platform_health":
+            return _rpc({"backend_state": "UP"})
+        if name == "engage_create":
+            return _rpc({"engagement_id": "eng-jwt"})
+        if name == "job_submit":
+            tool = args["tool"]
+            submitted.append(tool)
+            if tool == "jwt_attack":
+                return _rpc(
+                    {
+                        "job_id": "job-jwt",
+                        "report": {"status": "ABORTED", "detail": "aborted"},
+                    }
+                )
+            return _rpc({"job_id": f"job-{tool}", "report": {"findings": []}})
+        return _rpc({})
+
+    server, url = _serve(rpc)
+    try:
+        rb.wire(tmp_path, url=url, key="rt_key")
+        out = ds.deep_scan(
+            tmp_path,
+            "https://example.com",
+            profile="quick",
+            token="synthetic-fixture",
+            url=url,
+            timeout=5,
+            max_wait=5,
+        )
+    finally:
+        server.shutdown()
+    assert "jwt_attack" in submitted
+    assert out["state"] == "incomplete"
+    assert ds.exit_code(out["state"]) == 2

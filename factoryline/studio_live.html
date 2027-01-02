@@ -4878,8 +4878,13 @@
       const value=document.querySelector("#output-rate b");
       clearTimeout(rateTimer);
       const now=Date.now(), stamp=native?.rate_at*1000, age=now-stamp, rate=native?.output_rate;
-      const recent=Number.isFinite(rate) && rate>=0 && age>=0 && age<30000 &&
-        !paused && !failures && !document.hidden && native.age==="current";
+      const valid=Number.isFinite(rate) && rate>=0 && age>=0 && age<30000 &&
+        !paused && !failures && native.age==="current";
+      if (document.hidden) {
+        if (valid) lastRate=native;
+        return;
+      }
+      const recent=valid;
       value.parentElement.dataset.reading=paused?"paused":recent?"current":failures || Number.isFinite(stamp)?"stale":"missing";
       lastRate=recent?native:null;
       value.textContent=recent?rate.toLocaleString(undefined,{maximumFractionDigits:1}):"—";

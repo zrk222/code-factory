@@ -676,35 +676,6 @@ def _destination_key(key: str) -> bool:
     return field in _DESTINATIONS or field.removesuffix("s") in _DESTINATIONS
 
 
-_LOCAL_NETWORKS = tuple(
-    ipaddress.ip_network(net)
-    for net in (
-        "127.0.0.0/8",
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "::1/128",
-        "fc00::/7",
-    )
-)
-_DESTINATIONS = {
-    "host",
-    "hostname",
-    "ip",
-    "address",
-    "domain",
-    "endpoint",
-    "target",
-    "uri",
-    "url",
-    "origin",
-    "baseurl",
-    "targeturl",
-    "destination",
-    "site",
-}
-
-
 def call_tool(
     url: str,
     tool: str,
@@ -806,7 +777,7 @@ def doctor(
     except (urllib_error.URLError, OSError, ValueError) as exc:
         return _transport_error_report(target, exc)
     report = _doctor_surface_report({"schema": SCHEMA, "url": target}, live)
-    if report.get("state") == "OK":
+    if report.get("state") == "OK" and fetch is fetch_tools:
         try:
             health = fetch_health(target, key, timeout)
             if health:

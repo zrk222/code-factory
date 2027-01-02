@@ -1,6 +1,18 @@
 import {spawnSync} from 'node:child_process';
+import {lstatSync} from 'node:fs';
+import {isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {allowed,count,digest,revision,sameProject} from './status.mjs';
+
+function isDirectDirectory(root) {
+  if (typeof root!=='string' || !isAbsolute(root)) return false;
+  try {
+    const info=lstatSync(root);
+    return info.isDirectory() && !info.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
 
 const verify = String.raw`
 import json, sys
@@ -31,7 +43,7 @@ export function importDevice({policy,peer,coordinator,root}) {
     digest(p.approval) && digest(p.toolchain) && pending.toolchain===p.toolchain &&
     digest(pending.artifact) && digest(pending.evidence);
   const current=policy();
-  if (!matches(current)) return {state:'DENY'};
+  if (!matches(current) || !isDirectDirectory(root)) return {state:'DENY'};
   const {approval,revision:commit,platform}=current;
   const run=spawnSync(process.env.PYTHON || (process.platform==='win32'?'python':'python3'),
     ['-I','-B','-c',verify],{cwd:fileURLToPath(new URL('../../',import.meta.url)),

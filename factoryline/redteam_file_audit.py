@@ -207,13 +207,22 @@ def _adapter_command(
     return cmd, stdin_payload
 
 
-def _selected_paths(paths: list[str] | None) -> list[str]:
-    """Only non-blank, NUL-free string paths are sent to the adapter."""
-    return [
-        str(p)
-        for p in (paths or [])
-        if isinstance(p, str) and p.strip() and "\x00" not in p
-    ]
+def _selected_paths(ws: Path, paths: list[str] | None) -> list[str]:
+    """Only workspace-relative, non-escaping, NUL-free paths reach the adapter."""
+    out: list[str] = []
+    for p in paths or []:
+        if not isinstance(p, str) or not p.strip() or "\x00" in p:
+            continue
+        cand = Path(p)
+        if cand.is_absolute():
+            continue
+        try:
+            resolved = (ws / cand).resolve()
+        except OSError:
+            continue
+        if resolved.is_relative_to(ws):
+            out.append(p)
+    return out
 
 
 def _safe_adapter_env() -> dict[str, str]:
@@ -281,7 +290,12 @@ def _audit_invalid(ws: Path, adapter_path: Path, data: dict) -> dict[str, Any]:
 
 def _sarif_report(ws: Path, adapter_path: Path, data: dict) -> dict[str, Any]:
     """The audit packet for a SARIF response: counts plus the document."""
-    results = (data.get("runs") or [{}])[0].get("results") or []
+    results = [
+        row
+        for run in (data.get("runs") or [])
+        if isinstance(run, dict)
+        for row in (run.get("results") or [])
+    ]
     state = "findings" if results else "passed"
     return {
         "schema": SCHEMA,
@@ -325,6 +339,30 @@ def _findings_report(ws: Path, adapter_path: Path, data: dict) -> dict[str, Any]
     }
 
 
+def _adapter_failure(
+    ws: Path, adapter_path: Path, proc: Any, data: dict
+) -> dict[str, Any] | None:
+    """Fail closed when the adapter exits with error or returns an error/malformed payload."""
+    raw_state = str(data.get("state") or "").upper()
+    if raw_state == "INVALID":
+        return _audit_invalid(ws, adapter_path, data)
+    if raw_state in {"ERROR", "FAILED", "UNAVAILABLE"} or data.get("error"):
+        err = data.get("error")
+        detail = (
+            str(err.get("detail") or err.get("message") or err)
+            if isinstance(err, dict)
+            else str(err or data.get("detail") or f"adapter returned {raw_state}")
+        )
+        return _audit_error("INVALID", ws, detail[:300], adapter_path.name)
+    code = getattr(proc, "returncode", 0)
+    if isinstance(code, int) and code not in (0, 1):
+        detail = (
+            getattr(proc, "stderr", "") or f"adapter exited with code {code}"
+        ).strip()
+        return _audit_error("UNAVAILABLE", ws, detail[:300], adapter_path.name)
+    return None
+
+
 def audit_files(
     workspace: Path,
     paths: list[str] | None = None,
@@ -342,7 +380,7 @@ def audit_files(
     if adapter_path is None:
         return _audit_error("UNAVAILABLE", ws, DETAIL_UNAVAILABLE)
     cmd, stdin_payload = _adapter_command(
-        adapter_path, ws, _selected_paths(paths), sarif, max_files
+        adapter_path, ws, _selected_paths(ws, paths), sarif, max_files
     )
     proc, failure = _run_adapter(cmd, adapter_path.parent, stdin_payload, timeout)
     if failure:
@@ -350,10 +388,15 @@ def audit_files(
     data, failure = _adapter_data(proc)
     if failure:
         return _audit_error("INVALID", ws, failure, adapter_path.name)
-    if data.get("state") == "INVALID":
-        return _audit_invalid(ws, adapter_path, data)
+    failed = _adapter_failure(ws, adapter_path, proc, data)
+    if failed is not None:
+        return failed
     if sarif and isinstance(data.get("runs"), list):
         return _sarif_report(ws, adapter_path, data)
+    if not isinstance(data.get("findings"), list):
+        return _audit_error(
+            "INVALID", ws, "adapter response missing findings list", adapter_path.name
+        )
     return _findings_report(ws, adapter_path, data)
 
 

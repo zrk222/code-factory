@@ -48,3 +48,20 @@ test('local verifier checks pinned device proof and rejects changes',t=>{
   p.generation++;
   assert.equal(read().state,'DENY');
 });
+
+test('importDevice rejects relative paths before spawning verifier',t=>{
+  const project={project:'1'.repeat(64),tenant:'2'.repeat(64)};
+  const device='d'.repeat(64),worker='e'.repeat(64),submitter='f'.repeat(64);
+  const grants=Object.entries({device,worker,submitter}).map(([role,peer])=>({
+    ...project,peer,role,expiresAt:Date.now()+120000}));
+  const p={...project,grants,enabled:true,revision:'a'.repeat(40),toolchain:'7'.repeat(64),
+    generation:1,platform:'android',requiredMiB:1,approval:'8'.repeat(64)};
+  const ledger=mkdtempSync(join(tmpdir(),'cf-ledger-rel-'));
+  t.after(()=>rmSync(ledger,{recursive:true,force:true}));
+  const c=coordinator(()=>p,ledger);
+  const lease=c.claim(submitter,p,[{...p,path:'direct',peer:worker,draining:false,
+    heartbeat:Date.now(),slots:1,availableMiB:500,samples:[{path:'direct',toolchain:p.toolchain,
+      execution:1,setup:0,queue:0,transfer:0,return:0,validation:0}]}]);
+  assert.equal(c.finish(worker,{...lease,artifact:'4'.repeat(64),evidence:'5'.repeat(64)}),'PENDING_LOCAL_VERIFICATION');
+  assert.equal(importDevice({policy:()=>p,peer:device,coordinator:c,root:'.'}).state,'DENY');
+});

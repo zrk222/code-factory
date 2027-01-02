@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -221,18 +223,14 @@ def _lane_payload(
                     tool, "incomplete", report.get("state") or "report_failed", job_id
                 ),
             )
-    if str(payload.get("state", "")).upper() in (
-        "QUEUED",
-        "RUNNING",
-        "UNKNOWN",
-        "FAILED",
-    ):
+    lane_state = str(payload.get("state") or payload.get("status") or "").upper()
+    if lane_state not in ("", "DONE", "OK") or payload.get("error"):
         return (
             job_id,
             None,
             _lane_error(
                 tool,
-                str(payload.get("state")).lower(),
+                (lane_state or "failed").lower(),
                 payload.get("detail") or payload.get("error"),
                 job_id,
             ),
@@ -262,7 +260,10 @@ def _collect_lanes(
     findings: list[dict] = []
     seen_ids: set[str] = set()
     incomplete = False
-    for tool in _PROFILE_TOOLS[profile]:
+    tools = list(_PROFILE_TOOLS[profile])
+    if token and "jwt_attack" not in tools:
+        tools.append("jwt_attack")
+    for tool in tools:
         if tool == "jwt_attack" and not token:
             continue
         args = _lane_arguments(tool, target, host, token)
@@ -287,19 +288,35 @@ def _collect_lanes(
     return lanes, findings, incomplete
 
 
+def _write_private_atomic(path: Path, body: str) -> None:
+    """Write UTF-8 text atomically with private file permissions."""
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(body)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _write_artifacts(workspace: Path, result: dict) -> None:
-    """Write the JSON + SARIF artifacts for a saved deep scan."""
+    """Write the JSON + SARIF artifacts for a saved deep scan safely."""
     try:
         ws = Path(workspace).resolve()
-        out_dir = ws / ".factory" / "redteam"
+        fac_dir = ws / ".factory"
+        out_dir = fac_dir / "redteam"
+        if fac_dir.is_symlink() or out_dir.is_symlink():
+            raise OSError("refusing to write deep-scan artifacts through a symlink")
         out_dir.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime("%Y%m%d-%H%M%S")
+        if out_dir.resolve().parent != fac_dir.resolve():
+            raise OSError("deep-scan artifact directory escapes .factory")
+        stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
         json_path = out_dir / f"deep-scan-{stamp}.json"
         sarif_path = out_dir / f"deep-scan-{stamp}.sarif"
-        json_path.write_text(
-            json.dumps(result, indent=2, default=str), encoding="utf-8"
-        )
-        sarif_path.write_text(json.dumps(result["sarif"], indent=2), encoding="utf-8")
+        _write_private_atomic(json_path, json.dumps(result, indent=2, default=str))
+        _write_private_atomic(sarif_path, json.dumps(result["sarif"], indent=2))
         result["artifacts"] = {
             "json": json_path.relative_to(ws).as_posix(),
             "sarif": sarif_path.relative_to(ws).as_posix(),
@@ -309,12 +326,17 @@ def _write_artifacts(workspace: Path, result: dict) -> None:
 
 
 def _target_and_host(raw: str) -> tuple[str, str] | None:
-    """Normalize a target to (https URL, host), or None when it is not usable."""
+    """Normalize a target to (http(s) URL, host), or None when unusable."""
     target = (raw or "").strip()
-    if not target or "://" not in target:
-        target = ("https://" + target) if target else ""
+    if not target:
+        return None
+    if "://" not in target:
+        target = "https://" + target
+    parsed = urlparse(target)
+    if parsed.scheme.lower() not in ("http", "https"):
+        return None
     host = _host_of(target)
-    if not target or not host:
+    if not host:
         return None
     return target, host
 

@@ -280,7 +280,7 @@ def _report_exit(result: dict[str, Any]) -> int:
         return 5
     if data.get("version") == "2.1.0" and isinstance(data.get("runs"), list):
         return 0  # SARIF document: findings live in runs[].results
-    status = str(data.get("status", "DONE")).upper()
+    status = str(data.get("status") or data.get("state") or "DONE").upper()
     if status in {"PENDING", "QUEUED", "RUNNING", "IN_PROGRESS"}:
         return 3
     if status in {"ERROR", "FAILED", "ABORTED", "CANCELLED", "CANCELED"}:
