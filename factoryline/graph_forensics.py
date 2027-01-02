@@ -26,6 +26,16 @@ from .graph_lineage import (
     unmatched_impact_paths as unmatched_impact_paths,
     verify_graph_lineage as verify_graph_lineage,
 )
+from . import canonical_json_compat_bytes as _canonical
+
+# Keep mission loading out of the read-only graph projection's dependency chain.
+from .senior_assurance import (
+    MAX_SCHEDULES as MAX_SCHEDULES,
+    RESILIENCE_PLAN_SCHEMA as RESILIENCE_PLAN_SCHEMA,
+    ResilienceError as ResilienceError,
+    compile_temporal_resilience_plan as compile_temporal_resilience_plan,
+    verify_temporal_resilience_plan as verify_temporal_resilience_plan,
+)
 
 
 def mission_history_steps(history: dict[str, Any]) -> list[dict[str, Any]]:
@@ -150,3 +160,13 @@ def seal_mission_graph_lineage(
 
 def __getattr__(name: str):
     return getattr(_core, name)
+
+
+def write_temporal_resilience_plan(plan: dict[str, Any], out_path: Path) -> Path:
+    """Atomically write a resilience plan to its explicit workspace output path."""
+    target = Path(out_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix(target.suffix + ".tmp")
+    temporary.write_bytes(_canonical(plan))
+    temporary.replace(target)
+    return target

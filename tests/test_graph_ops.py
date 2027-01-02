@@ -1543,7 +1543,7 @@ def test_graph_ops_projects_counterexamples_guardrails_and_temporal_resilience_r
         write_counterexample_plan,
     )
     from factoryline.guardrails import evaluate_guardrails
-    from factoryline.resilience import (
+    from factoryline.graph_forensics import (
         compile_temporal_resilience_plan,
         write_temporal_resilience_plan,
     )

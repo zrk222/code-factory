@@ -38,7 +38,7 @@ from factoryline.control_plane import (
     Principal,
     authorize,
 )
-from factoryline.control_api import ControlPlaneAPI
+from factoryline.control_plane import ControlPlaneAPI
 from factoryline.live_activity import LiveActivity, activity_snapshot, request_stop
 from hashlib import sha256
 from factoryline.mission_graph import (

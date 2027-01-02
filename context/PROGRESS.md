@@ -1177,3 +1177,5 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-29 12:47] DONE checked-database-adapters T1 verify_pass=true receipt_seal=2b629be8fedcaed8831b2f667b04cebf6a5fdc9d2ee42cd36deafe552536fce0
 - [2026-12-29 12:47] DONE checked-database-adapters T3 verify_pass=true receipt_seal=33bbad550c6142d3228c606d37b3876ce615638af3f9541c0e7fd1322e36bf89
 - [2026-12-29 12:47] DONE checked-database-adapters T4 verify_pass=true receipt_seal=b4b85a26259e9398df2676f76f05a8e9f3ea83ad9f2344c3296b0d0de74f6566
+- [2027-01-02 01:30] GATE spec core-133 approver=zrk222 strict=True sha=c78d2f35c070d5bc
+- [2027-01-02 01:30] GATE plan core-133 approver=zrk222 tasks=16 sha=c78d2f35c070d5bc

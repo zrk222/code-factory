@@ -1737,7 +1737,7 @@ def test_candidate_quality_gate_keeps_attribution_floor_and_python_cap() -> None
     workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "report['attribution']['rate'] >= 0.9985" in workflow
     assert "max_python_files'] == 476" in workflow
-    assert "max_core_modules'] == 142" in workflow
+    assert "max_core_modules'] == 133" in workflow
     assert "<= 476" in workflow
 
 

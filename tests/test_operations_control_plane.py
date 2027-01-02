@@ -96,7 +96,7 @@ from factoryline.revenue_evidence import (
     sync_testflight_evidence,
     watch_policy_drift,
 )
-from factoryline.compliance import ComplianceError, build_oscal_assessment
+from factoryline.privacy import ComplianceError, build_oscal_assessment
 from factoryline.privacy import (
     PrivacyError,
     bbs_status,
@@ -154,7 +154,7 @@ from factoryline.workspace_advisor import (
     inspect_workspace,
     write_workspace_advisor_artifacts,
 )
-from factoryline.resilience import (
+from factoryline.graph_forensics import (
     compile_temporal_resilience_plan,
     verify_temporal_resilience_plan,
     write_temporal_resilience_plan,

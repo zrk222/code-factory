@@ -19,11 +19,11 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 import pytest
 
 import factoryline.mission_control_status as mission_control
-import factoryline.release_decision as decision
+import factoryline.release_integrity as decision
 from factoryline import release_candidate as candidate
 from factoryline.cli import main
 from factoryline.mcp import dispatch
-from factoryline.release_decision import (
+from factoryline.release_integrity import (
     release_decision_card,
     release_workflow_decision_projection,
     render_release_decision_card,

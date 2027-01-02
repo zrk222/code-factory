@@ -39,7 +39,6 @@ from .proof_delta import ProofDeltaError, verify_proof_delta
 from .proof_delta_telemetry import build_proof_delta_telemetry
 from .intake_grill import verify_intake_confirmation
 from .gauntlet import GauntletError, validate_survival_card
-from .resilience import ResilienceError, verify_temporal_resilience_plan
 from .agent_license import license_projection
 from .combine import combine_projection
 from .judgment import judgment_projection
@@ -50,7 +49,7 @@ from .proof_review_workflow import proof_review_projection
 from .revenueforge import revenueforge_projection
 from .appforge_design import appforge_design_projection
 from .release_contract import release_readiness_projection
-from .release_decision import release_workflow_decision_projection
+from .release_integrity import release_workflow_decision_projection
 from .oracle_firewall import oracle_firewall_projection, verify_oracle_contract
 from .proof_continuity_ledger import proof_continuity_projection
 from .semantic_authority import semantic_authority_projection
@@ -66,7 +65,11 @@ from .deep_audit_loop import deep_audit_lineage
 from .deep_audit_loop import deep_scan_projection
 from .runtime_coverage import read_junit_report, read_runtime_coverage_report
 from .mission_control_status import mission_control_status
-from .senior_engineering import senior_engineering_projection
+from .senior_assurance import (
+    ResilienceError,
+    senior_engineering_projection,
+    verify_temporal_resilience_plan,
+)
 from .continuous_controls import continuous_controls_projection, build_control_graph
 from .agentic_control import agentic_control_projection
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract

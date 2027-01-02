@@ -20,7 +20,7 @@ modules:
         args: [value]
         returns: dict[str, Any]
   - name: resilience
-    path: factoryline/resilience.py
+    path: factoryline/senior_assurance.py
     functions:
       - name: compile_temporal_resilience_plan
         args: [root, lineage_path]

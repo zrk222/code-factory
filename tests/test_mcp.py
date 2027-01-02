@@ -2090,7 +2090,7 @@ def test_factory_release_decision_bridges_both_stateless_mrt_legs(
 ) -> None:
     card = {"feature": "payments", "state": "EXTERNAL_GATES_UNOBSERVED"}
     monkeypatch.setattr(
-        "factoryline.release_decision.release_decision_card",
+        "factoryline.release_integrity.release_decision_card",
         lambda _root, _feature: card,
     )
     challenge = mcp._release_decision_status(tmp_path, {"feature": "payments"})

@@ -2,7 +2,7 @@ name: team-pilot-readiness-v1
 language: python
 modules:
   - name: team_pilot
-    path: factoryline/team_pilot.py
+    path: factoryline/saas_proof.py
     imports:
       - pathlib.Path
     functions:

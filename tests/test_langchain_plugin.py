@@ -27,7 +27,7 @@ import shutil
 import struct
 import sys
 from scripts.huggingface_space_metadata import inspect
-from factoryline.engineering_memory import (
+from factoryline.developer_memory import (
     create_knowledge_handoff,
     receive_knowledge_handoff,
 )

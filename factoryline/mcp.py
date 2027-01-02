@@ -1773,7 +1773,7 @@ def _release_decision_status(root: Path, arguments: object) -> dict[str, object]
         release_gate_completed,
         release_gate_input_required,
     )
-    from .release_decision import release_decision_card
+    from .release_integrity import release_decision_card
 
     allowed = {"feature", "human_input", "tool_call_id", "proof_card_hash"}
     if (

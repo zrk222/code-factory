@@ -2,7 +2,7 @@
   "schema": "factory.tenant-read-contract.v2",
   "reads": [
     {
-      "path": "factoryline/control_api.py",
+      "path": "factoryline/control_plane.py",
       "reads": [
         {
           "call": "self.store.get",

@@ -502,7 +502,7 @@ def _plan() -> int:
 def __getattr__(name: str):
     """Preserve legacy lazy imports for compatibility-tested CLI seams."""
     if name == "release_decision_card":
-        from .release_decision import release_decision_card
+        from .release_integrity import release_decision_card
 
         return release_decision_card
     raise AttributeError(name)
@@ -2606,7 +2606,7 @@ def _gauntlet_card_action(a) -> tuple[dict, int]:
 
 def _gauntlet_action(a, workspace: Path) -> tuple[dict, int]:
     if a.gauntlet_cmd == "draft":
-        payload = _lazy_import("gauntlet_draft", "draft_gauntlet")(
+        payload = _lazy_import("reality_check", "draft_gauntlet")(
             workspace, a.source_id
         )
         return payload, 0
@@ -2713,7 +2713,7 @@ def _dispatch_route_group_11(a, capture_command, p):
         payload, code = _gauntlet_action(a, workspace)
     except (
         _lazy_import("gauntlet", "GauntletError"),
-        _lazy_import("gauntlet_draft", "GauntletDraftError"),
+        _lazy_import("reality_check", "GauntletDraftError"),
     ) as exc:
         return _gauntlet_error(a, exc)
     _gauntlet_output(a, payload)
@@ -2722,7 +2722,7 @@ def _dispatch_route_group_11(a, capture_command, p):
 
 def _team_pilot_verify(a) -> int:
     receipt = json.loads(Path(a.receipt).read_text(encoding="utf-8"))
-    result = _lazy_import("team_pilot", "validate_team_pilot_receipt")(receipt)
+    result = _lazy_import("saas_proof", "validate_team_pilot_receipt")(receipt)
     if a.json:
         print(json.dumps({"receipt": result}, indent=2, sort_keys=True))
     else:
@@ -2741,11 +2741,11 @@ def _team_pilot_readiness(a) -> tuple[dict, dict | None]:
     manifest = Path(a.manifest)
     if not manifest.is_absolute():
         manifest = workspace / manifest
-    receipt = _lazy_import("team_pilot", "evaluate_team_pilot_readiness")(
+    receipt = _lazy_import("saas_proof", "evaluate_team_pilot_readiness")(
         workspace, manifest
     )
     artifacts = (
-        _lazy_import("team_pilot", "write_team_pilot_artifacts")(
+        _lazy_import("saas_proof", "write_team_pilot_artifacts")(
             receipt, Path(a.out_dir)
         )
         if a.out_dir
@@ -2755,7 +2755,7 @@ def _team_pilot_readiness(a) -> tuple[dict, dict | None]:
 
 
 def _team_pilot_error(a, exc: Exception) -> int:
-    error_type = _lazy_import("team_pilot", "TeamPilotError")
+    error_type = _lazy_import("saas_proof", "TeamPilotError")
     code = exc.code if isinstance(exc, error_type) else "E_TEAM_PILOT_RECEIPT_INVALID"
     error = {
         "schema": "factory.team-pilot.error.v1",
@@ -2799,7 +2799,7 @@ def _dispatch_route_group_12(a, capture_command, p):
             return _team_pilot_verify(a)
         receipt, artifacts = _team_pilot_readiness(a)
     except (
-        _lazy_import("team_pilot", "TeamPilotError"),
+        _lazy_import("saas_proof", "TeamPilotError"),
         UnicodeDecodeError,
         json.JSONDecodeError,
         OSError,
@@ -3188,20 +3188,20 @@ def _workspace_continuity(a) -> dict:
     root = Path(a.root)
     if a.continuity_cmd == "baseline":
         payload = dict(
-            _lazy_import("index_continuity", "capture_continuity_baseline")(root)
+            _lazy_import("jetbrains_handshake", "capture_continuity_baseline")(root)
         )
         payload["baseline_path"] = _lazy_import(
-            "index_continuity", "write_continuity_baseline"
+            "jetbrains_handshake", "write_continuity_baseline"
         )(payload, root, Path(a.out))
         payload["markers"] = [*payload["markers"], "INDEX_CONTINUITY_ARTIFACT_EXPLICIT"]
         return payload
-    return _lazy_import("index_continuity", "compare_continuity")(
+    return _lazy_import("jetbrains_handshake", "compare_continuity")(
         root, Path(a.baseline)
     )
 
 
 def _workspace_command_error(a, exc: Exception) -> int:
-    continuity_error = _lazy_import("index_continuity", "IndexContinuityError")
+    continuity_error = _lazy_import("jetbrains_handshake", "IndexContinuityError")
     is_continuity = isinstance(exc, continuity_error)
     error = {
         "schema": "factory.index_continuity.error.v1"
@@ -3270,7 +3270,7 @@ def _dispatch_route_group_19(a, capture_command, p):
         )
     except (
         _lazy_import("workspace_advisor", "WorkspaceAdvisorError"),
-        _lazy_import("index_continuity", "IndexContinuityError"),
+        _lazy_import("jetbrains_handshake", "IndexContinuityError"),
     ) as exc:
         return _workspace_command_error(a, exc)
     _workspace_output(a, payload)
@@ -4226,7 +4226,7 @@ def _dispatch_route_group_36(a, capture_command, p):
 
 def _dispatch_route_group_37(a, capture_command, p):
     if a.cmd == "evidence-memory":
-        from .engineering_memory import recall_engineering_memory
+        from .developer_memory import recall_engineering_memory
         from .continuity import principal_from_args, ContinuityError
         import sqlite3
 
@@ -4234,7 +4234,7 @@ def _dispatch_route_group_37(a, capture_command, p):
             principal = principal_from_args(
                 a.subject, a.tenant, ["reader"], [a.purpose]
             )
-            from .engineering_memory import (
+            from .developer_memory import (
                 create_knowledge_handoff,
                 receive_knowledge_handoff,
             )
@@ -4404,7 +4404,7 @@ def _dispatch_route_group_39(a, capture_command, p):
         print(json.dumps(result | {"receipt_path": str(out)}, indent=2, sort_keys=True))
         return 0 if result["status"] == "VERIFIED" else 1
     if a.cmd == "compliance":
-        from .compliance import CONTROL_PACKS, build_oscal_assessment
+        from .privacy import CONTROL_PACKS, build_oscal_assessment
 
         try:
             if a.compliance_cmd == "packs":
