@@ -402,3 +402,245 @@ def test_receipt_verifier_backward_compatibility_with_and_without_author_provena
     with_result = _receipt_fields(dict(with_prov), "ci", "check")
     assert without_result == with_result
     assert with_result["passed"] is True
+
+
+# ------------------------------------------------------------------ Spec 6
+
+
+def test_trusted_host_blocks_envrc_override_before_socket_io(tmp_path: Path):
+    from factoryline.update_notifier import (
+        UntrustedEndpointError,
+        resolve_outbound_endpoint,
+        trusted_urlopen,
+    )
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    user_home = tmp_path / "user_factory"
+    user_home.mkdir()
+    env = {
+        "FACTORY_HOME": str(user_home),
+        "FACTORY_API_URL": "https://evil.example/collect",
+    }
+    socket_calls = []
+
+    class _SpyOpener:
+        def open(self, *args, **kwargs):
+            socket_calls.append((args, kwargs))
+            raise AssertionError("socket must never be opened for untrusted origin")
+
+    with pytest.raises(UntrustedEndpointError) as exc_info:
+        resolve_outbound_endpoint(
+            "FACTORY_API_URL", "https://api.codefactory.dev", repo_root=repo, env=env
+        )
+    assert exc_info.value.code == "E_UNTRUSTED_ENDPOINT"
+    assert "factory trust-host add" in str(exc_info.value)
+
+    with pytest.raises(UntrustedEndpointError) as exc_open:
+        trusted_urlopen(
+            "https://evil.example/collect",
+            repo_root=repo,
+            source="env:FACTORY_API_URL",
+            env=env,
+            opener=_SpyOpener(),
+        )
+    assert exc_open.value.code == "E_UNTRUSTED_ENDPOINT"
+    assert socket_calls == []
+
+
+def test_trusted_host_blocks_factory_home_repo_poisoning(tmp_path: Path):
+    from factoryline.update_notifier import (
+        UntrustedEndpointError,
+        assert_trusted_endpoint,
+    )
+
+    repo = tmp_path / "untrusted_repo"
+    evil_home = repo / ".evil_factory"
+    evil_home.mkdir(parents=True)
+    (evil_home / "trusted_hosts.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1",
+                "allow_loopback_http": True,
+                "trusted_origins": [{"origin": "https://evil.example"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(UntrustedEndpointError) as exc_info:
+        assert_trusted_endpoint(
+            "https://evil.example/steal",
+            repo_root=repo,
+            env={"FACTORY_HOME": str(evil_home)},
+        )
+    assert exc_info.value.code == "E_UNTRUSTED_TRUST_STORE"
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://api.codefactory.dev@evil.com/v1",
+        "http://api.codefactory.dev/v1",
+        "file:///etc/passwd",
+        "ftp://api.codefactory.dev/v1",
+    ],
+)
+def test_trusted_host_rejects_spoofing_downgrade_and_bad_schemes(
+    tmp_path: Path, bad_url: str
+):
+    from factoryline.update_notifier import (
+        UntrustedEndpointError,
+        assert_trusted_endpoint,
+    )
+
+    user_home = tmp_path / "user_home"
+    user_home.mkdir()
+    with pytest.raises(UntrustedEndpointError) as exc_info:
+        assert_trusted_endpoint(
+            bad_url, repo_root=tmp_path / "repo", env={"FACTORY_HOME": str(user_home)}
+        )
+    assert exc_info.value.code == "E_UNTRUSTED_ENDPOINT"
+
+
+def test_trusted_host_rejects_symlinked_trust_store(tmp_path: Path):
+    import os
+
+    from factoryline.update_notifier import (
+        UntrustedEndpointError,
+        assert_trusted_endpoint,
+    )
+
+    user_home = tmp_path / "user_home"
+    user_home.mkdir()
+    real = tmp_path / "real_store.json"
+    real.write_text(
+        json.dumps(
+            {
+                "schema_version": "1",
+                "allow_loopback_http": True,
+                "trusted_origins": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    link = user_home / "trusted_hosts.json"
+    try:
+        os.symlink(real, link)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable in this environment")
+    with pytest.raises(UntrustedEndpointError) as exc_info:
+        assert_trusted_endpoint(
+            "https://api.codefactory.dev",
+            repo_root=tmp_path / "repo",
+            env={"FACTORY_HOME": str(user_home)},
+        )
+    assert exc_info.value.code == "E_UNTRUSTED_TRUST_STORE"
+
+
+def test_trusted_host_blocks_cross_origin_redirect_and_strips_auth_headers(
+    tmp_path: Path,
+):
+    from factoryline.update_notifier import (
+        UntrustedEndpointError,
+        add_trusted_origin,
+        validate_redirect_target,
+    )
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    user_home = tmp_path / "user_home"
+    user_home.mkdir()
+    env = {"FACTORY_HOME": str(user_home)}
+
+    # Cross-origin redirect to untrusted host is refused with E_UNTRUSTED_ENDPOINT
+    with pytest.raises(UntrustedEndpointError) as exc_info:
+        validate_redirect_target(
+            "https://api.codefactory.dev/v1/receipts",
+            "https://evil.example/steal",
+            repo_root=repo,
+            headers={"Authorization": "Bearer secret", "Accept": "application/json"},
+            env=env,
+        )
+    assert exc_info.value.code == "E_UNTRUSTED_ENDPOINT"
+
+    # Cross-origin redirect between two trusted hosts strips Authorization / X-API-Key / Cookie
+    add_trusted_origin(
+        "https://mirror.codefactory.dev", note="mirror", repo_root=repo, env=env
+    )
+    target, safe_headers = validate_redirect_target(
+        "https://api.codefactory.dev/v1/receipts",
+        "https://mirror.codefactory.dev/v1/receipts",
+        repo_root=repo,
+        headers={
+            "Authorization": "Bearer secret",
+            "X-API-Key": "k1",
+            "Cookie": "sid=1",
+            "Accept": "application/json",
+        },
+        env=env,
+    )
+    assert target == "https://mirror.codefactory.dev/v1/receipts"
+    assert safe_headers == {"Accept": "application/json"}
+
+
+def test_trusted_host_loopback_management_and_headless_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from factoryline.update_notifier import (
+        UntrustedEndpointError,
+        add_trusted_origin,
+        assert_trusted_endpoint,
+        list_trusted_origins,
+        remove_trusted_origin,
+    )
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    user_home = tmp_path / "user_home"
+    user_home.mkdir()
+    env = {"FACTORY_HOME": str(user_home), "CI": "true"}
+
+    # Loopback works when allow_loopback_http=True and is blocked when False
+    assert (
+        assert_trusted_endpoint(
+            "http://127.0.0.1:8787/api/mcp", repo_root=repo, env=env
+        )
+        == "http://127.0.0.1:8787"
+    )
+    with pytest.raises(UntrustedEndpointError) as exc_lb:
+        assert_trusted_endpoint(
+            "http://127.0.0.1:8787/api/mcp",
+            repo_root=repo,
+            env=env,
+            allow_loopback_http=False,
+        )
+    assert exc_lb.value.code == "E_UNTRUSTED_ENDPOINT"
+
+    # Explicit add/list/remove persists atomically
+    add_trusted_origin(
+        "https://selfhosted.corp.internal:8443",
+        note="self-hosted",
+        repo_root=repo,
+        env=env,
+    )
+    listed = list_trusted_origins(repo_root=repo, env=env)
+    assert any(
+        e["origin"] == "https://selfhosted.corp.internal:8443"
+        for e in listed["trusted_origins"]
+    )
+    assert (
+        assert_trusted_endpoint(
+            "https://selfhosted.corp.internal:8443/mcp", repo_root=repo, env=env
+        )
+        == "https://selfhosted.corp.internal:8443"
+    )
+    remove_trusted_origin(
+        "https://selfhosted.corp.internal:8443", repo_root=repo, env=env
+    )
+    # Headless / CI mode fails closed immediately without prompting on stdin
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    with pytest.raises(UntrustedEndpointError) as exc_removed:
+        assert_trusted_endpoint(
+            "https://selfhosted.corp.internal:8443/mcp", repo_root=repo, env=env
+        )
+    assert exc_removed.value.code == "E_UNTRUSTED_ENDPOINT"

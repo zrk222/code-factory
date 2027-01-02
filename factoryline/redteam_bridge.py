@@ -38,6 +38,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from . import LEGACY_PRIVATE_MCP_RULES, PRIVATE_MCP_RULES
+from .update_notifier import assert_trusted_endpoint
 
 
 def _urllib_modules():
@@ -511,6 +512,7 @@ def _mcp_post(
     key: str = "",
     timeout: float = 5.0,
 ) -> tuple[str, str]:
+    assert_trusted_endpoint(url, source="redteam_mcp")
     headers = {
         "content-type": "application/json",
         "accept": "application/json, text/event-stream",
