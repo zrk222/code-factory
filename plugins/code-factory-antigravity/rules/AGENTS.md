@@ -6,6 +6,8 @@ Operate Antigravity IDE and Code Factory as one deterministic auditor and contra
 
 On the first turn of any coding, debugging, or audit task, call `factory_live_panel` in parallel with your initial read/search calls so the Code Factory Live side pane opens automatically in Antigravity.
 
+Before editing, call `factory_preflight_brief` once with the intended repository-relative `target_paths`. Check the caller map, file limits and suggested tests. If the targets change, refresh the brief. A brief cannot authorize changes or replace a check.
+
 Before saying code work is done:
 
 1. Start with `factory_context_brief` and `factory_live_panel`. Repair any open failure first. Use `factory_live_panel` to inspect the hook results. Reuse a result only for the same file bytes and HEAD. Call `factory_audit_file` for missing or changed files, including terminal edits, in batches of up to 25.

@@ -17,6 +17,7 @@ import ast
 import copy
 import io
 import tokenize
+from tempfile import TemporaryDirectory
 import concurrent.futures
 from base64 import b64decode
 import json
@@ -1261,7 +1262,6 @@ def _cargo_proof_tool(tool):
         if not rustc:
             raise ValueError("rustc unavailable")
         return tool, Path(rustc).resolve()
-    from tempfile import TemporaryDirectory
 
     with TemporaryDirectory(prefix="cf-rustup-") as neutral:
         result = subprocess.run(
@@ -1776,8 +1776,6 @@ def _reviewed_native_change(files, manifest, hashes):
 
 
 def _run_reviewed_trials(files, manifest, mutant, phases):
-    from tempfile import TemporaryDirectory
-
     source = manifest["source_path"]
     status = "INCOMPLETE"
     with TemporaryDirectory(prefix="cf-polyglot-oracle-") as temp:
@@ -2172,6 +2170,215 @@ def _first_proof_copy(
             if len(pending) == 128:
                 flush()
     flush()
+
+
+# The paired First Proof fixtures use the same extension for source and test.
+_NODE_EXTENSIONS = {".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"}
+_NODE_FLIPS = {">=": ">", "<=": "<", ">": ">=", "<": "<=", "===": "!==", "!==": "==="}
+
+
+def _node_pair(root, name, candidates):
+    source = Path(name)
+    if (
+        source.suffix not in _NODE_EXTENSIONS
+        or source.is_absolute()
+        or ".." in source.parts
+    ):
+        raise ValueError("Unsupported Node source")
+    paired = source.with_suffix(".test" + source.suffix).as_posix()
+    choices = candidates or [
+        paired,
+        source.with_suffix(".spec" + source.suffix).as_posix(),
+    ]
+    for choice in choices:
+        test = Path(choice)
+        if test.suffix != source.suffix or test.is_absolute() or ".." in test.parts:
+            continue
+        if not (root / test).is_file() or test == source:
+            continue
+        content = (root / test).read_text(encoding="utf-8")
+        for target in re.findall(
+            r"""(?:from\s+|require\(\s*)['"](\.[^'"]+)['"]""", content
+        ):
+            if (root / test.parent / target).resolve() == (root / source).resolve():
+                return test.as_posix()
+    raise ValueError(f"No paired Node test imports {name}")
+
+
+_NODE_BODY = re.compile(
+    r"^[ \t]*(?:export\s+)?function\s+([\w$]+)\s*\([\w$:,\s]*\)\s*\{\s*"
+    r"(?:if\s*\([\w$. !]+\)\s*)?return\s+[\w$.]+\s*(>=|<=|===|!==|>|<)\s*"
+    r"(?:-?\d+(?:\.\d+)?|[\w$.]+)\s*;?\s*}[ \t\r]*$",
+    re.M,
+)
+
+
+def _node_sites(name, content, lines, test):
+    if "/*" in content or "`" in content:
+        raise ValueError("Unsupported Node lexical scope")
+    source_lines = content.splitlines()
+    for match in _NODE_BODY.finditer(content):
+        number = content.count("\n", 0, match.start(2)) + 1
+        if number not in lines:
+            continue
+        line = source_lines[number - 1]
+        start = match.start(2) - content.rfind("\n", 0, match.start(2)) - 1
+        mutated = line[:start] + _NODE_FLIPS[match[2]] + line[start + len(match[2]) :]
+        site = dict(
+            file=name,
+            function=match[1],
+            line=number,
+            operator="flip_comparison",
+            original_code=line,
+            mutated_code=mutated,
+        )
+        yield dict(
+            site,
+            mutant_id="mut_" + _sha(site)[:12],
+            priority="HIGH",
+            tests_executed_and_still_passed=[test],
+            action_hint="Assert the result at the comparison boundary and on both sides.",
+        )
+
+
+_NODE_REPORTER = """
+import { AssertionError } from 'node:assert';
+import { run } from 'node:test';
+import { resolve, relative } from 'node:path';
+const events = run({files: [resolve(process.argv[2])], isolation: 'none'});
+async function* report(events) {
+  for await (const {type, data} of events) {
+    if (!['test:pass', 'test:fail'].includes(type)) continue;
+    const error = data.details.error;
+    const cause = error?.cause ?? error;
+    let status = 'pass';
+    if (error) {
+      status = cause instanceof AssertionError ? 'assertion' :
+        cause.code === 'CF_NODE_REACHED' ? 'probe' : 'error';
+    }
+    if (data.skip || data.todo || data.details.type !== 'test') status = 'unsupported';
+    if (error) process.exitCode = 1;
+    const name = data.name === data.file ? relative(process.cwd(), data.file) : data.name;
+    yield JSON.stringify([name, data.line, data.column, data.testNumber, status]) + '\\n';
+  }
+}
+for await (const row of report(events)) process.stdout.write(row);
+"""
+
+
+def _node_results(result, captures):
+    if result["status"] != "completed":
+        raise ValueError("Node proof " + result["status"])
+    output = b64decode(captures["stdout"]).decode("utf-8")
+    cases = {}
+    for row in output.splitlines():
+        *identity, status = json.loads(row)
+        key = tuple(identity)
+        if key in cases or status not in {"pass", "assertion", "probe"}:
+            raise ValueError("Node runner failed or returned unsupported test results")
+        cases[key] = status
+    if not cases or result["exit_code"] != int(
+        any(v != "pass" for v in cases.values())
+    ):
+        raise ValueError("Inconsistent Node test results")
+    return cases
+
+
+def _node_trial(files, test, deadline, site):
+    with TemporaryDirectory(prefix="cf-node-proof-") as folder:
+        trial = Path(folder)
+        _write_trial_tree(trial, files)
+        if site:
+            path = trial / site["file"]
+            lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+            index = site["line"] - 1
+            lines[index] = lines[index].replace(
+                site["original_code"], site["mutated_code"], 1
+            )
+            path.write_text("".join(lines), encoding="utf-8")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError("Node proof timeout")
+        reporter = trial / "cf-proof-reporter.mjs"
+        reporter.write_text(_NODE_REPORTER, encoding="utf-8")
+        result, captures = _run_command(
+            ["node", "./cf-proof-reporter.mjs", "./" + test],
+            cwd=trial,
+            timeout_seconds=remaining,
+        )
+    return _node_results(result, captures)
+
+
+def _node_snapshot(root, name, test):
+    paths = {Path(name), Path(test)}
+    for item in tuple(paths):
+        paths.update(parent / "package.json" for parent in item.parents)
+    files = {}
+    for path in paths:
+        full = root / path
+        if path.name == "package.json" and not full.exists():
+            continue
+        if full.resolve() != full or not full.is_file():
+            raise ValueError("Unsupported Node proof path")
+        files[path.as_posix()] = full.read_bytes()
+    return files
+
+
+def node_mutant_proof(root, changed, max_mutants, deadline, candidate_tests):
+    root = Path(root).resolve()
+    tested = 0
+    survivors = []
+    for name, lines in sorted(changed.items()):
+        test = _node_pair(root, name, candidate_tests)
+        files = _node_snapshot(root, name, test)
+        sites = list(_node_sites(name, files[name].decode("utf-8"), lines, test))
+        if not sites or len(sites) + tested > max_mutants:
+            raise ValueError("Unsupported Node mutation or mutant limit exceeded")
+        baseline = _node_trial(files, test, deadline, None)
+        if set(baseline.values()) != {"pass"}:
+            raise ValueError("Node baseline failed")
+        for site in sites:
+            probe = dict(
+                site,
+                mutated_code=re.sub(
+                    r"\breturn\s+",
+                    'return (() => { throw Object.assign(new Error(), {code:"CF_NODE_REACHED"}) })() || ',
+                    site["original_code"],
+                    count=1,
+                ),
+            )
+            reached = _node_trial(files, test, deadline, probe)
+            if reached.keys() != baseline.keys() or "probe" not in reached.values():
+                raise ValueError("Unverified Node coverage")
+            mutant = _node_trial(files, test, deadline, site)
+            if mutant.keys() != baseline.keys() or "probe" in mutant.values():
+                raise ValueError("Unmatched Node test results")
+            if mutant == baseline:
+                survivors.append(
+                    dict(
+                        site,
+                        tests_executed_and_still_passed=[
+                            f"{test}::{case[0]}" for case in baseline
+                        ],
+                    )
+                )
+            elif any(
+                reached[case] != "probe"
+                for case in mutant
+                if mutant[case] == "assertion"
+            ):
+                raise ValueError("Node assertion failed outside the covered test")
+            tested += 1
+    if not tested:
+        raise ValueError("No Node mutation sites")
+    return dict(
+        status="SURVIVING_MUTANTS" if survivors else "PROVEN",
+        runner="node_test",
+        mutants_tested=tested,
+        mutants_killed=tested - len(survivors),
+        mutants_survived=len(survivors),
+        surviving_mutants=survivors,
+    )
 
 
 # Daily verification binds the E2E pair to the exact mission sources and criteria.

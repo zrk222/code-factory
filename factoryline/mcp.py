@@ -2768,6 +2768,42 @@ def _context_brief(root: Path, arguments: object) -> dict[str, object]:
     return brief
 
 
+def _local_proof_tool(root, arguments, *, brief):
+    """Clients may restate the configured root, never select another workspace."""
+    allowed = (
+        {"target_paths", "max_callers_per_file", "max_recall_items"}
+        if brief
+        else {"staged_only", "max_mutants", "timeout_s"}
+    )
+    if not isinstance(arguments, dict) or arguments.keys() - allowed - {"root"}:
+        raise McpError("Invalid local proof arguments")
+    args = dict(arguments)
+    if args.pop("root", str(root)) != str(root):
+        raise McpError("Use the configured workspace root")
+    if args.get("staged_only", True) is not True:
+        raise McpError("Only staged proof can be requested")
+    limits = {
+        "max_callers_per_file": 8,
+        "max_recall_items": 5,
+        "max_mutants": 12,
+        "timeout_s": 45,
+    }
+    for key in args.keys() & limits.keys():
+        if (
+            type(args[key]) is not int
+            or not (0 if brief else 1) <= args[key] <= limits[key]
+        ):
+            raise McpError(f"Invalid {key}")
+    if brief:
+        paths = _changed_paths({"changed_paths": args.pop("target_paths", None)})
+        if len(paths) > 8:
+            raise McpError("Choose up to eight target files")
+        brief_fn = import_module(".mcp_replay", __package__).factory_preflight_brief
+        return brief_fn(root, paths, **args)
+    proof_fn = import_module(".adoption", __package__).factory_run_mutant_proof
+    return proof_fn(root, **args)
+
+
 _TOOL_HANDLERS: dict[str, Any] = {
     "verify_claim": _verify_claim_tool,
     "factory.status": _client_status,
@@ -2823,6 +2859,8 @@ _TOOL_HANDLERS: dict[str, Any] = {
     "factory.jetbrains_handshake_status": _jetbrains_handshake_status,
     "factory.share_report": _share_report,
     "factory.context_brief": _context_brief,
+    "factory_preflight_brief": partial(_local_proof_tool, brief=True),
+    "factory_run_mutant_proof": partial(_local_proof_tool, brief=False),
 }
 
 
@@ -3158,6 +3196,8 @@ def _antigravity_tool_name(name: str) -> str:
 
 
 def _canonical_tool_name(name: object) -> object:
+    if name in ("factory_preflight_brief", "factory_run_mutant_proof"):
+        return name
     if isinstance(name, str) and name.startswith("factory_"):
         return "factory." + name[8:]
     return name

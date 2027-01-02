@@ -10,7 +10,9 @@ commands, prompts, logs, or user identifiers.
 from __future__ import annotations
 
 
+import argparse
 import ast
+from importlib.metadata import version
 import codecs
 import copy
 from collections import Counter
@@ -30,6 +32,7 @@ import zlib
 from .runtime_audit_common import _stable_read_identity
 from typing import Any
 from .e2e_proof import (
+    node_mutant_proof,
     FIRST_PROOF_MAX_COPY_BYTES,
     FIRST_PROOF_MAX_FUNCTION_LINES as FIRST_PROOF_MAX_FUNCTION_LINES,
     FIRST_PROOF_MAX_SITES as FIRST_PROOF_MAX_SITES,
@@ -2624,6 +2627,488 @@ def _first_proof_choose_site(
     return (*first_proof_apply_site(source, owner, site), owner.name, site["line"])
 
 
+def _mutant_timeout(setup):
+    if "deadline" not in setup:
+        return FIRST_PROOF_RUN_TIMEOUT_SECONDS
+    remaining = int(setup["deadline"] - time.monotonic())
+    if remaining < 1:
+        raise TimeoutError("Mutant proof budget expired")
+    return remaining
+
+
+def _mutant_diff(root, staged, deadline):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "--no-pager", *args],
+            cwd=root,
+            timeout=_mutant_timeout({"deadline": deadline}),
+            stderr=subprocess.DEVNULL,
+        ).decode("utf-8")
+
+    if Path(git("rev-parse", "--show-toplevel").strip()).resolve() != root:
+        raise ValueError("Expected repository root")
+    scope = "--cached" if staged else "HEAD"
+    diff = git(
+        "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0", scope, "--"
+    )
+    changed = _first_proof_parse_diff(diff)
+    paths = git("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", scope)
+    if set(paths.split("\0")[:-1]) != changed.keys():
+        raise ValueError("Deleted, binary, or omitted changes in proof scope")
+    if staged:
+        _mutant_staged_inventory(git, root)
+    return changed, diff
+
+
+def _mutant_staged_inventory(git, root):
+    if git("diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z"):
+        raise ValueError("Stage or restore all unstaged edits before testing")
+    if git("ls-files", "--others", "--exclude-standard", "-z"):
+        raise ValueError("Untracked files would enter the staged test snapshot")
+    for entry in git("ls-files", "--stage", "-z").split("\0")[:-1]:
+        header, path = entry.split("\t", 1)
+        mode, _, stage = header.split()
+        if mode not in {"100644", "100755"} or stage != "0":
+            raise ValueError("Unsupported staged file mode or unresolved conflict")
+        if not (root / path).is_file() or set(Path(path).parts) & FIRST_PROOF_SKIP_DIRS:
+            raise ValueError("Staged path missing from proof snapshot")
+
+
+def _mutant_snapshot(root, request, deadline):
+    digest = sha256(_proof_cache_salt({}))
+    digest.update(repr((str(root), request)).encode())
+    total = 0
+    for folder, dirs, names in os.walk(root, onerror=_mutant_walk_error):
+        _mutant_timeout({"deadline": deadline})
+        dirs[:] = sorted(set(dirs) - FIRST_PROOF_SKIP_DIRS)
+        for name in sorted(names):
+            if name.endswith(".pyc"):
+                continue
+            path = Path(folder) / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("Unsupported file in proof scope")
+            total += path.stat().st_size
+            if total > FIRST_PROOF_MAX_COPY_BYTES:
+                raise ValueError("Proof scope exceeds First Proof copy budget")
+            digest.update(
+                repr(
+                    (
+                        path.relative_to(root).as_posix(),
+                        sha256(path.read_bytes()).hexdigest(),
+                    )
+                ).encode()
+            )
+    return digest.hexdigest()
+
+
+def _mutant_runner_identity(changed):
+    if any(
+        path.endswith((".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"))
+        for path in changed
+    ):
+        executable = shutil.which("node")
+        if not executable:
+            raise ValueError("Node runner unavailable")
+        path = Path(executable).resolve()
+        return ("node_test", str(path), path.stat().st_size, path.stat().st_mtime_ns)
+    return ("pytest", sys.executable, sys.version, version("pytest"))
+
+
+def _mutant_cached_result(digest, runner, limit):
+    entry = _proof_cache_read(digest)
+    if not entry:
+        return None
+    packet = entry["facts"]
+    if not isinstance(packet, dict) or not isinstance(packet.get("result"), dict):
+        raise ValueError("Malformed mutant proof cache")
+    result = packet["result"]
+    if packet.get("sha256") != _sha([digest, result]):
+        raise ValueError("Mutant evidence digest mismatch")
+    _mutant_validate(result, runner, limit)
+    return result
+
+
+def _mutant_validate(result, runner, limit):
+    tested, killed, survived = (
+        result.get(key)
+        for key in ("mutants_tested", "mutants_killed", "mutants_survived")
+    )
+    if any(
+        type(value) is not int or not 0 <= value <= limit
+        for value in (tested, killed, survived)
+    ):
+        raise ValueError("Invalid mutant evidence counters")
+    rows = result.get("surviving_mutants")
+    if (
+        not isinstance(rows, list)
+        or len(rows) != survived
+        or tested != killed + survived
+    ):
+        raise ValueError("Inconsistent mutant evidence counters")
+    if result.get("runner") != runner:
+        raise ValueError("Mutant proof runner mismatch")
+    status = result.get("status")
+    uncovered = result.get("uncovered_functions")
+    if (
+        status == "UNCOVERED_CHANGED_FUNCTION"
+        and isinstance(uncovered, list)
+        and uncovered
+    ):
+        return
+    expected = "SURVIVING_MUTANTS" if survived else "PROVEN"
+    if status != expected or not tested or uncovered:
+        raise ValueError("Invalid mutant evidence status")
+
+
+def _mutant_walk_error(error):
+    raise error
+
+
+def _mutant_tests(root, changed, candidates):
+    from .import_context import import_source_choices
+
+    direct = _first_proof_candidates_for_lines(root, changed)
+    tests = {row["nodeid"]: row for row in direct}
+    files, survey = _first_proof_inventory(root, changed=changed)
+    if survey["omitted_python_files"] or survey["unreadable_directories"]:
+        raise ValueError("Incomplete test inventory")
+    for path in files:
+        rel = path.relative_to(root).as_posix()
+        if not rel.startswith("tests/test_"):
+            continue
+        if _mutant_importer(root, path, changed, import_source_choices):
+            tests.setdefault(rel, {"base": ".", "nodeid_in_base": rel, "nodeid": rel})
+    for test in candidates:
+        path = test.split("::", 1)[0]
+        if (
+            not re.fullmatch(r"[\w./-]+\.py(?:::\w+)*", test)
+            or not (root / path).resolve().is_relative_to(root)
+            or not (root / path).is_file()
+        ):
+            raise ValueError("Expected a local pytest file or node id")
+        tests.setdefault(test, {"base": ".", "nodeid_in_base": test, "nodeid": test})
+    return tests
+
+
+def _mutant_importer(root, path, changed, choices):
+    for node in ast.walk(ast.parse(path.read_bytes())):
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        for alias in node.names:
+            module = alias.name if isinstance(node, ast.Import) else node.module
+            for source, _ in choices(root, path, node, module, alias.name):
+                if (
+                    source.is_relative_to(root)
+                    and source.relative_to(root).as_posix() in changed
+                ):
+                    return True
+    return False
+
+
+def _mutant_sources(root, changed):
+    cache = {}
+    for path, lines in changed.items():
+        tree = ast.parse((root / path).read_bytes())
+        pending = set(lines)
+        for node in tree.body:
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            touched = lines.intersection(range(node.lineno, node.end_lineno + 1))
+            if not touched:
+                continue
+            target = _first_proof_function(root / path, node.name, cache)
+            if not target or target[0].lineno != node.lineno:
+                raise ValueError(f"Unsupported mutation target {path}:{node.name}")
+            func, sites = target
+            pending -= touched
+            yield path, func, [site for site in sites if site["kind"] != 2]
+        if pending:
+            raise ValueError(f"Changed lines outside supported functions in {path}")
+
+
+def _mutant_trial(dest, setup, candidate, index, mutated):
+    target = setup["broken"] / candidate["module_file"]
+    original = target.read_bytes()
+    target.write_text(mutated, encoding="utf-8")
+    try:
+        result, _ = _first_proof_pair(dest, dest, setup, index, candidate)
+    finally:
+        target.write_bytes(original)
+    if result["outcome"] not in {"caught", "hollow"}:
+        raise ValueError(result["outcome"])
+    return result["outcome"] == "caught"
+
+
+def _mutant_row(path, func, site, before, after, tests):
+    line = site["line"]
+    node = list(ast.walk(func))[site["index"]]
+    membership = isinstance(node, ast.Compare) and isinstance(
+        node.ops[0], (ast.In, ast.NotIn)
+    )
+    identity = (path, func.name, line, site["index"], before, after)
+    return {
+        "mutant_id": "mut_" + sha256(repr(identity).encode()).hexdigest()[:16],
+        "file": path,
+        "function": func.name,
+        "line": line,
+        "operator": "invert_membership"
+        if membership
+        else ("flip_comparison", "flip_boolean", "return_none", "change_return")[
+            site["kind"]
+        ],
+        "original_code": before,
+        "mutated_code": after,
+        "tests_executed_and_still_passed": sorted(tests),
+        "action_hint": "Assert both membership outcomes."
+        if membership
+        else "Assert the changed expression's observable result.",
+        "priority": "HIGH" if site["kind"] < 2 else "MEDIUM",
+    }
+
+
+def _mutant_coverage(root, dest, setup, path, tests):
+    coverage = {}
+    for test, candidate in tests.items():
+        if candidate.get("module_file", path) != path:
+            continue
+        candidate = {**candidate, "module_file": path}
+        outcome, lines = _first_proof_trace(root, dest, setup, len(coverage), candidate)
+        if outcome and outcome != "function_not_exercised":
+            raise ValueError(outcome)
+        coverage[test] = (candidate, lines)
+    return coverage
+
+
+def _mutant_run(root, dest, setup, changed, tests, limit, result):
+    coverage = {}
+    uncovered = []
+    for path, func, sites in _mutant_sources(setup["original"], changed):
+        if path not in coverage:
+            coverage[path] = _mutant_coverage(root, dest, setup, path, tests)
+        traces = coverage[path]
+        touched = changed[path] & set(range(func.lineno, func.end_lineno + 1))
+        executed = set().union(*(lines for _, lines in traces.values()))
+        if not touched & executed or touched - executed - {func.lineno}:
+            uncovered.append(f"{path}:{func.name}")
+            continue
+        selected = [site for site in sites if site["line"] in executed]
+        if not selected or any(
+            site["line"] not in executed for site in sites if site["line"] in touched
+        ):
+            raise ValueError(f"No executed semantic mutation in {path}:{func.name}")
+        for site in selected:
+            if result["mutants_tested"] >= limit:
+                raise ValueError(
+                    "Mutation budget exhausted before all sites were proven"
+                )
+            _mutant_site(dest, setup, result, path, func, site, traces)
+    if uncovered:
+        result.update(
+            status="UNCOVERED_CHANGED_FUNCTION", uncovered_functions=uncovered
+        )
+    elif not result["mutants_tested"]:
+        raise ValueError("No changed Python functions")
+    elif result["mutants_survived"]:
+        result["status"] = "SURVIVING_MUTANTS"
+    else:
+        result["status"] = "PROVEN"
+
+
+def _mutant_site(dest, setup, result, path, func, site, traces):
+    source = (setup["original"] / path).read_text(encoding="utf-8")
+    before, after, mutated = first_proof_apply_site(source, func, site)
+    passed = []
+    for test, (candidate, lines) in traces.items():
+        if site["line"] not in lines:
+            continue
+        index = result["mutants_tested"] * len(traces) + len(passed)
+        if _mutant_trial(dest, setup, candidate, index, mutated):
+            result["mutants_killed"] += 1
+            break
+        passed.append(test)
+    else:
+        result["mutants_survived"] += 1
+        result["surviving_mutants"].append(
+            _mutant_row(path, func, site, before, after, passed)
+        )
+    result["mutants_tested"] += 1
+
+
+def _mutant_python(root, changed, limit, deadline, candidates, result):
+    tests = _mutant_tests(root, changed, candidates)
+    with TemporaryDirectory(prefix="factory-mutant-") as temp:
+        dest = Path(temp)
+        setup = {
+            "python": sys.executable,
+            "runner": dest / "first_proof_runner.py",
+            "run_id": "mutant-proof",
+            "original": dest / "original",
+            "broken": dest / "broken",
+            "deadline": deadline,
+        }
+        setup["runner"].write_text(FIRST_PROOF_RUNNER, encoding="utf-8")
+        _first_proof_copy(root, setup["original"])
+        _first_proof_copy(setup["original"], setup["broken"])
+        _mutant_run(root, dest, setup, changed, tests, limit, result)
+
+
+def _mutant_dispatch(root, changed, limit, deadline, candidates, result):
+    node = {
+        path: lines
+        for path, lines in changed.items()
+        if path.endswith((".js", ".ts", ".mjs", ".cjs", ".mts", ".cts", ".jsx", ".tsx"))
+    }
+    python = {path: lines for path, lines in changed.items() if path.endswith(".py")}
+    if changed.keys() - node.keys() - python.keys():
+        raise ValueError("Unsupported changed file type")
+    for path in python:
+        ast.parse((root / path).read_bytes())
+    node = {
+        path: lines
+        for path, lines in node.items()
+        if not Path(path).stem.endswith((".test", ".spec"))
+    }
+    explicit = {test.partition("::")[0] for test in candidates}
+    python = {
+        path: lines
+        for path, lines in python.items()
+        if "tests" not in Path(path).parts
+        and not Path(path).name.startswith("test_")
+        and path not in explicit
+    }
+    if node and python:
+        raise ValueError("Run separate Python and Node proof scopes")
+    if node:
+        result.update(node_mutant_proof(root, node, limit, deadline, candidates))
+    else:
+        _mutant_python(root, python, limit, deadline, candidates, result)
+    result["surviving_mutants"].sort(key=lambda row: row["priority"])
+
+
+def factory_run_mutant_proof(
+    root,
+    staged_only=True,
+    max_mutants=12,
+    timeout_s=45,
+    candidate_tests=(),
+    *,
+    trusted=False,
+):
+    """Read current user-local evidence, or run trusted tests on disposable copies."""
+    result = {
+        "status": "RUNNER_ERROR",
+        "runner": "pytest",
+        "mutants_tested": 0,
+        "mutants_killed": 0,
+        "mutants_survived": 0,
+        "surviving_mutants": [],
+    }
+    try:
+        if (
+            type(staged_only) is not bool
+            or type(max_mutants) is not int
+            or not 1 <= max_mutants <= 12
+        ):
+            raise ValueError("Expected staged_only boolean and max_mutants in 1..12")
+        if type(timeout_s) is not int or not 1 <= timeout_s <= 45:
+            raise ValueError("Expected timeout_s in 1..45")
+        deadline = time.monotonic() + timeout_s
+        root = Path(root).resolve(strict=True)
+        candidates = tuple(candidate_tests)
+        changed, diff = _mutant_diff(root, staged_only, deadline)
+        runner = _mutant_runner_identity(changed)
+        request = (staged_only, max_mutants, timeout_s, candidates, diff, runner)
+        digest = _mutant_snapshot(root, request, deadline)
+        folder = _proof_cache_dir()
+        cacheable = folder is not None and not folder.resolve().is_relative_to(root)
+        if trusted is not True:
+            cached = (
+                _mutant_cached_result(digest, runner[0], max_mutants)
+                if cacheable
+                else None
+            )
+            if cached:
+                return cached
+            raise ValueError(
+                "No current local evidence. Run python -m factoryline.adoption "
+                "--trusted-local-tests ROOT with matching options after reviewing "
+                "the tests."
+            )
+        _mutant_dispatch(root, changed, max_mutants, deadline, candidates, result)
+        if (
+            _mutant_snapshot(root, request, deadline) != digest
+            or _mutant_diff(root, staged_only, deadline)[1] != diff
+        ):
+            raise ValueError("Proof inputs changed during execution")
+        _mutant_validate(result, runner[0], max_mutants)
+        if cacheable:
+            packet = {"result": result, "sha256": _sha([digest, result])}
+            _proof_cache_flush({_CACHE_DIRTY: {digest: packet}})
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        SyntaxError,
+        subprocess.SubprocessError,
+        AdoptionError,
+        E2EProofError,
+        ImportError,
+    ) as exc:
+        result.update(status="RUNNER_ERROR", error=str(exc))
+    return result
+
+
+def mutant_repair_guard(rounds, *, passing_counts=()):
+    """Evaluate consecutive proof responses without running or editing tests."""
+    if not rounds:
+        return {"action": "continue"}
+    if passing_counts and passing_counts[-1] < passing_counts[0]:
+        return {"action": "stop", "reason": "Passing test count dropped from baseline"}
+    current = rounds[-1]
+    if current["status"] != "SURVIVING_MUTANTS":
+        return {"action": "stop", "status": current["status"]}
+    if len(rounds) > 1:
+        previous = {row["mutant_id"] for row in rounds[-2]["surviving_mutants"]}
+        repeated = sorted(
+            previous & {row["mutant_id"] for row in current["surviving_mutants"]}
+        )
+        if repeated:
+            return {
+                "action": "stop",
+                "sudhi": {
+                    "mutant_ids": repeated,
+                    "round": len(rounds),
+                    "decision": (
+                        "Is the mutant equivalent or untestable, "
+                        "or does the code require refactoring?"
+                    ),
+                },
+            }
+    if len(rounds) >= 3:
+        return {"action": "stop", "reason": "Three repair rounds reached"}
+    return {"action": "continue"}
+
+
+def _mutant_cli():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--trusted-local-tests", required=True, type=Path)
+    parser.add_argument("--candidate-tests", nargs="+", default=())
+    parser.add_argument("--worktree", action="store_true")
+    parser.add_argument("--max-mutants", type=int, default=12)
+    parser.add_argument("--timeout-s", type=int, default=45)
+    args = parser.parse_args()
+    report = factory_run_mutant_proof(
+        args.trusted_local_tests,
+        not args.worktree,
+        args.max_mutants,
+        args.timeout_s,
+        args.candidate_tests,
+        trusted=True,
+    )
+    print(json.dumps(report))
+    return int(report["status"] != "PROVEN")
+
+
 def _first_proof_trace(
     workspace: Path,
     destination: Path,
@@ -2635,10 +3120,19 @@ def _first_proof_trace(
     facts = run_supervised_command(
         _first_proof_argv(setup, candidate, setup["original"], marker_path, "trace"),
         cwd=workspace,
-        timeout_seconds=FIRST_PROOF_RUN_TIMEOUT_SECONDS,
+        timeout_seconds=_mutant_timeout(setup),
     )
     marker = _first_proof_marker(marker_path)
     executed = set(marker.get("lines", [])) if marker else set()
+    if (
+        setup.get("deadline")
+        and not facts["timed_out"]
+        and facts["exit_code"] == FIRST_PROOF_NOT_LOADED_EXIT
+        and marker
+        and marker.get("exit") == 0
+        and not marker.get("loaded")
+    ):
+        return "function_not_exercised", set()
     return _first_proof_trace_outcome(facts, marker), executed
 
 
@@ -2658,7 +3152,7 @@ def _first_proof_pair(
         "id": f"{setup['run_id']}-{index}",
         "approval": {"state": "approved", "approved_by": "local-first-proof-user"},
         "working_directory": ".",
-        "timeout_seconds": FIRST_PROOF_RUN_TIMEOUT_SECONDS,
+        "timeout_seconds": _mutant_timeout(setup),
         "network_egress": "not_granted",
         "positive": {
             "argv": _first_proof_argv(
@@ -3924,3 +4418,7 @@ def safe_fix_source(source: str, findings: list[dict]) -> tuple[str, list[dict]]
     from .repair_loop import safe_fix_source as reviewed_fix_source
 
     return reviewed_fix_source(source, findings)
+
+
+if __name__ == "__main__":
+    raise SystemExit(_mutant_cli())

@@ -1805,6 +1805,37 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
         "Return one ultra-compressed (<2 KB) workspace briefing combining audit blockers, open failures, discovered dependency manifests, and the single next safe action for high-velocity AI agent threads. Read-only.",
         None,
     ),
+    (
+        "factory_preflight_brief",
+        "Read bounded project rules, direct callers and relevant tests before editing.",
+        _obj(
+            {
+                "root": _opt_str(512),
+                "target_paths": {
+                    "type": "array",
+                    "items": _opt_str(512),
+                    "minItems": 1,
+                    "maxItems": 8,
+                },
+                "max_callers_per_file": {"type": "integer", "minimum": 0, "maximum": 8},
+                "max_recall_items": {"type": "integer", "minimum": 0, "maximum": 5},
+            },
+            required=["target_paths"],
+        ),
+    ),
+    (
+        "factory_run_mutant_proof",
+        "Read current local mutation proof or return the required trusted CLI step. "
+        "Never executes project code over MCP.",
+        _obj(
+            {
+                "root": _opt_str(512),
+                "staged_only": {"type": "boolean", "const": True},
+                "max_mutants": {"type": "integer", "minimum": 1, "maximum": 12},
+                "timeout_s": {"type": "integer", "minimum": 1, "maximum": 45},
+            }
+        ),
+    ),
 )
 
 
