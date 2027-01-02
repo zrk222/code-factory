@@ -7894,6 +7894,9 @@ def test_live_meter_tracks_json_checks_without_waiting_for_host_tokens(
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    # A wrapping Live process owns a different session from this fixture.
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
     monkeypatch.setenv(variable, "test-meter")
     monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
     monkeypatch.setattr(telemetry, "_cached_tokenizer", lambda: len)
@@ -8058,6 +8061,8 @@ def test_live_meter_byte_fallback_recovers_across_tabs(
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
     monkeypatch.setenv(variable, "fallback-test")
     app = live.client_app(host)
     monkeypatch.setenv("FACTORY_LIVE_APP", app)
@@ -17559,6 +17564,8 @@ def test_live_workspace_meter_survives_readonly_shared_store(tmp_path, monkeypat
     from factoryline import live_activity as live, savings, telemetry
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
     monkeypatch.setenv("CODEX_THREAD_ID", "meter-resume")
     monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
     monkeypatch.setattr(telemetry, "_cached_tokenizer", lambda: len)
@@ -17829,6 +17836,113 @@ def test_gallery_batch_requires_every_script_and_shell(tmp_path, monkeypatch):
     current["gallery.html"] = good
     old.pop("live.html")
     assert check() == [".html"] and "document_checks" not in row
+
+
+def test_live_stream_resync_after_stalled_reader(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import live_activity as live
+
+    stop = threading.Event()
+    observed = []
+    state = {"count": 0, "verdict": "RUNNING", "saved_tokens": 0}
+
+    def snapshot(root, *, context):
+        assert root == tmp_path and context is False
+        return json.dumps(state).encode(), f'"{state["count"]:064x}"'
+
+    def flush():
+        if len(observed) == 1:
+            # Writes stall while the authoritative source advances independently.
+            for n in range(1, 10_001):
+                state.update(count=n, saved_tokens=n)
+            state.update(verdict="BLOCK")
+        else:
+            stop.set()
+
+    reader = SimpleNamespace(
+        studio_root=tmp_path,
+        server=SimpleNamespace(shutdown_event=stop),
+        _shared_snapshot=snapshot,
+        wfile=SimpleNamespace(write=observed.append, flush=flush),
+    )
+    monkeypatch.setattr(live, "wait_for_live_change", lambda gen, timeout: gen + 1)
+    live._LiveTransport._stream_frames(reader)
+    assert len(observed) == 2
+    assert json.loads(observed[-1].split(b"data: ")[1]) == {
+        "count": 10_000,
+        "saved_tokens": 10_000,
+        "verdict": "BLOCK",
+    }
+
+
+def test_live_meter_resync_is_bounded_and_keeps_zero(tmp_path):
+    with _factory_scene(tmp_path, width=456, height=686) as (page, _):
+        result = page.evaluate("""() => {
+          const clock=Date.now;
+          let time=clock();
+          Date.now=()=>time;
+          const cpu=pilotNode("cpu-value").parentElement;
+          const rate=pilotNode("output-rate");
+          const read=()=>[cpu.dataset.reading,rate.dataset.reading];
+          try {
+            drawLoad("cpu",null); paintOutputRate(null);
+            const missing=read();
+            for(let n=0;n<10000;n++) {
+              time+=1;
+              drawLoad("cpu",0);
+              paintOutputRate({age:"current",source:"codex",rate_at:time/1000,output_rate:0});
+            }
+            const current=read(), count=[loadHistory.cpu.length,rateHistory.length];
+            const zero=[pilotNode("cpu-value").textContent,rate.querySelector("b").textContent];
+            const finite=!pilotNode("rate-trace").getAttribute("points").includes("NaN");
+            time+=31000; ageLoad("cpu"); paintOutputRate(lastRate);
+            const stale=read(), retained=pilotNode("cpu-value").textContent;
+            time+=30000; ageLoad("cpu");
+            const expired=cpu.dataset.reading;
+            drawLoad("cpu",48);
+            return {missing,current,zero,count,finite,stale,retained,expired,recovered:cpu.dataset.reading};
+          } finally {Date.now=clock}
+        }""")
+        assert result == {
+            "missing": ["missing", "missing"],
+            "current": ["current", "current"],
+            "zero": ["0%", "0"],
+            "count": [31, 60],
+            "finite": True,
+            "stale": ["stale", "stale"],
+            "retained": "0%",
+            "expired": "missing",
+            "recovered": "current",
+        }
+
+
+def test_live_stream_resync_rejects_oversize_and_partial_replays(tmp_path):
+    with _factory_scene(tmp_path) as (page, _):
+        observed = page.evaluate(r"""async () => {
+          const original=window.fetch;
+          stopStream();
+          streamFailures=0;
+          const terminal={...base,operations:[{...command("check","finished"),exit_code:2}],
+            token_savings:{pairs:1,with_factory_tokens:"5",without_factory_tokens:"15",saved_tokens:"10"}};
+          const snapshot="event: frame\nid: "+"a".repeat(64)+"\ndata: "+JSON.stringify(terminal)+"\n\n";
+          const send=async payload=>{
+            window.fetch=async()=>new Response(payload,{headers:{"Content-Type":"text/event-stream"}});
+            await startStream();
+            clearTimeout(streamReconnectTimer);
+          };
+          try {
+            await send(snapshot);
+            const revision=streamRevision;
+            await send("x".repeat(4194305)+snapshot);
+            await send('data: {"operations":[]}\n\n');
+            const rejected=revision===streamRevision;
+            await send(snapshot);
+            return [rejected,streamFailures,latestLive.operations[0].exit_code,
+              latestLive.token_savings.saved_tokens,streamRevision-revision];
+          } finally {stopStream();window.fetch=original}
+        }""")
+        assert observed == [True, 4, 2, "10", 1]
 
 
 def test_live_meters_resume_without_losing_or_replaying_samples(tmp_path):

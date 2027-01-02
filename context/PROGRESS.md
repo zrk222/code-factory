@@ -1191,3 +1191,10 @@ Durable SpecLine gate receipts for focused feature work.
 - [2027-01-02 05:15] DONE cf-reliability T2 verify_pass=true receipt_seal=217d1ad5bf65bb0840f5a05d5dc125ab99937b900d9f59d884a64fe8edbc6ffc
 - [2027-01-02 05:26] DONE cf-reliability T3 verify_pass=true receipt_seal=91b11923dc1e2722eb8af05f1aa0764e8d36de0279b452154a324b8493272ceb
 - [2027-01-02 05:26] PACKET cf-reliability T4 tokens=1349 sha=ad59fc4a94226eee
+- [2027-01-02 05:34] DONE cf-reliability T1 verify_pass=true receipt_seal=08feef387e811e80d0c89afc154ff5dbecf58d603a88f59533c9b115bb10f55a
+- [2027-01-02 05:34] DONE cf-reliability T2 verify_pass=true receipt_seal=92a78ec25b5029e499324f9631fa9bc6ff19ff3926c1dbb1c1b18e10410006c6
+- [2027-01-02 05:34] VERIFY cf-reliability T4 status=FAIL verify_pass=false
+- [2027-01-02 05:36] DONE cf-reliability T4 verify_pass=true receipt_seal=696a5538018ddcac0a337cdc484b4cd123fd9786efdde74af3cc5d39d593129f
+- [2027-01-02 05:36] DONE cf-reliability T1 verify_pass=true receipt_seal=ca94308a2bbe455e8678f8e637c37b295825a42c3b807383adbf8a43a29a6a13
+- [2027-01-02 05:36] DONE cf-reliability T2 verify_pass=true receipt_seal=e568db4df9429f884b38d9d00999fde45892374d43c6576f9886c0a822851ef2
+- [2027-01-02 05:36] PACKET cf-reliability T5 tokens=1334 sha=362da138202b6b42

@@ -1825,6 +1825,10 @@
       padding:0 5px;background:#102435;color:#cdeafa;border:1px solid #496679;border-radius:4px}
     #output-rate svg {width:clamp(30px,13cqi,64px);height:14px;color:#70f3ca}
     #output-rate b {color:#70f3ca;font-variant-numeric:tabular-nums}
+    #output-rate[data-reading="stale"] svg, #game-hud .cpu-panel[data-reading="stale"] svg {display:none}
+    #output-rate[data-reading="stale"]::before, #game-hud .cpu-panel[data-reading="stale"]::after {
+      content:"Stale";font-size:11px;color:#ffcf77
+    }
     #brief-event[data-tone="saved"] {color:var(--accent)}
     #brief-event[data-tone="more"] {color:var(--warm)}
     #brief-event[data-tone="stale"] {color:var(--muted)}
@@ -4873,8 +4877,9 @@
       const value=document.querySelector("#output-rate b");
       clearTimeout(rateTimer);
       const now=Date.now(), stamp=native?.rate_at*1000, age=now-stamp, rate=native?.output_rate;
-      const recent=Number.isFinite(rate) && rate>0 && age>=0 && age<30000 &&
+      const recent=Number.isFinite(rate) && rate>=0 && age>=0 && age<30000 &&
         !paused && !failures && !document.hidden && native.age==="current";
+      value.parentElement.dataset.reading=paused?"paused":recent?"current":failures || Number.isFinite(stamp)?"stale":"missing";
       lastRate=recent?native:null;
       value.textContent=recent?rate.toLocaleString(undefined,{maximumFractionDigits:1}):"—";
       const last=rateHistory.at(-1);
@@ -4882,10 +4887,10 @@
       if (recent) {
         if (rateHistory.at(-1)?.stamp===stamp) rateHistory.pop();
         rateHistory.push({stamp,rate,source:native.source});
-        rateHistory=rateHistory.filter(sample=>now-sample.stamp<30000);
+        rateHistory=rateHistory.slice(-60).filter(sample=>now-sample.stamp<30000);
         rateTimer=setTimeout(()=>paintOutputRate(native),30000-now+rateHistory[0].stamp);
       }
-      const peak=Math.max(...rateHistory.map(sample=>sample.rate));
+      const peak=Math.max(...rateHistory.map(sample=>sample.rate)) || 1;
       const points=rateHistory.map(sample=>
         (58-(stamp-sample.stamp)/500)+","+(12-10*sample.rate/peak));
       paintTrace("rate",points);
@@ -7619,6 +7624,7 @@
       }
       loadTimes[metric]=valid?now:0;
       const value=pilotNode(metric+"-value"), panel=value.closest(".cpu-panel");
+      panel.dataset.reading=paused?"paused":valid?"current":"missing";
       value.textContent=valid?n+"%":"—";
       const pressure=!valid?"unknown":n>=92?"high":n>=80?"busy":"normal";
       panel.dataset.pressure=pressure;
@@ -7626,6 +7632,15 @@
       panel.title=(metric==="cpu"?"CPU":"Physical RAM")+" · "+(!valid?"No current reading":
         n+"% in use · last minute"+(pressure==="high"?" · High load may limit parallel scans":pressure==="busy"?" · Elevated load":""));
       paintTrace(metric,history.map(s=>(90-(now-s.stamp)*.0015)+","+(22-s.value*.2)));
+    }
+    function ageLoad(key) {
+      const age=Date.now()-loadTimes[key];
+      if (!loadHistory[key].length || age<0 || age>=60000) return drawLoad(key,null);
+      if (age<8000) return;
+      const panel=pilotNode(key+"-value").closest(".cpu-panel");
+      panel.dataset.reading="stale";
+      panel.dataset.pressure="unknown";
+      panel.title="Last reading is stale. Waiting for a fresh sample.";
     }
     const cpuVisible=()=>!paused && !document.hidden && document.documentElement.dataset.cfMode==="factory";
     let loadTimer, loadRequest;
@@ -7636,10 +7651,7 @@
       if (paused) {
         for (const key of ["cpu","ram"]) drawLoad(key,null);
       } else if (cpuVisible()) {
-        for (const key of ["cpu","ram"]) {
-          const age=Date.now()-loadTimes[key];
-          if (age<0 || age>=8000) drawLoad(key,null);
-        }
+        for (const key of ["cpu","ram"]) ageLoad(key);
         sampleLoad();
       }
     }
@@ -7660,11 +7672,10 @@
             let retry=false;
             for (const key of ["cpu","ram"]) {
               const value=sample?.[key+"_percent"];
-              const age=Date.now()-loadTimes[key];
               if (Number.isInteger(value) && value>=0 && value<=100) drawLoad(key,value);
               else {
                 retry=true;
-                if (age<0 || age>=8000) drawLoad(key,null);
+                ageLoad(key);
               }
             }
             loadTimer=setTimeout(restartLoad,retry?1000:2000);
@@ -8391,7 +8402,10 @@
       const current = () => streamController === controller && epoch === agentEpoch &&
         generation === checkGeneration && !paused && !document.hidden;
       let idle = setTimeout(() => controller.abort(), 3500);
+      let connectedAt = null;
       function confirmFrame() {
+        connectedAt ??= performance.now();
+        if (performance.now()-connectedAt >= 5000) streamFailures = 0;
         clearTimeout(idle);
         idle = setTimeout(() => controller.abort(), 5000);
         bindAgentFrame(epoch);
@@ -8415,14 +8429,17 @@
         }
         // Polling remains authoritative until a complete frame arrives.
         const reader = response.body.getReader();
-        const decoder = new TextDecoder();
+        const decoder = new TextDecoder("utf-8", {fatal:true});
+        const frameLimit = 4 * 1024 * 1024;
         let buffer = "", frameId = null;
         while (current()) {
           const {value, done} = await reader.read();
           if (done || !current() || controller.signal.aborted) break;
+          if (value.byteLength > frameLimit) throw new Error("Oversized stream read");
           buffer += decoder.decode(value, {stream: true});
           let sep;
           while ((sep = buffer.indexOf("\n\n")) !== -1) {
+            if (sep > frameLimit) throw new Error("Oversized live frame");
             const chunk = buffer.slice(0, sep);
             buffer = buffer.slice(sep + 2);
             if (confirmsFrame(chunk, frameId)) {
@@ -8437,9 +8454,9 @@
             if (!dataLines.length) continue;
             try {
               const frame = JSON.parse(dataLines.join("\n"));
+              if (!Array.isArray(frame?.operations) || !frame.active_by_brick) throw new Error("Missing snapshot");
               if (current()) {
                 paintConnected(frame);
-                streamFailures = 0;
                 frameId = chunk.match(/^event: frame\nid: ([a-f0-9]{64})\n/)?.[1];
                 ++streamRevision;
                 setStreamState(true);
@@ -8449,6 +8466,7 @@
               }
             } catch { throw new Error("Invalid live frame"); }
           }
+          if (buffer.length > frameLimit) throw new Error("Unterminated live frame");
         }
       } catch {
         // Fall back silently to adaptive polling.
