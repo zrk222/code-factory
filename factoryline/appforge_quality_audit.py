@@ -14,6 +14,7 @@ from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 from .contract import write_atomic_json
 
 from datetime import datetime
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 import base64
@@ -961,3 +962,26 @@ def _launch_verdict(blockers, warnings, partial):
         noun = "thing" if len(warnings) == 1 else "things"
         return "review", f"Almost ready — {len(warnings)} {noun} to review"
     return "ready", "Ready to launch"
+
+
+def run_store_preflight(
+    root: Path | str,
+    platform: str = "both",
+    artifact_path: Path | str | None = None,
+    category: str = "app",
+    vitals_json: Path | str | None = None,
+    rules_path: Path | str | None = None,
+    as_of_date: str | None = None,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Run the offline store checks through the AppForge companion."""
+    return import_module("appforge.preflight").run_store_preflight(
+        root,
+        platform=platform,
+        artifact_path=artifact_path,
+        category=category,
+        vitals_json=vitals_json,
+        rules_path=rules_path,
+        as_of_date=as_of_date,
+        strict=strict,
+    )

@@ -1,0 +1,389 @@
+{
+  "schema_version": "1",
+  "rules_version": "2027.01",
+  "ai_sdks": {
+    "on_device_exclusions": [
+      "CoreML",
+      "FoundationModels",
+      "CreateML",
+      "MLKitOnDevice"
+    ],
+    "ios": [
+      {
+        "provider": "OpenAI",
+        "dependency_markers": [
+          "OpenAI",
+          "MacPaw/OpenAI",
+          "openai-swift",
+          "SwiftOpenAI"
+        ],
+        "hosts": [
+          "api.openai.com"
+        ]
+      },
+      {
+        "provider": "Anthropic",
+        "dependency_markers": [
+          "SwiftAnthropic",
+          "AnthropicSwift",
+          "anthropic-sdk-swift",
+          "Anthropic"
+        ],
+        "hosts": [
+          "api.anthropic.com"
+        ]
+      },
+      {
+        "provider": "Google",
+        "dependency_markers": [
+          "GoogleGenerativeAI",
+          "FirebaseVertexAI",
+          "VertexAI"
+        ],
+        "hosts": [
+          "generativelanguage.googleapis.com",
+          "aiplatform.googleapis.com"
+        ]
+      },
+      {
+        "provider": "ElevenLabs",
+        "dependency_markers": [
+          "ElevenLabsSDK",
+          "ElevenLabsSwift",
+          "ElevenLabs"
+        ],
+        "hosts": [
+          "api.elevenlabs.io"
+        ]
+      }
+    ],
+    "android": [
+      {
+        "provider": "OpenAI",
+        "dependency_markers": [
+          "com.aallam.openai",
+          "com.openai:openai-java",
+          "openai-kotlin"
+        ],
+        "hosts": [
+          "api.openai.com"
+        ]
+      },
+      {
+        "provider": "Anthropic",
+        "dependency_markers": [
+          "com.anthropic",
+          "anthropic-java"
+        ],
+        "hosts": [
+          "api.anthropic.com"
+        ]
+      },
+      {
+        "provider": "Google",
+        "dependency_markers": [
+          "com.google.ai.client.generativeai",
+          "firebase-vertexai",
+          "com.google.genai"
+        ],
+        "hosts": [
+          "generativelanguage.googleapis.com",
+          "aiplatform.googleapis.com"
+        ]
+      },
+      {
+        "provider": "ElevenLabs",
+        "dependency_markers": [
+          "io.elevenlabs",
+          "elevenlabs-android"
+        ],
+        "hosts": [
+          "api.elevenlabs.io"
+        ]
+      }
+    ]
+  },
+  "apple_5_1_2_i": {
+    "consent_gate_patterns": [
+      "(?:aiConsentGranted|hasAcceptedAIConsent|ai_data_consent|consentGiven|aiConsent|hasAIConsent)"
+    ],
+    "disclosure_data_terms": [
+      "prompt",
+      "message",
+      "data",
+      "audio",
+      "text",
+      "photo",
+      "image",
+      "recording",
+      "voice",
+      "conversation"
+    ],
+    "revocation_patterns": [
+      "\\b(?:revoke|withdraw|reset|disable)\\w*\\s*\\([^)]*\\)\\s*\\{[^}]*"
+    ],
+    "enforcement_date": "2025-11-13",
+    "request_pattern": "(?:\\b(?:send|ask|request|callAI|upload|generate|dispatch|complete|submit|chat)\\w*|messages\\.create|URLSession\\.\\w+\\.data)\\s*\\("
+  },
+  "privacy_manifest_sdks": {
+    "FirebaseAnalytics": {
+      "required_data_types": [
+        "NSPrivacyCollectedDataTypeProductInteraction",
+        "NSPrivacyCollectedDataTypeDeviceID"
+      ],
+      "tracks": true,
+      "aliases": [
+        "Firebase/Analytics"
+      ]
+    },
+    "FirebaseCrashlytics": {
+      "required_data_types": [
+        "NSPrivacyCollectedDataTypeCrashData"
+      ],
+      "tracks": false,
+      "aliases": [
+        "Firebase/Crashlytics"
+      ]
+    },
+    "Mixpanel": {
+      "required_data_types": [
+        "NSPrivacyCollectedDataTypeProductInteraction"
+      ],
+      "tracks": true,
+      "aliases": [
+        "mixpanel-swift"
+      ]
+    },
+    "Adjust": {
+      "required_data_types": [
+        "NSPrivacyCollectedDataTypeDeviceID",
+        "NSPrivacyCollectedDataTypeAdvertisingData"
+      ],
+      "tracks": true
+    }
+  },
+  "required_reason_api_patterns": {
+    "NSPrivacyAccessedAPICategoryUserDefaults": [
+      "\\bUserDefaults\\b",
+      "\\bNSUserDefaults\\b"
+    ],
+    "NSPrivacyAccessedAPICategoryFileTimestamp": [
+      "\\bcreationDateKey\\b",
+      "\\bcontentModificationDateKey\\b",
+      "\\bNSFileCreationDate\\b",
+      "\\bNSFileModificationDate\\b",
+      "\\bgetattrlist\\b",
+      "\\bstat\\s*\\("
+    ],
+    "NSPrivacyAccessedAPICategoryDiskSpace": [
+      "\\bvolumeAvailableCapacityKey\\b",
+      "\\bvolumeTotalCapacityKey\\b",
+      "\\bNSFileSystemFreeSize\\b",
+      "\\bstatfs\\b"
+    ],
+    "NSPrivacyAccessedAPICategorySystemBootTime": [
+      "\\bsystemUptime\\b",
+      "\\bmach_absolute_time\\b",
+      "\\bKERN_BOOTTIME\\b"
+    ],
+    "NSPrivacyAccessedAPICategoryActiveKeyboards": [
+      "\\bactiveInputModes\\b"
+    ]
+  },
+  "google_play_api_floors": {
+    "form_factors": {
+      "mobile": {
+        "min_target_sdk": 36,
+        "upcoming_target_sdk": 37,
+        "enforcement_date": "2027-08-31",
+        "warn_window_days": 240
+      },
+      "tablet": {
+        "min_target_sdk": 36,
+        "upcoming_target_sdk": 37,
+        "enforcement_date": "2027-08-31",
+        "warn_window_days": 240
+      },
+      "auto": {
+        "min_target_sdk": 36,
+        "upcoming_target_sdk": 37,
+        "enforcement_date": "2027-08-31",
+        "warn_window_days": 240
+      },
+      "wear": {
+        "min_target_sdk": 35,
+        "upcoming_target_sdk": null,
+        "enforcement_date": null,
+        "warn_window_days": 0
+      },
+      "automotive": {
+        "min_target_sdk": 35,
+        "upcoming_target_sdk": null,
+        "enforcement_date": null,
+        "warn_window_days": 0
+      },
+      "tv": {
+        "min_target_sdk": 34,
+        "upcoming_target_sdk": null,
+        "enforcement_date": null,
+        "warn_window_days": 0
+      },
+      "xr": {
+        "min_target_sdk": 34,
+        "upcoming_target_sdk": null,
+        "enforcement_date": null,
+        "warn_window_days": 0
+      }
+    },
+    "api36_large_screen_locks": [
+      "screenOrientation",
+      "resizeableActivity=\"false\"",
+      "minAspectRatio",
+      "maxAspectRatio"
+    ],
+    "api37_removed_opt_outs": [
+      "PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY",
+      "resizeableActivity=\"false\""
+    ],
+    "enforced_since": "2026-08-31",
+    "form_factor_features": {
+      "wear": "android.hardware.type.watch",
+      "automotive": "android.hardware.type.automotive",
+      "tv": "android.software.leanback",
+      "xr": "android.software.xr"
+    },
+    "future_policy": "Local readiness target. Confirm the deadline with Google Play."
+  },
+  "ai_content_reporting": {
+    "output_flow_patterns": [
+      "generateContent",
+      "chat\\.completions",
+      "messages\\.create",
+      "AIResponse",
+      "GeneratedMessage",
+      "AssistantMessage",
+      "StreamResponse"
+    ],
+    "in_app_report_patterns": [
+      "reportAIContent",
+      "flagGeneratedContent",
+      "submitContentReport",
+      "reportContent",
+      "flagContent",
+      "ContentReportSheet",
+      "ReportAbuseDialog"
+    ],
+    "external_only_patterns": [
+      "mailto:",
+      "ACTION_SENDTO",
+      "UIApplication\\.shared\\.open\\(",
+      "Intent\\.ACTION_VIEW"
+    ],
+    "ios_block_filter_patterns": [
+      "blockUser",
+      "blockContent",
+      "contentFilter",
+      "muteOutput",
+      "hideMessage",
+      "reportAndBlock"
+    ]
+  },
+  "google_play_feb_2027": {
+    "page_size_16kb": {
+      "enforcement_date": "2027-02-01",
+      "warn_window_days": 60,
+      "min_agp": "8.5.1",
+      "min_ndk_major": 28,
+      "required_p_align": 16384,
+      "abis": [
+        "arm64-v8a",
+        "x86_64"
+      ]
+    },
+    "dex_optimization": {
+      "enforcement_date": "2027-02-15",
+      "warn_window_days": 60,
+      "max_bytes_by_category": {
+        "app": 10485760,
+        "game": 52428800
+      },
+      "min_vitals_score": 25,
+      "forbidden_proguard_flags": [
+        "-dontobfuscate",
+        "-dontoptimize",
+        "-dontshrink"
+      ],
+      "vitals_score_fields": [
+        "dex_optimization_score",
+        "dex_shrinking_score",
+        "dex_obfuscation_score"
+      ]
+    },
+    "memory_hygiene": {
+      "enforcement_date": "2027-02-15",
+      "warn_window_days": 60,
+      "bounded_loader_patterns": [
+        "onTrimMemory",
+        "ComponentCallbacks2",
+        "Glide",
+        "Coil",
+        "Fresco",
+        "LruCache"
+      ],
+      "bitmap_p90_mb_by_state": {
+        "background": 200,
+        "services": 200,
+        "cached": 400
+      },
+      "rss_swap_8gb_mb_by_state": {
+        "foreground": 2250,
+        "background": 1500
+      }
+    }
+  },
+  "required_reason_codes": {
+    "UserDefaults": [
+      "CA92.1",
+      "1C8F.1",
+      "C56D.1",
+      "AC6B.1"
+    ],
+    "FileTimestamp": [
+      "DDA9.1",
+      "C617.1",
+      "3B52.1",
+      "0A2A.1"
+    ],
+    "DiskSpace": [
+      "E174.1",
+      "85F4.1",
+      "7D9E.1",
+      "B728.1"
+    ],
+    "SystemBootTime": [
+      "35F9.1",
+      "8FFB.1",
+      "3D61.1"
+    ],
+    "ActiveKeyboards": [
+      "3EC4.1",
+      "54BD.1"
+    ]
+  },
+  "citations": {
+    "APPLE_": "App Review Guidelines 5.1.2(i) and local consent controls",
+    "IOS_": "Apple privacy manifests and local SDK expectations",
+    "PLAY_TARGET_SDK_37": "AppForge API 37 planning policy",
+    "PLAY_TARGET_": "Google Play target API levels",
+    "PLAY_API": "Android large-screen compatibility guidance",
+    "STORE_": "Google Play AI-generated content or Apple 1.2 and local moderation controls",
+    "PLAY_": "Play technical quality and AppForge build policy"
+  },
+  "check_kinds": [
+    "apple_ai_consent",
+    "ios_privacy_manifest",
+    "google_play_api",
+    "ai_content_reporting",
+    "google_play_feb_2027"
+  ]
+}

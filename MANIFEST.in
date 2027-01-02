@@ -14,6 +14,8 @@ recursive-include editors *.md *.svg
 recursive-include plugins *
 recursive-include factoryline/builtin_packs *
 recursive-include factoryline/data *.json
+recursive-include appforge *.py
+include appforge/rules/*.json
 recursive-include deploy/deep-adapters/profiles *.json
 include deploy/deep-adapters/README.md
 include deploy/deep-adapters/tests/blade-runtime/composer.json deploy/deep-adapters/tests/blade-runtime/composer.lock deploy/deep-adapters/tests/blade-runtime/verify-blade-runtime.php

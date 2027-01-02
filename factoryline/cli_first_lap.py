@@ -1291,18 +1291,26 @@ def _mission_check(root, feature, report, ui, run_id=None):
     return not ok
 
 
-def _daily_mobile_path(path: str) -> bool:
-    parts = path.casefold().split("/")
-    directories = parts[:-1]
-    return (
-        any(part in {"android", "ios", "appforge"} for part in directories)
-        or any(
-            parent in {"apps", "packages"} and child == "mobile"
-            for parent, child in zip(directories, directories[1:])
-        )
-        or parts[-1] == "androidmanifest.xml"
-        or path.casefold().endswith(".xcodeproj/project.pbxproj")
+def _needs_mobile_matrix(root, deadline, snapshot):
+    """Recognize CF's offline tooling only on a base containing its core modules."""
+    mobile = (
+        r"(?:^|/)(?:(?:android|ios|appforge|(?:apps|packages)/mobile)/"
+        r"|androidmanifest\.xml\Z)|\.xcodeproj/project\.pbxproj\Z"
     )
+    paths = [p for p in snapshot["paths"] if re.search(mobile, p.casefold())]
+    if not paths:
+        return False
+    tool = (
+        r"appforge/(?:__init__\.py|preflight(?:_android|_binary|_checks)?\.py"
+        r"|rules/store_preflight_2027\.json)"
+    )
+    base = snapshot.get("base")
+    if not base or not all(re.fullmatch(tool, p) for p in paths):
+        return True
+    markers = ("factoryline/appforge_quality_audit.py", "factoryline/cli_first_lap.py")
+    files = _check_git(root, deadline, "ls-tree", base, "--", *markers, offline=True)
+    regular = [r for r in files.splitlines() if r.startswith(b"100644 blob ")]
+    return len(regular) != len(markers)
 
 
 def _mission_flags(args, missions):
@@ -1318,9 +1326,9 @@ def _mission_flags(args, missions):
 
 
 def _daily_bricks(args, root, deadline, report, missions):
-    paths = report["snapshot"]["paths"]
+    snapshot = report["snapshot"]
     mobile = args.physical_matrix
-    if mobile is None and any(_daily_mobile_path(path) for path in paths):
+    if mobile is None and _needs_mobile_matrix(root, deadline, snapshot):
         mobile = Path(".factory/appforge/physical-release-matrix.json")
     if getattr(args, "billing_policy_sha256", None) is not None and not mobile:
         raise ValueError("Use a billing exemption only with a mobile release matrix.")
@@ -1339,20 +1347,12 @@ def _daily_bricks(args, root, deadline, report, missions):
                 "Physical release evidence needs a clean revision. Run factory check --since BASE after committing."
             )
         return True
-    ui = any(
-        Path(f).suffix.lower()
-        in {".tsx", ".jsx", ".css", ".html", ".vue", ".svelte", ".ui"}
-        for f in report["snapshot"]["paths"]
-    )
-    request = [
-        str(root),
-        missions,
-        ui,
-        report["snapshot"]["head"],
-        str(mobile) if mobile else None,
-        args.billing_policy_sha256,
-        report["snapshot"]["base"] if (args.task or args.agent) else None,
-    ]
+    ui_types = {".tsx", ".jsx", ".css", ".html", ".vue", ".svelte", ".ui"}
+    ui = any(Path(f).suffix.lower() in ui_types for f in snapshot["paths"])
+    matrix = str(mobile) if mobile else None
+    base = snapshot["base"] if (args.task or args.agent) else None
+    request = [str(root), missions, ui, snapshot["head"], matrix]
+    request.extend((args.billing_policy_sha256, base))
     request.extend(_mission_flags(args, missions))
     packet = _bounded_bricks(request, deadline)
     report["lanes"].extend(packet["lanes"])
