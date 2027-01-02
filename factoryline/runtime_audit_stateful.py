@@ -938,14 +938,14 @@ class _Readiness(Enum):
     VERIFIED_LOW_RISK = auto()
 
 
-def _readiness(blocked, partial, tier, count):
+def _readiness(blocked, partial, tier, count, strict):
     if blocked:
-        return _Readiness.BLOCKED
+        return _Readiness.BLOCKED, 2
     if partial:
-        return _Readiness.PARTIAL_COVERAGE_HUMAN_REVIEW
+        return _Readiness.PARTIAL_COVERAGE_HUMAN_REVIEW, 2 if strict else 4
     if tier == "apex" or count > 5:
-        return _Readiness.VERIFIED_REVIEW_RECOMMENDED
-    return _Readiness.VERIFIED_LOW_RISK
+        return _Readiness.VERIFIED_REVIEW_RECOMMENDED, 0
+    return _Readiness.VERIFIED_LOW_RISK, 0
 
 
 def rule_action(previous, current, ranges, committed, suppressed):
@@ -985,13 +985,14 @@ def summarize_scan_coverage(
     sites = sorted(callers)
     radius = f"{len(sites)} callers across {len({p for p, _ in sites})} modules"
     examples = ", ".join(f"{p}:{line}" for p, line in sites[:5])
+    level, code = _readiness(blocking_findings, lanes, tier, len(sites), strict)
     return CoverageSummary(
         f"{language} files visited: {files_audited}/{files_total}",
         state,
         f"Semantic coverage: {state}{detail}",
         tuple(sorted(lanes)),
-        2 if blocking_findings or (strict and lanes) else 4 if lanes else 0,
-        _readiness(blocking_findings, lanes, tier, len(sites)).name,
+        code,
+        level.name,
         f"{radius}: {examples}" if examples else radius,
         len(sites),
     )

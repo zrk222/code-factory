@@ -406,10 +406,7 @@ def _compare_pins(root, git, name, old, new, base_rules):
     return merged, list(_weakening(before, after, merged))
 
 
-def pin_policies(root, base_ref=None, strict=False, approved_sha=None):
-    """Read policy objects by immutable ID. A branch declaration grants no authority."""
-    root = Path(root).resolve()
-    git = _git_reader(root)
+def _policy_base(git, base_ref, strict):
     try:
         ref, base, head = _merge_base(git, base_ref)
     except ValueError as exc:
@@ -418,6 +415,27 @@ def pin_policies(root, base_ref=None, strict=False, approved_sha=None):
         ref, base, head = base_ref, "", ""
     if strict and base_ref and not base:
         raise ValueError("no_base_ref")
+    return ref, base, head
+
+
+def _pin_issue(kind, name, ref, base):
+    return dict(
+        rule_id=kind if kind.startswith("POLICY_") else "POLICY_SELF_WEAKENING",
+        severity="HIGH",
+        category="policy_integrity",
+        file=name,
+        detail=f"{name} {kind} against {base[:8] or 'no base'}",
+        base_ref=ref,
+        merge_base_sha=base,
+        weakening_kind=kind,
+    )
+
+
+def pin_policies(root, base_ref=None, strict=False, approved_sha=None):
+    """Read policy objects by immutable ID. A branch declaration grants no authority."""
+    root = Path(root).resolve()
+    git = _git_reader(root)
+    ref, base, head = _policy_base(git, base_ref, strict)
     current = _policy_index(git, "")
     prior = _policy_index(git, base) if base else {}
     rules = {name: _policy_blob(git, row) for name, row in prior.items()}
@@ -428,20 +446,7 @@ def pin_policies(root, base_ref=None, strict=False, approved_sha=None):
         )
         effective[name] = row
         for kind in issues:
-            findings.append(
-                dict(
-                    rule_id=kind
-                    if kind.startswith("POLICY_")
-                    else "POLICY_SELF_WEAKENING",
-                    severity="HIGH",
-                    category="policy_integrity",
-                    file=name,
-                    detail=f"{name} {kind} against {base[:8] or 'no base'}",
-                    base_ref=ref,
-                    merge_base_sha=base,
-                    weakening_kind=kind,
-                )
-            )
+            findings.append(_pin_issue(kind, name, ref, base))
     return dict(
         policy_pin_status="pinned" if base else "no_base_ref",
         merge_base_sha=base,
@@ -634,6 +639,15 @@ def _changed_functions(tree, spans):
                 yield node.name
 
 
+def _impact_groups(git, files, base):
+    groups = {}
+    for path, tree in files.items():
+        names = set(_changed_functions(tree, _changes(git, path, base=base)))
+        if names:
+            groups[path] = names
+    return groups
+
+
 def staged_impact(git, paths, base=None):
     """Find changed functions and their callers within the captured index budget."""
     changed = {path for path in paths if path.endswith(".py")}
@@ -642,11 +656,7 @@ def staged_impact(git, paths, base=None):
     try:
         index, budget = _impact_index(git), [4194304]
         files = _impact_trees(git, index, changed, budget)
-        groups = {}
-        for path, tree in files.items():
-            names = set(_changed_functions(tree, _changes(git, path, base=base)))
-            if names:
-                groups[path] = names
+        groups = _impact_groups(git, files, base)
         targets = {(path, n) for path, names in groups.items() for n in names}
         if not targets or len(targets) > 256:
             return (), bool(targets)

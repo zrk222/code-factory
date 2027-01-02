@@ -203,6 +203,7 @@ def test_ledger_precision_report(tmp_path, capsys):
     assert "private_message_marker" not in output
     assert "app.py" not in output
     report = json.loads(output)
+    assert report == trust.precision_report(tmp_path)
     for counts in (report["aggregate"], report["rules"]["advice"]):
         assert counts["seen"] == counts["fixed"] == 1
         assert counts["ignored"] == 0
@@ -512,3 +513,12 @@ def test_plain_cli_does_not_skip_deleted_base_policy(tmp_path, capsys):
     receipt = json.loads(capsys.readouterr().out)
     assert receipt["verdict"] == "BLOCK"
     assert any("POLICY_SELF_WEAKENING" in action for action in receipt["actions"])
+
+
+def test_rule_action_respects_range_and_suppression():
+    prior = ("advice", "app.py", 10, 12)
+    touched = {"app.py": [(12, 14)]}
+    assert audit.rule_action(prior, [], touched, True, set()) == "fixed"
+    assert audit.rule_action(prior, [prior], touched, True, set()) is None
+    assert audit.rule_action(prior, [], touched, True, {"advice"}) == "ignored"
+    assert audit.rule_action(prior, [], {}, False, set()) is None
