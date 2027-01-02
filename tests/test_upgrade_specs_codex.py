@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from factoryline import cli_trust_routes as trust
+from factoryline import cli_parser_surfaces as trust
 from factoryline import runtime_audit_stateful as audit
 
 
@@ -484,3 +484,31 @@ def test_impact_on_committed_change_with_alias(tmp_path):
         {"client.py": "from pkg import logic as mod\nmod.first()\n"},
         {("pkg/logic.py", "first")},
     ) == (("client.py", 2),)
+
+
+def test_plain_cli_keeps_receipt_and_explicit_auto_adds_triage(tmp_path, capsys):
+    from factoryline.cli import main
+    from factoryline.repo_coordination import _check_digest
+
+    _staged_project(tmp_path)
+    args = ["check", "--staged", "--root", str(tmp_path), "--json", "--budget", "45"]
+    assert main(args) == 0
+    plain = json.loads(capsys.readouterr().out)
+    assert plain["schema"] == "factory.check.v1"
+    _check_digest(plain, "receipt_sha256")
+    assert main([*args, "--tier", "auto"]) == 0
+    packet = json.loads(capsys.readouterr().out)
+    assert packet["triage"]["tier"] == "base"
+    _check_digest(packet["receipt"], "receipt_sha256")
+
+
+def test_plain_cli_does_not_skip_deleted_base_policy(tmp_path, capsys):
+    from factoryline.cli import main
+
+    git, policy = _branch_policy(tmp_path, {"tier": "apex"})
+    git("rm", "-q", policy.relative_to(tmp_path).as_posix())
+    args = ["check", "--root", str(tmp_path), "--staged", "--json"]
+    assert main(args) == 2
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["verdict"] == "BLOCK"
+    assert any("POLICY_SELF_WEAKENING" in action for action in receipt["actions"])

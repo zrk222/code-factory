@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 from contextlib import ExitStack
+from enum import Enum, auto
 from pathlib import Path
 from . import worker_budget as budget
 from .type_intent_provider_provenance import run_batch_rows as run_batch_rows
@@ -831,10 +832,7 @@ def _run_parent_bucket(
     chunk, job_map, scan_one, retained, progress, pending, drain, refill
 ):
     rows = []
-    jobs = sorted(
-        (job_map[i[0]] for i in chunk[6]),
-        key=lambda j: len(retained[j[0]]),
-    )
+    jobs = sorted((job_map[i[0]] for i in chunk[6]), key=lambda j: len(retained[j[0]]))
     for job in jobs:
         row = scan_one(*job)
         progress(job[0], row)
@@ -866,29 +864,20 @@ def _collect_scan_batches_impl(
                 pending[pool.submit(run_chunk, chunk)] = index
             drain(as_completed(pending))
             return parts
-        job_map, scan_one, retained = {j[0]: j for j in local[0]}, local[1], local[2]
+        parent_source = ({j[0]: j for j in local[0]}, local[1], local[2])
         slot = max(range(len(chunks)), key=lambda i: len(chunks[i][6]))
         remaining = [i for i in range(len(chunks)) if i != slot]
         max_w = getattr(pool, "_max_workers", None)
         dynamic = len(chunks) > 4 and isinstance(max_w, int) and max_w > 0
         target = min(len(remaining), max_w) if dynamic else len(remaining)
-
         refill = partial(
             _refill_scan_pool, pool, run_chunk, chunks, remaining, pending, target
         )
-
         refill()
         idx = slot
         while True:
             rows = _run_parent_bucket(
-                chunks[idx],
-                job_map,
-                scan_one,
-                retained,
-                progress,
-                pending,
-                drain,
-                refill,
+                chunks[idx], *parent_source, progress, pending, drain, refill
             )
             if rows is None:
                 return parts
@@ -930,6 +919,8 @@ def reanchor_confirmed_findings(
 
 
 class CoverageSummary(NamedTuple):
+    """File inventory and semantic readiness reported independently."""
+
     files_line: str
     semantic_status: str
     semantic_line: str
@@ -940,14 +931,21 @@ class CoverageSummary(NamedTuple):
     caller_impact_count: int
 
 
+class _Readiness(Enum):
+    BLOCKED = auto()
+    PARTIAL_COVERAGE_HUMAN_REVIEW = auto()
+    VERIFIED_REVIEW_RECOMMENDED = auto()
+    VERIFIED_LOW_RISK = auto()
+
+
 def _readiness(blocked, partial, tier, count):
     if blocked:
-        return "BLOCKED"
+        return _Readiness.BLOCKED
     if partial:
-        return "PARTIAL_COVERAGE_HUMAN_REVIEW"
+        return _Readiness.PARTIAL_COVERAGE_HUMAN_REVIEW
     if tier == "apex" or count > 5:
-        return "VERIFIED_REVIEW_RECOMMENDED"
-    return "VERIFIED_LOW_RISK"
+        return _Readiness.VERIFIED_REVIEW_RECOMMENDED
+    return _Readiness.VERIFIED_LOW_RISK
 
 
 def rule_action(previous, current, ranges, committed, suppressed):
@@ -986,15 +984,14 @@ def summarize_scan_coverage(
     detail = f" ({', '.join(sorted(lanes))})" if lanes else ""
     sites = sorted(callers)
     radius = f"{len(sites)} callers across {len({p for p, _ in sites})} modules"
-    if sites:
-        radius += ": " + ", ".join(f"{p}:{line}" for p, line in sites[:5])
+    examples = ", ".join(f"{p}:{line}" for p, line in sites[:5])
     return CoverageSummary(
         f"{language} files visited: {files_audited}/{files_total}",
         state,
         f"Semantic coverage: {state}{detail}",
         tuple(sorted(lanes)),
         2 if blocking_findings or (strict and lanes) else 4 if lanes else 0,
-        _readiness(blocking_findings, lanes, tier, len(sites)),
-        radius,
+        _readiness(blocking_findings, lanes, tier, len(sites)).name,
+        f"{radius}: {examples}" if examples else radius,
         len(sites),
     )

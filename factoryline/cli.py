@@ -1173,7 +1173,8 @@ def _dispatch(argv=None) -> int:
     if argv[:1] == ["--version"] or argv in (["version"], ["version", "--json"]):
         return _emit_version("--json" in argv)
     if argv[:1] == ["check"] or argv[:2] == ["audit", "precision-report"]:
-        return _lazy_import("cli_trust_routes", "policy_cli")(argv, _parse_command)
+        lap = import_module(".cli_first_lap", __package__)
+        return _lazy_import("cli_parser_surfaces", "tiers")(argv, _parse_command, lap)
     # Extract child flags before argparse.
     capture_command = None
     if argv[:1] == ["meter"] and "--capture" in argv:
