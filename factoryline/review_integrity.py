@@ -2552,9 +2552,38 @@ def security_precondition_providers_confirmed(module):
     return state is True
 
 
+def _log_dependencies():
+    """Bind the same providers for log scans and standalone input readers."""
+    s = _mod("semantic_credential_sensor")
+    return SimpleNamespace(
+        audit=_mod("review_audits"),
+        django_source=_security_django_request_parameter,
+        flask_source=_security_flask_request_collection,
+        flow_bindings=_security_flow_bindings,
+        resolve=security_call_name,
+        module_scope=_security_module_scope,
+        module_names=_security_scope_local_names,
+        span_contains=_security_ast_span_contains,
+        log_evidence=_mod("credential_role_paths"),
+        bound_sink_argument=_mod("intent_quality").bound_sink_argument,
+        log_percent_slots=s.log_percent_slots,
+        log_scalar_metadata=s.log_scalar_metadata,
+        log_security_provider_stable=s.log_security_provider_stable,
+        captured_log_field_text_closed=_mod(
+            "captured_security_audit"
+        ).captured_log_field_text_closed,
+    )
+
+
+def audit_log_source_findings(relative, tree, nodes, aliases):
+    """Run the dependency-free reader with this review's providers."""
+    from .audit_log_flow import audit_log_source_findings as analyze
+
+    return analyze(relative, tree, nodes, aliases, _log_dependencies())
+
+
 def _security_source_sink_findings_bound(relative, tree, nodes, aliases):
     """Analyze one bound tree while its private alias memo is active."""
-    from .audit_log_flow import audit_log_source_findings
     from .import_context import SQL_EXEC_METHODS, sql_alias_findings
 
     tree._security_precondition_providers_stable = None
@@ -2578,33 +2607,7 @@ def _security_source_sink_findings_bound(relative, tree, nodes, aliases):
             relative, aliases, helpers, _security_scope_source_sink_findings
         )
     )
-    s = _mod("semantic_credential_sensor")
-    findings.extend(
-        audit_log_source_findings(
-            relative,
-            tree,
-            nodes,
-            aliases,
-            SimpleNamespace(
-                audit=_mod("review_audits"),
-                django_source=_security_django_request_parameter,
-                flask_source=_security_flask_request_collection,
-                flow_bindings=_security_flow_bindings,
-                resolve=security_call_name,
-                module_scope=_security_module_scope,
-                module_names=_security_scope_local_names,
-                span_contains=_security_ast_span_contains,
-                log_evidence=_mod("credential_role_paths"),
-                bound_sink_argument=_mod("intent_quality").bound_sink_argument,
-                log_percent_slots=s.log_percent_slots,
-                log_scalar_metadata=s.log_scalar_metadata,
-                log_security_provider_stable=s.log_security_provider_stable,
-                captured_log_field_text_closed=_mod(
-                    "captured_security_audit"
-                ).captured_log_field_text_closed,
-            ),
-        )
-    )
+    findings.extend(audit_log_source_findings(relative, tree, nodes, aliases))
     if any(isinstance(n, ast.Attribute) and n.attr in SQL_EXEC_METHODS for n in nodes):
         eligible = (s for s in scopes if observable is None or id(s) in observable)
         make_finding = _mod("review_audits")._security_finding

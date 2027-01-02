@@ -483,6 +483,10 @@ def _bound_names_pure(statement: ast.AST) -> set[str]:
         names: set[str] = set()
         _collect_import_bound_names(statement, names)
         return names
+    return _walk_bound_names(statement, skip)
+
+
+def _walk_bound_names(statement, skip):
     comp_targets, names, pending = set(), set(), [statement]
     comp = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
     inert, store_del = (ast.Load, ast.Store, ast.Del), (ast.Store, ast.Del)

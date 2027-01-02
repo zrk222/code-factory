@@ -5033,6 +5033,7 @@ _NATIVE_INPUT_EPOCH_BINDINGS = tuple(
         _security_scope_nonlocal_names _security_scope_declared_names
         _security_module_scope _security_apply_import_bindings
         security_precondition_providers_confirmed _security_source_sink_findings_bound
+        audit_log_source_findings _log_dependencies
         _security_scope_request_aliases
         _security_unsafe_flask_file_save _security_upload_path_expression
         tls_verification_disabled

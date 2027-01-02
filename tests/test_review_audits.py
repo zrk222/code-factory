@@ -13062,7 +13062,7 @@ def test_empty_or_declared_placeholder_credentials_remain_exempt(tmp_path, value
 def test_audit_log_source_findings_direct_contract_for_unsafe_and_sanitized_values():
     import ast
 
-    from factoryline.audit_log_flow import audit_log_source_findings
+    from factoryline.review_integrity import audit_log_source_findings
     from factoryline.review_audits import _security_aliases
     from factoryline.review_integrity import bind_security_call_scopes
 

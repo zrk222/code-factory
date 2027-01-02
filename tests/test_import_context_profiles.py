@@ -3108,6 +3108,8 @@ def test_import_probe_batch_ancestor_miss_detects_new_dir_and_mutation(
 
 def test_bound_names_and_ast_parent_map_parity_with_subclasses_and_walrus():
     """Fast _bound_names and _ast_parent_map must match stock AST semantics exactly."""
+    from factoryline.ast_leaf_audit import _bound_names_pure
+
     src = (
         "import os, sys as s\n"
         "from pkg.mod import a as b\n"
@@ -3150,6 +3152,8 @@ def test_bound_names_and_ast_parent_map_parity_with_subclasses_and_walrus():
         value=ast.Constant(value=ast.Name(id="hidden_var", ctx=ast.Store())),
     )
     assert capture._bound_names(empty_assign) == {"hidden_var"}
+    for statement in (*tree.body, custom, empty_assign):
+        assert _bound_names_pure(statement) == capture._bound_names(statement)
 
     nodes = (
         tuple(ast.walk(tree))

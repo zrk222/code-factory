@@ -17,26 +17,9 @@ def audit_log_source_findings(relative, tree, nodes, aliases, deps):
         if not isinstance(scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         calls_by_statement = getattr(scope, "_security_calls_by_statement", {})
+        calls = tuple(chain.from_iterable(calls_by_statement.values()))
         reader = _LogReader(
-            relative,
-            scope,
-            aliases,
-            findings,
-            deps.audit,
-            deps.django_source,
-            deps.flask_source,
-            deps.flow_bindings,
-            deps.resolve,
-            deps.module_scope,
-            deps.module_names,
-            deps.span_contains,
-            calls_by_statement,
-            tuple(chain.from_iterable(calls_by_statement.values())),
-            deps.log_evidence,
-            deps.bound_sink_argument,
-            deps.log_percent_slots,
-            deps.log_scalar_metadata,
-            deps.captured_log_field_text_closed,
+            relative, scope, aliases, findings, calls_by_statement, calls, deps
         )
         if any(map(reader._logging_name, reader.scope_calls)):
             if tree._security_log_provider_stable is None:
@@ -54,21 +37,17 @@ class _LogReader:
     scope: ast.AST
     aliases: dict
     findings: list
-    audit: object
-    django_source: object
-    flask_source: object
-    flow_bindings: object
-    resolve: object
-    module_scope: object
-    module_names: object
-    span_contains: object
     calls_by_statement: dict
     scope_calls: tuple
-    log_evidence: object
-    bound_sink_argument: object
-    log_percent_slots: object
-    log_scalar_metadata: object
-    captured_log_field_text_closed: object
+    deps: object
+
+    def resolve(self, node, aliases):
+        """Resolve a call using the alias map for this review."""
+        return self.deps.resolve(node, aliases)
+
+    def module_scope(self, scope):
+        """Return the enclosing module using the bound scope map."""
+        return self.deps.module_scope(scope)
 
     def _block(self, body, tainted, snapshots=None):
         for statement in body:
@@ -88,7 +67,7 @@ class _LogReader:
                 self._block(statement.body, branches[0], snapshots)
                 self._block(statement.orelse, branches[1], snapshots)
                 tainted.clear()
-                tainted.update(self.log_evidence.logging_merge_log_flow(branches))
+                tainted.update(self.deps.log_evidence.logging_merge_log_flow(branches))
                 continue
             if isinstance(statement, (ast.With, ast.AsyncWith)):
                 self._with_block(statement, tainted, snapshots)
@@ -99,14 +78,14 @@ class _LogReader:
             elif not isinstance(
                 statement, (ast.Expr, ast.Return, ast.Raise, ast.Assert, ast.AugAssign)
             ):
-                for name in self.audit._bound_names(statement):
+                for name in self.deps.audit._bound_names(statement):
                     tainted.pop(name, None)
 
     def _with_block(self, statement, tainted, snapshots):
         for item in statement.items:
             self._calls(item.context_expr, tainted, statement)
             if item.optional_vars is not None:
-                for name in self.audit._bound_names(item.optional_vars):
+                for name in self.deps.audit._bound_names(item.optional_vars):
                     tainted.pop(name, None)
         self._block(statement.body, tainted, snapshots)
 
@@ -117,14 +96,14 @@ class _LogReader:
         self._calls(expression, tainted, statement)
         entry, body = dict(tainted), dict(tainted)
         if isinstance(statement, (ast.For, ast.AsyncFor)):
-            for name in self.audit._bound_names(statement.target):
+            for name in self.deps.audit._bound_names(statement.target):
                 body.pop(name, None)
                 if self._flow(statement.iter, entry, True):
                     body[name] = self._flow(statement.iter, entry)
         self._block(statement.body, body)
         self._block(statement.orelse, body)
         tainted.clear()
-        tainted.update(self.log_evidence.logging_merge_log_flow([entry, body]))
+        tainted.update(self.deps.log_evidence.logging_merge_log_flow([entry, body]))
 
     def _try_block(self, statement, tainted):
         normal, snapshots = dict(tainted), []
@@ -134,13 +113,13 @@ class _LogReader:
         outcomes = [normal]
         for handler in statement.handlers:
             state = (
-                self.log_evidence.logging_merge_log_flow(snapshots)
+                self.deps.log_evidence.logging_merge_log_flow(snapshots)
                 if snapshots and _catches_value_error(handler.type)
                 else dict(tainted)
             )
             self._block(handler.body, state)
             outcomes.append(state)
-        merged = self.log_evidence.logging_merge_log_flow(outcomes)
+        merged = self.deps.log_evidence.logging_merge_log_flow(outcomes)
         self._block(statement.finalbody, merged)
         tainted.clear()
         tainted.update(merged)
@@ -150,14 +129,14 @@ class _LogReader:
         if not calls:
             calls = self.scope_calls
         for call in calls:
-            if not self.span_contains(call, expression):
+            if not self.deps.span_contains(call, expression):
                 continue
             name = self._logging_name(call)
             source_value = self._unsafe(call, tainted, name) if name else None
             if source_value is not None:
                 module = self.module_scope(self.scope)
                 self.findings.append(
-                    self.audit._security_finding(
+                    self.deps.audit._security_finding(
                         "SECURITY_LOG_INJECTION",
                         self.relative,
                         call,
@@ -166,14 +145,14 @@ class _LogReader:
                         call=name,
                         source="input_or_request_parameter",
                         cwe="CWE-117",
-                        **self.log_evidence.logging_security_precondition(
+                        **self.deps.log_evidence.logging_security_precondition(
                             module, call, source_value, name, self.aliases, tainted
                         ),
                     )
                 )
 
     def _logging_name(self, call):
-        resolved, _constants = self.flow_bindings(call, self.aliases)
+        resolved, _constants = self.deps.flow_bindings(call, self.aliases)
         name = self.resolve(call, self.aliases).replace(
             "logging.Logger.", "logging.", 1
         )
@@ -193,7 +172,7 @@ class _LogReader:
         index = 1 if name == "logging.log" else 0
         offset = index + 1
         positional = len(call.args) > index
-        message = self.bound_sink_argument(call, index, ("msg",))
+        message = self.deps.bound_sink_argument(call, index, ("msg",))
         if message is None:
             return None
         values = [message, *(call.args[offset:] if positional else [])]
@@ -208,7 +187,7 @@ class _LogReader:
                 for value in values
                 if self._flow(value, tainted)
                 and not self._safe(value, tainted)
-                and not self.log_evidence.logging_domain_guarded(
+                and not self.deps.log_evidence.logging_domain_guarded(
                     value, call, self, tainted
                 )
             ),
@@ -221,7 +200,7 @@ class _LogReader:
             return (
                 node.id in tainted if provenance else getattr(value, "tainted", value)
             )
-        if self.log_scalar_metadata(node, self):
+        if self.deps.log_scalar_metadata(node, self):
             return False
         if self._source(node):
             return True
@@ -230,7 +209,8 @@ class _LogReader:
             return any(self._flow(child, tainted, True) for child in children)
         if any(self._flow(child, tainted, True) for child in children):
             return not (
-                self._safe(node, tainted) or self.captured_log_field_text_closed(node)
+                self._safe(node, tainted)
+                or self.deps.captured_log_field_text_closed(node)
             )
         return any(self._flow(child, tainted) for child in children)
 
@@ -254,10 +234,10 @@ class _LogReader:
         if not isinstance(base, ast.Attribute):
             return False
         flow = getattr(node, "_security_flow_statement", None)
-        flask_parameter = base.attr in {"args", "form"} and self.flask_source(
+        flask_parameter = base.attr in {"args", "form"} and self.deps.flask_source(
             base, self.aliases, self.scope, flow, base.attr
         )
-        django_parameter = self.django_source(base, self.aliases, self.scope, flow)
+        django_parameter = self.deps.django_source(base, self.aliases, self.scope, flow)
         if flask_parameter or django_parameter:
             node._security_log_newline_source = True
             return True
@@ -279,7 +259,7 @@ class _LogReader:
             and isinstance(node.left, ast.Constant)
             and isinstance(node.left.value, str)
         ):
-            slots = self.log_percent_slots(node.left.value)
+            slots = self.deps.log_percent_slots(node.left.value)
             return (
                 bool(slots)
                 and all(code == "r" for code in slots)
@@ -316,7 +296,7 @@ class _LogReader:
     def _percent_repr(self, message, values, tainted):
         if not isinstance(message, ast.Constant) or not isinstance(message.value, str):
             return False
-        slots = self.log_percent_slots(message.value)
+        slots = self.deps.log_percent_slots(message.value)
         return (
             bool(slots)
             and all(code == "r" for code in slots)
@@ -337,7 +317,7 @@ class _LogReader:
     def _builtin_unshadowed(self, call, canonical):
         raw = ast.unparse(call.func).split(".", 1)[0]
         expected = canonical.split(".", 1)[0]
-        resolved, _constants = self.flow_bindings(call, self.aliases)
+        resolved, _constants = self.deps.flow_bindings(call, self.aliases)
         if canonical.startswith("builtins."):
             return resolved.get(raw) in {"builtins", canonical}
         if raw != expected or raw in getattr(call, "_security_shadowed_names", set()):
@@ -349,12 +329,12 @@ class _LogReader:
         if scope is module:
             target = getattr(call, "_security_flow_statement", None)
             return not any(
-                raw in self.audit._bound_names(statement)
+                raw in self.deps.audit._bound_names(statement)
                 for statement in module.body
                 if statement is not target
                 and (target is None or statement.lineno < target.lineno)
             )
-        return raw not in self.module_names(module)
+        return raw not in self.deps.module_names(module)
 
     def _assign(self, statement, tainted, snapshots):
         value = getattr(statement, "value", None)
@@ -365,14 +345,16 @@ class _LogReader:
         )
         if (
             snapshots is not None
-            and self.log_scalar_metadata(value, self)
+            and self.deps.log_scalar_metadata(value, self)
             and any(self._flow(arg, tainted, True) for arg in value.args)
         ):
             snapshots.append(dict(tainted))
         marked = isinstance(value, ast.AST) and self._flow(value, tainted, True)
         unsafe = isinstance(value, ast.AST) and self._flow(value, tainted)
         trace = (
-            self.log_evidence.logging_input_value_trace(value, tainted, "LOCAL_ASSIGN")
+            self.deps.log_evidence.logging_input_value_trace(
+                value, tainted, "LOCAL_ASSIGN"
+            )
             if unsafe
             else None
         )
