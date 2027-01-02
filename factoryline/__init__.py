@@ -205,7 +205,10 @@ GOVERNOR_OUTPUTS = (_GOVERNOR_SESSION, *_GOVERNOR_DATABASES)
 PRIVATE_MCP_PATH = re.compile(
     r"(?:^|/)\.factory/(?:mcp\.json|\.mcp\.json\.[^/]+\.tmp)\Z", re.I
 )
-PRIVATE_MCP_RULES = b"/mcp.json\n/.mcp.json.*.tmp\n"
+LEGACY_PRIVATE_MCP_RULES = b"/mcp.json\n/.mcp.json.*.tmp\n"
+PRIVATE_MCP_RULES = (
+    LEGACY_PRIVATE_MCP_RULES + b"/red-team-recipe.md\n/.red-team-recipe.md.*.tmp\n"
+)
 
 
 def is_governor_output(name: str) -> bool:

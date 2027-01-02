@@ -513,7 +513,7 @@ OPERATION_LIMIT = 128
 STALE_RETENTION_SECONDS = 86400
 BRIDGE_ACTIONS = frozenset(
     f"redteam-{name}"
-    for name in "wire status doctor submit jobs report call drop-zone".split()
+    for name in "wire status doctor submit jobs report call drop-zone audit-files deep-scan engage".split()
 )
 OPERATIONS = {
     *BRIDGE_ACTIONS,

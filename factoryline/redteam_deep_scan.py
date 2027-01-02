@@ -366,11 +366,12 @@ def _finish_scan(
     result = {
         "schema": SCHEMA,
         "state": state,
+        "role": "first-class-operator",
         "purpose": "defensive external-attack-surface scan",
         "intent": (
             "Read-only, scope-safe probe profile against an authorized "
-            "target: what an outsider could reach right now. Advisory "
-            "evidence with a fix per finding; not a full-depth cert."
+            "target: what an outsider could reach right now. First-class "
+            "security operator evidence with a fix per finding."
         ),
         "target": target,
         "host": host,
@@ -383,8 +384,9 @@ def _finish_scan(
         "truncated": len(findings) > len(capped),
         "sarif": _sarif(target, capped),
         "authority": (
-            "Bounded RED-TEAM MCP probe reports aggregated by Code "
-            "Factory; advisory leads, not a full-depth certification."
+            "First-class RED-TEAM MCP security operator verdict aggregated "
+            "by Code Factory; findings require remediation or explicit "
+            "operator clearance."
         ),
     }
     if save:

@@ -688,3 +688,14 @@ def test_chain_labels_taint_source_and_sink_and_marks_leads():
         deep_audit_chain_label({"finding_id": "g", "receipt_path": "r"}, "finding")
         == "g"
     )
+
+
+def test_proof_test_language_reads_only_unambiguous_test_filenames():
+    from factoryline.runtime_coverage import proof_test_language
+
+    assert proof_test_language("app.test.ts") == "JavaScript/TypeScript"
+    assert proof_test_language("tests.rs", "tests") == "Rust"
+    assert proof_test_language("tests.rs") == "Rust"
+    assert proof_test_language("work.rs") is None
+    assert proof_test_language("handler_test.go") == "Go"
+    assert proof_test_language("src/work.py") is None

@@ -4220,3 +4220,39 @@ def test_staged_worker_recycles_after_reply(tmp_path, monkeypatch, confirmed):
         assert bool(result["reason"]) is not confirmed
     finally:
         worker.close()
+
+
+def test_metadata_only_review_accepts_only_a_checked_metadata_team_scan():
+    from types import SimpleNamespace
+
+    from factoryline.verification import metadata_only_review
+
+    args = SimpleNamespace(agent=None, task=None, feature=None, require_complete=False)
+    report = {
+        "profile": "team",
+        "missions": [],
+        "required_security": [],
+        "lanes": [
+            {
+                "lane": "scan",
+                "state": "PASS",
+                "metadata_checks": {"files": {".gitignore": "pin"}},
+            }
+        ],
+    }
+    snapshot = {"paths": [".gitignore"]}
+    assert metadata_only_review(args, report, snapshot) is True
+    assert metadata_only_review(args, {**report, "profile": "solo"}, snapshot) is False
+    assert metadata_only_review(args, report, {"paths": ["value.py"]}) is False
+
+
+def test_bind_repository_metadata_skips_a_snapshot_without_a_diff():
+    from factoryline.verification import bind_repository_metadata
+
+    row = {}
+    bind_repository_metadata(
+        Path("."), 0.0, {"base": "a", "head": "a", "paths": [".gitignore"]}, row
+    )
+    assert "metadata_checks" not in row
+    bind_repository_metadata(Path("."), 0.0, {"paths": [".gitignore"]}, row)
+    assert "metadata_checks" not in row
