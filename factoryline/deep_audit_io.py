@@ -392,7 +392,10 @@ def _local_state_policy(root: Path, name: str) -> bool:
             for suffix in (PRIVATE_MCP_RULES, LEGACY_PRIVATE_MCP_RULES):
                 if actual.endswith(suffix):
                     actual = actual.removesuffix(suffix)
-                    if actual in (b"/.gitignore\n", b"/setup-state.json\n/.gitignore\n"):
+                    if actual in (
+                        b"/.gitignore\n",
+                        b"/setup-state.json\n/.gitignore\n",
+                    ):
                         return True
                     break
         return actual in (expected, legacy)

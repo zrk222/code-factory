@@ -10219,3 +10219,78 @@ def test_audit_and_deep_scan_payloads_carry_the_purpose():
     assert rfa.ADAPTER_MODULE == "redteam_files.py"
     rendered = rb._render(rb.contract({"purpose": rb.PURPOSE, "intent": rb.INTENT}))
     assert "defensive" in rendered
+
+
+def test_cli_parser_groups_register_their_subcommands():
+    import argparse
+    import importlib
+
+    stub = lambda *a, **k: None  # noqa: E731 - parser-adder placeholder for the two composed groups
+    groups = [
+        ("cli_bridge_routes", "add_front_parsers", ()),
+        ("cli_bridge_routes", "add_metrics_parsers", ()),
+        ("cli_bridge_routes", "add_overhead_parser", ()),
+        ("cli_bridge_routes", "add_bridge_parsers", ()),
+        ("cli_graph_routes", "add_gauntlet_parser", ()),
+        ("cli_graph_routes", "add_team_pilot_parser", ()),
+        ("cli_graph_routes", "add_graph_parser", ()),
+        ("cli_parser_checks", "add_quality_and_review_parsers", ()),
+        ("cli_parser_checks", "add_governance_surface_parser", ()),
+        ("cli_parser_checks", "add_enterprise_and_redteam_parsers", ()),
+        (
+            "cli_parser_delivery",
+            "add_delivery_parsers",
+            (
+                "add_deep_audit_parser",
+                "add_github_parser",
+                "add_integrations_parser",
+                "add_app_parser",
+                "add_launch_parser",
+                "add_telemetry_parser",
+            ),
+        ),
+        ("cli_parser_surfaces", "add_assurance_parser", ()),
+        ("cli_parser_surfaces", "add_saas_parser", ()),
+        ("cli_parser_surfaces", "add_authority_parser", ()),
+        (
+            "cli_parser_surfaces",
+            "add_surface_parsers",
+            (
+                "add_blueprint_parser",
+                "add_telemetry_parser",
+                "add_verifier_parser",
+                "add_targets_parser",
+            ),
+        ),
+        ("cli_proof_routes", "add_release_contract_parser", ()),
+        ("cli_proof_routes", "add_proof_parsers", ()),
+        ("cli_proof_routes", "add_trace_parsers", ()),
+        ("cli_trust_routes", "add_receipt_parsers", ()),
+        ("cli_trust_routes", "add_policy_parsers", ()),
+        ("cli_workspace_routes", "add_review_parsers", ()),
+        ("cli_workspace_routes", "add_memory_parsers", ()),
+        ("cli_workspace_routes", "add_workspace_parser", ()),
+    ]
+    for module_name, name, keywords in groups:
+        module = importlib.import_module(f"factoryline.{module_name}")
+        parser = argparse.ArgumentParser()
+        sub = parser.add_subparsers(dest="cmd")
+        getattr(module, name)(sub, **{key: stub for key in keywords})
+        assert parser._subparsers._group_actions[0].choices, name
+
+
+def test_run_plan_verify_reports_missing_plan_input_without_raising(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    from factoryline import cli_graph_routes
+
+    args = SimpleNamespace(
+        root=str(tmp_path),
+        plan="missing-plan.json",
+        base=None,
+        changed=None,
+        out_dir="",
+        json=True,
+    )
+    assert cli_graph_routes.run_plan_verify(args) == 2
+    assert "schema" in capsys.readouterr().err

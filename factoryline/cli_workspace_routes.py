@@ -608,7 +608,9 @@ def _continuity_action(a, store) -> dict:
             principal, payload, idempotency_key=a.idempotency_key, record_id=a.record_id
         )
     if a.continuity_cmd == "recall":
-        return store.recall(principal, a.tenant, purpose_ref=a.purpose, scope_ref=a.scope)
+        return store.recall(
+            principal, a.tenant, purpose_ref=a.purpose, scope_ref=a.scope
+        )
     if a.continuity_cmd == "promote":
         return store.promote(principal, a.tenant, a.record_id, reason=a.reason)
     if a.continuity_cmd == "withdraw":
