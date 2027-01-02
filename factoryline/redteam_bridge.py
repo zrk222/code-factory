@@ -277,6 +277,7 @@ def _tracked_state(root):
 
 
 def ensure_private_ignore(root: Path, *, tracked=None) -> None:
+    """Protect private workspace files while preserving tracked ignore rules."""
     ws = Path(root).resolve()
     rules = _read(ws, _IGNORE_PATH)
     if tracked is None:
