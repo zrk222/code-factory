@@ -4,10 +4,47 @@ import com.intellij.openapi.project.Project
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextArea
 import java.awt.BorderLayout
-import java.awt.FlowLayout
+import com.google.gson.JsonParser
+import com.intellij.ui.table.JBTable
+import com.intellij.openapi.ide.CopyPasteManager
+import java.awt.GridLayout
+import java.awt.datatransfer.StringSelection
+import javax.swing.JSplitPane
+import javax.swing.table.AbstractTableModel
 import javax.swing.JButton
 import javax.swing.JLabel
 import javax.swing.JPanel
+
+internal data class JunieStatus(val state: String, val files: List<String>, val rows: List<List<String>>) {
+    companion object {
+        fun read(result: CommandResult): JunieStatus? = runCatching {
+            require(!result.timedOut && result.exitCode in listOf(0, 1))
+            val data = JsonParser.parseString(result.output).asJsonObject
+            require(data["schema"].asString == "factory.junie-status.v1")
+            val states = listOf("MODIFIED", "MISSING", "STALE", "CURRENT")
+            val state = data["state"].asString
+            require(state in states && (result.exitCode == 0) == (state == "CURRENT"))
+            val files = data["files"].asJsonArray.map { it.asJsonObject }
+            require(files.size == 3 && files.all { it["state"].asString in states })
+            require(states.first { s -> files.any { it["state"].asString == s } } == state)
+            val rows = data["domains"].asJsonArray.map { entry ->
+                val row = entry.asJsonObject
+                val owners = listOf(row["owner"].asString) + row["delegates"].asJsonArray.map { it.asString }
+                listOf(row["id"].asString, row["state"].asString, owners.joinToString(" → "), row["handoff"].asString)
+            }
+            require(rows.isNotEmpty() && rows.distinctBy { it.first() }.size == rows.size)
+            JunieStatus(state, files.map { "${it["path"].asString} · ${it["state"].asString}" }, rows)
+        }.getOrNull()
+    }
+}
+
+private class JunieDomains(private val rows: List<List<String>>) : AbstractTableModel() {
+    private val columns = listOf("Domain", "Evidence", "Owner")
+    override fun getRowCount() = rows.size
+    override fun getColumnCount() = columns.size
+    override fun getColumnName(column: Int) = columns[column]
+    override fun getValueAt(row: Int, column: Int) = rows[row][column].replace('_', ' ')
+}
 
 /**
  * A local guide for Junie users. It renders FactoryLine facts and can create
@@ -52,19 +89,33 @@ class FactoryLineJuniePanel(private val project: Project) : JPanel(BorderLayout(
         """.trimIndent()
     }
 
+    private val guide = JBScrollPane(output)
+    private var center: java.awt.Component = guide
+
     init {
-        val controls = JPanel(FlowLayout(FlowLayout.LEFT, 8, 0)).apply {
+        val controls = JPanel(GridLayout(0, 2, 4, 4)).apply {
+            add(JButton("Check Junie pack").apply { addActionListener { FactoryLineController.inspectJunieStatus(project) } })
             add(JButton("View FactoryLine taxonomy").apply { addActionListener { FactoryLineController.inspectJunieTaxonomy(project) } })
             add(JButton("Install Junie FactoryLine Pack").apply { addActionListener { FactoryLineController.installJunieFactoryLinePack(project) } })
             add(JButton("Open Repair Sandbox").apply { addActionListener { FactoryLinePanels.selectTab(project, "Repair Sandbox") } })
             add(JButton("Open CF + ForgeLine evidence").apply { addActionListener { FactoryLinePanels.selectTab(project, "CF + ForgeLine") } })
         }
         add(controls, BorderLayout.NORTH)
-        add(JBScrollPane(output), BorderLayout.CENTER)
+        add(guide, BorderLayout.CENTER)
         add(status, BorderLayout.SOUTH)
     }
 
     fun show(result: CommandResult) {
+        val pack = JunieStatus.read(result)
+        remove(center)
+        center = pack?.let { dashboard(it) } ?: guide
+        add(center, BorderLayout.CENTER)
+        revalidate()
+        repaint()
+        if (pack != null) {
+            status.text = "Pack · ${pack.state}   |   ${pack.rows.size} domains · local guidance only"
+            return
+        }
         status.text = when {
             result.timedOut -> "${result.title}: timed out; no Junie state was inferred."
             result.exitCode == 0 -> "${result.title}: local result rendered. Review JetBrains' Junie controls separately."
@@ -76,5 +127,36 @@ class FactoryLineJuniePanel(private val project: Project) : JPanel(BorderLayout(
             append(result.output.ifBlank { "No output." })
         }
         output.caretPosition = 0
+    }
+
+    private fun dashboard(pack: JunieStatus): JPanel {
+        val table = JBTable(JunieDomains(pack.rows)).apply {
+            accessibleContext.accessibleName = "Junie domain evidence and responsible specialists"
+            setSelectionMode(javax.swing.ListSelectionModel.SINGLE_SELECTION)
+        }
+        val detail = JBTextArea().apply {
+            isEditable = false
+            lineWrap = true
+            wrapStyleWord = true
+            accessibleContext.accessibleName = "Specialist handoff"
+        }
+        table.selectionModel.addListSelectionListener {
+            val row = pack.rows.getOrNull(table.selectedRow)
+            detail.text = row?.joinToString("\n").orEmpty()
+            detail.caretPosition = 0
+        }
+        table.setRowSelectionInterval(0, 0)
+        return JPanel(BorderLayout(0, 6)).apply {
+            add(JPanel(GridLayout(0, 1)).apply {
+                pack.files.forEach { add(JLabel(it)) }
+            }, BorderLayout.NORTH)
+            add(JSplitPane(JSplitPane.VERTICAL_SPLIT, JBScrollPane(table), JBScrollPane(detail)).apply {
+                resizeWeight = 0.7
+                javax.swing.SwingUtilities.invokeLater { setDividerLocation(0.7) }
+            }, BorderLayout.CENTER)
+            add(JButton("Copy specialist handoff").apply {
+                addActionListener { CopyPasteManager.getInstance().setContents(StringSelection(detail.text)) }
+            }, BorderLayout.SOUTH)
+        }
     }
 }

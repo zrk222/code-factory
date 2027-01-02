@@ -373,6 +373,13 @@ object FactoryLineController {
         runBackground(project, "Install $label") { FactoryLineRunner.mcpInstall(project, client) }
     }
 
+    fun inspectJunieStatus(project: Project) {
+        if (!FactoryLineExecutionConfirmation.confirm(project, "Check Junie pack")) return
+        runBackground(project, "Check Junie pack", onCompleted = { FactoryLinePanels.showJunie(project, it) }) {
+            FactoryLineRunner.junieStatus(project)
+        }
+    }
+
     fun inspectJunieTaxonomy(project: Project) {
         if (!FactoryLineExecutionConfirmation.confirm(project, "Inspect Junie Taxonomy")) return
         runBackground(project, "Inspect Junie Taxonomy", onCompleted = { FactoryLinePanels.showJunie(project, it) }) {

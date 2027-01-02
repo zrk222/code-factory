@@ -41,6 +41,25 @@ class FactoryLineLivePanelTest {
     }
 
     @Test
+    fun reconnectDoesNotRevealTheSamePaneAgain() {
+        val url = "http://127.0.0.1:43117/activity?view=guided&panel=1"
+        assertTrue(shouldRevealLive(false, null, url))
+        assertFalse(shouldRevealLive(false, url, url))
+        assertTrue(shouldRevealLive(true, url, url))
+        assertTrue(shouldRevealLive(false, url, url.replace("43117", "43118")))
+    }
+
+    @Test
+    fun unavailableEmbeddedBrowserLeavesNativeFallbackAvailable() {
+        var embedded = false
+        startLivePanelIfAvailable({}) { throw NoClassDefFoundError() }
+        startLivePanelIfAvailable({ throw ClassNotFoundException() }) { embedded = true }
+        assertFalse(embedded)
+        startLivePanelIfAvailable({}) { embedded = true }
+        assertTrue(embedded)
+    }
+
+    @Test
     fun bundledAndOptionalStartupScheduleExactlyOncePerProject() {
         val executor = ScheduledThreadPoolExecutor(1)
         try {

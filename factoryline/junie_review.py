@@ -64,10 +64,13 @@ _SOURCE_LANGUAGES = _SECURITY_LANGUAGES | frozenset(
 _DEPENDENCY_FILES = frozenset(
     {
         "cargo.lock",
+        "cargo.toml",
         "composer.lock",
+        "composer.json",
         "go.mod",
         "go.sum",
         "package-lock.json",
+        "package.json",
         "pnpm-lock.yaml",
         "poetry.lock",
         "pyproject.toml",
@@ -122,7 +125,9 @@ class JunieReviewError(ValueError):
         self.code = code
 
 
-def _changed_paths(root: Path, arguments: object) -> list[str]:
+def _changed_paths(
+    root: Path, arguments: object, *, limit=MAX_CHANGED_PATHS
+) -> list[str]:
     if (
         not isinstance(arguments, dict)
         or set(arguments) != {"source", "changed_paths"}
@@ -133,8 +138,8 @@ def _changed_paths(root: Path, arguments: object) -> list[str]:
             "JUNIE_REVIEW_SOURCE_REQUIRED",
         )
     supplied = arguments["changed_paths"]
-    if not isinstance(supplied, list) or not 1 <= len(supplied) <= MAX_CHANGED_PATHS:
-        raise JunieReviewError("changed_paths must contain 1 to 20 paths")
+    if not isinstance(supplied, list) or not 1 <= len(supplied) <= limit:
+        raise JunieReviewError(f"changed_paths must contain 1 to {limit} paths")
     workspace = root.resolve()
     identities: set[tuple[int, int] | Path] = set()
     result: list[str] = []
@@ -1482,6 +1487,40 @@ def build_junie_review(root: Path | str, arguments: object) -> dict[str, Any]:
             "JUNIE_REVIEW_TOO_LARGE",
         )
     return result
+
+
+def review_batches(root, paths):
+    """Verify every page against one inventory and recheck it before completion."""
+    request = {"source": "jetbrains_active_changelist", "changed_paths": paths}
+    names = _changed_paths(root, request, limit=200)
+    inventory = _PathInventory(names, workspace=root)
+    priority = set(inventory.configuration + inventory.dependencies)
+    order = sorted(
+        names, key=lambda f: (f not in priority, f not in inventory.sources, f)
+    )
+    scope = _hash([(p, inventory.hashes[p]) for p in order])
+    for start in range(0, len(order), MAX_CHANGED_PATHS):
+        batch = order[start : start + MAX_CHANGED_PATHS]
+        report = build_junie_review(root, dict(request, changed_paths=batch))
+        if report["changed_files"] != [
+            {"path": p, "sha256": inventory.hashes[p]} for p in batch
+        ]:
+            raise JunieReviewError("changed review input")
+        ledger = report["measurements"]["audit_lane_coverage"]
+        yield (
+            scope,
+            batch,
+            {
+                "cursor": start,
+                "count": len(batch),
+                "shard_sha256": _hash([scope, start, report]),
+                "evidence_state": report["evidence_state"],
+                "audit_state": report["audit_state"],
+                "domains": {k: ledger[k]["state"] for k in audit_domain_ids()},
+            },
+        )
+    if inventory.hashes != _PathInventory(names, workspace=root).hashes:
+        raise JunieReviewError("changed review input")
 
 
 def _unresolved_measurements(

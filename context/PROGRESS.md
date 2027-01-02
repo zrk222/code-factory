@@ -1233,3 +1233,35 @@ Durable SpecLine gate receipts for focused feature work.
 - [2027-01-02 06:30] DONE cf-reliability T1 verify_pass=true receipt_seal=db50563963f33ab254f11ab7e499d284216f47781521e5ff01145a4e0866444b
 - [2027-01-02 06:31] DONE cf-reliability T2 verify_pass=true receipt_seal=eaee252c727546ce555d5839197ecdeff5ad8a7fecb88c9599d1ae9e377a7dd1
 - [2027-01-02 06:31] DONE cf-reliability T3 verify_pass=true receipt_seal=7c3ef267d561639064dde570a26f05c7c2d05362bd2ad81a60957f11abb33e73
+- [2027-01-02 08:21] GATE spec junie-operations approver=zrk222 strict=True sha=ad44a9bedda33158
+- [2027-01-02 08:21] GATE plan junie-operations approver=zrk222 tasks=6 sha=ad44a9bedda33158
+- [2027-01-02 08:21] PACKET junie-operations T1 tokens=1148 sha=80b36b1f64cfc1d1
+- [2027-01-02 08:23] DONE junie-operations T1 verify_pass=true receipt_seal=99c09742a28001890c92f3eaafd5f2094cae06e168facbb11bf9939a0c0e3973
+- [2027-01-02 08:23] PACKET junie-operations T2 tokens=1143 sha=2b976e6fc5af68d9
+- [2027-01-02 08:25] DONE junie-operations T2 verify_pass=true receipt_seal=958e8e9893b58c86c2f6a87fdbc084c017e8b1322f39ae1765e0588beb5e202d
+- [2027-01-02 08:25] DONE junie-operations T1 verify_pass=true receipt_seal=e88d4f61dba197aa51a30ce08213f2aaf54896e271a52b96ecabc9dfdfa87eba
+- [2027-01-02 08:25] PACKET junie-operations T3 tokens=1151 sha=6c96a9a515b0c959
+- [2027-01-02 08:27] DONE junie-operations T1 verify_pass=true receipt_seal=3ffa16c56a6b2513f35318041d04c7d0c324be9ca4155a5670cfc92442474982
+- [2027-01-02 08:28] VERIFY junie-operations T2 status=FAIL verify_pass=false
+- [2027-01-02 08:29] DONE junie-operations T2 verify_pass=true receipt_seal=d0e50593b6ba6ed3fd57846d369653359fc7f1aa3c83c9b4c6880a62b50b1576
+- [2027-01-02 08:29] DONE junie-operations T1 verify_pass=true receipt_seal=27aa274cdee8ed01dfa062e487f5dcf1d275d262985491b1119b5476b3d3ad6e
+- [2027-01-02 08:30] DONE junie-operations T3 verify_pass=true receipt_seal=3a85fceb0d2e95e7532e669aaa40efcf2960d49b0232a9e86e6230e422fbffa5
+- [2027-01-02 08:30] PACKET junie-operations T4 tokens=1148 sha=83a7aeff625fc839
+- [2027-01-02 08:33] DONE junie-operations T4 verify_pass=true receipt_seal=c97edd16b5f3f88c9d03a59fc5ed05f65cde058da56f548c55742068ba7b90da
+- [2027-01-02 08:33] DONE junie-operations T1 verify_pass=true receipt_seal=780d0579eb0122e789fec5c3433f40a17b31a330cb40db5554bc3114d687bff3
+- [2027-01-02 08:33] DONE junie-operations T2 verify_pass=true receipt_seal=d453204ac9473b17fa037230937409bd519d97814b2a78fd5039dd4813fc8a69
+- [2027-01-02 08:35] DONE junie-operations T3 verify_pass=true receipt_seal=b761d939cbabb468082775f3ed692bed92ca47f41a175d3afe1bc31d3d73b570
+- [2027-01-02 08:35] PACKET junie-operations T5 tokens=1149 sha=41d925dd218136c6
+- [2027-01-02 08:36] DONE junie-operations T5 verify_pass=true receipt_seal=e0807efcbd06d631a2c52ab7457443f8cf074a19718bfb0df04fc3d3ae3a85e6
+- [2027-01-02 08:36] DONE junie-operations T1 verify_pass=true receipt_seal=9e2d12efb75e1e2f8b4d88d552196c12f4503934e3bf157775e83767229d1b05
+- [2027-01-02 08:36] DONE junie-operations T2 verify_pass=true receipt_seal=cb7dfde271d4f86805aa1d756258d9831ea61d1eb409dfbc42513fd8628804e6
+- [2027-01-02 08:36] DONE junie-operations T4 verify_pass=true receipt_seal=5de900340ec577b2149d521f5ee5aae257a22b90f3f7a5aa28f23e215e2ec869
+- [2027-01-02 08:38] DONE junie-operations T3 verify_pass=true receipt_seal=33c2415ce29380b6c5e433d0f145befae70672abc2060919bb04e7ad97da990f
+- [2027-01-02 08:38] PACKET junie-operations T6 tokens=1191 sha=bd3e5f532d2cbe2b
+- [2027-01-02 08:50] DONE junie-operations T5 verify_pass=true receipt_seal=0a79d2172cd98c0cda88109889bb5897d740e5fe4aa71f5565ebbbf1dc389d47
+- [2027-01-02 08:50] VERIFY junie-operations T1 status=FAIL verify_pass=false
+- [2027-01-02 10:10] DONE junie-operations T1 verify_pass=true receipt_seal=c253f2a90cd24779f08d3d1c15ee203016a4eec9df7159f4eb64db8a61c55ded
+- [2027-01-02 10:10] DONE junie-operations T2 verify_pass=true receipt_seal=b0a8c6b83fb3c094386816cb5b46e3fdb664ca89c4a03fd347ca936000fee40c
+- [2027-01-02 10:12] DONE junie-operations T4 verify_pass=true receipt_seal=e1bd5e1dd6550a1a8aca91553d891c75d8a9bbcb250430c4c313044888a789b3
+- [2027-01-02 10:17] DONE junie-operations T3 verify_pass=true receipt_seal=67b4fcab147c5590dd7b1f02904d584a87aef693aa13b7c60421659d61cddbc3
+- [2027-01-02 10:20] DONE junie-operations T6 verify_pass=true receipt_seal=8706735120e86b748cf696c368600d08aa1cfd0a0ffafdef77be1de99b88b700

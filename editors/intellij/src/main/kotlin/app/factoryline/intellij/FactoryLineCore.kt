@@ -323,6 +323,8 @@ object FactoryLineCommands {
     fun junieTaxonomy(root: Path): List<String> =
         listOf("junie", "taxonomy", "--root", root.toString(), "--json")
 
+    fun junieStatus(root: Path) = listOf("junie", "status", "--drift", "--root", root.toString(), "--json")
+
     fun junieInstallPack(root: Path): List<String> = listOf(
         "junie", "install", "--root", root.toString(),
         "--confirmation", "INSTALL Junie FactoryLine Pack", "--json",
@@ -842,6 +844,12 @@ object FactoryLineRunner {
         val root = project.basePath?.let(Path::of)
             ?: return CommandResult("Install Proof Adapter", emptyList(), null, false, "Blocked: the project has no local workspace path.")
         return execute(project, "Install ${client.replaceFirstChar { it.uppercase() }} Proof Adapter", FactoryLineCommands.mcpInstall(root, client))
+    }
+
+    fun junieStatus(project: Project): CommandResult {
+        val root = project.basePath?.let(Path::of)
+            ?: return CommandResult("Junie status", emptyList(), null, false, "Open a local project first.")
+        return execute(project, "Junie status", FactoryLineCommands.junieStatus(root))
     }
 
     fun junieTaxonomy(project: Project): CommandResult {
