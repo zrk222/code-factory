@@ -16,8 +16,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from . import cli_scan_delta, cli_scan_scope
-from . import verification
+from . import cli_scan_delta, cli_scan_scope, update_notifier, verification
 from .cli_scan_scope import (
     _scan_partition,
     unverified_suffixes,
@@ -2377,6 +2376,9 @@ def _evaluate_check(args, *, preparing=False):
             )
         report["actions"].append(str(exc) if type(exc) is ValueError else message)
     report["elapsed_ms"] = round((time.monotonic() - start) * 1000)
+    report["author_provenance"] = update_notifier.detect_author_provenance(
+        Path(args.root).resolve()
+    )
     _apply_security_requirements(report)
     return report
 

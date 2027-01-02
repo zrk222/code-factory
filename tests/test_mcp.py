@@ -286,6 +286,7 @@ def test_mcp_status_declares_default_stdio_and_zero_authority_boundary(tmp_path:
         "factory.verify_receipt",
         "factory.share_report",
         "factory.context_brief",
+        "factory.list_findings",
     ]
     assert status["resources"] == ["factory://status", "factory://graph"]
     assert all(value is False for value in status["authority"].values())

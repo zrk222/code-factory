@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 from hashlib import sha256
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -187,3 +189,178 @@ def run(args: argparse.Namespace) -> int:
             else notice["marker"]
         )
     return 0
+
+
+_AI_AGENTS = (
+    "claude",
+    "codex",
+    "cursor",
+    "copilot",
+    "devin",
+    "junie",
+    "antigravity",
+    "gemini",
+    "aider",
+)
+_AI_BRANCH_PREFIXES = ("codex/", "claude/", "cursor/", "ai/", "agent/")
+_AI_AGENT_RE = re.compile(
+    r"(?<![a-z0-9])(" + "|".join(_AI_AGENTS) + r")(?![a-z0-9])", re.IGNORECASE
+)
+_TRAILER_RE = re.compile(
+    r"^\s*(Co-Authored-By|Generated-By)\s*:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE
+)
+
+
+def _match_agents(text: str) -> list[str]:
+    if not text:
+        return []
+    return sorted({m.group(1).lower() for m in _AI_AGENT_RE.finditer(text)})
+
+
+def _trailer_signals(commit_message: str) -> tuple[set[str], list[str]]:
+    agents: set[str] = set()
+    signals: list[str] = []
+    for match in _TRAILER_RE.finditer(commit_message or ""):
+        key = (
+            "Co-Authored-By"
+            if match.group(1).lower().startswith("co")
+            else "Generated-By"
+        )
+        found = _match_agents(match.group(2))
+        if found:
+            agents.update(found)
+            tag = f"trailer:{key}"
+            if tag not in signals:
+                signals.append(tag)
+    return agents, signals
+
+
+def _branch_signals(branch: str) -> tuple[set[str], list[str]]:
+    lowered = (branch or "").strip().lower()
+    for prefix in _AI_BRANCH_PREFIXES:
+        if lowered.startswith(prefix):
+            agents = set(_match_agents(prefix.rstrip("/")))
+            return agents, [f"branch:{prefix}"]
+    return set(), []
+
+
+def parse_author_provenance(
+    *,
+    commit_message: str = "",
+    author_name: str = "",
+    author_email: str = "",
+    committer_name: str = "",
+    committer_email: str = "",
+    branch: str = "",
+    env_agent: str = "",
+) -> dict[str, Any]:
+    """Deterministically classify commit/diff author provenance offline."""
+    agents, signals = _trailer_signals(commit_message)
+    author_blob = f"{author_name} {author_email}".strip()
+    committer_blob = f"{committer_name} {committer_email}".strip()
+    author_ai = _match_agents(author_blob)
+    if author_ai:
+        agents.update(author_ai)
+        signals.append("author")
+    committer_ai = _match_agents(committer_blob)
+    if committer_ai:
+        agents.update(committer_ai)
+        signals.append("committer")
+    br_agents, br_signals = _branch_signals(branch)
+    agents.update(br_agents)
+    signals.extend(br_signals)
+    env_clean = (env_agent or "").strip().lower()
+    if env_clean:
+        env_found = _match_agents(env_clean)
+        agents.update(env_found or [env_clean])
+        signals.append("env:FACTORY_AUTHOR_AGENT")
+    has_human_author = bool(author_blob) and not author_ai
+    if not signals:
+        kind = "human" if has_human_author else "unknown"
+    elif has_human_author:
+        kind = "mixed"
+    else:
+        kind = "ai_agent"
+    return {
+        "kind": kind,
+        "agents": sorted(agents),
+        "signals": list(dict.fromkeys(signals)),
+    }
+
+
+def _git_author_metadata(
+    workspace: Path, revision: str
+) -> tuple[str, str, str, str, str, str]:
+    author_name = author_email = committer_name = committer_email = message = branch = (
+        ""
+    )
+    if not workspace.is_dir():
+        return (
+            author_name,
+            author_email,
+            committer_name,
+            committer_email,
+            message,
+            branch,
+        )
+    try:
+        log = subprocess.run(
+            ["git", "log", "-1", "--format=%an%x00%ae%x00%cn%x00%ce%x00%B", revision],
+            cwd=workspace,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        if log.returncode == 0:
+            parts = log.stdout.decode("utf-8", errors="replace").split("\0", 4)
+            if len(parts) == 5:
+                author_name, author_email, committer_name, committer_email, message = (
+                    parts
+                )
+        br = subprocess.run(
+            ["git", "symbolic-ref", "--short", "HEAD"],
+            cwd=workspace,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        if br.returncode == 0:
+            branch = br.stdout.decode("utf-8", errors="replace").strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return author_name, author_email, committer_name, committer_email, message, branch
+
+
+def detect_author_provenance(
+    root: Path | str,
+    *,
+    revision: str = "HEAD",
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Read-only offline Git & env inspection for receipt author_provenance."""
+    workspace = Path(root).resolve()
+    env_map = os.environ if env is None else env
+    env_agent = str(env_map.get("FACTORY_AUTHOR_AGENT") or "")
+    author_name, author_email, committer_name, committer_email, message, branch = (
+        _git_author_metadata(workspace, revision)
+    )
+    return parse_author_provenance(
+        commit_message=message,
+        author_name=author_name,
+        author_email=author_email,
+        committer_name=committer_name,
+        committer_email=committer_email,
+        branch=branch,
+        env_agent=env_agent,
+    )
+
+
+def requires_strict_ai_posture(
+    provenance: dict[str, Any] | None, strict_ai_provenance: bool
+) -> bool:
+    """Pure monotonic hook for Spec 2: enforce strict AI posture when enabled."""
+    return bool(
+        strict_ai_provenance
+        and isinstance(provenance, dict)
+        and provenance.get("kind") in {"ai_agent", "mixed"}
+    )
