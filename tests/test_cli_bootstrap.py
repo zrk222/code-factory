@@ -4328,6 +4328,91 @@ def test_daily_check_restart_requires_single_trusted_mission(
     assert len(calls) == 1
 
 
+def test_daily_appforge_tool_requires_trusted_base_and_only_known_paths(
+    tmp_path, monkeypatch, capsys
+):
+    import time
+
+    daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    git(
+        "-c",
+        "user.email=test@example.org",
+        "-c",
+        "user.name=Test",
+        "commit",
+        "-qm",
+        "base",
+    )
+    before = (
+        subprocess.check_output(["git", "-C", str(tmp_path), "rev-parse", "HEAD"])
+        .decode()
+        .strip()
+    )
+    package = tmp_path / "factoryline"
+    package.mkdir()
+    for name in ("appforge_quality_audit.py", "cli_first_lap.py"):
+        (package / name).touch()
+    git("add", "factoryline")
+    paths = [
+        "appforge/__init__.py",
+        "appforge/preflight.py",
+        "appforge/preflight_android.py",
+        "appforge/preflight_checks.py",
+        "appforge/preflight_binary.py",
+        "appforge/rules/store_preflight_2027.json",
+        "factoryline/appforge_quality_audit.py",
+    ]
+
+    def routed(base, *other):
+        return daily._needs_mobile_matrix(
+            tmp_path, time.monotonic() + 10, {"base": base, "paths": [*paths, *other]}
+        )
+
+    assert routed(None)
+    assert routed(before)
+    git(
+        "-c",
+        "user.email=test@example.org",
+        "-c",
+        "user.name=Test",
+        "commit",
+        "-qm",
+        "core",
+    )
+    assert not routed("HEAD")
+    assert routed(before)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            daily, "_check_git", lambda *_a, **_kw: b"120000 blob x\n100644 blob y"
+        )
+        assert routed("HEAD")
+        patch.setattr(daily, "_check_git", lambda *_a, **_kw: b"100644 blob x")
+        assert routed("HEAD")
+    (tmp_path / "appforge").mkdir()
+    (tmp_path / "appforge" / "preflight.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "appforge")
+    assert _daily_verdict(tmp_path, capsys)["verdict"] == "PASS"
+    assert (
+        _daily_verdict(tmp_path, capsys, "--physical-matrix", "missing.json")["verdict"]
+        == "BLOCK"
+    )
+    for path in (
+        "appforge/other.py",
+        "appforge/Main.swift",
+        "AppForge/preflight.py",
+        "appforge/rules/other.json",
+        "nested/appforge/preflight.py",
+        "IOS/App.swift",
+        "src/Android/build.gradle",
+        "apps/mobile/index.ts",
+        "packages/mobile/src/index.tsx",
+        "App.xcodeproj/project.pbxproj",
+        "androidmanifest.xml",
+        "appforge/ios/preflight.py",
+    ):
+        assert routed("HEAD", path), path
+
+
 def test_daily_check_routes_required_bricks_and_pins(tmp_path, monkeypatch, capsys):
     daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
     assert daily._daily_routes(
