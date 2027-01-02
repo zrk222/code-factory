@@ -16110,8 +16110,10 @@ def test_live_compact_counts_and_load_preserve_exact_readings(tmp_path):
         page.set_viewport_size({"width": 1140, "height": 800})
         page.evaluate('pilotNode("token-savings").style.width="690px"')
         expect(used).to_have_text("10,596,910,370")
+        expect(page.locator("#meter-exact")).to_have_js_property("hidden", True)
         page.evaluate('pilotNode("token-savings").style.width="390px"')
         expect(used).to_have_text("10.6B")
+        expect(page.locator("#meter-exact")).to_have_js_property("hidden", False)
         page.evaluate('meterCell("session-used",null)')
         expect(used).to_have_text("—")
         assert used.get_attribute("data-short") is None

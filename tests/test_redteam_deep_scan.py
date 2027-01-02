@@ -233,3 +233,36 @@ def test_cli_deep_scan_maps_state_to_exit_code(tmp_path):
     )
     res, code = cli_deep_scan(args, tmp_path)
     assert res["state"] == "invalid" and code == 2
+
+
+def test_deep_scan_save_ignores_redteam_reports_and_keeps_worktree_clean(tmp_path):
+    import subprocess
+
+    from factoryline.repo_coordination import _check_dirty
+
+    git = ["git", "-C", str(tmp_path)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "config", "user.email", "t@example.com"], check=True)
+    subprocess.run([*git, "config", "user.name", "Test"], check=True)
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run([*git, "add", "app.py"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
+
+    result = {"state": "passed", "sarif": {"version": "2.1.0", "runs": []}}
+    ds._write_artifacts(tmp_path, result)
+    assert "artifacts" in result and "json" in result["artifacts"]
+    json_rel = result["artifacts"]["json"]
+    sarif_rel = result["artifacts"]["sarif"]
+    assert json_rel.startswith(".factory/redteam/")
+    assert sarif_rel.startswith(".factory/redteam/")
+    for rel in (json_rel, sarif_rel):
+        subprocess.run([*git, "check-ignore", "-q", "--", rel], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    assert not subprocess.check_output([*git, "ls-files", "--", json_rel, sarif_rel])
+    assert (
+        _check_dirty(
+            lambda *args: subprocess.check_output([*git, *args]),
+            False,
+        )
+        is False
+    )

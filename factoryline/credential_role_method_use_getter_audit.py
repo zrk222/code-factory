@@ -632,23 +632,10 @@ class _SelectedReceiverState:
     def input_reader(self, caller):
         """Build the existing source-bound input reader for this caller."""
         from .audit_log_flow import _LogReader
-        from . import review_integrity as flow, review_audits as audit
+        from .review_integrity import _log_dependencies
 
         return _LogReader(
-            str(self.path),
-            caller,
-            self.aliases,
-            [],
-            audit,
-            flow._security_django_request_parameter,
-            flow._security_flask_request_collection,
-            flow._security_flow_bindings,
-            flow.security_call_name,
-            flow._security_module_scope,
-            flow._security_scope_local_names,
-            flow._security_ast_span_contains,
-            {},
-            (),
+            str(self.path), caller, self.aliases, [], {}, (), _log_dependencies()
         )
 
     def input_provider_closed(self, canonical):

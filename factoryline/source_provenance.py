@@ -21,6 +21,7 @@ from .finite_capture import (
     finite_scope_binding_candidate,
     finite_template_capture_shape,
 )
+from . import file_role
 from . import captured_security_audit as capture
 from .captured_security_audit import _captured_call_provider, _native_span
 from .captured_security_audit import (
@@ -5245,8 +5246,6 @@ def _string_literals(nodes):
 
 def fixture_secret_key(audit, relative, node, target):
     """Recognize known test-only key assignments in isolated fixture code."""
-    from .security_configuration import file_role
-
     path = Path(relative)
     return (
         (
@@ -5284,8 +5283,6 @@ def _local_pytest_key(audit, node):
 
 def bind_product_imports(root, contexts):
     """Retain product authority for harness modules reachable from runtime imports."""
-    from .security_configuration import file_role
-
     sources = {
         path.relative_to(root).as_posix(): facts for path, facts in contexts.items()
     }
@@ -5305,8 +5302,6 @@ def _positional_signing_source_role(relative, slot, value, evidence):
         return None
     # A short literal in a test may still be a deployed signing key. Require
     # an explicit fixture marker, even when the path looks like test code.
-    from .security_configuration import file_role
-
     if (_is_test_module(relative) or file_role(relative) == "fixture") and re.fullmatch(
         r"config|secret_key|(?:test|sample|dummy|fixture|example)(?:[ _.-](?:key|secret|only))?",
         value,

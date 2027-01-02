@@ -84,6 +84,27 @@ def test_wire_requires_existing_workspace(tmp_path):
         assert "workspace missing" in str(e)
 
 
+def test_wire_rejects_remote_cleartext_http_without_saving_key(tmp_path):
+    with pytest.raises(ValueError, match="remote http://"):
+        rb.wire(
+            tmp_path,
+            url="http://remote.example.test/api/mcp",
+            key="rt_must_not_be_written",
+        )
+    assert not (tmp_path / ".factory" / "mcp.json").exists()
+    assert not (tmp_path / ".factory" / "red-team-recipe.md").exists()
+
+
+def test_wire_accepts_remote_https_and_loopback_http(tmp_path):
+    out = rb.wire(
+        tmp_path,
+        url="https://remote.example.test/api/mcp",
+        key="rt_tls_ok_key",
+    )
+    assert out["wired"] is True
+    assert out["url"] == "https://remote.example.test/api/mcp"
+
+
 def test_remaining_free_int_and_dict_shapes():
     assert rb.remaining_free(0) == 2
     assert rb.remaining_free(2) == 0
@@ -258,7 +279,7 @@ def test_doctor_unreachable_and_not_wired(tmp_path):
 
 def test_doctor_refuses_to_send_the_key_off_loopback(tmp_path):
     calls = []
-    rb.wire(tmp_path, url="http://203.0.113.9:8901/api/mcp", key="rt_k")
+    rb.wire(tmp_path, url="https://203.0.113.9:8901/api/mcp", key="rt_k")
     report = rb.doctor(tmp_path, fetch=lambda *a: calls.append(a) or [])
     assert report["state"] == "REFUSED_REMOTE" and calls == []
     allowed = rb.doctor(tmp_path, allow_remote=True, fetch=lambda *a: [])
@@ -504,7 +525,7 @@ def test_redteam_cli_call_submit_jobs_report_and_drop_zone_end_to_end(tmp_path, 
 
 
 def test_invoke_refuses_remote_without_flag_and_rejects_bad_args(tmp_path, capsys):
-    rb.wire(tmp_path, url="http://203.0.113.9:8901/api/mcp", key="rt_k")
+    rb.wire(tmp_path, url="https://203.0.113.9:8901/api/mcp", key="rt_k")
     res = rb.invoke(tmp_path, "job_list")
     assert res["state"] == "REFUSED_REMOTE"
     assert (
@@ -584,7 +605,7 @@ def test_render_leads_with_purpose_and_hides_internals():
 
 
 def test_invoke_stamps_purpose_even_on_a_refused_remote(tmp_path):
-    rb.wire(tmp_path, url="http://203.0.113.9:8901/api/mcp", key="rt_k")
+    rb.wire(tmp_path, url="https://203.0.113.9:8901/api/mcp", key="rt_k")
     res = rb.invoke(tmp_path, "job_list")
     assert res["state"] == "REFUSED_REMOTE"
     assert res["purpose"] == rb.PURPOSE

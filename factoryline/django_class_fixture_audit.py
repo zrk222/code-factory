@@ -1550,7 +1550,7 @@ class _StoredTestClientCredential(_SourceTestScope):
         return super().class_source_closed(path, owner, ("__enter__", "__exit__"))
 
     def construct(self, flow, path, call, args, kwargs):
-        from .review_integrity import bind_source_call
+        from . import _bind_source_call as bind_source_call
 
         values = (*args, *kwargs.values())
         if (

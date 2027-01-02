@@ -40,8 +40,8 @@ capability-specific document.
 | Receiver field origins, getter consumers, and method-value use | [credential_role_method_use_getter_audit.py](../factoryline/credential_role_method_use_getter_audit.py) |
 | Constructor binding and identity effects | [constructor bindings](../factoryline/credential_role_constructor_provider.py), [identity effects](../factoryline/credential_role_identity_effects.py) |
 
-The import-coupling regression test counts function-local imports and caps
-the largest strongly connected component at 40 modules. Native source-audit
+The architecture gate caps the core at 133 modules, function-local imports
+at 3,032 and the largest strongly connected component at 25 modules. Native source-audit
 consumers use the source-evidence implementation directly. Generic graph lineage
 verification uses [graph_lineage.py](../factoryline/graph_lineage.py). The
 verified mission ledger exporter remains in
@@ -66,9 +66,15 @@ distinct dependencies within the package. A cycle size of one means no sibling c
 
 Exceeding any D limit gives F. Review the `drivers` on the weakest modules
 first. Each row includes separate letter grades under `dimensions` for lines,
-cycle size and fan-out. The grade guides refactoring. Architecture policy separately blocks
-cycles above 40 and enforces existing file and size limits. A passing budget
-does not certify maintainability or runtime performance.
+cycle size and fan-out. CI compares each existing module with the base commit
+and rejects a larger cycle even within the same grade. It also rejects growth
+in the package total of function-local imports. The D grade still describes
+cycles of 26–40 modules, all above the project limit.
+
+For each module extraction, show which dependencies disappeared or include
+matched cold-start measurements for the affected entry point in the PR.
+Use the same host, interpreter and inputs on both revisions. A smaller file
+alone does not demonstrate faster startup.
 
 ### Structural-debt controls
 

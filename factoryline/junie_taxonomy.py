@@ -553,6 +553,7 @@ def _taxonomy(
                 "runtime_evidence": "Native coverage+JUnit and Atheris report executed behavior; statement/branch counts and fuzz lower bounds do not prove oracle strength, full exploration or runner identity.",
                 "agent_review": "An independent specialty AI review, multi-pass consensus, and reviewer's identity are not authenticated by local MCP receipts.",
                 "adversarial_evidence": "The built-in tenant-isolation and poisoned-input penetration suites test FactoryLine controls; they do not establish that a consuming project's own boundaries are covered.",
+                "red_team": pack["redteam_operator"]["summary"],
                 "production": "Local graph and runtime reports do not observe deployed behavior, external dependencies, logs, alerts, or rollback readiness.",
             },
             "candidate_binding": "UNBOUND until a source-bound release gate ties findings, tests, and reviewer receipt to the same candidate.",
@@ -673,6 +674,7 @@ def _manifest(
         "native_workers": canonical_audit_taxonomy["native_workers"],
         "native_worker_contract": canonical_audit_taxonomy["native_worker_contract"],
         "agent_usage_contract": canonical_audit_taxonomy["agent_usage_contract"],
+        "redteam_operator": deepcopy(pack["redteam_operator"]),
         "operating_profile": {
             "version": "4",
             "mode": "supervised",

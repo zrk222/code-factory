@@ -119,6 +119,7 @@ _GENERATED_FACTORY_PREFIXES = (
     ".factory/scopes/",
     ".factory/repair-approvals/",
     ".factory/repair-attempts/",
+    ".factory/redteam/",
 )
 
 
@@ -389,7 +390,11 @@ def _local_state_policy(root: Path, name: str) -> bool:
     with local_file(root, name).open("rb") as stream:
         actual = stream.read(len(expected) + len(PRIVATE_MCP_RULES) + 1)
         if name == ".factory/.gitignore":
-            for suffix in (PRIVATE_MCP_RULES, LEGACY_PRIVATE_MCP_RULES):
+            for suffix in (
+                PRIVATE_MCP_RULES,
+                PRIVATE_MCP_RULES[:-10],
+                LEGACY_PRIVATE_MCP_RULES,
+            ):
                 if actual.endswith(suffix):
                     actual = actual.removesuffix(suffix)
                     if actual in (

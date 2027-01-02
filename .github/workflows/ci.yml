@@ -941,7 +941,8 @@ jobs:
           if-no-files-found: error
 
   five-brick-prooflab:
-    runs-on: ubuntu-latest
+    # Swift rechecks intermittently exited with SIGSEGV on Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -966,6 +967,7 @@ jobs:
         run: |
           sudo apt-get -qq update
           sudo apt-get -qq install -y ruby-minitest phpunit
+          swift --version
           node tests/qualify_native_first_proof.mjs --all
       - name: Compile and check the reviewed First Proof decision table
         working-directory: examples/polyglot-first-proof
