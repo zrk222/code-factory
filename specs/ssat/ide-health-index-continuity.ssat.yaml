@@ -2,7 +2,7 @@ name: ide-health-index-continuity
 language: python
 modules:
   - name: index_continuity
-    path: factoryline/index_continuity.py
+    path: factoryline/jetbrains_handshake.py
     language: python
     functions:
       - name: capture_continuity_baseline

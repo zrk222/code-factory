@@ -74,7 +74,7 @@ from factoryline.target_compiler import (
     create_target_from_prompt,
 )
 from factoryline import app_builder
-from factoryline.team_pilot import (
+from factoryline.saas_proof import (
     TeamPilotError,
     evaluate_team_pilot_readiness,
     validate_team_pilot_manifest,
@@ -5448,7 +5448,6 @@ def test_shared_canonical_preserves_bytes_errors_and_deletes_duplicate_bodies(
         ("developer_memory", "unicode", "value"),
         ("e2e_proof", "unicode", "value"),
         ("evidence_frontier", "unicode", "value"),
-        ("gauntlet_draft", "unicode", "value"),
         ("github_assurance_dossier", "unicode", "value"),
         ("github_plan_proof_review", "unicode", "value"),
         ("github_proof_review", "unicode", "value"),
@@ -5457,7 +5456,7 @@ def test_shared_canonical_preserves_bytes_errors_and_deletes_duplicate_bodies(
         ("graph_ops", "unicode", "value"),
         ("graph_portfolio", "ascii", "value"),
         ("guardrails", "unicode", "value"),
-        ("index_continuity", "unicode", "value"),
+        ("jetbrains_handshake:_index_bytes", "unicode", "value"),
         ("intent_ledger", "unicode", "value"),
         ("journey_proof", "unicode", "value"),
         ("judgment", "ascii", "value"),
@@ -5475,7 +5474,6 @@ def test_shared_canonical_preserves_bytes_errors_and_deletes_duplicate_bodies(
         ("proof_reuse", "ascii", "value"),
         ("reality_check", "unicode", "value"),
         ("release_candidate", "strict", "value"),
-        ("resilience", "unicode", "value"),
         ("revenueforge", "unicode", "value"),
         ("revenue_evidence", "unicode", "value"),
         ("revenue_integrity", "unicode", "value"),
@@ -5484,7 +5482,6 @@ def test_shared_canonical_preserves_bytes_errors_and_deletes_duplicate_bodies(
         ("semantic_authority", "unicode", "value"),
         ("session_recorder", "unicode", "value"),
         ("signal_loop", "ascii", "value"),
-        ("team_pilot", "unicode", "value"),
         ("atomic_review_audit", "unicode", "value"),
         ("app_builder:_studio_json", "ascii", "value"),
         ("hosted_api:_json_bytes", "unicode", "value"),

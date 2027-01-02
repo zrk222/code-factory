@@ -427,7 +427,7 @@ def _context_engine_value(root: Path) -> dict[str, Any]:
     fields = tuple(
         "packet_count invalid_count cache_hits estimated_tokens reusable_packet_count stale_packet_count missing_evidence_count paired_sample_count observed_latency_reduction observed_cost_delta observed_token_delta deep_evidence_file_count evidence_role_count missing_evidence_role_count".split()
     )
-    result = {key: _context_number(status.get(key)) for key in fields}
+    result: dict[str, Any] = {key: _context_number(status.get(key)) for key in fields}
     for key in (
         "state",
         "source_selection_status",
@@ -692,7 +692,7 @@ def savings_from_studio(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     try:
         result = record_savings_pair(
             resolved_root,
-            payload.get("pair_id"),
+            payload.get("pair_id", ""),
             baseline,
             factory_observation,
             equivalent_outcome=payload.get("equivalent_outcome") is True,
@@ -1130,6 +1130,7 @@ def _guided_graph_matches_source(
         verified["valid"]
         and isinstance(source, dict)
         and source.get("sha256") == source_sha256
+        and graph is not None
         and graph.get("project") == project
     )
 
@@ -1258,7 +1259,8 @@ def _guided_answers(
         raise StudioRequestError(
             "ANSWERS_INVALID", "provide 1-5 explicit answer records"
         )
-    known, seen = {item.get("id") for item in questions}, set()
+    known = {item.get("id") for item in questions}
+    seen: set[str] = set()
     return [_guided_answer_row(item, known, seen) for item in answers]
 
 
@@ -1280,8 +1282,9 @@ def _guided_insert_section_answer(text: str, section: str, answer: str) -> str:
             rendered = _guided_section_answer_lines(section, answer)
             lines[end:end] = ["", *rendered]
             return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
-    rendered = "\n".join(_guided_section_answer_lines(section, answer))
-    addition = f"## {section}\n\n" + rendered
+    addition = f"## {section}\n\n" + "\n".join(
+        _guided_section_answer_lines(section, answer)
+    )
     return text.rstrip() + "\n\n" + addition + "\n"
 
 
@@ -1779,7 +1782,7 @@ def verify_prestige_design(
     from prestige_design.challenge import challenge_html
 
     intake = _prestige_intake_for_studio(root, feature)
-    bindings = {}
+    bindings: dict[str, Any] = {}
     for key, relative in (
         ("html", f"design/{feature}.html"),
         ("contract", "DESIGN.md"),
@@ -1832,9 +1835,9 @@ def verify_prestige_design(
         "findings": findings,
     }
     encoded = (json.dumps(data, sort_keys=True) + "\n").encode("utf-8")
-    path = f".factory/prestige/{feature}-{_guided_digest(encoded)}.json"
-    _guided_write(root, path, encoded)
-    return {**data, "path": path}
+    report_path = f".factory/prestige/{feature}-{_guided_digest(encoded)}.json"
+    _guided_write(root, report_path, encoded)
+    return {**data, "path": report_path}
 
 
 def _prestige_scorecard(
@@ -3064,7 +3067,7 @@ def _linear_connection_from_studio(payload: dict[str, Any]) -> dict[str, Any]:
         linear_connection_status,
     )
 
-    action, alias = payload.get("action"), payload.get("connection")
+    action, alias = payload.get("action"), payload.get("connection", "")
     enable_sync = payload.get("enable_sync", False)
     if action not in ("status", "connect") or type(enable_sync) is not bool:
         raise StudioRequestError(
@@ -3118,6 +3121,7 @@ def _linear_connection_from_studio(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 class _StudioHandler(BaseHTTPRequestHandler):
+    server: ThreadingHTTPServer
     server_version = "FactoryStudio/1"
     studio_root = Path(".")
     studio_token = ""
@@ -3500,16 +3504,13 @@ _FRAME_LOCK = threading.Lock()
 
 
 class _ActivityHandler(_LiveTransport, _StudioHandler):
+    server: _LiveServer
     _forbidden_actions = FORBIDDEN_ACTIONS
 
     def _ops_metrics(self):
-        from .audit_action_refs import static_scan_cache_stats
-        from .ops_telemetry import active_workspace_leases
+        from .mission_control_status import live_ops_metrics
 
-        return {
-            "scan_cache": static_scan_cache_stats(),
-            "agent_leases": active_workspace_leases(self.studio_root),
-        }
+        return live_ops_metrics(self.studio_root)
 
     frame_ancestors = ACTIVITY_FRAME_ANCESTORS
     image_sources = "'self' blob:"
@@ -3578,7 +3579,10 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         return view
 
     def _snapshot(self, root):
+        from .mission_control_status import issue_dependencies
+
         data = live_view_snapshot(root)
+        data["issue_dependencies"] = issue_dependencies(data.get("issue_history", ()))
         data["review_context"] = True
         data["project"] = Path(root).name[:96]
         data["index_pulse"] = self._scope_pulse()
@@ -3590,39 +3594,32 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         return data
 
     def _shared_snapshot(self, root, *, context=False):
-        """Join simultaneous frame reads. Only validate explicitly tagged, unchanged staged views."""
-        from concurrent.futures import Future
+        """Only reuse a staged response after the conditional Git comparison."""
+        from .mission_control_status import shared_frame
 
         if context and (unchanged := self._conditional_scope(root)):
             return unchanged
         slot = "review_frame" if context else "live_frame"
-        with _FRAME_LOCK:
-            pending = getattr(self.server, slot, None)
-            if pending is None:
-                frame = Future()
-                setattr(self.server, slot, frame)
-        if pending is not None:
-            return pending.result(timeout=2.5)
-        try:
+        pulse = getattr(self, "_scope_pulse", lambda: None)
+        key = (Path(root).resolve(), live._scope(), pulse())
+
+        def capture():
             data = self._context(root) if context else self._snapshot(root)
+            if not context and pulse() != key[2]:
+                raise TimeoutError("Live inputs changed")
             body = json.dumps(data, sort_keys=True).encode("utf-8")
-            result = body, f'"{hashlib.sha256(body).hexdigest()}"'
-            if context and self._verified_pin:
-                with _FRAME_LOCK:
-                    self.server.staged_view = (
-                        monotonic() + 60,
-                        self._verified_pin,
-                        result,
-                    )
-        except BaseException as exc:
-            frame.set_exception(exc)
-            raise
-        else:
-            frame.set_result(result)
-            return result
-        finally:
-            with _FRAME_LOCK:
-                setattr(self.server, slot, None)
+            return (body, f'"{hashlib.sha256(body).hexdigest()}"'), (
+                self._verified_pin if context else None
+            )
+
+        return shared_frame(
+            self.server,
+            slot,
+            key,
+            capture,
+            _FRAME_LOCK,
+            cancelled=getattr(self.server, "shutdown_event", None),
+        )
 
     def _serve_appforge_media(self, capture_id: str) -> None:
         from .appforge_design import appforge_gallery_media
@@ -3647,7 +3644,7 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         resume = route.startswith("/activity/resume/")
         page = resume or route in ("/", "/activity")
         protected = page or route == "/api/live/health"
-        protected = protected or getattr(self, "assistant", None)
+        protected = protected or bool(getattr(self, "assistant", None))
         if protected and _viewer_outdated():
             message = "Viewer out of date. Reopen Code Factory from your project."
             if not page:
@@ -3680,7 +3677,7 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             self.server.idle_seconds = 12 * 60 * 60  # A hidden tab stops polling.
             self._serve_html(lambda token: _activity_html(token, binding, scope))
             return True
-        handler = {
+        handlers: dict[str, Callable[[], None]] = {
             "/api/live/reporting": self._serve_reporting,
             "/api/live/reporting/summary": self._serve_reporting,
             "/api/live/stream": self._serve_live_stream,
@@ -3690,8 +3687,8 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             "/api/live/fixes": self._serve_router_or_fixes,
             "/api/live/launch-check": self._serve_router_or_fixes,
             "/api/live/optimize-cpu": partial(_live_cpu, self, apply=False),
-        }.get(self.path)
-        if handler is None:
+        }
+        if (handler := handlers.get(self.path)) is None:
             return False
         handler()
         return True
@@ -3782,6 +3779,7 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
 class _AssistedActivityHandler(_ActivityHandler):
     """An explicitly started standalone viewer can request one fixed local check."""
 
+    assistant: live._LiveAssistant
     frame_ancestors = "'none'"
 
     def _snapshot(self, root):
@@ -3822,6 +3820,8 @@ class _AssistedActivityHandler(_ActivityHandler):
 class _LiveServer(ThreadingHTTPServer):
     """One process owns a Live port, including on Windows."""
 
+    last_view: float
+    last_page: float
     allow_reuse_address = os.name != "nt"
     idle_seconds = 10 * 60  # Until its page is opened.
 

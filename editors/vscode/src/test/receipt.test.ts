@@ -540,11 +540,26 @@ test("single-file scan findings map to editor ranges as the scanner reports them
     message: "YAML is loaded without an explicit reviewed Loader. (single-file scan; cross-file context not applied)", code: "SECURITY_UNSAFE_YAML", level: "warning" }]);
   assert.equal(scanDiagnosticSpecs("not json", "loader.py"), null);
   assert.equal(scanDiagnosticSpecs("{\"partial\": true}", "loader.py"), null);
-  assert.deepEqual(scanDiagnosticSpecs(JSON.stringify({ static_security: { findings: [] } }), "loader.py"), []);
+  assert.equal(scanDiagnosticSpecs(JSON.stringify({ static_security: { findings: [] } }), "loader.py"), null);
+  const clean = { findings: [], audit_coverage: { complete: true, files_audited: 1 } };
+  assert.deepEqual(scanDiagnosticSpecs(JSON.stringify({ static_security: clean }), "loader.py"), []);
+  assert.equal(scanDiagnosticSpecs(JSON.stringify({ state: "INCOMPLETE", static_security: clean }), "loader.py"), null);
+  assert.equal(scanDiagnosticSpecs(JSON.stringify({ static_security: clean }), "loader.py", 2), null);
+  const scoped = { schema: "factory.repo-scan.v1", state: "INCOMPLETE", verdict: "INCOMPLETE",
+    gate: { decision: "PASS", semantic_coverage: { status: "complete" } }, static_security: { ...clean, state: "CLEAN" } };
+  assert.deepEqual(scanDiagnosticSpecs(JSON.stringify(scoped), "loader.py"), []);
+  for (const change of [{ verdict: "BLOCK" }, { schema: "other" }, { static_security: { ...clean, state: "UNKNOWN" } },
+    { static_security: { ...clean, audit_coverage: { complete: true, files_audited: 2 } } }]) {
+    assert.equal(scanDiagnosticSpecs(JSON.stringify({ ...scoped, ...change }), "loader.py"), null);
+  }
+  scoped.gate.semantic_coverage.status = "partial";
+  assert.equal(scanDiagnosticSpecs(JSON.stringify(scoped), "loader.py"), null);
+  assert.equal(scanDiagnosticSpecs(JSON.stringify({ ...scoped, state: "PASS", verdict: "PASS" }), "loader.py"), null);
+  scoped.gate.semantic_coverage.status = "complete";
+  scoped.gate.decision = "BLOCK";
+  assert.equal(scanDiagnosticSpecs(JSON.stringify({ ...scoped, state: "PASS", verdict: "PASS" }), "loader.py"), null);
   assert.deepEqual(singleFileScanArgs("/tmp/x"), ["scan", "--root", "/tmp/x", "--static-only", "--json"]);
-  assert.deepEqual(singleFileScanArgs("/tmp/x", { root: "/workspace", host: "vscode" }), [
-    "live", "--root", "/workspace", "--host", "vscode", "--", "factory", "scan", "--root", "/tmp/x", "--static-only", "--json",
-  ]);
+  assert.deepEqual(singleFileScanArgs("/tmp/saved file"), ["scan", "--root", "/tmp/saved file", "--static-only", "--json"]);
   assert.equal(scanCompleted(null), true);
   assert.equal(scanCompleted({ code: 2 }), true);
   assert.equal(scanCompleted({ code: 2, killed: true, signal: "SIGTERM" }), false);

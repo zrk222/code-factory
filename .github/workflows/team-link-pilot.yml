@@ -1,0 +1,58 @@
+name: Team link connectivity pilot
+"on":
+  workflow_dispatch:
+    inputs:
+      connect:
+        description: Test the approved private build host
+        type: boolean
+        required: true
+        default: false
+
+permissions: {}
+
+jobs:
+  private-link:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.connect &&
+      github.repository == 'zrk222/code-factory' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.CF_TEAM_PILOT == 'enabled' &&
+      github.actor_id == vars.CF_TEAM_OPERATOR_ID &&
+      github.actor == github.triggering_actor && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: team-link-pilot
+    permissions:
+      id-token: write
+    steps:
+      - name: Require protected pilot configuration
+        env:
+          CLIENT: ${{ secrets.CF_TEAM_CLIENT_ID }}
+          AUDIENCE: ${{ secrets.CF_TEAM_AUDIENCE }}
+          HOST: ${{ vars.CF_TEAM_BUILD_IP }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLIENT" && test -n "$AUDIENCE" || exit 1
+          python3 -I - <<'PY'
+          import ipaddress, os
+          try:
+              address = ipaddress.IPv4Address(os.environ["HOST"])
+          except ValueError:
+              raise SystemExit("Invalid pilot host") from None
+          if address not in ipaddress.ip_network("100.64.0.0/10"):
+              raise SystemExit("Expected private pilot host")
+          PY
+      - name: Connect ephemeral build identity
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          oauth-client-id: ${{ secrets.CF_TEAM_CLIENT_ID }}
+          audience: ${{ secrets.CF_TEAM_AUDIENCE }}
+          tags: tag:cf-team-pilot
+      - name: Confirm reachability only
+        env:
+          HOST: ${{ vars.CF_TEAM_BUILD_IP }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 15s tailscale ping --c 1 "$HOST" >/dev/null 2>&1

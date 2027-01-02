@@ -8,7 +8,7 @@ import subprocess
 import sys
 import pytest
 from factoryline.cli import main
-from factoryline.gauntlet_draft import draft_gauntlet
+from factoryline.reality_check import draft_gauntlet
 from factoryline.loop_passport import build_loop_passport, init_loop
 from factoryline.run_admission import prepare_admission
 from factoryline.session_recorder import run_observed_session, verify_session_receipt
@@ -32,7 +32,7 @@ from factoryline.habituation import (
     record_resample_outcome,
     record_review,
 )
-from factoryline.index_continuity import (
+from factoryline.jetbrains_handshake import (
     INDEX_CONTINUITY_BASELINE_SCHEMA,
     INDEX_CONTINUITY_MARKER,
     IndexContinuityError,
@@ -59,7 +59,7 @@ from factoryline.learning_loop import (
 from factoryline.enterprise_receipts import generate_key_material, sign_payload
 import sqlite3
 from factoryline.continuity import ContinuityError
-from factoryline.engineering_memory import recall_engineering_memory
+from factoryline.developer_memory import recall_engineering_memory
 from test_continuity import _record, _principal, PURPOSE, SCOPE
 from factoryline.evidence_frontier import (
     EvidenceFrontierError,
@@ -1982,9 +1982,7 @@ def test_cli_recall(tmp_path, capsys):
 
 def test_expiry_blocks_influence(tmp_path, monkeypatch):
     setup(tmp_path)
-    monkeypatch.setattr(
-        "factoryline.engineering_memory._is_expired", lambda value: True
-    )
+    monkeypatch.setattr("factoryline.developer_memory._is_expired", lambda value: True)
     result = recall(tmp_path)
     assert result["records"] == [] and result["influence_edges"] == []
 
@@ -2106,7 +2104,7 @@ def test_ranking_cannot_rescue_invalid_evidence(tmp_path, status):
 
 
 def test_each_topic_uses_next_unselected_candidate_in_same_round(monkeypatch):
-    from factoryline import engineering_memory as memory
+    from factoryline import developer_memory as memory
 
     monkeypatch.setattr(
         memory, "_recall_rankings", lambda records, queries: [["a", "b"], ["a", "c"]]
@@ -2201,7 +2199,7 @@ def test_cli_query_recall_and_handoff_cannot_be_silently_narrowed(tmp_path, caps
 
 
 def test_batch_recall_fixed_complete_trace_and_single_shared_call(monkeypatch):
-    from factoryline import audit_rule_search as search, engineering_memory as memory
+    from factoryline import audit_rule_search as search, developer_memory as memory
 
     calls = []
     original = search._bm25_scores_batch
@@ -2262,7 +2260,7 @@ def _metadata(key, summary, path):
 
 
 def test_question_words_alone_do_not_hide_a_missing_topic():
-    from factoryline import engineering_memory as memory
+    from factoryline import developer_memory as memory
 
     rows = [
         _metadata("r1", "The retry budget for the payment worker", "src/retry.py"),
@@ -2282,7 +2280,7 @@ def test_question_words_alone_do_not_hide_a_missing_topic():
 
 
 def test_records_citing_new_evidence_precede_same_evidence_duplicates():
-    from factoryline import engineering_memory as memory
+    from factoryline import developer_memory as memory
 
     rows = [
         _metadata(f"d{i}", "tenant cache invalidation keys cleared", "cache.py")

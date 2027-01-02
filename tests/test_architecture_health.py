@@ -1465,13 +1465,24 @@ def test_log_flow_reader_has_predeclared_pinned_small_module_budget():
     assert not file_size_guard_is_pinned(guard)
 
 
+@pytest.mark.parametrize("count, blocked", [(133, False), (134, True)])
+def test_core_module_limit_includes_133_and_rejects_134(count, blocked):
+    root = Path(__file__).resolve().parents[1]
+    policy = json.loads((root / "architecture-policy.json").read_text())
+    metrics = {"core_modules": count, "markdown_python_ratio": 1.0}
+    findings = architecture_health._budget_regressions(metrics, policy["budgets"])
+    assert [item["code"] for item in findings] == (
+        ["E_ARCH_CORE_MODULES_GROWTH"] if blocked else []
+    )
+
+
 def test_implementation_audit_budget_uses_owner_approved_inventory_ceilings():
     root = Path(__file__).resolve().parents[1]
     policy = json.loads((root / "architecture-policy.json").read_text())
     guard = policy["file_size_guard"]
     name = "factoryline/implementation_audit.py"
     assert policy["budgets"]["max_python_files"] == 476
-    assert policy["budgets"]["max_core_modules"] == 142
+    assert policy["budgets"]["max_core_modules"] == 133
     assert name in guard["required_paths"]
     assert (guard["files"][name]["max_lines"], guard["files"][name]["max_bytes"]) == (
         800,

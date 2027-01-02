@@ -222,7 +222,7 @@ def _run_compliance(a) -> int:
                 json.dumps(
                     {
                         "schema": "factory.compliance.packs.v1",
-                        "packs": sorted(_lazy("compliance", "CONTROL_PACKS")),
+                        "packs": sorted(_lazy("privacy", "CONTROL_PACKS")),
                     },
                     indent=2,
                 )
@@ -234,7 +234,7 @@ def _run_compliance(a) -> int:
             if a.controls
             else None
         )
-        result = _lazy("compliance", "build_oscal_assessment")(
+        result = _lazy("privacy", "build_oscal_assessment")(
             a.pack, tenant_id=a.tenant, evidence=evidence, custom_controls=controls
         )
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)

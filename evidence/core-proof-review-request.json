@@ -843,7 +843,6 @@
         "factoryline/primitive_observation_binding.py",
         "factoryline/proofsearch.py",
         "factoryline/provenance.py",
-        "factoryline/resilience.py",
         "factoryline/review_audits.py",
         "factoryline/review_integrity.py",
         "factoryline/runtime_audit_integrity.py",
@@ -883,6 +882,7 @@
         "tests/test_publication_metadata.py"
       ],
       "absent_inputs": [
+        "factoryline/resilience.py",
         "tests/test_credential_role_receiver_lifetime.py",
         "tests/test_graph_authorization.py"
       ],

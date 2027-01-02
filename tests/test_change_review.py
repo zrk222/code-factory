@@ -25,7 +25,7 @@ from factoryline.habituation import load_resamples
 from factoryline.cli_foundations import cli_command, emit_version
 from factoryline.codex_metadata import write_metadata_audit
 from factoryline.combine import combine_projection
-from factoryline.control_api import ControlPlaneAPI, create_app
+from factoryline.control_plane import ControlPlaneAPI, create_app
 from factoryline.full_stack_ux_harness import (
     FullStackUXHarnessError,
     quality_harness_template,

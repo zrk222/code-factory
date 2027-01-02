@@ -435,7 +435,7 @@ def _handle_guardrail(args):
 
 
 def _handle_resilience(args):
-    from .resilience import (
+    from .graph_forensics import (
         ResilienceError,
         compile_temporal_resilience_plan,
         verify_temporal_resilience_plan,

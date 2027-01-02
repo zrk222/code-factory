@@ -224,11 +224,11 @@ def _render_decision(args: Any, result: dict[str, Any], renderer: Any) -> None:
 
 
 def _run_decision(args: Any) -> int:
-    from . import release_decision
+    from . import release_integrity
 
     try:
-        result = release_decision.release_decision_card(Path(args.root), args.feature)
+        result = release_integrity.release_decision_card(Path(args.root), args.feature)
     except ValueError as exc:
-        result = _decision_rejected(exc, release_decision.SCHEMA)
-    _render_decision(args, result, release_decision.render_release_decision_card)
+        result = _decision_rejected(exc, release_integrity.DECISION_SCHEMA)
+    _render_decision(args, result, release_integrity.render_release_decision_card)
     return 0 if result.get("state") == "EXTERNAL_GATES_UNOBSERVED" else 1

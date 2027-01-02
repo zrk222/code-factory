@@ -2,7 +2,7 @@ name: engineering-evidence-memory
 language: python
 modules:
   - name: engineering_memory
-    path: factoryline/engineering_memory.py
+    path: factoryline/developer_memory.py
     functions:
       - name: recall_engineering_memory
         # Forge checks positional args; keyword-only queries/limit are exercised

@@ -502,7 +502,7 @@ def _plan() -> int:
 def __getattr__(name: str):
     """Preserve legacy lazy imports for compatibility-tested CLI seams."""
     if name == "release_decision_card":
-        from .release_decision import release_decision_card
+        from .release_integrity import release_decision_card
 
         return release_decision_card
     raise AttributeError(name)

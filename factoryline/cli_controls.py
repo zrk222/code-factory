@@ -212,7 +212,7 @@ def _control_init(args: Any, store_type: Any) -> dict[str, Any]:
 
 def _control_serve(args: Any) -> int:
     from wsgiref.simple_server import make_server
-    from .control_api import create_app
+    from .control_plane import create_app
 
     print(f"factory control API listening on http://{args.host}:{args.port}")
     make_server(args.host, args.port, create_app(Path(args.db))).serve_forever()

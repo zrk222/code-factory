@@ -7,7 +7,10 @@ it cannot approve, execute, repair, merge, publish, or access credentials.
 
 from __future__ import annotations
 
+from concurrent.futures import Future, wait
+from contextvars import copy_context
 from pathlib import Path
+from threading import Thread
 from typing import Any
 import hashlib
 import json
@@ -26,14 +29,127 @@ from .audit_action_refs import (
     _bind_security_scan_collection_observation,
     _capture_security_scan_collection,
     _security_scan_hash,
+    static_scan_cache_stats,
     security_scan_pytest_collection_snapshot as security_scan_pytest_collection_snapshot,
 )
 from .runtime_audit_common import (
+    RuntimeAuditError,
+    local_file,
     _stable_read_identity,
     canonical_bytes,
     parse_json_bytes,
     _stat_identity,
 )
+
+
+class _FrameRead:
+    """One bounded, read-only producer. Never retain its result for later callers."""
+
+    def __init__(self, key, timeout):
+        self.key = key
+        self.deadline = time.monotonic() + timeout
+        self.future = Future()
+        self.readers = 0
+
+    def wait(self, owner, cancelled, timeout):
+        if cancelled is None and not owner:
+            return self.future.result(timeout=timeout)
+        deadline = min(self.deadline, time.monotonic() + timeout)
+        while cancelled is None or not cancelled.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if wait([self.future], timeout=min(0.05, remaining)).done:
+                return self.future.result()
+        raise TimeoutError("Live read cancelled or expired")
+
+    def run(self, server, slot, lock, capture):
+        try:
+            result, pin = capture()
+            with lock:
+                if not self.readers or time.monotonic() >= self.deadline:
+                    raise TimeoutError("Expired Live frame")
+                if pin and slot == "review_frame":
+                    server.staged_view = (time.monotonic() + 60, pin, result)
+                setattr(server, slot, None)
+            self.future.set_result(result)
+        except BaseException as exc:
+            with lock:
+                if getattr(server, slot) is self:
+                    setattr(server, slot, None)
+            self.future.set_exception(exc)
+
+
+def shared_frame(server, slot, key, capture, lock, *, cancelled=None, timeout=2.5):
+    """A departing client releases only its own interest. Never queue stale work."""
+    if cancelled is not None and cancelled.is_set():
+        raise TimeoutError("Live read cancelled")
+    with lock:
+        frame = getattr(server, slot, None)
+        owner = frame is None
+        if owner:
+            frame = _FrameRead(key, timeout)
+            runner = Thread(
+                target=copy_context().run,
+                daemon=True,
+                args=(frame.run, server, slot, lock, capture),
+            )
+            runner.start()
+            setattr(server, slot, frame)
+        elif (
+            frame.key != key or not frame.readers or time.monotonic() >= frame.deadline
+        ):
+            raise TimeoutError("Live read retiring")
+        frame.readers += 1
+    try:
+        return frame.wait(owner, cancelled, timeout)
+    finally:
+        with lock:
+            frame.readers -= 1
+
+
+def live_ops_metrics(root):
+    """Return scan cache statistics and the active leases for this workspace."""
+    from .ops_telemetry import active_workspace_leases
+
+    return {
+        "scan_cache": static_scan_cache_stats(),
+        "agent_leases": active_workspace_leases(root),
+    }
+
+
+def issue_dependencies(history):
+    """Link attempts only on a shared prerequisite and scope. Never infer a retry."""
+    groups = {}
+    for index, row in enumerate(history):
+        if row.get("history_only") or row.get("resolved") or row.get("superseded"):
+            continue
+        scope = row.get("assembly_scope_sha256") or row.get("target_sha256")
+        if not re.fullmatch("[a-f0-9]{64}", str(scope)):
+            continue
+        for field, reason in (
+            ("watch_timeout", "staged_snapshot"),
+            ("rejected_repair_sha256", "repair"),
+            ("assembly_scope_sha256", "assembly"),
+            ("receipt_sha256", "receipt"),
+        ):
+            digest = row.get(field)
+            if re.fullmatch("[a-f0-9]{64}", str(digest)):
+                key = (
+                    row["brick"],
+                    row["action"],
+                    row.get("host"),
+                    scope,
+                    reason,
+                    digest,
+                )
+                groups.setdefault(key, []).append(index)
+                break
+    return [
+        {"dependency": key[-2], "attempts": indices}
+        for key, indices in groups.items()
+        if len(indices) > 1
+    ]
 
 
 def _deferred_reader(module: str, name: str):
@@ -595,13 +711,11 @@ def _security_scan_receipt_directory(root: Path, *, create: bool) -> Path:
 
 def write_security_scan_receipt(root: Path, report: dict[str, Any]) -> dict[str, str]:
     """Atomically store one explicit CLI scan report as unsigned local evidence."""
-    from .deep_audit_io import canonical_bytes, local_file
-
     error = _security_scan_report_error(report)
     if error is not None:
         raise ValueError(f"security scan report is not sealed: {error}")
     source_bindings = _security_scan_source_bindings(report)
-    envelope = {
+    envelope: dict[str, Any] = {
         "schema": SECURITY_SCAN_RECEIPT_SCHEMA,
         "report": report,
         "source_bindings": source_bindings,
@@ -615,8 +729,6 @@ def write_security_scan_receipt(root: Path, report: dict[str, Any]) -> dict[str,
     try:
         local_file(Path(root).resolve(), SECURITY_SCAN_RECEIPT_PATH)
     except Exception as exc:
-        from .deep_audit_io import RuntimeAuditError
-
         if not isinstance(exc, RuntimeAuditError) or exc.code != "E_SOURCE_MISSING":
             raise ValueError(
                 "existing security scan receipt is not a regular file"
@@ -671,7 +783,7 @@ def _security_scan_unknown(
 
 
 def _security_scan_read_receipt(root: Path) -> tuple[dict[str, Any] | None, bool]:
-    from .deep_audit_io import RuntimeAuditError, local_file, strict_json
+    from .deep_audit_io import strict_json
 
     try:
         path = local_file(root, SECURITY_SCAN_RECEIPT_PATH)
@@ -729,7 +841,6 @@ def _security_scan_coverage(report: dict[str, Any]) -> tuple[dict[str, Any], boo
 def _security_scan_verify_one_binding(
     root: Path, row: dict[str, Any], total: int
 ) -> tuple[str | None, int]:
-    from .deep_audit_io import RuntimeAuditError, local_file
     from .review_audits import MAX_BYTES
 
     try:
@@ -883,7 +994,7 @@ def _security_probe_projection(value: Any) -> dict[str, Any] | None:
 def _security_finding_projection(finding: Any) -> dict[str, Any]:
     if not isinstance(finding, dict):
         raise ValueError("security scan finding is malformed")
-    row = {}
+    row: dict[str, Any] = {}
     facts = finding.get("facts", {})
     if not isinstance(facts, dict):
         facts = {}
@@ -1055,8 +1166,8 @@ def _security_scan_receipt_report(
         return None, None, "receipt digest or schema mismatch"
     report = envelope.get("report")
     error = _security_scan_report_error(report)
-    if error is not None:
-        return None, None, error
+    if error is not None or not isinstance(report, dict):
+        return None, None, error or "report_schema_invalid"
     source_bindings = _security_scan_source_bindings(report)
     if envelope.get("source_bindings") != source_bindings:
         return None, None, "source manifest mismatch"
@@ -1067,8 +1178,6 @@ def _security_scan_receipt_report(
 
 
 def _security_scan_read_error(exc: Exception) -> dict[str, Any]:
-    from .deep_audit_io import RuntimeAuditError
-
     if isinstance(exc, RuntimeAuditError) and exc.code == "E_SOURCE_MISSING":
         return _security_scan_unknown("NOT_RUN", "no receipt found")
     return _security_scan_unknown("INVALID", "receipt could not be verified")
@@ -1085,13 +1194,12 @@ def security_scan_status(root: Path) -> dict[str, Any]:
             )
         if envelope is None:
             return _security_scan_unknown("NOT_RUN", "no receipt found")
-        claimed = envelope.get("receipt_sha256")
         report, source_bindings, error = _security_scan_receipt_report(envelope)
         if error is not None:
             return _security_scan_unknown("INVALID", error)
         assert report is not None and source_bindings is not None
         freshness = _security_scan_current_sources(workspace, report, source_bindings)
-        return _security_scan_projection(report, claimed, freshness)
+        return _security_scan_projection(report, envelope["receipt_sha256"], freshness)
     except Exception as exc:
         return _security_scan_read_error(exc)
 

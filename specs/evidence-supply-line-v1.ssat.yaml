@@ -11,7 +11,7 @@ modules:
         args: [root, receipt_path]
         returns: dict[str, Any]
   - name: gauntlet_draft
-    path: factoryline/gauntlet_draft.py
+    path: factoryline/reality_check.py
     functions:
       - name: draft_gauntlet
         args: [root, source_id]

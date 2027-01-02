@@ -34,7 +34,7 @@ from factoryline.senior_assurance import (
     triage_incident_events,
     validate_replay_manifest,
 )
-from factoryline.senior_engineering import senior_engineering_projection
+from factoryline.senior_assurance import senior_engineering_projection
 
 
 @pytest.mark.parametrize(

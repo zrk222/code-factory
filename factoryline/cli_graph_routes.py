@@ -261,7 +261,7 @@ def _gauntlet_card_action(a) -> tuple[dict, int]:
 
 def _gauntlet_action(a, workspace: Path) -> tuple[dict, int]:
     if a.gauntlet_cmd == "draft":
-        return _lazy("gauntlet_draft", "draft_gauntlet")(workspace, a.source_id), 0
+        return _lazy("reality_check", "draft_gauntlet")(workspace, a.source_id), 0
     if a.gauntlet_cmd == "plan":
         proposal = _lazy("gauntlet", "compile_gauntlet_proposal")(
             workspace, _gauntlet_workspace_path(workspace, a.source)
@@ -339,7 +339,7 @@ def _run_gauntlet(a) -> int:
         payload, code = _gauntlet_action(a, workspace)
     except (
         _lazy("gauntlet", "GauntletError"),
-        _lazy("gauntlet_draft", "GauntletDraftError"),
+        _lazy("reality_check", "GauntletDraftError"),
     ) as exc:
         error = {
             "schema": "factory.gauntlet.error.v1",
@@ -365,7 +365,7 @@ def _run_team_pilot(a) -> int:
     try:
         if a.team_pilot_cmd == "verify":
             receipt = json.loads(Path(a.receipt).read_text(encoding="utf-8"))
-            result = _lazy("team_pilot", "validate_team_pilot_receipt")(receipt)
+            result = _lazy("saas_proof", "validate_team_pilot_receipt")(receipt)
             if a.json:
                 print(json.dumps({"receipt": result}, indent=2, sort_keys=True))
             else:
@@ -381,21 +381,21 @@ def _run_team_pilot(a) -> int:
         manifest = Path(a.manifest)
         if not manifest.is_absolute():
             manifest = workspace / manifest
-        receipt = _lazy("team_pilot", "evaluate_team_pilot_readiness")(
+        receipt = _lazy("saas_proof", "evaluate_team_pilot_readiness")(
             workspace, manifest
         )
         artifacts = (
-            _lazy("team_pilot", "write_team_pilot_artifacts")(receipt, Path(a.out_dir))
+            _lazy("saas_proof", "write_team_pilot_artifacts")(receipt, Path(a.out_dir))
             if a.out_dir
             else None
         )
     except (
-        _lazy("team_pilot", "TeamPilotError"),
+        _lazy("saas_proof", "TeamPilotError"),
         UnicodeDecodeError,
         json.JSONDecodeError,
         OSError,
     ) as exc:
-        error_type = _lazy("team_pilot", "TeamPilotError")
+        error_type = _lazy("saas_proof", "TeamPilotError")
         code = (
             exc.code if isinstance(exc, error_type) else "E_TEAM_PILOT_RECEIPT_INVALID"
         )

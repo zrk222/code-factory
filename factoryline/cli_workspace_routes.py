@@ -295,13 +295,15 @@ def _workspace_inspection(a) -> dict:
 def _workspace_continuity(a) -> dict:
     root = Path(a.root)
     if a.continuity_cmd == "baseline":
-        payload = dict(_lazy("index_continuity", "capture_continuity_baseline")(root))
+        payload = dict(
+            _lazy("jetbrains_handshake", "capture_continuity_baseline")(root)
+        )
         payload["baseline_path"] = _lazy(
-            "index_continuity", "write_continuity_baseline"
+            "jetbrains_handshake", "write_continuity_baseline"
         )(payload, root, Path(a.out))
         payload["markers"] = [*payload["markers"], "INDEX_CONTINUITY_ARTIFACT_EXPLICIT"]
         return payload
-    return _lazy("index_continuity", "compare_continuity")(root, Path(a.baseline))
+    return _lazy("jetbrains_handshake", "compare_continuity")(root, Path(a.baseline))
 
 
 def _run_workspace(a) -> int:
@@ -313,9 +315,9 @@ def _run_workspace(a) -> int:
         )
     except (
         _lazy("workspace_advisor", "WorkspaceAdvisorError"),
-        _lazy("index_continuity", "IndexContinuityError"),
+        _lazy("jetbrains_handshake", "IndexContinuityError"),
     ) as exc:
-        is_cont = isinstance(exc, _lazy("index_continuity", "IndexContinuityError"))
+        is_cont = isinstance(exc, _lazy("jetbrains_handshake", "IndexContinuityError"))
         error = {
             "schema": "factory.index_continuity.error.v1"
             if is_cont
@@ -561,15 +563,15 @@ def _run_evidence_memory(a) -> int:
                 Path(a.root).resolve(), a.accept
             ).open("rb") as stream:
                 packet = _lazy("deep_audit_io", "strict_json")(stream.read(limit + 1))
-            result = _lazy("engineering_memory", "receive_knowledge_handoff")(
+            result = _lazy("developer_memory", "receive_knowledge_handoff")(
                 *args, a.sender, a.receiver, packet
             )
         elif a.sender or a.receiver:
-            result = _lazy("engineering_memory", "create_knowledge_handoff")(
+            result = _lazy("developer_memory", "create_knowledge_handoff")(
                 *args, a.sender, a.receiver
             )
         else:
-            result = _lazy("engineering_memory", "recall_engineering_memory")(
+            result = _lazy("developer_memory", "recall_engineering_memory")(
                 *args, queries=a.query, limit=a.limit
             )
     except (

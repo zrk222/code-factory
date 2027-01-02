@@ -30,14 +30,6 @@ from .runtime_audit_common import (
     require_unique_strings,
 )
 
-LANES = (
-    "stateful_invariant",
-    "tenant_isolation",
-    "failure_recovery",
-    "consumer_compatibility",
-    "migration_integrity",
-    "performance_regression",
-)
 ENGINES = {
     "stateful_invariant": {"hypothesis", "approved_state_machine"},
     "tenant_isolation": {"runtime_http_matrix"},
@@ -46,6 +38,7 @@ ENGINES = {
     "migration_integrity": {"database_rehearsal", "flyway"},
     "performance_regression": {"k6", "approved_load_runner"},
 }
+LANES = tuple(ENGINES)
 
 
 def records(
@@ -83,12 +76,8 @@ def _stateful(config: dict[str, Any]) -> None:
     exact_keys(
         config, {"invariant_ids", "required_actions", "min_examples", "min_actions"}
     )
-    require_unique_strings(
-        config["invariant_ids"], "invariant_ids", minimum=1, maximum=128
-    )
-    require_unique_strings(
-        config["required_actions"], "required_actions", minimum=1, maximum=128
-    )
+    for key in ("invariant_ids", "required_actions"):
+        require_unique_strings(config[key], key, minimum=1, maximum=128)
     require_int(config["min_examples"], "min_examples", minimum=2, maximum=1000)
     require_int(config["min_actions"], "min_actions", minimum=2, maximum=200)
 
@@ -146,24 +135,15 @@ def _tenant(config: dict[str, Any]) -> None:
 
 
 def _recovery(config: dict[str, Any]) -> None:
-    exact_keys(
-        config,
-        {
-            "fault_modes",
-            "postconditions",
-            "min_concurrency",
-            "min_interleavings",
-            "max_attempts_per_key",
-        },
-    )
+    bounds = {
+        "min_concurrency": 64,
+        "min_interleavings": 128,
+        "max_attempts_per_key": 64,
+    }
+    exact_keys(config, {"fault_modes", "postconditions", *bounds})
     require_unique_strings(config["fault_modes"], "fault_modes", minimum=1, maximum=32)
-    require_int(config["min_concurrency"], "min_concurrency", minimum=2, maximum=64)
-    require_int(
-        config["min_interleavings"], "min_interleavings", minimum=2, maximum=128
-    )
-    require_int(
-        config["max_attempts_per_key"], "max_attempts_per_key", minimum=2, maximum=64
-    )
+    for key, maximum in bounds.items():
+        require_int(config[key], key, minimum=2, maximum=maximum)
     for item in records(
         config["postconditions"],
         "postconditions",
@@ -177,17 +157,9 @@ def _recovery(config: dict[str, Any]) -> None:
 
 
 def _compatibility(config: dict[str, Any]) -> None:
-    exact_keys(
-        config,
-        {
-            "provider_version",
-            "provider_branch",
-            "environment",
-            "interactions",
-            "deployment_matrix_required",
-        },
-    )
-    for key in ("provider_version", "provider_branch", "environment"):
+    provider = ("provider_version", "provider_branch", "environment")
+    exact_keys(config, {*provider, "interactions", "deployment_matrix_required"})
+    for key in provider:
         require_str(config[key], key)
     for item in records(
         config["interactions"],
@@ -201,11 +173,11 @@ def _compatibility(config: dict[str, Any]) -> None:
 
 
 def _migration(config: dict[str, Any]) -> None:
+    digests = ("before_schema_sha256", "expected_after_schema_sha256")
     exact_keys(
         config,
         {
-            "before_schema_sha256",
-            "expected_after_schema_sha256",
+            *digests,
             "invariants",
             "tables",
             "recovery_strategy",
@@ -213,10 +185,8 @@ def _migration(config: dict[str, Any]) -> None:
             "max_lock_wait_seconds",
         },
     )
-    require_digest(config["before_schema_sha256"], "before_schema_sha256")
-    require_digest(
-        config["expected_after_schema_sha256"], "expected_after_schema_sha256"
-    )
+    for key in digests:
+        require_digest(config[key], key)
     for item in records(config["invariants"], "invariants", {"id", "expected_sha256"}):
         require_digest(item["expected_sha256"], "expected_sha256")
     for item in records(config["tables"], "tables", {"id", "before", "after"}):
@@ -224,12 +194,8 @@ def _migration(config: dict[str, Any]) -> None:
         require_int(item["after"], "after", minimum=0, maximum=10**12)
     if config["recovery_strategy"] not in {"rollback", "forward_fix"}:
         raise RuntimeAuditError("E_POLICY", "unknown recovery strategy")
-    require_unique_strings(
-        config["required_catalog_objects"],
-        "required_catalog_objects",
-        minimum=1,
-        maximum=256,
-    )
+    key = "required_catalog_objects"
+    require_unique_strings(config[key], key, minimum=1, maximum=256)
     require_number(config["max_lock_wait_seconds"], "max_lock_wait_seconds")
 
 
@@ -278,22 +244,14 @@ def _performance(config: dict[str, Any]) -> None:
     require_unique_strings(
         config["resource_metrics"], "resource_metrics", minimum=1, maximum=16
     )
-    require_int(
-        config["minimum_resource_samples"],
-        "minimum_resource_samples",
-        minimum=3,
-        maximum=10000,
-    )
+    key = "minimum_resource_samples"
+    require_int(config[key], key, minimum=3, maximum=10000)
     require_number(config["max_retained_growth_ratio"], "max_retained_growth_ratio")
     for key in ("max_loadgen_cpu_pct", "max_loadgen_memory_pct"):
         if require_number(config[key], key) > 100:
             raise RuntimeAuditError("E_POLICY", "percentage exceeds 100")
-    require_int(
-        config["max_dropped_iterations"],
-        "max_dropped_iterations",
-        minimum=0,
-        maximum=1000000,
-    )
+    key = "max_dropped_iterations"
+    require_int(config[key], key, minimum=0, maximum=1000000)
     for key in ("min_soak_seconds", "min_cooldown_seconds"):
         require_int(config[key], key, minimum=1, maximum=86400)
     if config["leak_engine"] not in {
@@ -446,7 +404,7 @@ def _python_text_shape(text: str) -> tuple[str, int] | None:
         compile(module, "<policy text>", "exec", dont_inherit=True)
     except SyntaxError as exc:
         error = ValueError("invalid Python source")
-        error.lineno = exc.lineno
+        vars(error)["lineno"] = exc.lineno
         raise error from None
     kinds = {type(node) for node in module.body}
     imports = kinds & {ast.Import, ast.ImportFrom}
@@ -714,52 +672,90 @@ def _repair_meter():
     return False
 
 
+_REPAIRS = {
+    "on_resource_pressure": "limit_workers",
+    "on_meter_unavailable": "restore_meter",
+}
+
+
 def _repair_names(root, event):
-    # A workspace may narrow the enabled built-ins, never provide executable code.
-    action = {
-        "on_resource_pressure": "limit_workers",
-        "on_meter_unavailable": "restore_meter",
-    }.get(event)
-    if not action:
-        return None
+    action = _REPAIRS.get(event)
     path = root / ".factory" / "doctor_hooks.json"
     try:
-        if probes._local_stat(path).st_size > 8192:
+        if not action or probes._local_stat(path).st_size > 8192:
             return None
         config = json.loads(path.read_bytes())
-        if not isinstance(config, dict) or config.get(event) != [action]:
-            return None
+        if isinstance(config, dict) and config.get(event) == [action]:
+            return action
     except FileNotFoundError:
-        pass
+        return action
     except (OSError, ValueError):
         return None
-    return action
+
+
+def _repair_inputs(action):
+    if action == "limit_workers":
+        return os.getenv("FACTORY_SCAN_WORKERS")
+    from .telemetry import _RANK_FILE
+
+    cached = [
+        (str(p), _stat_key(p / _RANK_FILE))
+        for p in _meter_caches()
+        if p.is_absolute() and not p.as_posix().startswith("//")
+    ]
+    return cached, importlib.util.find_spec("tiktoken") is not None
+
+
+def _repair_observation(root, action, checks):
+    probe = "token_meter" if action == "restore_meter" else "scan_survivability"
+    prior = next((c for c in checks if c["probe_id"] == probe), None)
+    if not prior or not _safe_repairs(checks):
+        return None
+    facts = prior["details"]
+    if action == "limit_workers" and facts.get("effective_scan_workers") == 1:
+        return None
+    if action == "restore_meter" and (
+        facts.get("state") != "unavailable"
+        or {"TIKTOKEN_CACHE_DIR", "DATA_GYM_CACHE_DIR"} & os.environ.keys()
+    ):
+        return None
+    marker = _cache_location(root).with_suffix("." + action)
+    deps = [c["details"] for c in checks if c["probe_id"] in ("observer", "janitor")]
+    try:
+        identity = (__version__, facts, deps, _repair_inputs(action))
+        digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).digest()
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return None
+    if _ide_state(marker, None) != digest:
+        return prior, marker, digest
+    note = "Waiting for changed repair evidence."
+    if not prior["remediation"].startswith(note):
+        prior["remediation"] = f"{note} {prior['remediation']}".rstrip()
 
 
 def _janitor_repairs(root, events, checks):
     repairs = []
-    for event in sorted(set(events)):
+    for event in sorted(_REPAIRS.keys() & set(events)):
         action = _repair_names(root, event)
+        if not action or not (work := _repair_observation(root, action, checks)):
+            continue
+        prior, marker, digest = work
         if action == "limit_workers":
-            prior = next(c for c in checks if c["probe_id"] == "scan_survivability")
-            if prior["details"].get("effective_scan_workers") == 1:
-                continue
             previous = os.getenv("FACTORY_SCAN_WORKERS")
             os.environ["FACTORY_SCAN_WORKERS"] = "1"
             check = probes.probe_scan_survivability(root)
             verified = check["details"].get("effective_scan_workers") == 1
             if not verified:
                 _restore_env("FACTORY_SCAN_WORKERS", previous)
-        elif action == "restore_meter":
-            prior = next(c for c in checks if c["probe_id"] == "token_meter")
-            if prior["details"]["state"] != "unavailable" or not _repair_meter():
+        else:
+            if not _repair_meter():
+                _cache_bytes(marker, digest)
                 continue
             check = _meter()
             verified = check["details"]["state"] == "available"
             if not verified:
                 os.environ.pop("TIKTOKEN_CACHE_DIR", None)
-        else:
-            continue
+        _cache_bytes(marker, b"" if verified else digest)
         result = dict(action=action, verified=verified, scope="process")
         resolved = verified and check["status"] in ("ok", "info")
         repairs.append(dict(result, before=prior, after=check, resolved=resolved))
@@ -856,8 +852,10 @@ def _apply_verified(checks, repairs):
 
 
 def _safe_repairs(checks):
-    return not any(
-        row["probe_id"] == "janitor" and row["status"] == "warn" for row in checks
+    return all(
+        c["status"] in ("ok", "info")
+        for c in checks
+        if c["probe_id"] in ("observer", "janitor")
     )
 
 
@@ -960,7 +958,9 @@ def _ide_state(marker, seconds):
         probes._local_root(marker.parent)
         info = probes._local_stat(marker)
         age = time.time_ns() - info.st_mtime_ns
-        if info.st_size <= 5 and 0 <= age < seconds * 10**9:
+        if seconds is None and info.st_size == 32:
+            return marker.read_bytes()
+        if seconds and info.st_size <= 5 and 0 <= age < seconds * 10**9:
             return marker.read_bytes()
     except (OSError, ValueError):
         pass

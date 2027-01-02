@@ -624,6 +624,93 @@ def test_doctor_repair_bounded_verified_scoped(tmp_path, monkeypatch):
     assert not failed[0]["verified"] and os.environ["FACTORY_SCAN_WORKERS"] == "4"
 
 
+def test_doctor_failed_repair_waits_for_matching_evidence(tmp_path, monkeypatch):
+    monkeypatch.setattr(probes, "user_cache_path", lambda: tmp_path / "cache/index")
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "4")
+    seen = []
+
+    def attempt(root):
+        seen.append(root)
+        return _pressure(4)
+
+    monkeypatch.setattr(probes, "probe_scan_survivability", attempt)
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    observer = probes._probe("observer", "info", "", {"scopes": ["a" * 64]})
+    janitor = probes._probe("janitor", "info", "", {"verified_receipts": 0})
+
+    def check(root):
+        scans = [_pressure(), observer, janitor]
+        result = policy._janitor_repairs(root, ["on_resource_pressure"], scans)
+        assert scans[0]["status"] == "warn"
+        assert os.environ["FACTORY_SCAN_WORKERS"] == "4"
+        return result
+
+    assert check(first)[0]["verified"] is False
+    assert not check(first)
+    (first / "unrelated.txt").write_text("unrelated")
+    assert not check(first)
+    assert check(second)
+    assert not check(first)
+    assert seen == [first, second]
+    observer["details"]["scopes"] = ["b" * 64]
+    assert check(first) and not check(first)
+    janitor["status"] = "warn"
+    janitor["details"]["verified_receipts"] = 1
+    assert not check(first)
+    janitor["status"] = "info"
+    assert check(first)
+    assert seen == [first, second, first, first]
+    assert all(
+        p.stat().st_size == 32 for p in (tmp_path / "cache").glob("*.limit_workers")
+    )
+
+
+def test_doctor_meter_retries_only_after_rank_change(tmp_path, monkeypatch):
+    from factoryline.telemetry import _RANK_FILE
+
+    for name in ("TIKTOKEN_CACHE_DIR", "DATA_GYM_CACHE_DIR", "FACTORY_AUTO_USAGE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(probes, "user_cache_path", lambda: tmp_path / "cache/index")
+    monkeypatch.setattr(policy, "_meter_caches", lambda: iter([tmp_path]))
+    calls = []
+    monkeypatch.setattr(policy, "_repair_meter", lambda: calls.append(1) or False)
+    pending = probes._probe("token_meter", "info", "", {"state": "unavailable"})
+    for _ in range(2):
+        assert (
+            policy._janitor_repairs(tmp_path, ["on_meter_unavailable"], [pending]) == []
+        )
+    assert calls == [1]
+    assert "changed repair evidence" in pending["remediation"]
+    (tmp_path / _RANK_FILE).write_bytes(b"replacement")
+    assert policy._janitor_repairs(tmp_path, ["on_meter_unavailable"], [pending]) == []
+    assert calls == [1, 1]
+    assert pending["details"]["state"] == "unavailable"
+
+
+def test_doctor_negative_marker_cannot_grant_success(tmp_path, monkeypatch):
+    monkeypatch.setattr(probes, "user_cache_path", lambda: tmp_path / "cache/index")
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "4")
+    monkeypatch.setattr(probes, "probe_scan_survivability", lambda _: _pressure(4))
+    event = ["on_resource_pressure"]
+    with policy.doctor_environment():
+        failed = policy._janitor_repairs(tmp_path, event, [_pressure()])
+        assert not failed[0]["verified"]
+        unchanged = _pressure()
+        assert not policy._janitor_repairs(tmp_path, event, [unchanged])
+        assert unchanged["status"] == "warn"
+        assert "Partition" in unchanged["remediation"]
+        assert policy._decision([unchanged], True) == (1, "degraded")
+        monkeypatch.setattr(probes, "probe_scan_survivability", lambda _: _pressure(1))
+        other = _pressure(3)
+        assert policy._janitor_repairs(tmp_path, event, [other])[0]["verified"]
+    assert os.getenv("FACTORY_SCAN_WORKERS") == "4"
+    with policy.doctor_environment():
+        assert policy._janitor_repairs(tmp_path, event, [_pressure()])[0]["verified"]
+
+
 def test_doctor_repair_meter_does_not_override_operator(tmp_path, monkeypatch):
     monkeypatch.delenv("TIKTOKEN_CACHE_DIR", raising=False)
     monkeypatch.delenv("DATA_GYM_CACHE_DIR", raising=False)
