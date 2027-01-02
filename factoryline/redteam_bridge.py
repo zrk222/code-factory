@@ -261,13 +261,66 @@ def _wire_git(root, *args):
     return result
 
 
-def _wiring_inputs(root, in_git):
-    from .cli_setup_plan import _read
+def _validate_wire_url(url: str) -> str:
+    """Allow http:// only on loopback; require https:// for non-loopback endpoints."""
+    target = (url or "").strip()
+    parsed = urlparse(target)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in {"http", "https"} or not host:
+        raise ValueError(
+            "RED-TEAM URL must use http:// on loopback or https:// for a remote host."
+        )
+    if scheme == "http" and host not in LOOPBACK_HOSTS:
+        raise ValueError(
+            "Refusing to wire a bearer key for a remote http:// URL; "
+            "use https:// for non-loopback RED-TEAM endpoints."
+        )
+    return target
+
+
+def ensure_private_ignore(
+    root: Path, *, in_git: bool | None = None, _read_fn: Any = None
+) -> None:
+    """Ensure .factory/.gitignore ignores private RED-TEAM config, recipe, and reports."""
+    if _read_fn is None:
+        from .cli_setup_plan import _read as _read_fn
     from .contract import write_atomic_bytes
 
-    config = _read(root, _MCP_PATH)
-    _read(root, ".factory/red-team-recipe.md")
-    rules = _read(root, _IGNORE_PATH)
+    ws = Path(root).resolve()
+    if in_git is None:
+        in_git = any(os.path.lexists(folder / ".git") for folder in (ws, *ws.parents))
+    rules = _read_fn(ws, _IGNORE_PATH)
+    if in_git:
+        tracked = (
+            _wire_git(ws, "ls-files", "-z", "--", ":(icase,literal)" + _IGNORE_PATH)
+            .stdout.lower()
+            .split(b"\0")
+        )
+        if _IGNORE_PATH.encode() in tracked:
+            return
+    if not (rules or b"").endswith(PRIVATE_MCP_RULES):
+        prefix = b"/.gitignore\n" if rules is None else rules
+        for legacy in (
+            PRIVATE_MCP_RULES.removesuffix(b"/redteam/\n"),
+            LEGACY_PRIVATE_MCP_RULES,
+        ):
+            if prefix.endswith(legacy):
+                prefix = prefix.removesuffix(legacy)
+                break
+        if prefix and not prefix.endswith(b"\n"):
+            prefix += b"\n"
+        write_atomic_bytes(
+            ws / _IGNORE_PATH,
+            prefix + PRIVATE_MCP_RULES,
+            force=True,
+            on_exists=FileExistsError,
+        )
+
+
+def _wiring_inputs(root, in_git):
+    config = _read_private_file(root, _MCP_PATH)
+    _read_private_file(root, ".factory/red-team-recipe.md")
     if in_git:
         tracked = (
             _wire_git(
@@ -288,21 +341,17 @@ def _wiring_inputs(root, in_git):
         if _IGNORE_PATH.encode() in tracked:
             _require_ignored(root)
             return config
-    if not (rules or b"").endswith(PRIVATE_MCP_RULES):
-        prefix = (b"/.gitignore\n" if rules is None else rules).removesuffix(
-            LEGACY_PRIVATE_MCP_RULES
-        )
-        if prefix and not prefix.endswith(b"\n"):
-            prefix += b"\n"
-        write_atomic_bytes(
-            root / _IGNORE_PATH,
-            prefix + PRIVATE_MCP_RULES,
-            force=True,
-            on_exists=FileExistsError,
-        )
+    ensure_private_ignore(root, in_git=in_git, _read_fn=_read_private_file)
     if in_git:
         _require_ignored(root)
     return config
+
+
+def _read_private_file(root: Path, rel: str) -> bytes | None:
+    target = Path(root) / rel
+    if target.is_symlink():
+        raise ValueError(f"Refusing symlinked {rel}")
+    return target.read_bytes() if target.exists() else None
 
 
 def _require_ignored(root, name=_MCP_PATH):
@@ -322,6 +371,7 @@ def wire(
     ws = Path(workspace).resolve()
     if not ws.is_dir():
         raise ValueError(f"workspace missing: {ws}")
+    url = _validate_wire_url(url)
     key = resolve_key(key, key_file)
 
     from .contract import write_atomic_bytes

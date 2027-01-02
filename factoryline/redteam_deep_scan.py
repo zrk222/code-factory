@@ -291,6 +291,7 @@ def _write_artifacts(workspace: Path, result: dict) -> None:
     """Write the JSON + SARIF artifacts for a saved deep scan."""
     try:
         ws = Path(workspace).resolve()
+        rb.ensure_private_ignore(ws)
         out_dir = ws / ".factory" / "redteam"
         out_dir.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")

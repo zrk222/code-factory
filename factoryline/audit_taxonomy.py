@@ -202,6 +202,7 @@ _DOMAIN_FIELDS = (
 _SEC = "specialty_ai_security_reviewer"
 _TEST = "specialty_ai_test_reviewer"
 _ORCH = "audit_orchestrator_agent"
+_RT = "runtime_behavior"
 
 
 def _domain(*cells: str) -> dict[str, str]:
@@ -329,7 +330,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
     _domain(
         "runtime_statement_coverage",
         "Runtime statement coverage",
-        "runtime_behavior",
+        _RT,
         "Executable candidate code and a supported instrumented runtime are available.",
         "Target project's native runtime coverage receipt and source map.",
         "Executable statements discovered by the target language's instrumentation.",
@@ -342,7 +343,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
     _domain(
         "runtime_branch_coverage",
         "Runtime branch coverage",
-        "runtime_behavior",
+        _RT,
         "Executable candidate code with branch-capable instrumentation is available.",
         "Target project's native runtime coverage receipt and source map.",
         "Branches discovered by target language instrumentation.",
@@ -355,7 +356,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
     _domain(
         "target_project_runtime_coverage",
         "Target-project runtime coverage support",
-        "runtime_behavior",
+        _RT,
         "Any claim about runtime coverage in the consuming project.",
         "The consuming project's runtime and supported instrumentation receipt.",
         "Target-project executable statements and branches discovered by instrumentation.",
@@ -394,7 +395,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
     _domain(
         "dynamic_runtime_and_fuzz",
         "Dynamic runtime, property, and fuzz testing",
-        "runtime_behavior",
+        _RT,
         "Changed executable behavior has a declared runtime scenario or invariant.",
         "Reachable scenarios, state transitions, properties, and bounded input domains.",
         "Declared scenarios/properties/seeds executed, reported by test family.",

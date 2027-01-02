@@ -152,16 +152,16 @@
     },
     "redteam_domain": [
       "red_team_adversarial_audit",
-      "RED-TEAM adversarial security audit",
+      "RED-TEAM adversarial audit",
       "security",
-      "Opt-in Live UI toggle or authorized CLI run.",
-      "Local .factory/mcp.json wiring and authorized CLI run.",
-      "Eligible source files or declared authorized targets.",
-      "Run isolated audit-files or authorized deep-scan; keep unwired/pending unmeasured.",
-      "Receipt/SARIF digest, target scope, isolated execution facts, findings.",
+      "Opt-in UI toggle or CLI.",
+      "Local .factory/mcp.json and CLI run.",
+      "Eligible source files or targets.",
+      "Run isolated audit-files or deep-scan; unwired stays unmeasured.",
+      "Receipt/SARIF digest, scope, isolation facts, findings.",
       "specialty_ai_security_reviewer",
-      "Enable opt-in RED-TEAM and run isolated audit-files or authorized deep-scan.",
-      "Wiring or notes never substitute for an isolated receipt."
+      "Enable RED-TEAM; run isolated audit-files or deep-scan.",
+      "Wiring never replaces an isolated receipt."
     ]
   },
   "redteam_operator": {
