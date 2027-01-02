@@ -1768,13 +1768,9 @@ def _codex_metadata_audit(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _release_decision_status(root: Path, arguments: object) -> dict[str, object]:
-    from .mcp_mrt import (
-        McpMrtError,
-        release_gate_completed,
-        release_gate_input_required,
-    )
     from .release_integrity import release_decision_card
 
+    mcp_mrt = import_module(".mcp_mrt", __package__)
     allowed = {"feature", "human_input", "tool_call_id", "proof_card_hash"}
     if (
         not isinstance(arguments, dict)
@@ -1792,17 +1788,13 @@ def _release_decision_status(root: Path, arguments: object) -> dict[str, object]
     human_input = arguments.get("human_input")
     if human_input is not None:
         try:
-            completed = release_gate_completed(
+            completed = mcp_mrt.release_gate_completed(
                 card,
                 human_input,
-                tool_call_id=arguments.get("tool_call_id")
-                if "tool_call_id" in arguments
-                else None,
-                proof_card_hash=arguments.get("proof_card_hash")
-                if "proof_card_hash" in arguments
-                else None,
+                tool_call_id=arguments.get("tool_call_id"),
+                proof_card_hash=arguments.get("proof_card_hash"),
             )
-        except McpMrtError as exc:
+        except mcp_mrt.McpMrtError as exc:
             raise McpError(str(exc), marker=exc.marker) from exc
         return {
             "marker": "MCP_RELEASE_DECISION_COMPLETED",
@@ -1815,7 +1807,7 @@ def _release_decision_status(root: Path, arguments: object) -> dict[str, object]
         "marker": "MCP_RELEASE_DECISION_READ_ONLY",
         "action_summary": "Project one stateless MCP2 input-required challenge without executing a provider, repair, or release action.",
         "card": card,
-        "mcp2": release_gate_input_required(card),
+        "mcp2": mcp_mrt.release_gate_input_required(card),
         "scope": "Read-only local classification; provider state remains unobserved and no publication, approval, deployment, signing, credential, connector, or repair action ran.",
     }
 
@@ -2768,6 +2760,74 @@ def _context_brief(root: Path, arguments: object) -> dict[str, object]:
     return brief
 
 
+def evaluate_factory_loop_step(
+    response: dict[str, Any],
+    *,
+    iteration: int,
+    previous_ids: set[str] | None = None,
+    max_iterations: int = 5,
+) -> dict[str, Any]:
+    """Evaluate convergence without loading a backend at server startup."""
+    return import_module(".mcp_mrt", __package__).evaluate_factory_loop_step(
+        response,
+        iteration=iteration,
+        previous_ids=previous_ids,
+        max_iterations=max_iterations,
+    )
+
+
+def list_findings(
+    root: Path,
+    *,
+    staged_only: bool = True,
+    unaddressed_only: bool = True,
+    limit: int = 25,
+) -> dict[str, Any]:
+    """List Code Factory findings in deterministic priority order for /factory-loop."""
+    from . import agui
+
+    workspace = _workspace_root(root)
+    mcp_mrt = import_module(".mcp_mrt", __package__)
+    return mcp_mrt._loop_findings(
+        workspace,
+        agui,
+        _replay().staged_brief_receipt,
+        staged_only,
+        unaddressed_only,
+        limit,
+    )
+
+
+def _list_findings_tool(root: Path, arguments: object) -> dict[str, object]:
+    allowed = {"root", "staged_only", "unaddressed_only", "limit"}
+    if not isinstance(arguments, dict) or set(arguments) - allowed:
+        raise McpError(
+            "factory.list_findings accepts optional root, staged_only, unaddressed_only, and limit"
+        )
+    target = root
+    if arguments.get("root") is not None:
+        raw_root = arguments["root"]
+        if not isinstance(raw_root, str) or not raw_root.strip():
+            raise McpError("root must be a non-empty path string")
+        resolved = Path(raw_root).resolve()
+        if resolved != root.resolve() and not resolved.is_relative_to(root.resolve()):
+            raise McpError("root must stay within the bound workspace")
+        target = resolved
+    staged_only = arguments.get("staged_only", True)
+    unaddressed_only = arguments.get("unaddressed_only", True)
+    limit = arguments.get("limit", 25)
+    if type(staged_only) is not bool or type(unaddressed_only) is not bool:
+        raise McpError("staged_only and unaddressed_only must be booleans")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise McpError("limit must be an integer between 1 and 100")
+    return list_findings(
+        target,
+        staged_only=staged_only,
+        unaddressed_only=unaddressed_only,
+        limit=limit,
+    )
+
+
 _TOOL_HANDLERS: dict[str, Any] = {
     "verify_claim": _verify_claim_tool,
     "factory.status": _client_status,
@@ -2823,6 +2883,8 @@ _TOOL_HANDLERS: dict[str, Any] = {
     "factory.jetbrains_handshake_status": _jetbrains_handshake_status,
     "factory.share_report": _share_report,
     "factory.context_brief": _context_brief,
+    "factory.list_findings": _list_findings_tool,
+    "factory_list_findings": _list_findings_tool,
 }
 
 
