@@ -1172,6 +1172,8 @@ def _dispatch(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["--version"] or argv in (["version"], ["version", "--json"]):
         return _emit_version("--json" in argv)
+    if argv[:1] == ["check"] or argv[:2] == ["audit", "precision-report"]:
+        return _lazy_import("cli_trust_routes", "policy_cli")(argv, _parse_command)
     # Extract child flags before argparse.
     capture_command = None
     if argv[:1] == ["meter"] and "--capture" in argv:
