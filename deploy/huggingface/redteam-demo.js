@@ -22,6 +22,19 @@
     ' = "demo-signing-',
     'value-for-preview-9921"',
   ].join("");
+  function encodeB64Url(obj) {
+    return btoa(JSON.stringify(obj)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  }
+  const DEMO_SYNTH_JWT = [
+    encodeB64Url({ alg: "none", typ: "JWT", kid: "../../keys/dev.pem" }),
+    encodeB64Url({ sub: "demo-user", role: "admin" }),
+    "",
+  ].join(".");
+  const DEMO_SAFE_JWT = [
+    encodeB64Url({ alg: "RS256", typ: "JWT", kid: "key-2027-01" }),
+    encodeB64Url({ sub: "demo-user", iss: "https://auth.example.com", aud: "api", exp: 1893456000 }),
+    "demoSignaturePlaceholder",
+  ].join(".");
 
   const PRESETS = {
     checkout: {
@@ -102,6 +115,33 @@
         "",
         "export function renderNotice(el, textFromQuery) {",
         "  el.textContent = textFromQuery;",
+        "}",
+      ].join("\n"),
+    },
+    jwt: {
+      filename: "jwt-verifier.ts",
+      label: "jwt-verifier.ts · owned code",
+      cliCmd: "uv tool install --python 3.11 factoryline-code-factory && factory redteam deep-scan --profile jwt --token-env MY_TEST_JWT --json",
+      vulnerable: [
+        "// Owned auth verifier + non-production test token (offline check only)",
+        `// Synthetic test token: ${DEMO_SYNTH_JWT}`,
+        `const ${DEMO_JWT_LINE};`,
+        "",
+        "export function verifyOwnedSession(token: string) {",
+        "  return jwt.verify(token, JWT_SECRET);",
+        "}",
+      ].join("\n"),
+      fixed: [
+        "// Owned auth verifier — hardened after offline RED-TEAM JWT check",
+        `// Synthetic test token: ${DEMO_SAFE_JWT}`,
+        "const PUBLIC_KEY = process.env.JWT_PUBLIC_KEY!;",
+        "",
+        "export function verifyOwnedSession(token: string) {",
+        "  return jwt.verify(token, PUBLIC_KEY, {",
+        "    algorithms: ['RS256'],",
+        "    issuer: 'https://auth.example.com',",
+        "    audience: 'api',",
+        "  });",
         "}",
       ].join("\n"),
     },
@@ -222,7 +262,78 @@
       effect: "Unsanitized query or API strings execute attacker JavaScript inside the user's session.",
       fix: "Assign plain text via element.textContent or construct nodes with document.createElement.",
     },
+    {
+      id: "RT-JWT-NO-ALG-ALLOWLIST",
+      severity: "HIGH",
+      title: "jwt.verify called without an explicit algorithms allowlist",
+      pattern: /\bjwt\.verify\s*\(\s*[^,\n]+,\s*[^,\n)]+\s*\)/,
+      maskMatch: false,
+      effect: "Without an explicit algorithms allowlist, algorithm-confusion tokens (e.g. HS256 signed with an RSA public key) can forge valid signatures.",
+      fix: "Pass an explicit allowlist such as { algorithms: ['RS256'], issuer, audience } to jwt.verify().",
+    },
   ];
+
+  const JWT_TOKEN_RULE_COUNT = 3; // RT-JWT-ALG-NONE, RT-JWT-KID-TRAVERSAL, RT-JWT-MISSING-EXP
+  const COMPACT_JWT_RE = /\b([A-Za-z0-9_-]{8,})\.([A-Za-z0-9_-]{8,})\.([A-Za-z0-9_-]*)\b/g;
+
+  function decodeB64UrlJson(seg) {
+    try {
+      const norm = seg.replace(/-/g, "+").replace(/_/g, "/");
+      const pad = "=".repeat((4 - (norm.length % 4)) % 4);
+      const parsed = JSON.parse(atob(norm + pad));
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function inspectOfflineJwtLine(line, lineNo, filename, findings) {
+    for (const match of line.matchAll(COMPACT_JWT_RE)) {
+      const header = decodeB64UrlJson(match[1]);
+      const payload = decodeB64UrlJson(match[2]);
+      if (!header || !payload || typeof header.alg !== "string") continue;
+      const masked = maskSecret(match[0]);
+      if (header.alg.toLowerCase() === "none" || !match[3]) {
+        findings.push({
+          rule_id: "RT-JWT-ALG-NONE",
+          severity: "CRIT",
+          title: "Offline test JWT uses alg='none' or unsigned segment",
+          path: filename,
+          line: lineNo,
+          sample: masked,
+          masked: true,
+          effect: "Unsigned JWTs let an attacker tamper with sub/role claims without possessing the signing key.",
+          fix: "Reject alg='none' unconditionally and enforce RS256/EdDSA signatures on owned verifiers.",
+        });
+      }
+      if (typeof header.kid === "string" && /(?:\.\.|[\\/;'"])/.test(header.kid)) {
+        findings.push({
+          rule_id: "RT-JWT-KID-TRAVERSAL",
+          severity: "CRIT",
+          title: "Offline test JWT header 'kid' contains path/injection characters",
+          path: filename,
+          line: lineNo,
+          sample: masked,
+          masked: true,
+          effect: "Unvalidated kid headers can point key loaders at arbitrary filesystem paths or inject SQL into key lookups.",
+          fix: "Validate kid against a strict allowlist (^[A-Za-z0-9_-]{1,64}$) backed by a pinned JWKS map.",
+        });
+      }
+      if (typeof payload.exp !== "number") {
+        findings.push({
+          rule_id: "RT-JWT-MISSING-EXP",
+          severity: "HIGH",
+          title: "Offline test JWT payload omits expiration ('exp') claim",
+          path: filename,
+          line: lineNo,
+          sample: masked,
+          masked: true,
+          effect: "Tokens without an exp claim stay valid indefinitely if leaked in logs, storage, or memory.",
+          fix: "Require a short-lived numeric exp claim (plus iss and aud) on every issued and verified JWT.",
+        });
+      }
+    }
+  }
 
   const SEV_RANK = { CRIT: 0, HIGH: 1, MED: 2 };
   const SARIF_LEVEL = { CRIT: "error", HIGH: "error", MED: "warning" };
@@ -248,6 +359,7 @@
           fix: rule.fix,
         });
       }
+      inspectOfflineJwtLine(line, i + 1, filename, findings);
     }
     findings.sort((a, b) => (SEV_RANK[a.severity] - SEV_RANK[b.severity]) || (a.line - b.line));
     const counts = { CRIT: 0, HIGH: 0, MED: 0 };
@@ -259,7 +371,7 @@
       purpose: "defensive security verification",
       filename,
       lines_scanned: lines.length,
-      rules_checked: RULES.length,
+      rules_checked: RULES.length + JWT_TOKEN_RULE_COUNT,
       elapsed_ms: elapsedMs,
       state: findings.length ? "findings" : "passed",
       counts,
@@ -317,7 +429,9 @@
   const resetBtn = byId("rt-reset");
   const sarifBtn = byId("rt-download-sarif");
   const copyCliBtn = byId("rt-copy-cli");
+  const cliCmdEl = byId("rt-cli-cmd");
   const cliStatus = byId("rt-cli-status");
+  const DEFAULT_CLI_CMD = "uv tool install --python 3.11 factoryline-code-factory && factory redteam audit-files";
   const statusEl = byId("rt-status");
   const findingsList = byId("rt-findings");
   const kpiCrit = byId("rt-kpi-crit");
@@ -352,6 +466,7 @@
     activePreset = key;
     editor.value = useFixed ? preset.fixed : preset.vulnerable;
     filenameEl.textContent = preset.filename;
+    if (cliCmdEl) cliCmdEl.textContent = preset.cliCmd || DEFAULT_CLI_CMD;
     tabs.forEach((btn) => {
       const selected = btn.dataset.preset === key;
       btn.setAttribute("aria-pressed", String(selected));
@@ -517,7 +632,8 @@
   });
 
   copyCliBtn.addEventListener("click", async () => {
-    const cmd = "uv tool install --python 3.11 factoryline-code-factory && factory redteam audit-files";
+    const preset = PRESETS[activePreset] || PRESETS.checkout;
+    const cmd = preset.cliCmd || DEFAULT_CLI_CMD;
     try {
       await navigator.clipboard.writeText(cmd);
       cliStatus.textContent = "Install command copied.";

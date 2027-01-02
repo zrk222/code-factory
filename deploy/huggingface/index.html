@@ -131,74 +131,6 @@
 .proof-form :focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
 .proof-form [role="status"] { margin: 0; overflow-wrap: anywhere; }
 @media(max-width: 31rem) { .proof-comparison { grid-template-columns: 1fr; } }
-.rt-section { padding: 28px 0 48px; }
-.rt-frame { border-radius: 26px; background: #11120f; color: #f6f2e8; border: 1px solid rgba(244, 169, 40, .28); box-shadow: 0 28px 80px rgba(17, 18, 15, .28); padding: clamp(20px, 3.6vw, 38px); }
-.rt-frame [hidden] { display: none !important; }
-.rt-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-.rt-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 14px 20px; margin-bottom: 18px; }
-.rt-eyebrow { color: #f4a928; font-size: .78rem; font-weight: 850; letter-spacing: .16em; text-transform: uppercase; display: block; margin-bottom: 6px; }
-.rt-frame h2 { margin: 0 0 8px; color: #fffaf0; font-size: clamp(1.65rem, 3.4vw, 2.55rem); letter-spacing: -.04em; line-height: 1.12; }
-.rt-lede { margin: 0; color: #c7c1b3; max-width: 62ch; font-size: .98rem; line-height: 1.55; }
-.rt-pill { display: inline-flex; align-items: center; gap: 8px; padding: 7px 13px; border-radius: 999px; font: 700 .82rem/1.2 ui-monospace, SFMono-Regular, Consolas, monospace; border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.06); color: #f6f2e8; white-space: nowrap; }
-.rt-pill[data-tone="findings"] { border-color: rgba(248,113,113,.55); background: rgba(220,38,38,.18); color: #fecaca; }
-.rt-pill[data-tone="clean"] { border-color: rgba(74,222,128,.55); background: rgba(22,163,74,.2); color: #bbf7d0; }
-.rt-bricks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 16px 0 20px; }
-.rt-brick { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 12px; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.04); font: 700 .8rem/1.2 ui-monospace, SFMono-Regular, Consolas, monospace; color: #a8a295; transition: border-color .2s ease, background-color .2s ease, color .2s ease; }
-.rt-brick b { color: #f4a928; }
-.rt-brick[data-state="active"] { border-color: #f4a928; background: rgba(244,169,40,.14); color: #fffaf0; }
-.rt-brick[data-state="done"] { border-color: rgba(74,222,128,.45); background: rgba(22,163,74,.14); color: #dcfce7; }
-.rt-brick[data-state="done"] b { color: #4ade80; }
-.rt-presets { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
-.rt-preset { min-height: 36px; padding: 6px 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.05); color: #d9d3c7; font: 650 .84rem/1 ui-monospace, SFMono-Regular, Consolas, monospace; cursor: pointer; }
-.rt-preset[aria-pressed="true"] { border-color: #f4a928; background: rgba(244,169,40,.16); color: #fffaf0; }
-.rt-preset:focus-visible, .rt-frame button:focus-visible, .rt-frame a:focus-visible, .rt-frame textarea:focus-visible { outline: 3px solid #60a5fa; outline-offset: 3px; }
-.rt-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); gap: 18px; align-items: start; }
-.rt-pane { border-radius: 18px; border: 1px solid rgba(255,255,255,.12); background: #090a08; padding: 14px; min-width: 0; }
-.rt-pane-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; font: 650 .8rem/1.2 ui-monospace, SFMono-Regular, Consolas, monospace; color: #a8a295; }
-.rt-pane-bar strong { color: #ffd47c; }
-.rt-code { width: 100%; min-height: 248px; resize: vertical; padding: 12px; border-radius: 12px; border: 1px solid rgba(255,255,255,.12); background: #141512; color: #f6f2e8; font: 500 .86rem/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; tab-size: 2; }
-.rt-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
-.rt-btn-primary { min-height: 46px; padding: 10px 18px; border-radius: 12px; border: 1px solid #f4a928; background: #f4a928; color: #171610; font: 850 .95rem/1.2 Inter, system-ui, sans-serif; cursor: pointer; transition: transform .15s ease, box-shadow .15s ease; }
-.rt-btn-primary:hover { transform: translateY(-1px); box-shadow: 0 10px 24px rgba(244,169,40,.28); }
-.rt-btn-fix { min-height: 46px; padding: 10px 16px; border-radius: 12px; border: 1px solid #4ade80; background: rgba(22,163,74,.22); color: #dcfce7; font: 800 .92rem/1.2 Inter, system-ui, sans-serif; cursor: pointer; }
-.rt-btn-ghost { min-height: 46px; padding: 10px 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,.2); background: rgba(255,255,255,.06); color: #f6f2e8; font: 700 .88rem/1.2 Inter, system-ui, sans-serif; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
-.rt-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
-.rt-kpi { padding: 10px; border-radius: 12px; border: 1px solid rgba(255,255,255,.1); background: #141512; font-variant-numeric: tabular-nums; }
-.rt-kpi span { display: block; font-size: .72rem; letter-spacing: .08em; text-transform: uppercase; color: #a8a295; }
-.rt-kpi b { display: block; font: 800 1.25rem/1.3 ui-monospace, SFMono-Regular, Consolas, monospace; color: #fffaf0; margin-top: 2px; }
-.rt-kpi[data-kind="crit"] b { color: #f87171; }
-.rt-kpi[data-kind="high"] b { color: #fbbf24; }
-.rt-kpi[data-kind="med"] b { color: #38bdf8; }
-.rt-status { margin: 0 0 12px; color: #d9d3c7; font-size: .88rem; min-height: 1.4em; }
-.rt-findings { display: grid; gap: 10px; max-height: 360px; overflow-y: auto; padding-right: 2px; }
-.rt-finding { padding: 12px; border-radius: 12px; border: 1px solid rgba(255,255,255,.12); background: #151713; border-left: 4px solid #f4a928; }
-.rt-finding[data-severity="CRIT"] { border-left-color: #ef4444; }
-.rt-finding[data-severity="MED"] { border-left-color: #38bdf8; }
-.rt-finding-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
-.rt-finding-head strong { font-size: .92rem; color: #fffaf0; }
-.rt-sev { padding: 2px 7px; border-radius: 6px; font: 800 .72rem/1.3 ui-monospace, SFMono-Regular, Consolas, monospace; background: rgba(244,169,40,.2); color: #fde68a; }
-.rt-sev[data-severity="CRIT"] { background: rgba(239,68,68,.24); color: #fecaca; }
-.rt-sev[data-severity="MED"] { background: rgba(56,189,248,.22); color: #bae6fd; }
-.rt-loc { margin-left: auto; font-size: .78rem; color: #a8a295; }
-.rt-sample { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
-.rt-sample code { padding: 2px 7px; border-radius: 6px; background: rgba(255,255,255,.07); color: #ffd47c; font-size: .76rem; overflow-wrap: anywhere; }
-.rt-effect, .rt-fix { margin: 4px 0 0; font-size: .84rem; line-height: 1.45; color: #d9d3c7; }
-.rt-effect span { color: #fca5a5; font-weight: 700; }
-.rt-fix span { color: #86efac; font-weight: 700; }
-.rt-clean-card { padding: 16px; border-radius: 14px; border: 1px solid rgba(74,222,128,.45); background: rgba(22,163,74,.14); }
-.rt-clean-card strong { display: block; color: #bbf7d0; font-size: 1rem; margin-bottom: 6px; }
-.rt-clean-card p { margin: 0; color: #dcfce7; font-size: .88rem; }
-.rt-cta { margin-top: 18px; padding: 18px; border-radius: 16px; border: 1px solid rgba(244,169,40,.32); background: linear-gradient(135deg, rgba(244,169,40,.12), rgba(22,163,74,.1)); display: grid; gap: 12px; }
-.rt-cta[data-tone="clean"] { border-color: rgba(74,222,128,.48); background: linear-gradient(135deg, rgba(22,163,74,.18), rgba(244,169,40,.1)); }
-.rt-cta-title { margin: 0; font-size: 1.05rem; font-weight: 800; color: #fffaf0; }
-.rt-cta-cmd { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.rt-cta-cmd code { flex: 1 1 280px; padding: 10px 12px; border-radius: 10px; background: #090a08; border: 1px solid rgba(255,255,255,.14); color: #ffd47c; font: 600 .83rem/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-x: auto; }
-.rt-cta-links { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.rt-star-btn { min-height: 46px; padding: 10px 18px; border-radius: 12px; border: 1px solid #ffd47c; background: #fffaf0; color: #171610; font: 850 .94rem/1.2 Inter, system-ui, sans-serif; text-decoration: none; display: inline-flex; align-items: center; gap: 7px; }
-.rt-star-btn:hover { background: #ffe8b6; }
-.rt-note { margin: 12px 0 0; color: #a8a295; font-size: .8rem; line-height: 1.45; }
-@media(max-width: 56rem) { .rt-grid { grid-template-columns: 1fr; } .rt-bricks { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media(prefers-reduced-motion: reduce) { .rt-brick, .rt-btn-primary { transition: none; } .rt-btn-primary:hover { transform: none; } }
 </style>
 <style>
 /* Independent presentation repair: keep approved content, expose both video controls. */
@@ -412,6 +344,7 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
               <button type="button" class="rt-preset" data-preset="checkout" aria-pressed="true">checkout-api.ts</button>
               <button type="button" class="rt-preset" data-preset="auth" aria-pressed="false">auth-middleware.py</button>
               <button type="button" class="rt-preset" data-preset="frontend" aria-pressed="false">deploy-config.js</button>
+              <button type="button" class="rt-preset" data-preset="jwt" aria-pressed="false">jwt-verifier.ts · owned code</button>
             </div>
             <div class="rt-grid">
               <div class="rt-pane">
@@ -442,7 +375,7 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
             <div class="rt-cta" id="rt-cta-bar" hidden>
               <p class="rt-cta-title" id="rt-cta-headline"></p>
               <div class="rt-cta-cmd">
-                <code>uv tool install --python 3.11 factoryline-code-factory &amp;&amp; factory redteam audit-files</code>
+                <code id="rt-cli-cmd">uv tool install --python 3.11 factoryline-code-factory &amp;&amp; factory redteam audit-files</code>
                 <button type="button" class="rt-btn-ghost" id="rt-copy-cli">Copy install command</button>
               </div>
               <div class="rt-cta-links">
@@ -452,7 +385,7 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
                 <span id="rt-cli-status" role="status" style="color:#d9d3c7;font-size:.84rem;"></span>
               </div>
             </div>
-            <p class="rt-note">Browser-local static preview (12 deterministic rules, unsigned). Runs strictly inside your browser with synthetic tokens; local static checks are not a full-depth verdict or remote penetration test. Install the CLI for workspace-wide checks and the optional private RED-TEAM MCP service.</p>
+            <p class="rt-note">Authorized owned code &amp; non-production test tokens only — browser-local static &amp; offline JWT preview (16 deterministic rules, unsigned). Runs strictly inside your browser with synthetic tokens; zero bytes leave your machine, and local checks are not a full-depth verdict or remote penetration test. Install the CLI for workspace-wide checks and offline <code>--profile jwt --token-env</code> verification.</p>
           </div>
         </section>
         <section id="sidecourt" class="sidecourt story-layout" aria-labelledby="sidecourt-title">
