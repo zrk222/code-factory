@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
-from functools import lru_cache
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -14,7 +13,6 @@ _UNHANDLED = object()
 _ALWAYS_JSON = "accepted for compatibility; output is always JSON"
 
 
-@lru_cache(maxsize=64)
 def _lazy(module: str, symbol: str):
     return getattr(import_module(f".{module}", __package__), symbol)
 

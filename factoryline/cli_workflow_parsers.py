@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
 from importlib import import_module
 from typing import Any
 
@@ -11,7 +10,6 @@ from .cli_domain import add_intake_parsers, add_prd_intent_parsers
 _ALWAYS_JSON = "accepted for compatibility; output is always JSON"
 
 
-@lru_cache(maxsize=32)
 def _lazy(module: str, symbol: str):
     return getattr(import_module(f".{module}", __package__), symbol)
 
