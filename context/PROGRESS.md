@@ -1230,3 +1230,6 @@ Durable SpecLine gate receipts for focused feature work.
 - [2027-01-02 06:25] DONE cf-reliability T7 verify_pass=true receipt_seal=1504d12d56234fd36f9985773833b6fa880b8a803c9d7bc3e79fbd3369b3cbab
 - [2027-01-02 06:25] DONE cf-reliability T8 verify_pass=true receipt_seal=ec4da5e2b42b20459a937a85aab6f48bcfbd18b5f7ff7666b5daedc84745a209
 - [2027-01-02 06:25] DONE cf-reliability T11 verify_pass=true receipt_seal=7d31b084b7a4be9daea688f4147f037430c9816bffa5ddcc16d56d215867d742
+- [2027-01-02 06:30] DONE cf-reliability T1 verify_pass=true receipt_seal=db50563963f33ab254f11ab7e499d284216f47781521e5ff01145a4e0866444b
+- [2027-01-02 06:31] DONE cf-reliability T2 verify_pass=true receipt_seal=eaee252c727546ce555d5839197ecdeff5ad8a7fecb88c9599d1ae9e377a7dd1
+- [2027-01-02 06:31] DONE cf-reliability T3 verify_pass=true receipt_seal=7c3ef267d561639064dde570a26f05c7c2d05362bd2ad81a60957f11abb33e73

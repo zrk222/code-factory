@@ -109,6 +109,7 @@ def shared_frame(server, slot, key, capture, lock, *, cancelled=None, timeout=2.
 
 
 def live_ops_metrics(root):
+    """Return scan cache statistics and the active leases for this workspace."""
     from .ops_telemetry import active_workspace_leases
 
     return {
