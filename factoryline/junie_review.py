@@ -1126,6 +1126,13 @@ def _measurements(
                 "basis": "The attached Coverage.py data covers only Code Factory's internal factoryline/*.py paths; it is not target-project runtime coverage.",
                 "next_action": "Run the target project's native instrumentation in a clean runner and attach statement and branch denominators with the receipt.",
             },
+            "red_team_adversarial_audit": _evidence_measure(
+                "NOT_RUN" if source_paths else "APPLICABILITY_REQUIRED",
+                0,
+                len(source_paths),
+                "Opt-in RED-TEAM adversarial audit is read-only here; no bound receipt was supplied.",
+                "Enable opt-in RED-TEAM via Live UI toggle or CLI and run isolated audit-files or authorized deep-scan.",
+            ),
         },
         "runtime_coverage": {
             "state": coverage.get("state", "UNBOUND"),

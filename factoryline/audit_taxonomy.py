@@ -193,12 +193,15 @@ _AGENT_USAGE_CONTRACT = {
 }
 
 
-# Keep one ordered schema for the 28 read-only records. Strict pairing rejects
-# missing or extra cells before any role can be routed.
+# Keep one ordered schema for the canonical read-only records. Strict pairing
+# rejects missing or extra cells before any role can be routed.
 _DOMAIN_FIELDS = (
     "measurement_id title category applies_when scope_source denominator "
     "measurement required_evidence specialist_role next_action boundary"
 ).split()
+_SEC = "specialty_ai_security_reviewer"
+_TEST = "specialty_ai_test_reviewer"
+_ORCH = "audit_orchestrator_agent"
 
 
 def _domain(*cells: str) -> dict[str, str]:
@@ -215,7 +218,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "All paths supplied to this report; unclassified paths remain explicitly counted.",
         "Count candidate paths by language and file class, recording a stable scope hash.",
         "Candidate identity, path list, content hashes, and inventory digest.",
-        "audit_orchestrator_agent",
+        _ORCH,
         "Resolve unclassified or missing paths against the authoritative candidate inventory.",
         "A caller-supplied list is not proof that an IDE or provider supplied every changed path.",
     ),
@@ -228,7 +231,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "Eligible changed paths declared by the project audit manifest.",
         "Count only manifest-declared checks with current candidate-bound observations.",
         "Manifest digest, rule IDs, command/profile, observed results, path hashes, and receipt.",
-        "audit_orchestrator_agent",
+        _ORCH,
         "Validate the project manifest, resolve applicability, then run and bind each declared check.",
         "Manifest presence or a repository-wide inventory is not itself a pattern audit.",
     ),
@@ -241,7 +244,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "All changed source paths, including separately reported unclassified paths.",
         "Report Python AST and each non-Python analyzer independently; do not combine incompatible scanners as equivalent coverage.",
         "Analyzer and version, supported-language scope, candidate/path hashes, findings, and clean-runner receipt.",
-        "specialty_ai_security_reviewer",
+        _SEC,
         "Run an appropriate security analyzer for every changed source language and classify every unsupported path.",
         "The bundled security pattern lane is Python AST focused.",
     ),
@@ -254,7 +257,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "Changed Python source paths eligible for the AST scanner.",
         "Count path-bound scanner observations; finding counts and severities are separate from coverage.",
         "Scanner version, path hashes, rule/findings, command, and receipt.",
-        "specialty_ai_security_reviewer",
+        _SEC,
         "Run the Python AST security lane and resolve or document each finding with evidence.",
         "AST patterns do not establish runtime reachability or vulnerability absence.",
     ),
@@ -267,7 +270,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "Changed non-Python source paths for which a declared analyzer is applicable.",
         "Track analyzer-backed path observations per language; unsupported remains a distinct state.",
         "Language, tool/version, candidate/path hashes, command, results, and receipt.",
-        "specialty_ai_security_reviewer",
+        _SEC,
         "Select and run a suitable language-specific analyzer for each unsupported language.",
         "A Python-only scanner contributes no evidence to non-Python paths.",
     ),
@@ -280,7 +283,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "Files and history ranges actually scanned, reported separately.",
         "Record scanner coverage and confirmed findings; never infer inspection from path hashes.",
         "Scanner/version, scanned paths/history scope, redacted findings, and receipt.",
-        "specialty_ai_security_reviewer",
+        _SEC,
         "Run secret scanning on changed content and the required history window; preserve redacted evidence.",
         "Changed-path scope alone does not prove secret detection or history coverage.",
     ),
@@ -319,7 +322,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "All supplied candidate paths.",
         "Count classified and unclassified paths; assign each applicable audit domain only after classification.",
         "Path classification, generator/source relationship, and applicable lane mapping.",
-        "audit_orchestrator_agent",
+        _ORCH,
         "Classify every unknown path as source, generated, binary, data, test, or documentation.",
         "Extension-only classification may not identify generated or embedded source.",
     ),
@@ -332,7 +335,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "Executable statements discovered by the target language's instrumentation.",
         "Covered statements divided by discovered statements; keep path evidence coverage distinct.",
         "Candidate-bound report, tool/runtime versions, command, statement counts, and runner provenance.",
-        "specialty_ai_test_reviewer",
+        _TEST,
         "Run the target project's native statement instrumentation in a clean runner.",
         "Coverage shows execution, not assertion quality, correctness, or production behavior.",
     ),
@@ -345,7 +348,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "Branches discovered by target language instrumentation.",
         "Covered branches divided by discovered branches; report missing branches and path coverage separately.",
         "Candidate-bound report, tool/runtime versions, command, branch counts, and runner provenance.",
-        "specialty_ai_test_reviewer",
+        _TEST,
         "Run branch-capable instrumentation for the target runtime and attach exact branch counts.",
         "A Code Factory internal Coverage.py receipt is not target-project coverage.",
     ),
@@ -358,7 +361,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "Target-project executable statements and branches discovered by instrumentation.",
         "Return statement and branch counts only from a target-bound receipt; otherwise report unsupported or unmeasurable.",
         "Target root, candidate/path hashes, instrumentation profile, clean-runner identity, and report digest.",
-        "specialty_ai_test_reviewer",
+        _TEST,
         "Add or invoke the target language instrumentation adapter, then bind its receipt to this candidate.",
         "Internal CF module coverage must never be presented as consumer-project coverage.",
     ),
@@ -371,7 +374,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "Eligible behavior obligations or valid mutants, defined per reported metric.",
         "Report killed/survived mutants and seeded defects with separate denominators; test-file count is not the denominator.",
         "Mutation engine/config, mutant or seed IDs, test command, outcomes, candidate hashes, and receipt.",
-        "specialty_ai_test_reviewer",
+        _TEST,
         "Map changed behaviors to assertions, run bounded mutation/seeded-defect checks, and investigate survivors.",
         "A public scanner benchmark does not measure the candidate test suite.",
     ),
@@ -397,7 +400,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "Declared scenarios/properties/seeds executed, reported by test family.",
         "Count executed obligations and counterexamples; preserve timeouts and unexplored bounds.",
         "Harness/version, seed, bounds, command, environment, trace/counterexample, and receipt.",
-        "specialty_ai_test_reviewer",
+        _TEST,
         "Declare invariants and runtime inputs, then run bounded property/fuzz and dynamic checks.",
         "Static call graphs or unit test pass counts are not runtime exploration coverage.",
     ),
@@ -475,7 +478,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "Declared adversarial sources, routes, and agent/tool transitions exercised.",
         "Verify untrusted instructions remain data and cannot override task, policy, or tool authority.",
         "Fixture/source hashes, tested routes, tool traces, expected/observed decisions, and receipt.",
-        "specialty_ai_security_reviewer",
+        _SEC,
         "Run adversarial fixtures through every changed repository-instruction and tool-output route.",
         "Naming a prompt or agent file does not demonstrate injection resistance.",
     ),
@@ -527,7 +530,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "Authenticated completed tasks in the candidate change window.",
         "Count verifiable tool use and linked changes; leave the rate null without a trusted task denominator.",
         "Host event IDs, task IDs, candidate digest, exact tool records, and linked path/evidence hashes.",
-        "audit_orchestrator_agent",
+        _ORCH,
         "Bind contribution receipts to authenticated host events, then compute attribution with an explicit denominator.",
         "Self-declared tool use cannot establish an attribution rate.",
     ),
@@ -553,7 +556,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "Applicable tenant operations and affected deployables/dependent jobs, reported separately.",
         "Exercise cross-tenant operations and staging/production observability and rollback paths.",
         "Applicability decision, isolated test data, operation matrix, logs/telemetry, and rollback receipt.",
-        "specialty_ai_security_reviewer",
+        _SEC,
         "Declare applicability; if applicable, run tenant-isolation and deployment observability checks.",
         "Filename heuristics cannot establish tenant or production applicability.",
     ),
@@ -570,6 +573,7 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "Map affected services and jobs and verify health, alerts, logs, and rollback in isolated staging.",
         "Local tests and code inspection do not observe deployed production behavior.",
     ),
+    _domain(*_AGENT_USAGE_PACK["agent_six_lane_review"]["redteam_domain"]),
 )
 _FIX, _REVIEW = "specialty_ai_remediation_agent", "independent_specialty_ai_reviewer"
 _HANDOFF = {"static_analysis": _FIX, "test_oracle": _FIX, "independent_review": _REVIEW}
