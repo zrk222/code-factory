@@ -6,3 +6,4 @@
 {"case_id": "pack-101", "expected": {"reason": "Preserve custom content", "status": "MODIFIED"}, "extracted": {"absent": false, "customized": true, "obsolete": true}, "input_text": "customized=True; absent=False; obsolete=True"}
 {"case_id": "pack-110", "expected": {"reason": "Preserve custom content", "status": "MODIFIED"}, "extracted": {"absent": true, "customized": true, "obsolete": false}, "input_text": "customized=True; absent=True; obsolete=False"}
 {"case_id": "pack-111", "expected": {"reason": "Preserve custom content", "status": "MODIFIED"}, "extracted": {"absent": true, "customized": true, "obsolete": true}, "input_text": "customized=True; absent=True; obsolete=True"}
+{"case_id": "pack-unknown-customization", "expected": {"reason": "No rule matched", "status": "HUMAN_REVIEW"}, "extracted": {"absent": false, "customized": null, "obsolete": false}, "input_text": "Customization could not be determined. The file exists and is not an older template."}
