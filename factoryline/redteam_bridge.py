@@ -637,11 +637,33 @@ _REPORT_FIELDS = {
 }
 
 
+_JWT_SEG_RE = re.compile(r"^[A-Za-z0-9_-]*$")
+
+
+def is_compact_jwt(value: Any) -> bool:
+    """True when value is a structurally valid compact JWS/JWE (JSON header)."""
+    if not isinstance(value, str) or not (10 <= len(value) <= 16_384):
+        return False
+    parts = value.split(".")
+    if len(parts) not in (3, 5) or not parts[0] or not parts[1]:
+        return False
+    if not all(_JWT_SEG_RE.fullmatch(part) for part in parts):
+        return False
+    try:
+        padded = parts[0] + "=" * (-len(parts[0]) % 4)
+        header = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+    except (ValueError, binascii.Error, UnicodeDecodeError):
+        return False
+    return isinstance(header, dict)
+
+
 def _field_in_scope(key, value):
     if not isinstance(key, str):
         return False
     if _destination_key(key):
         return _scope_ok(value, True)
+    if key == "token" and is_compact_jwt(value):
+        return True
     pattern = _REPORT_FIELDS.get(key)
     if (
         pattern

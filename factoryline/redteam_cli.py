@@ -74,13 +74,32 @@ def _configure_subparser(p: Any, name: str) -> None:
         p.add_argument("--timeout", type=float, default=30.0)
         p.add_argument("--max-files", type=int, default=0)
     if name == "deep-scan":
-        p.add_argument("target", help="authorized target URL or host")
         p.add_argument(
-            "--profile", choices=("quick", "standard", "deep"), default="standard"
+            "target",
+            nargs="?",
+            default="",
+            help="authorized target URL or host (optional for --profile jwt)",
+        )
+        p.add_argument(
+            "--profile",
+            choices=("quick", "standard", "deep", "jwt"),
+            default="standard",
         )
         p.add_argument("--engagement-name", default="")
         p.add_argument(
-            "--token", default="", help="JWT to analyze offline (jwt_attack)"
+            "--token",
+            default="",
+            help="JWT to analyze offline (jwt_attack); prefer --token-env or --token-file",
+        )
+        p.add_argument(
+            "--token-env",
+            default="",
+            help="environment variable containing a JWT for offline jwt_attack",
+        )
+        p.add_argument(
+            "--token-file",
+            default="",
+            help="local file (or '-' for stdin) containing a JWT for offline jwt_attack",
         )
         p.add_argument("--max-wait", type=float, default=90.0)
         p.add_argument(
