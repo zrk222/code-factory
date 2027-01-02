@@ -116,6 +116,24 @@ def test_pr_workflows_cancel_superseded_pr_runs_only(filename):
     )
 
 
+def test_architecture_guard_compares_the_entire_push():
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/architecture-health.yml").read_bytes()
+    )
+    job = workflow["jobs"]["architecture-health"]
+    assert job["env"]["REVIEW_BASE"] == (
+        "${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || 'HEAD^' }}"
+    )
+    assert job["steps"][0]["with"]["fetch-depth"] == 0
+    comparisons = [
+        step for step in job["steps"] if "$REVIEW_BASE" in step.get("run", "")
+    ]
+    assert len(comparisons) == 3
+    assert all("REVIEW_BASE" not in step.get("env", {}) for step in comparisons)
+
+
 def test_architecture_build_uses_the_measured_commit_outside_the_source_tree():
     import yaml
 

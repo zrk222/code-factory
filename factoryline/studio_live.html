@@ -1794,7 +1794,8 @@
     html .bar #connection {padding-inline:8px}
     #summary #token-savings {display:block;container-type:inline-size;min-width:0;color:var(--text);text-align:left;font-variant-numeric:tabular-nums}
     #meter-table {border-collapse:collapse;width:100%;font-size:clamp(.75rem,2.85cqi,.91rem);line-height:1.5}
-    #meter-table :is(td,th) {text-align:right;padding:.5px 0 .5px clamp(3px,1.15cqi,10px);font-weight:600;overflow-wrap:anywhere}
+    #meter-table :is(td,th) {text-align:right;padding:.5px 0 .5px clamp(5px,1.45cqi,12px);font-weight:600;overflow-wrap:anywhere}
+    #meter-table td {white-space:nowrap}
     #meter-table th:first-child {text-align:left;padding-left:0}
     #meter-table thead {font-size:max(11px,.91em);color:var(--muted)}
     #meter-table thead th:first-child {color:var(--text);font-weight:750}
@@ -5083,6 +5084,7 @@
       narrowMeter=width<=540;
       for(const cell of document.querySelectorAll("#meter-table td[data-short]"))
         cell.textContent=narrowMeter?cell.dataset.short:cell.title;
+      exactMeter();
     }
     const meterPanel=document.getElementById("token-savings");
     if(typeof ResizeObserver==="function")
@@ -5090,7 +5092,7 @@
     else window.addEventListener("resize",()=>fitMeter(meterPanel.clientWidth));
     function exactMeter() {
       const details=document.getElementById("meter-exact");
-      details.hidden=!document.querySelector("#meter-table td[data-short]");
+      details.hidden=!narrowMeter || !document.querySelector("#meter-table td[data-short]");
       if(details.hidden) return;
       const labels=Array.from(document.querySelectorAll("#meter-table thead th"),h=>h.textContent.trim());
       [...document.querySelectorAll("#meter-table tbody tr")].forEach((row,i)=>{

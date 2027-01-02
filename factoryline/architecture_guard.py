@@ -969,6 +969,13 @@ def measure_import_coupling(
     }
 
 
+def _dimension_regressions(name, before, after):
+    for key, old in before["dimensions"].items():
+        new = after["dimensions"][key]
+        if new > old or (key == "cycle_size" and after[key] > before[key]):
+            yield f"{name}.{key} {old} -> {new} ({before[key]} -> {after[key]})"
+
+
 def module_regressions(baseline: Path, current: dict) -> list[str]:
     """Compare like-for-like dimensions. A gain elsewhere cannot buy a downgrade."""
     previous: dict[str, Any] = {}
@@ -982,12 +989,7 @@ def module_regressions(baseline: Path, current: dict) -> list[str]:
             if after["grade"] in ("D", "F"):
                 drops.append(f"{name} introduced at grade {after['grade']}")
             continue
-        for key, old in before["dimensions"].items():
-            new = after["dimensions"][key]
-            if new > old:
-                drops.append(
-                    f"{name}.{key} {old} -> {new} ({before[key]} -> {after[key]})"
-                )
+        drops.extend(_dimension_regressions(name, before, after))
     old, new = (
         sum(r["local_imports"] for r in s["modules"].values())
         for s in (previous, current)

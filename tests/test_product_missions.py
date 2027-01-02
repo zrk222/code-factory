@@ -3380,13 +3380,24 @@ def test_doctor_unreachable_and_not_wired(tmp_path):
     assert rb.doctor(down, timeout=0.5)["state"] == "UNREACHABLE"
 
 
+def _legacy_remote_config(tmp_path):
+    url = "http://203.0.113.9:8901/api/mcp"
+    with pytest.raises(ValueError, match="remote http"):
+        rb.wire(tmp_path, url=url, key="rt_k")
+    config = tmp_path / ".factory/mcp.json"
+    assert not config.exists()
+    config.parent.mkdir()
+    entry = {"url": url, "headers": {"authorization": "Bearer rt_k"}}
+    config.write_text(json.dumps({"mcpServers": {"red-team": entry}}))
+
+
 def test_doctor_refuses_to_send_the_key_off_loopback(tmp_path):
     calls = []
-    rb.wire(tmp_path, url="http://203.0.113.9:8901/api/mcp", key="rt_k")
+    _legacy_remote_config(tmp_path)
     report = rb.doctor(tmp_path, fetch=lambda *a: calls.append(a) or [])
     assert report["state"] == "REFUSED_REMOTE" and calls == []
-    allowed = rb.doctor(tmp_path, allow_remote=True, fetch=lambda *a: [])
-    assert allowed["state"] == "TRUNCATED"
+    refused = rb.doctor(tmp_path, allow_remote=True, fetch=lambda *a: calls.append(a))
+    assert refused["state"] == "REFUSED_REMOTE" and calls == []
 
 
 def test_parse_tools_reads_sse_replies():
@@ -3646,7 +3657,7 @@ def test_redteam_cli_call_submit_jobs_report_and_drop_zone_end_to_end(tmp_path, 
 
 
 def test_invoke_refuses_remote_without_flag_and_rejects_bad_args(tmp_path, capsys):
-    rb.wire(tmp_path, url="http://203.0.113.9:8901/api/mcp", key="rt_k")
+    _legacy_remote_config(tmp_path)
     res = rb.invoke(tmp_path, "job_list")
     assert res["state"] == "REFUSED_REMOTE"
     assert (

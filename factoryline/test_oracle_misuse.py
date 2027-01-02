@@ -8,11 +8,45 @@ import hashlib
 import ast
 from contextlib import contextmanager
 
-from . import review_integrity as ri, test_callback_closure as callbacks
+from types import SimpleNamespace
+
+from . import (
+    _bind_source_call as bind_source_call,
+    test_callback_closure as callbacks,
+    type_intent_hollow,
+)
+from .oracle_leaf_audit import (
+    _CALLBACK_REGISTRY_HELPERS,
+    _body_nodes,
+    _bound_names_pure as _bound_names,
+    _callback_registration_body,
+    _callback_registry_context,
+    _constant_truth_value as _leaf_constant_truth_value,
+    _is_docstring,
+    _lexical_nodes,
+    _reachable_scope_nodes,
+    _registry_identity_lambda,
+    _registry_noop_lambda,
+    _registry_swallowed_assertion,
+    _resolve_unparsed as _resolve,
+    _security_finding,
+    _unparse_name as _name,
+    virtual_dispatch_defaults,
+)
+from .protocol_demand_audit import (
+    _protocol_chain_bindings as _protocol_chain_bindings,
+    _protocol_demand_summary as _protocol_demand_summary,
+    _protocol_demand_target as _protocol_demand_target,
+    _protocol_demand_visit as _protocol_demand_visit,
+    _protocol_fresh_list_append as _protocol_fresh_list_append,
+    _protocol_receiver_transfer as _protocol_receiver_transfer,
+)
+from .runtime_audit_common import RuntimeAuditError
+from .type_intent_provider_provenance import _module_has_dynamic_capability_access
 from hashlib import sha256
 from pathlib import Path
-from . import review_integrity as integrity
-from .import_context import structural_ast_fingerprint
+
+_SOURCE_BINDING_NS = SimpleNamespace(bind_source_call=bind_source_call)
 
 _BUILTIN_RANGE_CALL = object()
 
@@ -83,7 +117,9 @@ def retain_local_oracle_diagnostics(weak):
     return [(child, reason) for child, reason in weak if reason.startswith(prefixes)]
 
 
-def weak_assertion_reason(node, aliases, universal_type_check, mock_argument_oracle):
+def weak_assertion_reason(
+    node, aliases, universal_type_check, mock_argument_oracle, weak_call_reason=None
+):
     """Explain statically weak assertions, self-comparisons, universal type checks, or delegated weak calls; return None when no weakness is proven."""
     reason = always_truthy_assertion_reason(node, _constant_truth_value)
     if reason:
@@ -91,9 +127,7 @@ def weak_assertion_reason(node, aliases, universal_type_check, mock_argument_ora
     if isinstance(node, ast.Call):
         if universal_type_check(node):
             return "universal object type check does not verify the expected behavior"
-        from .review_integrity import weak_assertion_call_reason
-
-        return weak_assertion_call_reason(node, aliases)
+        return weak_call_reason(node, aliases) if weak_call_reason is not None else None
     if isinstance(node, ast.Compare) and len(node.ops) == 1:
         if isinstance(node.ops[0], (ast.Eq, ast.Is)) and len(node.comparators) == 1:
             left, right = node.left, node.comparators[0]
@@ -125,9 +159,7 @@ def weak_assertion_reason(node, aliases, universal_type_check, mock_argument_ora
 
 
 def _constant_truth_value(node: ast.expr, _known: dict) -> bool | None:
-    from .review_audits import _constant_truth_value as constant_truth
-
-    return constant_truth(node, {})
+    return _leaf_constant_truth_value(node, {})
 
 
 def _inert_literal_call(node, literal_calls, known):
@@ -1184,8 +1216,6 @@ def _literal_return_scope(test, namespace_closed=None):
 
 
 def _module_namespace_access_closed(module):
-    from .context_efficiency import _module_has_dynamic_capability_access
-
     nodes = []
     for node in ast.walk(module):
         nodes.append(node)
@@ -2283,7 +2313,7 @@ def inert_test_body(node):
     return inert_test_completion(node)[0] in {"NORMAL", "RETURN"}
 
 
-def _source_profile_tree(profile, context):
+def _source_profile_tree(profile, context, fingerprint_fn):
     captured = context.get("_security_source_context")
     if not isinstance(captured, tuple) or len(captured) != 2:
         return None
@@ -2299,7 +2329,9 @@ def _source_profile_tree(profile, context):
     raw = sources.get(key)
     return (
         tree
-        if _source_profile_identity_closed(tree, raw, snapshot_fingerprint, profile)
+        if _source_profile_identity_closed(
+            tree, raw, snapshot_fingerprint, profile, fingerprint_fn
+        )
         else None
     )
 
@@ -2478,7 +2510,7 @@ def _source_callback_profile(source, symbol, tree, audit):
         "source_sha256": getattr(tree, "_oracle_source_sha256", None),
         "source_ast_sha256": audit._oracle_tree_fingerprint(tree),
         "symbol": symbol,
-        "virtual_dispatch": integrity.virtual_dispatch_defaults(
+        "virtual_dispatch": virtual_dispatch_defaults(
             methods, aliases, audit._effective_assertion
         ),
     }
@@ -2521,14 +2553,13 @@ def _source_module_creation_closed(tree, consumer):
     return True
 
 
-def source_hollow_completion(node, context):
+def source_hollow_completion(node, context, audit=None):
     """Prove a closed source callback cannot execute the test's local assertion."""
-    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or audit is None:
         return False
     module = getattr(node, "_oracle_module", None)
     if not isinstance(module, ast.Module):
         return False
-    from . import review_audits as audit
 
     aliases = audit._scope_security_aliases(
         audit._module_security_aliases(module), node
@@ -2568,10 +2599,10 @@ def _source_import_rebinding(item, local):
     return isinstance(item, (ast.Global, ast.Nonlocal)) and local in item.names
 
 
-def source_callback_invokers(imports, snapshots, summaries=None):
+def source_callback_invokers(imports, snapshots, summaries=None, audit=None):
     """Derive callback profiles from captured imported class definitions."""
-    from . import review_audits as audit
-
+    if audit is None:
+        return {}
     summaries = {} if summaries is None else summaries
     invokers = {}
     for local, (source, symbol) in imports.items():
@@ -2942,7 +2973,7 @@ def _source_class_methods(node, allowed):
 
 
 def source_callback_snapshot_context(
-    captured_imports, root, index, summaries=None, resolve=None
+    captured_imports, root, index, summaries=None, resolve=None, audit=None
 ):
     """Rebuild callback context using the captured in-workspace imports."""
 
@@ -2962,7 +2993,7 @@ def source_callback_snapshot_context(
         if source in index and source.is_relative_to(root):
             imports[local] = (source, value[1])
     trees = {source: index[source][0] for source, _ in imports.values()}
-    invokers = source_callback_invokers(imports, trees, summaries)
+    invokers = source_callback_invokers(imports, trees, summaries, audit=audit)
     return {
         "callback_invokers": invokers,
         "_callback_source_trees": {
@@ -3026,8 +3057,10 @@ def _source_virtual_call_binds(call, target, caller, audit):
     )
 
 
-def _source_profile_identity_closed(tree, raw, snapshot_fingerprint, profile):
-    digest = structural_ast_fingerprint(tree)
+def _source_profile_identity_closed(
+    tree, raw, snapshot_fingerprint, profile, fingerprint_fn
+):
+    digest = fingerprint_fn(tree)
     return (
         isinstance(raw, bytes)
         and sha256(raw).hexdigest() == profile.get("source_sha256")
@@ -3360,7 +3393,7 @@ def source_callback_flow_summary(function, methods, aliases, depth=0, active=())
         result,
         depth,
         (*active, id(function)),
-        integrity,
+        _SOURCE_BINDING_NS,
     ):
         result["closed"] = True
         return result
@@ -3570,7 +3603,7 @@ def _source_callback_target_closed(callback, sites, aliases, audit, context):
                     for name in site["keywords"]
                 ],
             )
-            integrity.bind_source_call(probe, callback, apply_defaults=False)
+            bind_source_call(probe, callback, apply_defaults=False)
     except (KeyError, TypeError, ValueError):
         return False
     return True
@@ -3693,7 +3726,7 @@ def _source_module_statement_names(statement):
 def _source_callback_profile_hollow(node, local, profile, aliases, audit, context):
     if not _source_profile_import_bound(node, local, profile):
         return False
-    tree = _source_profile_tree(profile, context)
+    tree = _source_profile_tree(profile, context, audit.structural_ast_fingerprint)
     if (
         tree is None
         or not _source_module_creation_closed(
@@ -4129,358 +4162,6 @@ INERT_BODY_HELPERS = (
 )
 
 
-def _protocol_demand_summary(path, test, call, state):
-    from . import context_efficiency as context
-
-    summary = dict(
-        protocol="python.iteration",
-        test=test.name,
-        line=call.lineno,
-        output_checked=False,
-        runtime_observed=False,
-        status="UNKNOWN",
-        demand_chain=[],
-        dependencies=[],
-        unknown_reasons=[],
-    )
-    summary["unresolved_effects"] = [
-        "PATH_CONSTRUCTOR_AND_GENERATOR_EFFECTS_NOT_VERIFIED"
-    ]
-    summary.update(item_produced=None, exhausted=None, conditional_on_path=True)
-    state["demand_targets"] = []
-    state["receiver_safe_calls"] = set()
-    state["source_arguments"] = {}
-    state["constructor_effect_dependencies"] = summary["dependencies"]
-    try:
-        preceding = context._protocol_reachable_call(
-            path, test, call, state, parameters=True
-        )
-        context._require(
-            all(
-                (
-                    context._protocol_preceding_statement(s)
-                    or (isinstance(s, ast.Expr) and isinstance(s.value, ast.Call))
-                    for s in preceding
-                )
-            ),
-            "PRECEDING_CONTROL_OR_EFFECT_UNKNOWN",
-        )
-        summary["dependencies"].append(
-            context._protocol_dependency(path, test, "test", state)
-        )
-        context._protocol_demand_visit(call, path, test, summary, state)
-        phases = {step["phase"] for step in summary["demand_chain"]}
-        if not phases.intersection({"created", "body_entered"}):
-            return None
-        summary["status"] = (
-            "WEAK_PROTOCOL" if "body_entered" in phases else "CREATED_ONLY"
-        )
-        summary["exception_channels"] = ["may_propagate", "opaque_effects_unresolved"]
-    except ValueError as exc:
-        summary["unknown_reasons"].append(str(exc))
-        if not any((s["phase"] != "returns" for s in summary["demand_chain"])):
-            return None
-    summary["dependencies"].extend(
-        (
-            context._protocol_dependency(p, cls, "demand_allocation", state)
-            for p, cls in state["demand_targets"]
-        )
-    )
-    return summary
-
-
-def _protocol_demand_visit(call, path, scope, summary, state):
-    from . import context_efficiency as context
-
-    forced, visiting, origin = (False, set(), (path, scope))
-    while isinstance(call, ast.Call) and len(visiting) < 16:
-        consumer = None
-        if len(call.args) == 1 and (not call.keywords):
-            func = call.func
-            if isinstance(func, ast.Name) and func.id in {"tuple", "list"}:
-                consumer = func.id
-                context._protocol_builtin_unshadowed(path, scope, state, consumer)
-            elif (
-                isinstance(func, ast.Attribute)
-                and func.attr == "join"
-                and isinstance(func.value, ast.Constant)
-                and isinstance(func.value.value, str)
-            ):
-                consumer = "str.join"
-        if consumer:
-            state.setdefault("receiver_safe_calls", set()).add(call)
-            summary["demand_chain"].append(
-                dict(phase="forces", consumer=consumer, line=call.lineno)
-            )
-            call, forced = (call.args[0], True)
-            continue
-        source, function = context._protocol_demand_target(
-            call.func, path, scope, state
-        )
-        if (
-            (source, id(function)) in visiting
-            or not isinstance(function, ast.FunctionDef)
-            or function.decorator_list
-        ):
-            raise ValueError("DEMAND_CALLABLE_OR_CYCLE_UNKNOWN")
-        previous = {
-            name: value
-            for name, value in state["source_arguments"]
-            .get((path, id(scope)), {})
-            .items()
-            if not any(
-                (
-                    name in context._protocol_class_bound_names(s)
-                    for s in scope.body
-                    if s.lineno < call.lineno
-                )
-            )
-        }
-        state["source_arguments"][source, id(function)] = state[
-            "audit"
-        ].integrity.bind_source_call(
-            call, function, receiver=state["demand_receiver"], previous=previous
-        )
-        visiting.add((source, id(function)))
-        dependency = context._protocol_dependency(
-            source, function, "demand_callable", state
-        )
-        summary["dependencies"].append(dependency)
-        nodes = [n for s in function.body for n in state["audit"]._body_nodes(s)]
-        yields = [n for n in nodes if isinstance(n, (ast.Yield, ast.YieldFrom))]
-        summary["demand_chain"].append(
-            dict(
-                dependency,
-                phase=("body_entered" if forced else "created")
-                if yields
-                else "returns",
-            )
-        )
-        context._protocol_dependencies_closed(
-            *origin, [*state["demand_targets"], (source, function)], state
-        )
-        if yields:
-            context._require(
-                not any((isinstance(n, (ast.With, ast.AsyncWith)) for n in nodes)),
-                "GENERATOR_CONTEXT_MANAGER_UNKNOWN",
-            )
-            if not any(
-                (
-                    isinstance(n, ast.Yield)
-                    and n.value is not None
-                    and (not isinstance(n.value, ast.Constant))
-                    for n in yields
-                )
-            ):
-                raise ValueError("CONSTANT_OR_EMPTY_GENERATOR")
-            if any(
-                (
-                    isinstance(n, ast.Try)
-                    and any(
-                        (
-                            not h.body or not isinstance(h.body[-1], ast.Raise)
-                            for h in n.handlers
-                        )
-                    )
-                    for n in nodes
-                )
-            ) or any((state["audit"]._finally_suppresses_exception(n) for n in nodes)):
-                raise ValueError("GENERATOR_FAILURE_MAY_BE_SWALLOWED")
-            return
-        context._require(
-            not any(
-                (
-                    isinstance(
-                        s, (ast.If, ast.For, ast.While, ast.Try, ast.With, ast.Match)
-                    )
-                    or isinstance(s, ast.Raise)
-                    for s in function.body
-                )
-            ),
-            "SOURCE_RETURN_CONTROL_UNKNOWN",
-        )
-        returned = [s.value for s in function.body if isinstance(s, ast.Return)]
-        context._require(len(returned) == 1, "SOURCE_RETURN_DEMAND_UNKNOWN")
-        call, path, scope = (returned[0], source, function)
-    raise ValueError("DEMAND_DEPTH_OR_EXPRESSION_UNKNOWN")
-
-
-def _protocol_demand_target(expression, path, scope, state):
-    from . import context_efficiency as context
-
-    state["demand_receiver"] = None
-    receiver = expression.value if isinstance(expression, ast.Attribute) else None
-    name = receiver.id if isinstance(receiver, ast.Name) else None
-    bindings = [
-        s
-        for s in scope.body
-        if s.lineno < expression.lineno
-        and name in context._protocol_class_bound_names(s)
-    ]
-    if not bindings:
-        return context._protocol_class_reference(expression, path, scope, state)
-    origin, *transfers = bindings
-    context._require(
-        isinstance(origin, ast.Assign)
-        and len(origin.targets) == 1
-        and isinstance(origin.targets[0], ast.Name)
-        and isinstance(origin.value, ast.Call),
-        "LOCAL_RECEIVER_ALLOCATION_UNKNOWN",
-    )
-    chain, _ = context._protocol_class_chain(
-        context._protocol_class_reference(origin.value.func, path, scope, state), state
-    )
-    allowed = {origin.targets[0]}
-    for transfer in transfers:
-        context._require(
-            isinstance(transfer, ast.Assign)
-            and len(transfer.targets) == 1
-            and isinstance(transfer.value, ast.Call),
-            "LOCAL_RECEIVER_IDENTITY_UNKNOWN",
-        )
-        call = transfer.value
-        context._require(
-            isinstance(transfer.targets[0], ast.Name)
-            and transfer.targets[0].id == name
-            and call.args
-            and isinstance(call.args[0], ast.Name)
-            and (call.args[0].id == name),
-            "LOCAL_RECEIVER_IDENTITY_UNKNOWN",
-        )
-        target = context._protocol_identity_decorator(
-            call.func, path, state, transfer=chain, call=call
-        )
-        state["demand_targets"].append(target)
-        allowed.update((transfer.targets[0], call.args[0]))
-    state["transfer_source"] = path
-    context._protocol_receiver_transfer(
-        scope, chain, state, local=(name, allowed, expression, origin.value)
-    )
-    state["demand_targets"].extend(chain)
-    state["demand_receiver"] = origin.value
-    return context._protocol_repr_method(chain, expression.attr)
-
-
-def _protocol_fresh_list_append(call, scope, chain=()):
-    """A literal list's append stores one object without invoking its hooks."""
-    from . import context_efficiency as context
-
-    match call:
-        case ast.Call(
-            func=ast.Attribute(
-                value=ast.Attribute(value=ast.Name(id=receiver), attr=field),
-                attr="append",
-            ),
-            args=[_],
-            keywords=[],
-        ):
-            if not scope.args.args or (
-                not chain and receiver != scope.args.args[0].arg
-            ):
-                return False
-            if chain:
-                scope = context._protocol_repr_method(chain, "__init__")[1]
-                receiver = scope.args.args[0].arg
-            fields = [
-                n
-                for n in ast.walk(scope)
-                if isinstance(n, ast.Attribute)
-                and isinstance(n.value, ast.Name)
-                and (n.value.id == receiver)
-                and (n.attr == field)
-                and isinstance(n.ctx, (ast.Store, ast.Del))
-            ]
-            if len(fields) == 1:
-                target = fields[0]
-                parent = context._ast_parent_map(ast.walk(scope)).get(id(target))
-                return (
-                    isinstance(parent, ast.Assign)
-                    and parent in scope.body
-                    and (parent.targets == [target])
-                    and isinstance(parent.value, ast.List)
-                    and (not parent.value.elts)
-                    and (field not in context._protocol_chain_bindings(chain))
-                    and (bool(chain) or parent.lineno < call.lineno)
-                )
-    return False
-
-
-def _protocol_receiver_transfer(function, chain, state, local=None):
-    from . import context_efficiency as context
-
-    receiver = local[0] if local else state["transfer_receiver"]
-    dependencies = state["constructor_effect_dependencies"]
-    nodes = [
-        n for statement in function.body for n in state["audit"]._body_nodes(statement)
-    ]
-    safe = set(local[1]) if local else {function.body[-1].value}
-    for call in (n for n in nodes if isinstance(n, ast.Call)):
-        if local and (call.func is local[2] or call is local[3]):
-            safe.add(local[2].value)
-            state.setdefault("receiver_safe_calls", set()).add(call)
-            continue
-        if (
-            context._protocol_fresh_list_append(call, function, chain)
-            and context._leftmost_name(call.func).id == receiver
-        ):
-            safe.add(call.func.value.value)
-        elif (
-            isinstance(call.func, ast.Attribute)
-            and isinstance(call.func.value, ast.Name)
-            and (call.func.value.id == receiver)
-        ):
-            path, method = context._protocol_repr_method(chain, call.func.attr)
-            context._require(
-                not method.decorator_list and (not call.args) and (not call.keywords),
-                "RECEIVER_METHOD_EFFECT_UNKNOWN",
-            )
-            context._protocol_constructor_receiver_safe(method)
-            context._require(
-                all(
-                    (
-                        isinstance(s, ast.Assign)
-                        and context._protocol_preceding_statement(s)
-                        for s in method.body
-                    )
-                ),
-                "RECEIVER_METHOD_EFFECT_UNKNOWN",
-            )
-            fields = {n.attr for n in ast.walk(method) if isinstance(n, ast.Attribute)}
-            bound = context._protocol_chain_bindings(chain)
-            context._require(
-                not fields.intersection(bound)
-                and (not any((f.startswith("__") for f in fields))),
-                "RECEIVER_METHOD_DISPATCH_MUTATION",
-            )
-            dependencies.append(
-                context._protocol_dependency(path, method, "receiver_effect", state)
-            )
-            safe.add(call.func.value)
-        else:
-            continue
-        state.setdefault("receiver_safe_calls", set()).add(call)
-    context._protocol_constructor_bindings_closed(
-        chain[0][0],
-        chain[0][1],
-        {(p, id(c)) for p, c in chain},
-        {p for p, _ in chain},
-        state,
-        functions=[(state["transfer_source"], function)],
-    )
-    context._require(
-        all((n in safe for n in nodes if isinstance(n, ast.Name) and n.id == receiver)),
-        "IDENTITY_RETURN_RECEIVER_ESCAPE_OR_MUTATION",
-    )
-
-
-def _protocol_chain_bindings(chain):
-    from . import context_efficiency as context
-
-    return set().union(
-        *(context._protocol_class_bound_names(n) for _, cls in chain for n in cls.body)
-    )
-
-
 def imported_testcase_subclasses(tree, imports, snapshots, testcase_info) -> set[str]:
     """Return local classes deriving from a ``unittest.TestCase`` class that another scanned module defines.
 
@@ -4514,9 +4195,10 @@ def imported_testcase_subclasses(tree, imports, snapshots, testcase_info) -> set
     return derived
 
 
-def uninvoked_click_callback(test, aliases, helper_names):
+def uninvoked_click_callback(test, aliases, helper_names, audits=None):
     """Apply the callback check only to source-closed Click command callbacks with meaningful assertions and no provider escape."""
-    from . import review_audits as audits
+    if audits is None:
+        return None
 
     def eligible(callback):
         return callbacks._default_click_command(
@@ -4536,7 +4218,7 @@ def uninvoked_click_callback(test, aliases, helper_names):
     if not eligible_ids:
         return None
     module = getattr(test, "_oracle_module", None)
-    if module is None or ri._click_provider_escapes(module, aliases):
+    if module is None or _click_provider_escapes(module, aliases):
         return None
     return callbacks.uninvoked_callback_reason(
         test,
@@ -4550,7 +4232,7 @@ def _registry_kind(test, register, registry, callback, functions):
         return "empty"
     if _registry_rebound_identity_decorator(test, register, callback, functions):
         return "empty"
-    body = [stmt for stmt in register.body if not ri._is_docstring(stmt)]
+    body = [stmt for stmt in register.body if not _is_docstring(stmt)]
     param = register.args.args[0].arg
     if (
         len(body) == 1
@@ -4559,7 +4241,7 @@ def _registry_kind(test, register, registry, callback, functions):
         and body[0].value.id == param
     ):
         return "empty"
-    if ri._callback_registration_body(register, registry):
+    if _callback_registration_body(register, registry):
         if len(callback.decorator_list) > 1:
             return "noop"
         return "callback"
@@ -4572,7 +4254,7 @@ def _registry_kind(test, register, registry, callback, functions):
         and append.func.value.id == registry
         and len(append.args) == 1
         and not append.keywords
-        and ri._registry_noop_lambda(append.args[0])
+        and _registry_noop_lambda(append.args[0])
         and isinstance(body[1], ast.Return)
         and isinstance(body[1].value, ast.Name)
         and body[1].value.id == param
@@ -4583,7 +4265,7 @@ def _registry_kind(test, register, registry, callback, functions):
 def _registry_rebound_identity_decorator(test, register, callback, functions):
     if len(functions) != 2 or len(callback.decorator_list) != 1:
         return False
-    body = [stmt for stmt in test.body if not ri._is_docstring(stmt)]
+    body = [stmt for stmt in test.body if not _is_docstring(stmt)]
     return (
         len(body) >= 4
         and body[0] is not register
@@ -4592,7 +4274,7 @@ def _registry_rebound_identity_decorator(test, register, callback, functions):
         and len(body[2].targets) == 1
         and isinstance(body[2].targets[0], ast.Name)
         and body[2].targets[0].id == register.name
-        and ri._registry_identity_lambda(body[2].value, register.args.args[0].arg)
+        and _registry_identity_lambda(body[2].value, register.args.args[0].arg)
         and body[3] is callback
         and isinstance(callback.decorator_list[0], ast.Name)
         and callback.decorator_list[0].id == register.name
@@ -4634,7 +4316,7 @@ def _registry_callback_code_compatible(test, callback):
         )
         and not any(
             isinstance(node, (ast.Yield, ast.YieldFrom, ast.Await))
-            for node in ri._lexical_nodes(callback)
+            for node in _lexical_nodes(callback)
         )
         and _registry_callback_has_no_freevars(test, callback)
     )
@@ -4651,7 +4333,7 @@ def _registry_noop_code_assignment(stmt, target, test, callback):
         and isinstance(stmt.value, ast.Attribute)
         and stmt.value.attr == "__code__"
         and isinstance(stmt.value.value, ast.Lambda)
-        and ri._registry_noop_lambda(stmt.value.value)
+        and _registry_noop_lambda(stmt.value.value)
         and _registry_callback_code_compatible(test, callback)
     )
 
@@ -4659,10 +4341,10 @@ def _registry_noop_code_assignment(stmt, target, test, callback):
 def _registry_callback_never_executes_or_asserts(callback):
     if isinstance(callback, ast.AsyncFunctionDef) or any(
         isinstance(node, (ast.Yield, ast.YieldFrom))
-        for node in ri._lexical_nodes(callback)
+        for node in _lexical_nodes(callback)
     ):
         return True
-    body = [stmt for stmt in callback.body if not ri._is_docstring(stmt)]
+    body = [stmt for stmt in callback.body if not _is_docstring(stmt)]
     return bool(
         len(body) == 1
         and isinstance(body[0], ast.If)
@@ -4741,7 +4423,7 @@ def _registry_call(stmt, target):
 
 
 def _registry_body_prefix(test, initial, register, callback, functions):
-    body = [stmt for stmt in test.body if not ri._is_docstring(stmt)]
+    body = [stmt for stmt in test.body if not _is_docstring(stmt)]
     wrappers = [fn for fn in functions if fn not in (register, callback)]
     rebound = _registry_rebound_identity_decorator(test, register, callback, functions)
     prefix = [initial, register]
@@ -4761,7 +4443,7 @@ def _registry_skip_definition(
         stmt in (initial, register, callback, *wrappers)
         or rebound
         and stmt is body[2]
-        or ri._is_docstring(stmt)
+        or _is_docstring(stmt)
     )
 
 
@@ -4836,7 +4518,7 @@ def _registry_loop_inert(test, stmt, registry, aliases, reserved, state, callbac
         and len(loop.body[0].targets) == 1
         and isinstance(loop.body[0].targets[0], ast.Name)
         and loop.body[0].targets[0].id == target
-        and ri._registry_noop_lambda(loop.body[0].value)
+        and _registry_noop_lambda(loop.body[0].value)
     )
     canonical = len(loop.body) == 1 or rebound
     empty = isinstance(loop.iter, ast.List) or state == "empty"
@@ -4845,7 +4527,7 @@ def _registry_loop_inert(test, stmt, registry, aliases, reserved, state, callbac
         and isinstance(loop.iter, ast.Name)
         and loop.iter.id == registry
         and state == "callback"
-        and ri._registry_swallowed_assertion(test, callback, call)
+        and _registry_swallowed_assertion(test, callback, call)
     )
     return bool(
         canonical
@@ -4862,7 +4544,7 @@ def _registry_loop_inert(test, stmt, registry, aliases, reserved, state, callbac
 
 def inert_registered_callback_body(test):
     """Prove inertness only for a bounded, closed local callback registry."""
-    context = ri._callback_registry_context(
+    context = _callback_registry_context(
         test, {}, closed=True, inert_kind=_registry_kind
     )
     if context is None:
@@ -4966,7 +4648,7 @@ def import_smoke_oracle(node: ast.AST) -> bool:
 
 def _oracle_body(node: ast.AST) -> list[ast.stmt]:
     body = list(node.body)
-    if body and ri._is_docstring(body[0]):
+    if body and _is_docstring(body[0]):
         body.pop(0)
     return body
 
@@ -5221,8 +4903,6 @@ def structural_oracle_status(node: ast.AST, context: dict) -> str | None:
         return "import"
     if _attribute_access_oracle(node, context):
         return "attribute"
-    from .review_audits import type_intent_hollow
-
     if annotated_callable_oracle(node, context):
         return "typed"
     if type_intent_hollow.negative_type_expectation(node, context):
@@ -5235,8 +4915,6 @@ def structural_oracle_finding(
 ) -> dict | bool | None:
     """Map a structural oracle to an exemption or an explicitly unverified finding."""
     if context.get("codspeed_benchmark") and _benchmark_has_work(node, context):
-        from .review_audits import _security_finding
-
         return _security_finding(
             "QUALITY_BENCHMARK_NOT_VERIFIED",
             relative,
@@ -5251,8 +4929,6 @@ def structural_oracle_finding(
     if status in {"import", "attribute"}:
         return True
     if status in {"typed", "negative_typed"}:
-        from .review_audits import _security_finding
-
         return _security_finding(
             "QUALITY_TYPECHECK_NOT_VERIFIED",
             relative,
@@ -5293,7 +4969,7 @@ def _benchmark_has_work(node, context):
         ast.YieldFrom,
         ast.Await,
     )
-    lexical = list(ri._lexical_nodes(node))
+    lexical = list(_lexical_nodes(node))
     if any(isinstance(n, unsupported) for n in lexical):
         return False
     if any(
@@ -5301,7 +4977,7 @@ def _benchmark_has_work(node, context):
         for n in lexical
     ):
         return False
-    nodes = list(ri._reachable_scope_nodes(_oracle_body(node)))
+    nodes = list(_reachable_scope_nodes(_oracle_body(node)))
     if any(isinstance(n, ast.Assert) for n in nodes):
         return False
     for statement in nodes:
@@ -5368,11 +5044,11 @@ def _module_benchmark_marker(tree):
         return False
     value = marks[0].value
     value = value.func if isinstance(value, ast.Call) else value
-    name = ri._name(value)
+    name = _name(value)
     head = name.split(".", 1)[0]
     if (
         imports.get(head) != "pytest"
-        or ri._resolve(value, imports) != "pytest.mark.benchmark"
+        or _resolve(value, imports) != "pytest.mark.benchmark"
     ):
         return False
     return not any(
@@ -5415,7 +5091,7 @@ def benchmark_configuration(root, files, read_bytes, limit):
         return targets, [binding], binding, True
     except FileNotFoundError:
         return set(), [], identity, True
-    except ri.RuntimeAuditError as exc:
+    except RuntimeAuditError as exc:
         return (
             set(),
             [],
@@ -5426,13 +5102,19 @@ def benchmark_configuration(root, files, read_bytes, limit):
         return set(), [], {**identity, "state": type(exc).__name__}, False
 
 
-def oracle_configuration(root, files, typecheck_inputs, read_bytes, limit):
+def oracle_configuration(
+    root,
+    files,
+    typecheck_inputs,
+    read_bytes,
+    limit,
+    *,
+    application_profile_config,
+):
     """Combine bounded type-checker and benchmark configuration identities."""
     types, bindings, identity, cacheable = typecheck_inputs(root, files)
-    from .context_efficiency import application_profile_configuration
-
     application_bindings, application_identity, application_valid = (
-        application_profile_configuration(root, read_bytes, limit)
+        application_profile_config(root, read_bytes, limit)
     )
     benchmarks, added, config, valid = benchmark_configuration(
         root, files, read_bytes, limit
@@ -5473,7 +5155,7 @@ def bind_benchmark_context(contexts, snapshots, benchmark_sources):
 
 
 def _stub_statement(stmt: ast.stmt) -> bool:
-    if isinstance(stmt, ast.Pass) or ri._is_docstring(stmt):
+    if isinstance(stmt, ast.Pass) or _is_docstring(stmt):
         return True
     if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
         return stmt.value.value is Ellipsis or isinstance(stmt.value.value, str)
@@ -5500,8 +5182,6 @@ def _annotated_stub(fn: ast.AST) -> bool:
 
 
 def _oracle_bound_names(statement: ast.AST) -> set[str]:
-    from .review_audits import _body_nodes, _bound_names
-
     names = _bound_names(statement)
     for child in _body_nodes(statement):
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -5516,10 +5196,9 @@ def _oracle_bound_names(statement: ast.AST) -> set[str]:
 CALLBACK_HELPERS = (
     *callbacks.CACHE_HELPERS,
     _click_provider_escapes,
-    ri._click_provider_escapes,
     uninvoked_click_callback,
     inert_registered_callback_body,
     obviously_empty_test_body,
     *_REGISTRY_LOCAL_HELPERS,
-    *ri._CALLBACK_REGISTRY_HELPERS,
+    *_CALLBACK_REGISTRY_HELPERS,
 )

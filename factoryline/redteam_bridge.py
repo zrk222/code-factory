@@ -38,6 +38,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 from . import LEGACY_PRIVATE_MCP_RULES, PRIVATE_MCP_RULES
+from .cli_setup_plan import _read
+from .contract import write_atomic_bytes
 
 
 def _urllib_modules():
@@ -234,13 +236,12 @@ def _owner_only(path: Path) -> None:
         pass
 
 
-def _is_loopback(url: str) -> bool:
-    return (urlparse(url).hostname or "") in LOOPBACK_HOSTS
-
-
-# --------------------------------------------------------------- wiring
 _MCP_PATH = ".factory/mcp.json"
 _IGNORE_PATH = ".factory/.gitignore"
+_RECIPE_PATH = ".factory/red-team-recipe.md"
+_write_private = functools.partial(
+    write_atomic_bytes, force=True, on_exists=FileExistsError
+)
 
 
 def _wire_git(root, *args):
@@ -254,52 +255,54 @@ def _wire_git(root, *args):
         timeout=8,
         check=False,
     )
-    if result.returncode not in (0, 1) or (
-        result.returncode and args[0] != "check-ignore"
-    ):
+    accepted = (0, 1) if args[0] == "check-ignore" else (0,)
+    if result.returncode not in accepted:
         raise ValueError("Cannot confirm Git protection for .factory/mcp.json")
     return result
 
 
-def _wiring_inputs(root, in_git):
-    from .cli_setup_plan import _read
-    from .contract import write_atomic_bytes
+def _validate_wire_url(url: str) -> str:
+    target = (url or "").strip()
+    parsed = urlparse(target)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Expected an HTTP or HTTPS endpoint")
+    if parsed.scheme == "http" and parsed.hostname not in LOOPBACK_HOSTS:
+        raise ValueError("Refusing to wire a bearer key for a remote http:// URL")
+    return target
 
+
+def _tracked_state(root):
+    paths = [":(icase,literal)" + name for name in (_MCP_PATH, _IGNORE_PATH)]
+    return _wire_git(root, "ls-files", "-z", "--", *paths).stdout.lower().split(b"\0")
+
+
+def ensure_private_ignore(root: Path, *, tracked=None) -> None:
+    """Protect private workspace files while preserving tracked ignore rules."""
+    ws = Path(root).resolve()
+    rules = _read(ws, _IGNORE_PATH)
+    if tracked is None:
+        tracked = _tracked_state(ws) if _in_git(ws) else ()
+    if _IGNORE_PATH.encode() in tracked or (rules or b"").endswith(PRIVATE_MCP_RULES):
+        return
+    prefix = b"/.gitignore\n" if rules is None else rules
+    legacy = PRIVATE_MCP_RULES.removesuffix(b"/redteam/\n")
+    prefix = prefix.removesuffix(legacy).removesuffix(LEGACY_PRIVATE_MCP_RULES)
+    if prefix and not prefix.endswith(b"\n"):
+        prefix += b"\n"
+    _write_private(ws / _IGNORE_PATH, prefix + PRIVATE_MCP_RULES)
+
+
+def _in_git(root):
+    return any(os.path.lexists(folder / ".git") for folder in (root, *root.parents))
+
+
+def _wiring_inputs(root, in_git):
     config = _read(root, _MCP_PATH)
-    _read(root, ".factory/red-team-recipe.md")
-    rules = _read(root, _IGNORE_PATH)
-    if in_git:
-        tracked = (
-            _wire_git(
-                root,
-                "ls-files",
-                "-z",
-                "--",
-                ":(icase,literal)" + _MCP_PATH,
-                ":(icase,literal)" + _IGNORE_PATH,
-            )
-            .stdout.lower()
-            .split(b"\0")
-        )
-        if _MCP_PATH.encode() in tracked:
-            raise ValueError(
-                "Refusing tracked .factory/mcp.json. Untrack it and rotate any exposed key."
-            )
-        if _IGNORE_PATH.encode() in tracked:
-            _require_ignored(root)
-            return config
-    if not (rules or b"").endswith(PRIVATE_MCP_RULES):
-        prefix = (b"/.gitignore\n" if rules is None else rules).removesuffix(
-            LEGACY_PRIVATE_MCP_RULES
-        )
-        if prefix and not prefix.endswith(b"\n"):
-            prefix += b"\n"
-        write_atomic_bytes(
-            root / _IGNORE_PATH,
-            prefix + PRIVATE_MCP_RULES,
-            force=True,
-            on_exists=FileExistsError,
-        )
+    _read(root, _RECIPE_PATH)
+    tracked = _tracked_state(root) if in_git else ()
+    if _MCP_PATH.encode() in tracked:
+        raise ValueError("Refusing tracked .factory/mcp.json. Rotate any exposed key.")
+    ensure_private_ignore(root, tracked=tracked)
     if in_git:
         _require_ignored(root)
     return config
@@ -307,9 +310,7 @@ def _wiring_inputs(root, in_git):
 
 def _require_ignored(root, name=_MCP_PATH):
     if _wire_git(root, "check-ignore", "-q", "--", name).returncode:
-        raise ValueError(
-            "Ignore .factory/mcp.json and .factory/.mcp.json.*.tmp before wiring RED-TEAM."
-        )
+        raise ValueError("Ignore .factory/mcp.json and temporary files before wiring.")
 
 
 def wire(
@@ -322,12 +323,11 @@ def wire(
     ws = Path(workspace).resolve()
     if not ws.is_dir():
         raise ValueError(f"workspace missing: {ws}")
+    url = _validate_wire_url(url)
     key = resolve_key(key, key_file)
 
-    from .contract import write_atomic_bytes
-
     cfg_path = ws / _MCP_PATH
-    in_git = any(os.path.lexists(folder / ".git") for folder in (ws, *ws.parents))
+    in_git = _in_git(ws)
     original = _wiring_inputs(ws, in_git)
     cfg = json.loads(original) if original is not None else {"mcpServers": {}}
     if not isinstance(cfg, dict) or not isinstance(cfg.get("mcpServers", {}), dict):
@@ -338,23 +338,16 @@ def wire(
         "headers": {"authorization": f"Bearer {key}"},
         "transport": "http",
     }
-    write_atomic_bytes(
+    _write_private(
         cfg_path,
         json.dumps(cfg, indent=2).encode(),
-        force=True,
-        on_exists=FileExistsError,
         before_write=(lambda tmp: _require_ignored(ws, tmp.relative_to(ws).as_posix()))
         if in_git
         else None,
     )
     _owner_only(cfg_path)
-    recipe_path = ws / ".factory" / "red-team-recipe.md"
-    write_atomic_bytes(
-        recipe_path,
-        RECIPE.replace("{url}", url).encode(),
-        force=True,
-        on_exists=FileExistsError,
-    )
+    recipe_path = ws / _RECIPE_PATH
+    _write_private(recipe_path, RECIPE.replace("{url}", url).encode())
     return {
         "schema": SCHEMA,
         "wired": True,
@@ -405,7 +398,7 @@ CLI: `factory redteam doctor` (check lane), `deep-scan` (profiles + SARIF),
 
 # ----------------------------------------------------------- status / doctor
 def _config_entry(workspace: Path) -> tuple[Path, dict[str, Any] | None]:
-    cfg_path = Path(workspace).resolve() / ".factory" / "mcp.json"
+    cfg_path = Path(workspace).resolve() / _MCP_PATH
     if not cfg_path.exists():
         return cfg_path, None
     try:
@@ -429,7 +422,7 @@ def _mode_label(path: Path) -> str:
 def status(workspace: Path) -> dict[str, Any]:
     """Describe the workspace wiring without ever returning the key."""
     cfg_path, entry = _config_entry(workspace)
-    recipe = cfg_path.parent / "red-team-recipe.md"
+    recipe = cfg_path.parent / Path(_RECIPE_PATH).name
     auth = str(((entry or {}).get("headers") or {}).get("authorization", ""))
     return {
         "schema": SCHEMA,
@@ -516,6 +509,7 @@ def _mcp_post(
         "accept": "application/json, text/event-stream",
     }
     if key:
+        url = _validate_wire_url(url)
         headers["authorization"] = f"Bearer {key}"
     urllib_request, _ = _urllib_modules()
     no_redirect = _no_redirect_handler()
@@ -759,7 +753,11 @@ def _doctor_refusal(target: str, allow_remote: bool) -> dict[str, Any] | None:
     report = {"schema": SCHEMA, "url": target or None}
     if not target:
         return {**report, "state": "NOT_WIRED", "detail": "run: factory redteam wire"}
-    if not _is_loopback(target) and not allow_remote:
+    try:
+        _validate_wire_url(target)
+    except ValueError as exc:
+        return {**report, "state": "REFUSED_REMOTE", "detail": str(exc)}
+    if not allow_remote and urlparse(target).hostname not in LOOPBACK_HOSTS:
         return {
             **report,
             "state": "REFUSED_REMOTE",

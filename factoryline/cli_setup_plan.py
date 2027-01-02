@@ -25,6 +25,7 @@ _SEAL = ".git/code-factory-setup.sha256"
 _IGNORE = ".factory/.gitignore"
 _OLD_IGNORE = b"/setup-state.json\n/.gitignore\n"
 _LEGACY_PROTECTED_IGNORE = _OLD_IGNORE + LEGACY_PRIVATE_MCP_RULES
+_RECIPE_PROTECTED_IGNORE = _OLD_IGNORE + PRIVATE_MCP_RULES.removesuffix(b"/redteam/\n")
 _PROTECTED_IGNORE = _OLD_IGNORE + PRIVATE_MCP_RULES
 _SCHEMA = "factory.setup.v1"
 
@@ -100,7 +101,12 @@ def _owned(root):
         content = _read(root, name)
         if (
             name == _IGNORE
-            and expected in {_digest(_OLD_IGNORE), _digest(_LEGACY_PROTECTED_IGNORE)}
+            and expected
+            in {
+                _digest(_OLD_IGNORE),
+                _digest(_LEGACY_PROTECTED_IGNORE),
+                _digest(_RECIPE_PROTECTED_IGNORE),
+            }
             and content == _PROTECTED_IGNORE
         ):
             # A legacy setup can acquire the private wire rules during wire.
@@ -182,6 +188,7 @@ def _install(root, files, owned, directories):
         files[_IGNORE] = {
             _digest(_OLD_IGNORE): _OLD_IGNORE,
             _digest(_LEGACY_PROTECTED_IGNORE): _LEGACY_PROTECTED_IGNORE,
+            _digest(_RECIPE_PROTECTED_IGNORE): _RECIPE_PROTECTED_IGNORE,
         }.get(owned[_IGNORE], _PROTECTED_IGNORE)
     hashes = {name: _digest(content) for name, content in files.items()}
     if owned and owned != hashes:

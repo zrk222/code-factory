@@ -29,7 +29,7 @@ from .finite_capture import finite_provider_mutation_index
 from .source_provenance import _ast_matches_source
 from .worker_budget import _SCAN_STATS, pack_scan_sources
 from .review_audits import _name, _resolved_ast_name
-from .review_integrity import bind_source_call
+from . import _bind_source_call as bind_source_call
 from urllib.parse import urlsplit
 from functools import cached_property, partial
 from . import (
@@ -5869,7 +5869,7 @@ def _db_python_model(
     model_bases,
 ):
     """Project a source-owned ORM class, its model identity, and declared fields."""
-    from .intent_quality import (
+    from .database_context_audit import (
         _db_empty_table,
         _db_merge_python_column,
         _db_python_annotated,
