@@ -65,13 +65,13 @@
     },
     "contract": {
       "path": ".factory/workflow-audit-contract.json",
-      "sha256": "1cdce80655bef5fd840f92c38ea5f2009530f31cd4e6c37b5cabf511b47cd5e5"
+      "sha256": "5b7fcc2036696eec61cfb755e062c64d1d59674ba049ff5f07352ff2765061d2"
     },
     "observations": {
       "path": ".factory/workflow-audit-observations.json",
-      "sha256": "682166624e6cf656072a3cc33dc115f82b2272c23fc7147d8ac839c86f407743"
+      "sha256": "8b8dfca9b9765ede4c1d772616bdd67b39ff0c8150799e874409101018ba776f"
     },
-    "candidate_sha256": "1f6d820e9c2cc1ae7795ff54bfc140f5f5ea73644880158426103cf01f83c91b",
+    "candidate_sha256": "828920aa6ab45eac0c10053db47b1540f43a5a7ae1c8c7d88d933aa78660070b",
     "workflow_verifier_sha256": "7ec22ec19cd9c107926ca6c6195544a5cec0441fad409836aadf02a1f7266bd3",
     "links": {
       "acceptance-9dcc94b8f28c04c27f4302a122edea4f130581a0463ce0c6750e8b36cb4e50c8": {
@@ -434,5 +434,5 @@
   },
   "authority": "none",
   "limits": "Declared acceptance links and recorded evidence integrity; not semantic correctness or independent observation.",
-  "sealed_hash": "51c046c5940a7b3770a260c6b597d521f50917f99fe3a7b45f417a6c40ddf186"
+  "sealed_hash": "7e6fd4d7d50d323b74864f88c7948eac5206cd312e69ac5e246eee3ac51587a6"
 }
