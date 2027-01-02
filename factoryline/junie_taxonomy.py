@@ -633,6 +633,7 @@ def _junie_mcp_bytes(workspace, others=None):
 
 
 def review_pages(root, paths):
+    """Yield bounded Junie review pages annotated with matched taxonomy topics."""
     topics = _pack()["domain_graph"]["topics"]
     for scope, batch, page in import_module(
         ".junie_review", __package__
@@ -646,6 +647,7 @@ def review_pages(root, paths):
 
 
 def verify_policy(document, trust):
+    """Verify a signed enterprise Junie policy document against the trust root."""
     return import_module(
         ".enterprise_receipts", __package__
     ).verify_signed_document_value(
