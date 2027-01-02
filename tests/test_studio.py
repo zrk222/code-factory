@@ -7395,6 +7395,112 @@ def test_live_tabs_share_only_inflight_frames(tmp_path, monkeypatch, broken):
     assert server.live_frame is None
 
 
+def test_shared_frame_independent_cancellation(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event, Lock
+    from types import SimpleNamespace
+    from factoryline import mission_control_status as status
+
+    ready, release = Barrier(21, timeout=5), Event()
+    lock, server, calls = Lock(), SimpleNamespace(), []
+    wait = status._FrameRead.wait
+
+    def joined(self, *args):
+        ready.wait()
+        return wait(self, *args)
+
+    def capture():
+        calls.append(1)
+        assert release.wait(5)
+        return "current", None
+
+    monkeypatch.setattr(status._FrameRead, "wait", joined)
+    flags = [Event() for _ in range(20)]
+    with ThreadPoolExecutor(20) as pool:
+        jobs = [
+            pool.submit(
+                status.shared_frame,
+                server,
+                "live_frame",
+                "a",
+                capture,
+                lock,
+                cancelled=flag,
+            )
+            for flag in flags
+        ]
+        ready.wait()
+        with pytest.raises(TimeoutError, match="retiring"):
+            status.shared_frame(server, "live_frame", "b", capture, lock)
+        for flag in flags[:-1]:
+            flag.set()
+        for job in jobs[:-1]:
+            with pytest.raises(TimeoutError, match="cancelled"):
+                job.result(timeout=3)
+        release.set()
+        assert jobs[-1].result(timeout=3) == "current"
+    assert calls == [1] and server.live_frame is None
+
+
+def test_shared_frame_late_result_cannot_publish():
+    from threading import Event, Lock
+    from types import SimpleNamespace
+    from factoryline.mission_control_status import shared_frame
+
+    server, release, lock = SimpleNamespace(), Event(), Lock()
+
+    def late():
+        assert release.wait(3)
+        return "obsolete", "pin"
+
+    with pytest.raises(TimeoutError):
+        shared_frame(server, "review_frame", "key", late, lock, timeout=0.02)
+    pending = server.review_frame
+    release.set()
+    with pytest.raises(TimeoutError, match="Expired"):
+        pending.future.result(timeout=3)
+    assert server.review_frame is None and not hasattr(server, "staged_view")
+    assert (
+        shared_frame(server, "review_frame", "key", lambda: ("fresh", None), lock)
+        == "fresh"
+    )
+
+
+def test_issue_dependencies_require_identical_evidence_and_preserve_history():
+    from factoryline.mission_control_status import issue_dependencies
+
+    row = dict(
+        brick="factory",
+        action="scan",
+        host="codex",
+        target_sha256="1" * 64,
+        receipt_sha256="e" * 64,
+        verdict="INCOMPLETE",
+        resolved=False,
+    )
+    history = [
+        row,
+        dict(row, receipt_sha256="a" * 64),
+        dict(row, resolved=True),
+        dict(row, history_only=True),
+        dict(row, host="other"),
+        dict(row, target_sha256="b" * 64),
+        dict(row),
+        dict(row, action="check"),
+    ]
+    original = [r.copy() for r in history]
+    assert issue_dependencies(history) == [
+        {"dependency": "receipt", "attempts": [0, 6]}
+    ]
+    assert original == history
+    staged = dict(row, action="check", watch_timeout="f" * 64)
+    assert issue_dependencies([staged, dict(staged, receipt_sha256="c" * 64)]) == [
+        {"dependency": "staged_snapshot", "attempts": [0, 1]}
+    ]
+    assert issue_dependencies([dict(row, target_sha256=None)] * 2) == []
+    assert issue_dependencies([dict(row, receipt_sha256=None)] * 2) == []
+
+
 def test_live_frame_keeps_all_retained_issues_and_refreshes_cached_views(
     tmp_path, monkeypatch
 ):

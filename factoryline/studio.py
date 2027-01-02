@@ -3503,13 +3503,9 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
     _forbidden_actions = FORBIDDEN_ACTIONS
 
     def _ops_metrics(self):
-        from .audit_action_refs import static_scan_cache_stats
-        from .ops_telemetry import active_workspace_leases
+        from .mission_control_status import live_ops_metrics
 
-        return {
-            "scan_cache": static_scan_cache_stats(),
-            "agent_leases": active_workspace_leases(self.studio_root),
-        }
+        return live_ops_metrics(self.studio_root)
 
     frame_ancestors = ACTIVITY_FRAME_ANCESTORS
     image_sources = "'self' blob:"
@@ -3578,7 +3574,10 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         return view
 
     def _snapshot(self, root):
+        from .mission_control_status import issue_dependencies
+
         data = live_view_snapshot(root)
+        data["issue_dependencies"] = issue_dependencies(data.get("issue_history", ()))
         data["review_context"] = True
         data["project"] = Path(root).name[:96]
         data["index_pulse"] = self._scope_pulse()
@@ -3590,39 +3589,32 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         return data
 
     def _shared_snapshot(self, root, *, context=False):
-        """Join simultaneous frame reads. Only validate explicitly tagged, unchanged staged views."""
-        from concurrent.futures import Future
+        """Only reuse a staged response after the conditional Git comparison."""
+        from .mission_control_status import shared_frame
 
         if context and (unchanged := self._conditional_scope(root)):
             return unchanged
         slot = "review_frame" if context else "live_frame"
-        with _FRAME_LOCK:
-            pending = getattr(self.server, slot, None)
-            if pending is None:
-                frame = Future()
-                setattr(self.server, slot, frame)
-        if pending is not None:
-            return pending.result(timeout=2.5)
-        try:
+        pulse = getattr(self, "_scope_pulse", lambda: None)
+        key = (Path(root).resolve(), live._scope(), pulse())
+
+        def capture():
             data = self._context(root) if context else self._snapshot(root)
+            if not context and pulse() != key[2]:
+                raise TimeoutError("Live inputs changed")
             body = json.dumps(data, sort_keys=True).encode("utf-8")
-            result = body, f'"{hashlib.sha256(body).hexdigest()}"'
-            if context and self._verified_pin:
-                with _FRAME_LOCK:
-                    self.server.staged_view = (
-                        monotonic() + 60,
-                        self._verified_pin,
-                        result,
-                    )
-        except BaseException as exc:
-            frame.set_exception(exc)
-            raise
-        else:
-            frame.set_result(result)
-            return result
-        finally:
-            with _FRAME_LOCK:
-                setattr(self.server, slot, None)
+            return (body, f'"{hashlib.sha256(body).hexdigest()}"'), (
+                self._verified_pin if context else None
+            )
+
+        return shared_frame(
+            self.server,
+            slot,
+            key,
+            capture,
+            _FRAME_LOCK,
+            cancelled=getattr(self.server, "shutdown_event", None),
+        )
 
     def _serve_appforge_media(self, capture_id: str) -> None:
         from .appforge_design import appforge_gallery_media

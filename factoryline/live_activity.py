@@ -3339,6 +3339,7 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
         if latest.get("target_sha256") == compat_sha(target):
             latest["retry_staged"] = True
     ran = [row for row in operations if not _not_run(row)]
+    issues = [r for r in operations if r["status"] != "running" and _needs_review(r)]
     return {
         **summary,
         "session_savings": session,
@@ -3354,11 +3355,7 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
             "latest": next((row for row in ran if row["brick"] == "redteam"), None),
             "brief": _bridge_report(workspace, locate=_live_directory_at),
         },
-        "issue_history": [
-            row
-            for row in operations
-            if row["status"] != "running" and _needs_review(row)
-        ],
+        "issue_history": issues,
         "failed_commands": sum(
             row["status"] == "finished" and row["exit_code"] not in (None, 0)
             for row in ran

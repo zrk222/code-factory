@@ -36,6 +36,123 @@ from .runtime_audit_common import (
 )
 
 
+class _FrameRead:
+    """One bounded, read-only producer. Never retain its result for later callers."""
+
+    def __init__(self, key, timeout):
+        from concurrent.futures import Future
+
+        self.key = key
+        self.deadline = time.monotonic() + timeout
+        self.future = Future()
+        self.readers = 0
+
+    def wait(self, owner, cancelled, timeout):
+        if cancelled is None and not owner:
+            return self.future.result(timeout=timeout)
+        from concurrent.futures import wait
+
+        deadline = min(self.deadline, time.monotonic() + timeout)
+        while cancelled is None or not cancelled.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if wait([self.future], timeout=min(0.05, remaining)).done:
+                return self.future.result()
+        raise TimeoutError("Live read cancelled or expired")
+
+    def run(self, server, slot, lock, capture):
+        try:
+            result, pin = capture()
+            with lock:
+                if not self.readers or time.monotonic() >= self.deadline:
+                    raise TimeoutError("Expired Live frame")
+                if pin and slot == "review_frame":
+                    server.staged_view = (time.monotonic() + 60, pin, result)
+                setattr(server, slot, None)
+            self.future.set_result(result)
+        except BaseException as exc:
+            with lock:
+                if getattr(server, slot) is self:
+                    setattr(server, slot, None)
+            self.future.set_exception(exc)
+
+
+def shared_frame(server, slot, key, capture, lock, *, cancelled=None, timeout=2.5):
+    """A departing client releases only its own interest. Never queue stale work."""
+    from contextvars import copy_context
+    from threading import Thread
+
+    if cancelled is not None and cancelled.is_set():
+        raise TimeoutError("Live read cancelled")
+    with lock:
+        frame = getattr(server, slot, None)
+        owner = frame is None
+        if owner:
+            frame = _FrameRead(key, timeout)
+            runner = Thread(
+                target=copy_context().run,
+                daemon=True,
+                args=(frame.run, server, slot, lock, capture),
+            )
+            runner.start()
+            setattr(server, slot, frame)
+        elif (
+            frame.key != key or not frame.readers or time.monotonic() >= frame.deadline
+        ):
+            raise TimeoutError("Live read retiring")
+        frame.readers += 1
+    try:
+        return frame.wait(owner, cancelled, timeout)
+    finally:
+        with lock:
+            frame.readers -= 1
+
+
+def live_ops_metrics(root):
+    from .audit_action_refs import static_scan_cache_stats
+    from .ops_telemetry import active_workspace_leases
+
+    return {
+        "scan_cache": static_scan_cache_stats(),
+        "agent_leases": active_workspace_leases(root),
+    }
+
+
+def issue_dependencies(history):
+    """Link attempts only on a shared prerequisite and scope. Never infer a retry."""
+    groups = {}
+    for index, row in enumerate(history):
+        if row.get("history_only") or row.get("resolved") or row.get("superseded"):
+            continue
+        scope = row.get("assembly_scope_sha256") or row.get("target_sha256")
+        if not re.fullmatch("[a-f0-9]{64}", str(scope)):
+            continue
+        for field, reason in (
+            ("watch_timeout", "staged_snapshot"),
+            ("rejected_repair_sha256", "repair"),
+            ("assembly_scope_sha256", "assembly"),
+            ("receipt_sha256", "receipt"),
+        ):
+            digest = row.get(field)
+            if re.fullmatch("[a-f0-9]{64}", str(digest)):
+                key = (
+                    row["brick"],
+                    row["action"],
+                    row.get("host"),
+                    scope,
+                    reason,
+                    digest,
+                )
+                groups.setdefault(key, []).append(index)
+                break
+    return [
+        {"dependency": key[-2], "attempts": indices}
+        for key, indices in groups.items()
+        if len(indices) > 1
+    ]
+
+
 def _deferred_reader(module: str, name: str):
     """The daily start screen only reads security receipts; load full readers on use."""
 

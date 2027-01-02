@@ -1,0 +1,18 @@
+# Plan: cf-reliability
+Spec: specs/cf-reliability.md
+Architect verdict: PASS
+
+Extend the existing server frame coordinator and local operational status projection. Keep remote transport outside Python core, separately enabled and read-only for viewers. Dedicated worker roles may return bound evidence. Keep build submission separate from viewing. Neither connectivity nor summaries may resolve an issue. Preserve architecture budgets. Test legacy behavior and negative controls at each boundary. Apply the existing workflow and design checks before reporting results.
+
+## Tasks (atomic — each independently shippable)
+- [x] T1 | slice=factoryline | files=factoryline/studio.py,factoryline/mission_control_status.py,tests/test_studio.py | verify=`python -m pytest -q tests/test_studio.py -k "inflight or shared_frame"` | Coordinate exact read preparation with bounded wait, independent cancellation and safe retirement.
+- [x] T2 | slice=factoryline | files=factoryline/live_activity.py,factoryline/mission_control_status.py,tests/test_studio.py | verify=`python -m pytest -q tests/test_studio.py -k "issue or recovery or retry"` | Present related checks by dependency and preserve every open receipt.
+- [ ] T3 | slice=factoryline | files=factoryline/runtime_audit_policy.py,factoryline/mission_control_status.py,tests/test_doctor_s_class.py | verify=`python -m pytest -q tests/test_doctor_s_class.py` | Coordinate Doctor, Observer and Janitor on applicable evidence changes with no unchanged repair loop.
+- [ ] T4 | slice=factoryline | files=factoryline/live_activity.py,factoryline/studio_live.html,tests/test_studio.py | verify=`python -m pytest -q tests/test_studio.py -k "reconnect or meter or stream or resync"` | Bound stream reconnection, recover dropped samples and label stale data using deterministic replay.
+- [ ] T5 | slice=evals | files=evals/live-reliability.mjs,evals/live-reliability.test.mjs | verify=`node --test evals/live-reliability.test.mjs` | Measure paired local workloads, memory, failures and event continuity without altering existing evaluations.
+- [ ] T6 | slice=deploy | files=deploy/team-link/status.mjs,deploy/team-link/status.test.mjs | verify=`node --test deploy/team-link/status.test.mjs` | Export minimal project status under strict expiry, identity and scope checks. Deny by default.
+- [ ] T7 | slice=deploy | files=deploy/team-link/server.mjs,deploy/team-link/server.test.mjs | verify=`node --test deploy/team-link/server.test.mjs` | Serve only the authorized summary on an isolated local endpoint with explicit opt-in. Keep Studio private.
+- [ ] T8 | slice=deploy | files=deploy/team-link/builds.mjs,deploy/team-link/builds.test.mjs | verify=`node --test deploy/team-link/builds.test.mjs` | Select eligible build hosts using measured timing and capacity. Test draining, leases, idempotent returns and host turnover.
+- [ ] T9 | slice=deploy | files=deploy/team-link/evidence.mjs,deploy/team-link/evidence.test.mjs | verify=`node --test deploy/team-link/evidence.test.mjs` | Bind device and build exports to the existing local verifier. Preserve supervised evidence requirements.
+- [ ] T10 | slice=.github/workflows | files=.github/workflows/team-link-pilot.yml | verify=`python -c "import yaml,pathlib; assert yaml.safe_load(pathlib.Path('.github/workflows/team-link-pilot.yml').read_text())['jobs']"` | Restrict ephemeral CI connectivity to explicitly authorized protected runs. No pull request network access.
+- [ ] T11 | slice=deploy | files=deploy/team-link/README.md,deploy/team-link/pilot.mjs,deploy/team-link/pilot.test.mjs | verify=`node --test deploy/team-link/pilot.test.mjs` | Document opt-in, rollback and paired trials. Record live pilot separately from local simulations.

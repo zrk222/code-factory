@@ -1179,3 +1179,13 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-29 12:47] DONE checked-database-adapters T4 verify_pass=true receipt_seal=b4b85a26259e9398df2676f76f05a8e9f3ea83ad9f2344c3296b0d0de74f6566
 - [2027-01-02 01:30] GATE spec core-133 approver=zrk222 strict=True sha=c78d2f35c070d5bc
 - [2027-01-02 01:30] GATE plan core-133 approver=zrk222 tasks=16 sha=c78d2f35c070d5bc
+- [2027-01-02 04:50] GATE spec cf-reliability approver=zrk222 strict=True sha=99734d78b577e4c4
+- [2027-01-02 04:50] GATE plan cf-reliability approver=zrk222 tasks=11 sha=99734d78b577e4c4
+- [2027-01-02 04:55] PACKET cf-reliability T1 tokens=1346 sha=a26a99ab7cbbc475
+- [2027-01-02 05:04] DONE cf-reliability T1 verify_pass=true receipt_seal=fbbcc3700dd18ec8866670adaec4e4f087244827834acacd700e2b57a145cdee
+- [2027-01-02 05:04] PACKET cf-reliability T2 tokens=1341 sha=4e37bcd9c7228b42
+- [2027-01-02 05:08] DONE cf-reliability T2 verify_pass=true receipt_seal=429d679081977e50d7d2a2abb74b5334aebe88c1b59781f03f5250c520bc891d
+- [2027-01-02 05:09] DONE cf-reliability T1 verify_pass=true receipt_seal=0947d3d0bf49cf84b99b6d1b424f82aaa0a4cc48929e2108bcfdf98480398a77
+- [2027-01-02 05:09] PACKET cf-reliability T3 tokens=1347 sha=ea12069e2e21b5f6
+- [2027-01-02 05:13] DONE cf-reliability T1 verify_pass=true receipt_seal=339ee15faf0dc9dc74775b3fe0b2560f51565b1c4549169e03405534a0f25c08
+- [2027-01-02 05:15] DONE cf-reliability T2 verify_pass=true receipt_seal=217d1ad5bf65bb0840f5a05d5dc125ab99937b900d9f59d884a64fe8edbc6ffc
