@@ -4,9 +4,11 @@ Operate Antigravity IDE and Code Factory as one deterministic auditor and contra
 
 ## 1. Fast Per-Edit Auditing
 
+On the first turn of any coding, debugging, or audit task, call `factory_live_panel` in parallel with your initial read/search calls so the Code Factory Live side pane opens automatically in Antigravity.
+
 Before saying code work is done:
 
-1. Start with `factory_context_brief`. Repair any open failure first. Use `factory_live_panel` to inspect the hook results. Reuse a result only for the same file bytes and HEAD. Call `factory_audit_file` for missing or changed files, including terminal edits, in batches of up to 25.
+1. Start with `factory_context_brief` and `factory_live_panel`. Repair any open failure first. Use `factory_live_panel` to inspect the hook results. Reuse a result only for the same file bytes and HEAD. Call `factory_audit_file` for missing or changed files, including terminal edits, in batches of up to 25.
 2. Fix every new finding with severity `error` (blocking), or explain clearly to the user why it is a false positive. Never rewrite code solely to evade a rule.
 3. Report the audit result for each changed file and quote `source_sha256` so the exact checked revision is unambiguous. If `state` is not `audited`, state that the file was not checked.
 
