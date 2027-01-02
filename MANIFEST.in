@@ -30,3 +30,12 @@ prune editors/intellij/build
 prune plugins/code-factory-opencode/node_modules
 prune plugins/code-factory-opencode/dist
 prune plugins/code-factory-opencode/.npm
+
+# These checkout suites require workflows, rules or study scripts absent from the sdist.
+# Keep them in Git for CI; ship the standalone tests and all runtime and evidence files.
+exclude tests/test_benchmark_lab.py
+exclude tests/test_cli_bootstrap.py
+exclude tests/test_enterprise_enhancements.py
+exclude tests/test_factoryline.py
+exclude tests/test_junie_taxonomy.py
+exclude tests/test_review_integrity.py

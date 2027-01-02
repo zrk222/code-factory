@@ -16,8 +16,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from . import cli_scan_delta, cli_scan_scope
-from . import verification
+from . import cli_scan_delta, cli_scan_scope, verification
 from .cli_scan_scope import (
     _scan_partition,
     unverified_suffixes,
@@ -40,7 +39,7 @@ from .repo_coordination import (
     _remaining,
 )
 from .cli_foundations import CommandParser, _check_options, explicit_root
-from .cli_setup_plan import extra_check_blocks
+from .cli_setup_plan import extra_check_blocks, detect_author_provenance
 from .failure_guidance import _running_check, nothing_staged, print_database_notes
 from .proof_delta_telemetry import _pattern_status
 from .cli_quality import (
@@ -2377,6 +2376,7 @@ def _evaluate_check(args, *, preparing=False):
             )
         report["actions"].append(str(exc) if type(exc) is ValueError else message)
     report["elapsed_ms"] = round((time.monotonic() - start) * 1000)
+    report["author_provenance"] = detect_author_provenance(Path(args.root).resolve())
     _apply_security_requirements(report)
     return report
 

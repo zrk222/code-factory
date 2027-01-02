@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 from contextlib import ExitStack
+from enum import Enum, auto
 from pathlib import Path
 from . import worker_budget as budget
 from .type_intent_provider_provenance import run_batch_rows as run_batch_rows
@@ -68,22 +69,15 @@ from .runtime_audit_policy import validate_lane_policy
 
 
 _incomplete = partial(lane_result, "stateful_invariant", "INCOMPLETE")
-_ARTIFACT_KEYS = {
-    "schema",
-    "engine",
-    "engine_version",
-    "examples",
-    "max_actions",
-    "seed",
-    "invariants",
-    "action_counts",
-    "replay_stable",
-    "examples_isolated",
-}
+_contradiction = partial(_incomplete, "STATEFUL_OBSERVATION_CONTRADICTION")
+_ARTIFACT_KEYS = set(
+    "schema engine engine_version examples max_actions seed invariants "
+    "action_counts replay_stable examples_isolated".split()
+)
 
 
 def fingerprint_helpers_current(mod, effects):
-    """Check that AST traversal and fingerprint helpers match their original bindings."""
+    """Check the original AST traversal and fingerprint bindings."""
     return (
         ast.dump is effects._AST_DUMP
         and ast.iter_child_nodes is effects._ORIG_ITER_CHILD_NODES
@@ -179,8 +173,7 @@ def _action_result(
         )
     observed_actions = sum(counts.values())
     if observed_actions > examples * actions:
-        return _incomplete(
-            "STATEFUL_OBSERVATION_CONTRADICTION",
+        return _contradiction(
             "Action totals exceed the reported example and sequence bounds.",
             details={
                 "observed_actions": observed_actions,
@@ -195,8 +188,7 @@ def _invariant_identity(
 ) -> tuple[str, dict[str, Any]] | dict[str, Any]:
     if not isinstance(item, dict):
         return _incomplete(
-            "STATEFUL_ARTIFACT_INVALID",
-            "An invariant record is malformed.",
+            "STATEFUL_ARTIFACT_INVALID", "An invariant record is malformed."
         )
     exact_keys(item, {"id", "violations", "trace", "checks"})
     item_id = require_str(item["id"], "invariant.id")
@@ -211,30 +203,25 @@ def _invariant_identity(
 def _invariant_counts(
     item_id: str, item: dict[str, Any], examples: int, actions: int
 ) -> tuple[int, int] | dict[str, Any]:
-    violations = require_int(
-        item["violations"], "invariant.violations", minimum=0, maximum=1_000_000
+    violations, checks = (
+        require_int(item[key], f"invariant.{key}", minimum=0, maximum=1_000_000)
+        for key in ("violations", "checks")
     )
-    checks = require_int(item["checks"], "invariant.checks", minimum=0, maximum=1000000)
+    details = {"invariant": item_id, "checks": checks}
     if checks < examples:
         return _incomplete(
             "STATEFUL_INVARIANT_UNEXERCISED",
             "Every generated example must evaluate each approved invariant "
             "at least once.",
-            details={"invariant": item_id, "checks": checks, "minimum": examples},
+            details={**details, "minimum": examples},
         )
     if checks > examples * actions:
-        return _incomplete(
-            "STATEFUL_OBSERVATION_CONTRADICTION",
+        return _contradiction(
             "Invariant checks exceed the declared example and action bounds.",
-            details={
-                "invariant": item_id,
-                "checks": checks,
-                "maximum": examples * actions,
-            },
+            details={**details, "maximum": examples * actions},
         )
     if violations > checks:
-        return _incomplete(
-            "STATEFUL_OBSERVATION_CONTRADICTION",
+        return _contradiction(
             "Invariant violations exceed recorded checks.",
             details={"invariant": item_id, "violations": violations, "checks": checks},
         )
@@ -260,8 +247,7 @@ def _invariant_trace(
             "A failing invariant requires a replay trace.",
         )
     if len(trace) > actions:
-        return _incomplete(
-            "STATEFUL_OBSERVATION_CONTRADICTION",
+        return _contradiction(
             "Replay trace exceeds the reported maximum sequence length.",
             details={
                 "invariant": item_id,
@@ -332,30 +318,21 @@ def _terminal_result(
         for item_id in expected
         if observed[item_id]["violations"] > 0
     ]
+    bounds = {"examples": examples, "max_actions": actions, "seed": seed}
     if failures:
         return lane_result(
             "stateful_invariant",
             "FAIL",
             "STATEFUL_INVARIANT_VIOLATION",
             "A generated action sequence violated an approved business invariant.",
-            details={
-                "failures": failures,
-                "examples": examples,
-                "max_actions": actions,
-                "seed": seed,
-            },
+            details={"failures": failures, **bounds},
         )
     return lane_result(
         "stateful_invariant",
         "PASS",
         "STATEFUL_INVARIANTS_HELD",
         "No violation was observed within the signed state-machine bounds.",
-        details={
-            "examples": examples,
-            "max_actions": actions,
-            "seed": seed,
-            "invariants": expected,
-        },
+        details={**bounds, "invariants": expected},
     )
 
 
@@ -374,12 +351,10 @@ def evaluate_stateful(
     if identity_error is not None:
         return identity_error
     examples, actions, seed, expected = _generation_bounds(artifact, config)
-    coverage_error = _coverage_result(artifact, config, examples, actions)
-    if coverage_error is not None:
-        return coverage_error
-    action_error = _action_result(artifact, config, examples, actions)
-    if action_error is not None:
-        return action_error
+    for validate in (_coverage_result, _action_result):
+        error = validate(artifact, config, examples, actions)
+        if error is not None:
+            return error
     observed, invariant_error = _invariants_result(
         artifact, expected, examples, actions
     )
@@ -468,12 +443,10 @@ def _worker_cached_inputs(audit, key, items, workspace, own_fn):
     if cached is None:
         return None
     retained, snapshots, fingerprints, selected = cached
-    if _verify_worker_chunk_paths(audit, snapshots, fingerprints, items) is None:
-        _WORKER_MODEL_CACHE.pop(key, None)
-        _WORKER_BATCH_INDEX.pop(key, None)
-        return None
-    _clear_worker_snapshot_sidecars(audit, snapshots)
-    model = own_fn(workspace, snapshots, selected, fingerprints)
+    model = None
+    if _verify_worker_chunk_paths(audit, snapshots, fingerprints, items) is not None:
+        _clear_worker_snapshot_sidecars(audit, snapshots)
+        model = own_fn(workspace, snapshots, selected, fingerprints)
     if model is None:
         _WORKER_MODEL_CACHE.pop(key, None)
         _WORKER_BATCH_INDEX.pop(key, None)
@@ -609,7 +582,7 @@ def _resolve_worker_model(
     # Use independent digests on the first worker batch, including every provider.
     known = None if stock_loader and model_paths is not None else precomputed
     snapshots, fingerprints = parse_snapshots(audit, retained, parse, known)
-    model, selected = None, None
+    model = selected = None
     if model_paths is not None:
         if len(snapshots) != len(model_paths):
             return None
@@ -707,12 +680,8 @@ def _store_worker_model_cache(
         _WORKER_MODEL_CACHE.clear()
         _WORKER_BATCH_INDEX.clear()
         if _cacheable_replica(raw_retained, retained, wire):
-            _WORKER_MODEL_CACHE[cache_key] = (
-                retained,
-                snapshots,
-                fingerprints,
-                selected,
-            )
+            inputs = retained, snapshots, fingerprints, selected
+            _WORKER_MODEL_CACHE[cache_key] = inputs
             _WORKER_BATCH_INDEX[cache_key] = batch_index
 
 
@@ -771,9 +740,9 @@ def _checkpoint_chunk(
         payload[:7]
     )
     precomputed = payload[7] if len(payload) > 7 else None
+    owner = audit, workspace
     resolved = _resolve_worker_model(
-        audit,
-        workspace,
+        *owner,
         raw_retained,
         model_paths,
         precomputed,
@@ -795,15 +764,14 @@ def _checkpoint_chunk(
         "_security_provider_batch_index": batch_index,
         "_security_source_model": model,
     }
+    snapshot = snapshots, fingerprints
     skip_owner, verified_paths, rejected = _worker_owner_skip(
-        audit,
-        workspace,
+        *owner,
         cache_hit,
         stock_loader,
         precomputed,
         model,
-        snapshots,
-        fingerprints,
+        *snapshot,
         items,
         _own_security_snapshot,
     )
@@ -814,13 +782,11 @@ def _checkpoint_chunk(
     committed = False
     try:
         outcome = _run_checkpoint_batch(
-            audit,
-            workspace,
+            *owner,
             model,
             model_out,
             retained,
-            snapshots,
-            fingerprints,
+            *snapshot,
             patterns,
             items,
             shared,
@@ -841,8 +807,7 @@ def _checkpoint_chunk(
             selected,
             raw_retained,
             retained,
-            snapshots,
-            fingerprints,
+            *snapshot,
             wire_bytes,
             batch_index,
         )
@@ -867,10 +832,7 @@ def _run_parent_bucket(
     chunk, job_map, scan_one, retained, progress, pending, drain, refill
 ):
     rows = []
-    jobs = sorted(
-        (job_map[i[0]] for i in chunk[6]),
-        key=lambda j: len(retained[j[0]]),
-    )
+    jobs = sorted((job_map[i[0]] for i in chunk[6]), key=lambda j: len(retained[j[0]]))
     for job in jobs:
         row = scan_one(*job)
         progress(job[0], row)
@@ -902,35 +864,27 @@ def _collect_scan_batches_impl(
                 pending[pool.submit(run_chunk, chunk)] = index
             drain(as_completed(pending))
             return parts
-        job_map, scan_one, retained = {j[0]: j for j in local[0]}, local[1], local[2]
+        parent_source = ({j[0]: j for j in local[0]}, local[1], local[2])
         slot = max(range(len(chunks)), key=lambda i: len(chunks[i][6]))
         remaining = [i for i in range(len(chunks)) if i != slot]
         max_w = getattr(pool, "_max_workers", None)
         dynamic = len(chunks) > 4 and isinstance(max_w, int) and max_w > 0
         target = min(len(remaining), max_w) if dynamic else len(remaining)
-
-        def refill():
-            _refill_scan_pool(pool, run_chunk, chunks, remaining, pending, target)
-
+        refill = partial(
+            _refill_scan_pool, pool, run_chunk, chunks, remaining, pending, target
+        )
         refill()
-        parent_queue = [slot]
-        while parent_queue:
-            idx = parent_queue.pop(0)
+        idx = slot
+        while True:
             rows = _run_parent_bucket(
-                chunks[idx],
-                job_map,
-                scan_one,
-                retained,
-                progress,
-                pending,
-                drain,
-                refill,
+                chunks[idx], *parent_source, progress, pending, drain, refill
             )
             if rows is None:
                 return parts
             parts[idx] = (rows, None)
-            if dynamic and remaining:
-                parent_queue.append(remaining.pop())
+            if not dynamic or not remaining:
+                break
+            idx = remaining.pop()
         drain(as_completed(pending))
     finally:
         settle(pending)
@@ -965,11 +919,46 @@ def reanchor_confirmed_findings(
 
 
 class CoverageSummary(NamedTuple):
+    """File inventory and semantic readiness reported independently."""
+
     files_line: str
     semantic_status: str
     semantic_line: str
     partial_lanes: tuple[str, ...]
     exit_code: int
+    readiness_tier: str
+    blast_radius: str
+    caller_impact_count: int
+
+
+class _Readiness(Enum):
+    BLOCKED = auto()
+    PARTIAL_COVERAGE_HUMAN_REVIEW = auto()
+    VERIFIED_REVIEW_RECOMMENDED = auto()
+    VERIFIED_LOW_RISK = auto()
+
+
+def _readiness(blocked, partial, tier, count, strict):
+    if blocked:
+        return _Readiness.BLOCKED, 2
+    if partial:
+        return _Readiness.PARTIAL_COVERAGE_HUMAN_REVIEW, 2 if strict else 4
+    if tier == "apex" or count > 5:
+        return _Readiness.VERIFIED_REVIEW_RECOMMENDED, 0
+    return _Readiness.VERIFIED_LOW_RISK, 0
+
+
+def rule_action(previous, current, ranges, committed, suppressed):
+    """An untouched line can be ignored on commit, never fixed by absence alone."""
+    rule, path, start, end = previous
+    if rule in suppressed:
+        return "ignored"
+    if any(lo <= end and hi >= start for lo, hi in ranges.get(path, ())):
+        if not any(row[:2] == previous[:2] for row in current):
+            return "fixed"
+    elif committed:
+        return "ignored"
+    return None
 
 
 def summarize_scan_coverage(
@@ -981,6 +970,8 @@ def summarize_scan_coverage(
     blocking_findings,
     database_context="COMPLETE",
     strict=False,
+    tier="base",
+    callers=(),
 ):
     """A full inventory alone never establishes semantic coverage."""
     ok = {"complete", "full", "ok", "not_applicable"}
@@ -991,10 +982,17 @@ def summarize_scan_coverage(
         lanes.add("inventory")
     state = "complete" if not lanes else "partial" if files_audited else "limited"
     detail = f" ({', '.join(sorted(lanes))})" if lanes else ""
+    sites = sorted(callers)
+    radius = f"{len(sites)} callers across {len({p for p, _ in sites})} modules"
+    examples = ", ".join(f"{p}:{line}" for p, line in sites[:5])
+    level, code = _readiness(blocking_findings, lanes, tier, len(sites), strict)
     return CoverageSummary(
         f"{language} files visited: {files_audited}/{files_total}",
         state,
         f"Semantic coverage: {state}{detail}",
         tuple(sorted(lanes)),
-        2 if blocking_findings or (strict and lanes) else 4 if lanes else 0,
+        code,
+        level.name,
+        f"{radius}: {examples}" if examples else radius,
+        len(sites),
     )

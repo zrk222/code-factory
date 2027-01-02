@@ -240,6 +240,7 @@ factoryline = ["**/__pycache__/*", "**/*.py[cod]"]
   "deploy/deep-adapters/hunter/confirm.md",
   "deploy/deep-adapters/hunter/falsify.md",
 ]
+"share/code-factory/skills/factory-loop" = ["skills/factory-loop/SKILL.md"]
 "share/code-factory/skills/factory-specline" = ["skills/factory-specline/SKILL.md"]
 "share/code-factory/skills/factory-prestige" = ["skills/factory-prestige/SKILL.md"]
 "share/code-factory/antigravity" = ["plugins/code-factory-antigravity/plugin.json", "plugins/code-factory-antigravity/mcp_config.json", "plugins/code-factory-antigravity/hooks.json"]

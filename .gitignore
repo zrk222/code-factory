@@ -16,6 +16,8 @@ venv/
 .factory/
 !.factory/
 .factory/*
+!.factory/tiers.json
+.factory/rule_precision_ledger.json
 # Generated run receipts belong in CI/release assets, never force-add them.
 !.factory/repository-scope.json
 !.factory/repository-scope-decisions.json
