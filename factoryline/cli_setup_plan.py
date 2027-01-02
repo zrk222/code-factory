@@ -12,7 +12,7 @@ import tempfile
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from . import PRIVATE_MCP_RULES
+from . import LEGACY_PRIVATE_MCP_RULES, PRIVATE_MCP_RULES
 from .factory_core.contracts import _plain_check
 from .repo_coordination import (
     git_environment_without_overrides,
@@ -24,6 +24,7 @@ _STATE = ".factory/setup-state.json"
 _SEAL = ".git/code-factory-setup.sha256"
 _IGNORE = ".factory/.gitignore"
 _OLD_IGNORE = b"/setup-state.json\n/.gitignore\n"
+_LEGACY_PROTECTED_IGNORE = _OLD_IGNORE + LEGACY_PRIVATE_MCP_RULES
 _PROTECTED_IGNORE = _OLD_IGNORE + PRIVATE_MCP_RULES
 _SCHEMA = "factory.setup.v1"
 
@@ -99,10 +100,10 @@ def _owned(root):
         content = _read(root, name)
         if (
             name == _IGNORE
-            and expected == _digest(_OLD_IGNORE)
+            and expected in {_digest(_OLD_IGNORE), _digest(_LEGACY_PROTECTED_IGNORE)}
             and content == _PROTECTED_IGNORE
         ):
-            # A legacy setup can acquire exactly the two private rules during wire.
+            # A legacy setup can acquire the private wire rules during wire.
             state["files"][name] = _digest(content)
             continue
         if content is not None and _digest(content) != expected:
@@ -178,9 +179,10 @@ def _install(root, files, owned, directories):
     if not owned and not _path(root, _IGNORE).exists():
         files[_IGNORE] = _PROTECTED_IGNORE
     elif _IGNORE in owned:
-        files[_IGNORE] = (
-            _OLD_IGNORE if owned[_IGNORE] == _digest(_OLD_IGNORE) else _PROTECTED_IGNORE
-        )
+        files[_IGNORE] = {
+            _digest(_OLD_IGNORE): _OLD_IGNORE,
+            _digest(_LEGACY_PROTECTED_IGNORE): _LEGACY_PROTECTED_IGNORE,
+        }.get(owned[_IGNORE], _PROTECTED_IGNORE)
     hashes = {name: _digest(content) for name, content in files.items()}
     if owned and owned != hashes:
         raise ValueError(

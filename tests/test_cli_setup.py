@@ -39,14 +39,18 @@ def snapshot(root):
     }
 
 
-@pytest.mark.parametrize("legacy", [True, False])
+@pytest.mark.parametrize("legacy", ["v0", "v0568", "current"])
 def test_setup_redteam_key_never_staged_or_reported(repo, capsys, legacy):
+    from factoryline import LEGACY_PRIVATE_MCP_RULES
     from factoryline.redteam_bridge import wire
 
     setup(repo, capsys)
-    if legacy:
+    if legacy != "current":
         policy = repo / ".factory/.gitignore"
-        policy.write_bytes(b"/setup-state.json\n/.gitignore\n")
+        raw = b"/setup-state.json\n/.gitignore\n"
+        if legacy == "v0568":
+            raw += LEGACY_PRIVATE_MCP_RULES
+        policy.write_bytes(raw)
         state = json.loads((repo / STATE).read_bytes())
         state["files"][".factory/.gitignore"] = hashlib.sha256(
             policy.read_bytes()
@@ -57,11 +61,12 @@ def test_setup_redteam_key_never_staged_or_reported(repo, capsys, legacy):
             hashlib.sha256(record).hexdigest().encode()
         )
     path = ".factory/mcp.json"
+    recipe = ".factory/red-team-recipe.md"
     wire(repo, key="fixture-bearer-only")
     assert setup(repo, capsys)["written"] == 0
     git = ["git", "-C", str(repo)]
     subprocess.run([*git, "add", "-A"], check=True)
-    assert not subprocess.check_output([*git, "ls-files", "--", path])
+    assert not subprocess.check_output([*git, "ls-files", "--", path, recipe])
     subprocess.run([*git, "read-tree", "--empty"], check=True)
     subprocess.run([*git, "add", "-f", "--", path], check=True)
     (repo / path).write_bytes(b"{}")
@@ -72,7 +77,8 @@ def test_setup_redteam_key_never_staged_or_reported(repo, capsys, legacy):
     assert "PRIVATE_MCP_CONFIG" in output
     subprocess.run([*git, "read-tree", "--empty"], check=True)
     setup(repo, capsys, "--remove")
-    subprocess.run([*git, "check-ignore", "-q", path], check=True)
+    for target in (path, recipe):
+        subprocess.run([*git, "check-ignore", "-q", target], check=True)
 
 
 def test_wire_worker_snapshot_keeps_private_state_out_and_blocks_tracked(repo):
@@ -85,18 +91,63 @@ def test_wire_worker_snapshot_keeps_private_state_out_and_blocks_tracked(repo):
     (repo / "main.js").write_text("const value = 1;")
     wire(repo, key="local-fixture-only")
     path = ".factory/mcp.json"
+    recipe = ".factory/red-team-recipe.md"
     snapshot = repo.parent / "worker"
     snapshot.mkdir()
     result = inventory_candidate(repo, snapshot=snapshot)
     assert not (snapshot / path).exists()
+    assert not (snapshot / recipe).exists()
     assert (snapshot / "main.js").is_file()
     assert path not in result["ignored_paths"]
+    assert recipe not in result["ignored_paths"]
     assert ".factory/.gitignore" not in result["ignored_paths"]
+    assert result["gaps"] == []
     subprocess.run(["git", "add", "-f", "--", path], cwd=repo, check=True)
     blocked = inventory_candidate(repo)
     assert any(
         g["path"] == path and g["code"] == "E_RESERVED_SOURCE" for g in blocked["gaps"]
     )
+
+
+def test_wire_keeps_worktree_clean_for_team_check(repo):
+    import time
+    from factoryline import LEGACY_PRIVATE_MCP_RULES, PRIVATE_MCP_RULES
+    from factoryline.redteam_bridge import wire
+    from factoryline.repo_coordination import _check_snapshot
+
+    git = ["git", "-C", str(repo)]
+    for key, val in (("user.name", "Test"), ("user.email", "test@example.invalid")):
+        subprocess.run([*git, "config", key, val], check=True)
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run([*git, "add", "app.py"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "base"], check=True)
+    base = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+    subprocess.run([*git, "commit", "-qam", "change"], check=True)
+
+    # Fresh redteam wire in a repo without .factory/ in top-level .gitignore.
+    wire(repo, key="local-fixture-only")
+    assert subprocess.check_output([*git, "status", "--porcelain"]) == b""
+    snap = _check_snapshot(repo, time.monotonic() + 10, base, False)
+    assert snap["paths"] == ["app.py"]
+
+    # Legacy 0.56.8 workspace whose .factory/.gitignore predates red-team-recipe.md.
+    ignore = repo / ".factory/.gitignore"
+    ignore.write_bytes(b"/.gitignore\n" + LEGACY_PRIVATE_MCP_RULES)
+    snap_legacy = _check_snapshot(repo, time.monotonic() + 10, base, False)
+    assert snap_legacy["paths"] == ["app.py"]
+
+    # Re-wiring upgrades .factory/.gitignore cleanly without duplicate rules.
+    wire(repo, key="local-fixture-only")
+    assert ignore.read_bytes() == b"/.gitignore\n" + PRIVATE_MCP_RULES
+    assert subprocess.check_output([*git, "status", "--porcelain"]) == b""
+
+    # Tracked edits to .factory/red-team-recipe.md are never exempted.
+    subprocess.run([*git, "add", "-f", ".factory/red-team-recipe.md"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "track recipe"], check=True)
+    (repo / ".factory/red-team-recipe.md").write_text("edited\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="clean worktree"):
+        _check_snapshot(repo, time.monotonic() + 10, base, False)
 
 
 def test_setup_round_trip(repo, capsys):

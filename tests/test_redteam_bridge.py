@@ -531,8 +531,11 @@ def test_invoke_refuses_remote_without_flag_and_rejects_bad_args(tmp_path, capsy
 def test_payloads_carry_the_defensive_purpose_contract():
     stamped = rb.contract({"state": "OK"})
     assert stamped["purpose"] == rb.PURPOSE == "defensive security verification"
+    assert stamped["role"] == "first-class-operator"
     assert "read-only" in stamped["intent"]
     assert "evidence, not exploit" in stamped["intent"]
+    assert "advisory" not in stamped["intent"].lower()
+    assert "advisory" not in rb.RECIPE.lower()
     # setdefault: a caller-supplied purpose is never overwritten
     assert rb.contract({"purpose": "x"})["purpose"] == "x"
 

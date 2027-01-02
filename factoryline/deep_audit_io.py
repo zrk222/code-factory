@@ -138,7 +138,10 @@ def _generated_factory_path(name: str) -> bool:
             ".factory/candidate.diff",
             ".factory/native-worker-config.json",
             ".factory/cache/security-sensors.v1.json",
+            ".factory/red-team-recipe.md",
         }
+        or re.fullmatch(r"\.factory/\.red-team-recipe\.md\.[^/]+\.tmp", name)
+        is not None
         or re.fullmatch(
             _LIVE_DIR
             + r"(?:(?:viewer(?:-builds)?|panel|fleet-counts|bridge-report)\.json|"
@@ -369,7 +372,7 @@ def _inventory_candidate_file(
 def _local_state_policy(root: Path, name: str) -> bool:
     if not name.endswith("/.gitignore"):
         return False
-    from . import PRIVATE_MCP_RULES
+    from . import LEGACY_PRIVATE_MCP_RULES, PRIVATE_MCP_RULES
     from .ops_telemetry import (
         LEGACY_LIVE_IGNORE,
         LIVE_IGNORE,
@@ -385,10 +388,13 @@ def _local_state_policy(root: Path, name: str) -> bool:
         return False
     with local_file(root, name).open("rb") as stream:
         actual = stream.read(len(expected) + len(PRIVATE_MCP_RULES) + 1)
-        if name == ".factory/.gitignore" and actual.endswith(PRIVATE_MCP_RULES):
-            actual = actual.removesuffix(PRIVATE_MCP_RULES)
-            if actual in (b"/.gitignore\n", b"/setup-state.json\n/.gitignore\n"):
-                return True
+        if name == ".factory/.gitignore":
+            for suffix in (PRIVATE_MCP_RULES, LEGACY_PRIVATE_MCP_RULES):
+                if actual.endswith(suffix):
+                    actual = actual.removesuffix(suffix)
+                    if actual in (b"/.gitignore\n", b"/setup-state.json\n/.gitignore\n"):
+                        return True
+                    break
         return actual in (expected, legacy)
 
 

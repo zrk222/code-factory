@@ -122,6 +122,9 @@ def test_deep_scan_aggregates_lanes_and_projects_sarif(tmp_path):
     finally:
         server.shutdown()
     assert out["state"] == "findings"
+    assert out["role"] == "first-class-operator"
+    assert "advisory" not in out["intent"].lower()
+    assert "advisory" not in out["authority"].lower()
     assert out["engagement_id"] == "eng-1"
     assert out["findings_total"] == 2  # f1 deduped across lanes
     assert [lane["state"] for lane in out["lanes"]] == ["ok", "ok", "ok"]

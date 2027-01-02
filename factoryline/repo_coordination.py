@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-
 from contextlib import contextmanager, suppress
 import hashlib
 import json
@@ -383,6 +382,7 @@ def _check_dirty(git, since):
         ":(exclude).factory/adoption/events/**",
         ":(exclude).factory/adoption/first-proof/**",
         ":(exclude).factory/cache/security-sensors.v1.json",
+        ":(exclude).factory/red-team-recipe.md",
     )
     # Existing workspaces can predate the local ignore rules.
     return any(
