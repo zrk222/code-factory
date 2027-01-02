@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import LEGACY_PRIVATE_MCP_RULES, PRIVATE_MCP_RULES
 from .factory_core.contracts import _plain_check
+from .update_notifier import detect_author_provenance as detect_author_provenance
 from .repo_coordination import (
     git_environment_without_overrides,
     is_workspace_link,

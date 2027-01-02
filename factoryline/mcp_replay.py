@@ -959,11 +959,7 @@ def _brief_payload(root, paths, files, targets, limit, recall):
 _PREFLIGHT_CACHE = {}
 
 
-def factory_preflight_brief(
-    root, target_paths, max_callers_per_file=8, max_recall_items=5
-):
-    """Return bounded local steering hints without running workspace code."""
-    root = Path(root).resolve()
+def _validate_brief(target_paths, max_callers_per_file, max_recall_items):
     if not isinstance(target_paths, list) or not 1 <= len(target_paths) <= 8:
         raise ValueError("Expected one to eight targets")
     for path in target_paths:
@@ -972,6 +968,14 @@ def factory_preflight_brief(
     for value, cap in ((max_callers_per_file, 8), (max_recall_items, 5)):
         if type(value) is not int or not 0 <= value <= cap:
             raise ValueError("Invalid preflight limit")
+
+
+def factory_preflight_brief(
+    root, target_paths, max_callers_per_file=8, max_recall_items=5
+):
+    """Return bounded local steering hints without running workspace code."""
+    root = Path(root).resolve()
+    _validate_brief(target_paths, max_callers_per_file, max_recall_items)
     targets = sorted(set(target_paths))
     paths, files, identity = _brief_inputs(root, targets)
     digest = _response_digest(

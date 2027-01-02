@@ -1794,6 +1794,23 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
             }
         ),
     ),
+    (
+        "factory.list_findings",
+        "List staged or workspace Code Factory findings in deterministic priority order with stable IDs for the /factory-loop convergence skill. Read-only.",
+        _obj(
+            {
+                "root": _opt_str(512),
+                "staged_only": _BOOL,
+                "unaddressed_only": _BOOL,
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "default": 25,
+                },
+            }
+        ),
+    ),
 )
 
 

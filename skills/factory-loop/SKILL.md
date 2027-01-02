@@ -10,8 +10,8 @@ recall entries. Keep MCP read-only. Use the approved local CLI for test executio
 
 ## Check the staged change
 
-Use at most five repair rounds total and at most three per phase. Run
-`factory_list_findings` with staged_only and unaddressed_only true when available.
+Set max_iterations = 5 overall and allow at most three rounds per phase. Run
+`factory_list_findings` (`factory.list_findings`) with staged_only and unaddressed_only true and limit 25.
 Otherwise run `factory check --staged --json` through Live. Check the whole scope
 and semantic coverage, including omitted findings. A missing or partial result
 requires a human decision. Address blocking findings first, then test failures
@@ -32,7 +32,8 @@ weaken a test. Rerun each full touched test file and the staged check after ever
 edit. Reject a drop in passing tests. Refresh the proof against the new index.
 If the same mutant survives twice consecutively, the budget expires, or a human
 decision is required, stop. Prepare a local SUDHI handoff with the IDs, attempted
-changes, evidence and the decision needed. Do not post it automatically.
+changes, staged paths, latest receipt_sha, rule IDs, file locations, evidence
+and the decision needed. Do not post it automatically.
 
 Only seal a current, fully covered static pass and a PROVEN result with at least
 one tested mutant and zero survivors. Run `factory check --staged --json` once

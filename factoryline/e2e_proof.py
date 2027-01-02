@@ -2324,6 +2324,37 @@ def _node_snapshot(root, name, test):
     return files
 
 
+def _verify_node_mutant(files, test, deadline, site, baseline, survivors):
+    probe = dict(
+        site,
+        mutated_code=re.sub(
+            r"\breturn\s+",
+            'return (() => { throw Object.assign(new Error(), {code:"CF_NODE_REACHED"}) })() || ',
+            site["original_code"],
+            count=1,
+        ),
+    )
+    reached = _node_trial(files, test, deadline, probe)
+    if reached.keys() != baseline.keys() or "probe" not in reached.values():
+        raise ValueError("Unverified Node coverage")
+    mutant = _node_trial(files, test, deadline, site)
+    if mutant.keys() != baseline.keys() or "probe" in mutant.values():
+        raise ValueError("Unmatched Node test results")
+    if mutant == baseline:
+        survivors.append(
+            dict(
+                site,
+                tests_executed_and_still_passed=[
+                    f"{test}::{case[0]}" for case in baseline
+                ],
+            )
+        )
+    elif any(
+        reached[case] != "probe" for case in mutant if mutant[case] == "assertion"
+    ):
+        raise ValueError("Node assertion failed outside the covered test")
+
+
 def node_mutant_proof(root, changed, max_mutants, deadline, candidate_tests):
     root = Path(root).resolve()
     tested = 0
@@ -2338,36 +2369,7 @@ def node_mutant_proof(root, changed, max_mutants, deadline, candidate_tests):
         if set(baseline.values()) != {"pass"}:
             raise ValueError("Node baseline failed")
         for site in sites:
-            probe = dict(
-                site,
-                mutated_code=re.sub(
-                    r"\breturn\s+",
-                    'return (() => { throw Object.assign(new Error(), {code:"CF_NODE_REACHED"}) })() || ',
-                    site["original_code"],
-                    count=1,
-                ),
-            )
-            reached = _node_trial(files, test, deadline, probe)
-            if reached.keys() != baseline.keys() or "probe" not in reached.values():
-                raise ValueError("Unverified Node coverage")
-            mutant = _node_trial(files, test, deadline, site)
-            if mutant.keys() != baseline.keys() or "probe" in mutant.values():
-                raise ValueError("Unmatched Node test results")
-            if mutant == baseline:
-                survivors.append(
-                    dict(
-                        site,
-                        tests_executed_and_still_passed=[
-                            f"{test}::{case[0]}" for case in baseline
-                        ],
-                    )
-                )
-            elif any(
-                reached[case] != "probe"
-                for case in mutant
-                if mutant[case] == "assertion"
-            ):
-                raise ValueError("Node assertion failed outside the covered test")
+            _verify_node_mutant(files, test, deadline, site, baseline, survivors)
             tested += 1
     if not tested:
         raise ValueError("No Node mutation sites")

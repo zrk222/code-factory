@@ -69,3 +69,33 @@ def test_mutation_requests_cannot_grant_execution(tmp_path, args):
 def test_brief_limits(tmp_path, args):
     with pytest.raises(mcp.McpError):
         mcp._local_proof_tool(tmp_path, args, brief=True)
+
+
+def test_local_proof_trust_boundaries(tmp_path):
+    from factoryline import redteam_bridge as bridge, update_notifier as trust
+
+    root = tmp_path / "project"
+    root.mkdir()
+    home = tmp_path / "config"
+    assert trust.normalize_origin("https://Example.com:443/a") == (
+        "https://example.com",
+        False,
+    )
+    with pytest.raises(trust.UntrustedEndpointError):
+        trust.normalize_origin("http://example.com")
+    assert (
+        trust.trust_store_path(repo_root=root, env={"FACTORY_HOME": str(home)})
+        == home / "trusted_hosts.json"
+    )
+    with pytest.raises(trust.UntrustedEndpointError):
+        trust.trust_store_path(repo_root=root, env={"FACTORY_HOME": str(root)})
+    private = root / ".factory"
+    private.mkdir()
+    ignore = private / ".gitignore"
+    ignore.write_bytes(b"/user-cache/")
+    bridge.ensure_private_ignore(root)
+    rules = ignore.read_bytes()
+    assert rules.startswith(b"/user-cache/\n")
+    assert b"/mcp.json" in rules.splitlines()
+    bridge.ensure_private_ignore(root)
+    assert ignore.read_bytes() == rules
