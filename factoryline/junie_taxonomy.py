@@ -106,6 +106,7 @@ _STAGES: tuple[dict[str, object], ...] = (
             "verify_claim",
             "factory.graph_ops",
             "factory.graph_impact",
+            "factory_preflight_brief",
             "factory.junie_review",
             "factory.proof_delta_status",
             "factory.proof_reuse",
@@ -115,6 +116,7 @@ _STAGES: tuple[dict[str, object], ...] = (
             "factory.judgment_status",
             "factory.judgment_safety_case",
             "factory.workspace_advisor",
+            "factory.list_findings",
         ),
         "outcome": "An explainable source-to-evidence route and a bounded next action.",
     },
@@ -136,6 +138,7 @@ _STAGES: tuple[dict[str, object], ...] = (
             "factory.runtime_coverage_status",
             "factory.search_audit_rules",
             "factory.repair_loop_status",
+            "factory_run_mutant_proof",
             "factory.combine_status",
         ),
         "outcome": "Source-bound native findings, runtime/fuzz observations, independent challenges and explicit accounting gaps.",
@@ -721,6 +724,14 @@ def _manifest(
                 "findings",
                 "next_fact_derived_action",
                 "unknowns",
+            ],
+            "skills": [
+                {
+                    "name": "factory-loop",
+                    "path": "skills/factory-loop/SKILL.md",
+                    "tool": "factory.list_findings",
+                    "max_iterations": 5,
+                }
             ],
         },
         "authority": dict(_AUTHORITY),

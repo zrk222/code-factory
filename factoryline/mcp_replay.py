@@ -10,18 +10,25 @@ from __future__ import annotations
 from functools import partial
 from hashlib import sha256
 from html import escape as _xml_escape
+import ast
 import json
+import re
 import os
 import string
 from pathlib import Path
-import re
 import stat
 import time
 from tempfile import NamedTemporaryFile
 from typing import Any
 from urllib.parse import quote as _url_quote
 
-from . import compat_sha
+from . import compat_sha, repo_coordination as repo
+from .repo_coordination import (
+    workspace_path_without_links,
+    _check_dirty,
+    _check_git,
+    is_workspace_link,
+)
 from .ops_telemetry import _strip_dot_slash
 
 
@@ -121,7 +128,6 @@ def _read_bounded_receipt(
     clean = _strip_dot_slash(rel_path)
     if not clean or clean.startswith("/") or ".." in clean.split("/"):
         raise ValueError("receipt path must stay inside the workspace")
-    from .repo_coordination import workspace_path_without_links
 
     limit = 2_000_000
     try:
@@ -389,7 +395,6 @@ def _brief_candidate(check, live):
 def staged_brief_receipt(workspace, panel, agui):
     """A local hint for the current index only. Never authorizes a gate."""
     from . import live_activity as live
-    from .repo_coordination import _check_dirty, _check_git
 
     try:
         operations, check = live._workspace_operations(workspace, strict=True)
@@ -709,7 +714,6 @@ def _write_share_pack(
     raw_out = Path(out_dir)
     if raw_out.is_absolute() or ".." in raw_out.parts:
         raise ValueError("out_dir must be a workspace-relative directory without '..'")
-    from .repo_coordination import is_workspace_link
 
     cursor = workspace
     for part in raw_out.parts:
@@ -813,3 +817,183 @@ def build_project_share_report(
             workspace, out_dir, facts, svg, all_posts["markdown"]
         )
     return result
+
+
+_RECALL_MANIFEST = "docs/evidence/recall-registered-exposed-161-manifest.json"
+_WORKER_IMAGE = "deploy/deep-adapters/Dockerfile"
+
+
+def _brief_read(root, path):
+    clean, raw, error = _read_bounded_receipt(root, path)
+    if error or clean != path:
+        raise ValueError(error or "Noncanonical target")
+    return raw
+
+
+def _brief_index(files, paths, targets, limit):
+    from . import architecture_guard as guard
+    from .import_context import context_call_evidence
+
+    modules = {
+        p[12:-3].replace("/", "."): p for p in paths if p.startswith("factoryline/")
+    }
+    stems = {Path(p).stem.encode() for p in targets}
+    imports_pattern = re.compile(
+        rb"\b(?:from|import) [^\n]*\b(" + b"|".join(map(re.escape, stems)) + rb")\b"
+    )
+    callers = {p: [] for p in targets}
+    tests, remaining_bytes = set(), 8_000_000
+    for path in paths:
+        raw = files[path]
+        if path.startswith("tests/"):
+            if Path(path).stem[5:].encode() in stems or imports_pattern.search(raw):
+                tests.add("pytest -q " + path)
+            continue
+        if not imports_pattern.search(raw):
+            continue
+        remaining_bytes -= len(raw)
+        if remaining_bytes < 0:
+            raise ValueError("Preflight importer budget exceeded")
+        try:
+            tree = ast.parse(raw)
+        except SyntaxError:
+            continue
+        name = path[12:-3].replace("/", ".")
+        package = "factoryline." + name.rpartition(".")[0]
+        edges = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                edges.update(guard._package_imports(node, package.rstrip(".")))
+        imports = guard._resolved_edges(edges, modules, name)
+        imported = {modules[m] for m in imports}
+        calls = context_call_evidence(path, tree, True)[1]
+        for target in sorted(imported.intersection(targets)):
+            remaining = limit - len(callers[target])
+            matches = [
+                f"{path}:{line} ({symbol})"
+                for symbol, choices, _, line in calls
+                if target in choices
+            ]
+            callers[target].extend((matches or [path])[:remaining])
+    return guard._MODULARITY_LIMITS["lines"], callers, sorted(tests)
+
+
+def _brief_target(path, raw, policy, bounds, callers, worker):
+    lines = len(raw.splitlines())
+    budgets = policy.get("file_size_guard", {}).get("files", {})
+    cap = budgets.get(path, {}).get("max_lines", 1000)
+    grade = "ABCDF"[sum(lines > bound for bound in bounds)]
+    reachable = path in worker
+    item = dict(
+        path=path,
+        lines_current=lines,
+        lines_cap=cap,
+        grade=grade,
+        grade_scope="lines",
+        headroom_lines=cap - lines,
+        worker_reachable=reachable,
+        risk_tier="apex" if reachable else "base",
+        one_hop_callers=callers,
+        forbidden_imports=["factoryline.cli", "factoryline.mcp"],
+    )
+    if cap - lines <= 50 or grade != "A":
+        item["edit_guidance"] = "hook_only_extract_logic_to_leaf"
+    return item
+
+
+def _brief_inputs(root, targets):
+    env = repo.git_environment_without_overrides()
+    git = partial(repo.run_workspace_git, root, env=env)
+    head = git("rev-parse", "--verify", "HEAD").strip().decode()
+    tracked = git("ls-files", "-z").decode().split("\0")
+    sources = {p for p in tracked if re.match(r"(factoryline/|tests/test_).*\.py$", p)}
+    paths = sorted(sources.union(targets))
+    if len(paths) > 2000:
+        raise ValueError("Preflight source count exceeded")
+    inputs = ["architecture-policy.json", "architecture-boundaries.json"]
+    inputs.extend((_WORKER_IMAGE, _RECALL_MANIFEST))
+    files, remaining = {}, 64_000_000
+    for path in paths + [p for p in inputs if (root / p).exists()]:
+        files[path] = _brief_read(root, path)
+        remaining -= len(files[path])
+        if remaining < 0:
+            raise ValueError("Preflight source budget exceeded")
+    hashes = {p: sha256(data).hexdigest() for p, data in files.items()}
+    return paths, files, [str(root), head, hashes]
+
+
+def _brief_payload(root, paths, files, targets, limit, recall):
+    from .architecture_health import _module_classification
+
+    policy = json.loads(files.get("architecture-policy.json", b"{}"))
+    budgets = policy.get("budgets", {})
+    domains = _module_classification(root, paths)[1]
+    bounds, callers, tests = _brief_index(files, paths, targets, limit)
+    worker = files.get(_WORKER_IMAGE, b"").decode().split()
+    manifest = json.loads(files.get(_RECALL_MANIFEST, b"{}"))
+    warnings = []
+    for row in manifest.get("recall_warnings", []):
+        if row.get("applies_to") in targets:
+            warnings.append({k: row[k] for k in ("recall_id", "applies_to", "summary")})
+    core = list(domains.values()).count("core")
+    guardrails = dict(
+        core_modules=dict(current=core, cap=budgets.get("max_core_modules", 140)),
+        max_cycle_size=budgets.get("max_import_cycle", 1),
+        max_c901_complexity=10,
+        worker_closure_bytes_cap=1260000,
+    )
+    details = [
+        _brief_target(p, files[p], policy, bounds, callers[p], worker) for p in targets
+    ]
+    return dict(
+        schema_version="1",
+        cached=False,
+        repo_guardrails=guardrails,
+        targets=details,
+        recall_warnings=warnings[:recall],
+        recommended_tests=tests[:5],
+        verify_command="factory check --staged --json",
+    )
+
+
+_PREFLIGHT_CACHE = {}
+
+
+def _validate_brief(target_paths, max_callers_per_file, max_recall_items):
+    if not isinstance(target_paths, list) or not 1 <= len(target_paths) <= 8:
+        raise ValueError("Expected one to eight targets")
+    for path in target_paths:
+        if not isinstance(path, str) or not re.fullmatch(r"[\w-][\w./-]{0,159}", path):
+            raise ValueError("Invalid target path")
+    for value, cap in ((max_callers_per_file, 8), (max_recall_items, 5)):
+        if type(value) is not int or not 0 <= value <= cap:
+            raise ValueError("Invalid preflight limit")
+
+
+def factory_preflight_brief(
+    root, target_paths, max_callers_per_file=8, max_recall_items=5
+):
+    """Return bounded local steering hints without running workspace code."""
+    root = Path(root).resolve()
+    _validate_brief(target_paths, max_callers_per_file, max_recall_items)
+    targets = sorted(set(target_paths))
+    paths, files, identity = _brief_inputs(root, targets)
+    digest = _response_digest(
+        [identity, targets, max_callers_per_file, max_recall_items]
+    )
+    if digest in _PREFLIGHT_CACHE:
+        return dict(json.loads(_PREFLIGHT_CACHE[digest]), cached=True)
+    packet = _brief_payload(
+        root, paths, files, targets, max_callers_per_file, max_recall_items
+    )
+    packet["brief_sha"] = digest
+    while len(_canonical(packet).encode()) > 3600:
+        lists = [packet["recommended_tests"], packet["recall_warnings"]]
+        lists.extend(t["one_hop_callers"] for t in packet["targets"])
+        if not any(lists):
+            raise ValueError("Target scope exceeds the brief budget")
+        max(lists, key=len).pop()
+    if len(_PREFLIGHT_CACHE) >= 16:
+        _PREFLIGHT_CACHE.clear()
+    _PREFLIGHT_CACHE[digest] = _canonical(packet)
+    return json.loads(_PREFLIGHT_CACHE[digest])

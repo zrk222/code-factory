@@ -10,6 +10,7 @@ commands, prompts, logs, or user identifiers.
 from __future__ import annotations
 
 
+import argparse
 import ast
 import codecs
 import copy
@@ -30,6 +31,7 @@ import zlib
 from .runtime_audit_common import _stable_read_identity
 from typing import Any
 from .e2e_proof import (
+    node_mutant_proof as node_mutant_proof,
     FIRST_PROOF_MAX_COPY_BYTES,
     FIRST_PROOF_MAX_FUNCTION_LINES as FIRST_PROOF_MAX_FUNCTION_LINES,
     FIRST_PROOF_MAX_SITES as FIRST_PROOF_MAX_SITES,
@@ -43,6 +45,7 @@ from .e2e_proof import (
     verify_e2e_proof,
     write_e2e_proof_artifacts,
 )
+from .journey_proof import _run_mutant_proof, mutant_repair_guard as mutant_repair_guard
 from .first_lap import (
     SCAN_BASELINE_PATH as SCAN_BASELINE_PATH,
     SCAN_BASELINE_SCHEMA as SCAN_BASELINE_SCHEMA,
@@ -2624,6 +2627,62 @@ def _first_proof_choose_site(
     return (*first_proof_apply_site(source, owner, site), owner.name, site["line"])
 
 
+def _mutant_timeout(setup):
+    if "deadline" not in setup:
+        return FIRST_PROOF_RUN_TIMEOUT_SECONDS
+    remaining = int(setup["deadline"] - time.monotonic())
+    if remaining < 1:
+        raise TimeoutError("Mutant proof budget expired")
+    return remaining
+
+
+def _mutant_source_resolver():
+    from .import_context import import_source_choices
+
+    return import_source_choices
+
+
+def factory_run_mutant_proof(
+    root,
+    staged_only=True,
+    max_mutants=12,
+    timeout_s=45,
+    candidate_tests=(),
+    *,
+    trusted=False,
+):
+    """Read current user-local evidence, or run trusted tests on disposable copies."""
+    return _run_mutant_proof(
+        sys.modules[__name__],
+        root,
+        staged_only,
+        max_mutants,
+        timeout_s,
+        candidate_tests,
+        trusted=trusted,
+    )
+
+
+def _mutant_cli():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--trusted-local-tests", required=True, type=Path)
+    parser.add_argument("--candidate-tests", nargs="+", default=())
+    parser.add_argument("--worktree", action="store_true")
+    parser.add_argument("--max-mutants", type=int, default=12)
+    parser.add_argument("--timeout-s", type=int, default=45)
+    args = parser.parse_args()
+    report = factory_run_mutant_proof(
+        args.trusted_local_tests,
+        not args.worktree,
+        args.max_mutants,
+        args.timeout_s,
+        args.candidate_tests,
+        trusted=True,
+    )
+    print(json.dumps(report))
+    return int(report["status"] != "PROVEN")
+
+
 def _first_proof_trace(
     workspace: Path,
     destination: Path,
@@ -2635,10 +2694,19 @@ def _first_proof_trace(
     facts = run_supervised_command(
         _first_proof_argv(setup, candidate, setup["original"], marker_path, "trace"),
         cwd=workspace,
-        timeout_seconds=FIRST_PROOF_RUN_TIMEOUT_SECONDS,
+        timeout_seconds=_mutant_timeout(setup),
     )
     marker = _first_proof_marker(marker_path)
     executed = set(marker.get("lines", [])) if marker else set()
+    if (
+        setup.get("deadline")
+        and not facts["timed_out"]
+        and facts["exit_code"] == FIRST_PROOF_NOT_LOADED_EXIT
+        and marker
+        and marker.get("exit") == 0
+        and not marker.get("loaded")
+    ):
+        return "function_not_exercised", set()
     return _first_proof_trace_outcome(facts, marker), executed
 
 
@@ -2658,7 +2726,7 @@ def _first_proof_pair(
         "id": f"{setup['run_id']}-{index}",
         "approval": {"state": "approved", "approved_by": "local-first-proof-user"},
         "working_directory": ".",
-        "timeout_seconds": FIRST_PROOF_RUN_TIMEOUT_SECONDS,
+        "timeout_seconds": _mutant_timeout(setup),
         "network_egress": "not_granted",
         "positive": {
             "argv": _first_proof_argv(
@@ -3924,3 +3992,7 @@ def safe_fix_source(source: str, findings: list[dict]) -> tuple[str, list[dict]]
     from .repair_loop import safe_fix_source as reviewed_fix_source
 
     return reviewed_fix_source(source, findings)
+
+
+if __name__ == "__main__":
+    raise SystemExit(_mutant_cli())

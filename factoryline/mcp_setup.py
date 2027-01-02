@@ -896,6 +896,10 @@ def _str_list(max_len: int, max_items: int) -> dict[str, object]:
     return {"type": "array", "items": _str(max_len), "maxItems": max_items}
 
 
+def _required_paths(limit: int) -> dict[str, object]:
+    return {"type": "array", "minItems": 1, "maxItems": limit, "items": _str(512)}
+
+
 def _obj(
     properties: dict[str, object],
     *,
@@ -1018,14 +1022,7 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
         "factory.graph_impact",
         "Map explicit root-relative changed paths to bound proof impact without executing work.",
         _obj(
-            {
-                "changed_paths": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 50,
-                    "items": {"type": "string", "minLength": 1, "maxLength": 512},
-                }
-            },
+            {"changed_paths": _required_paths(50)},
             required=["changed_paths"],
         ),
     ),
@@ -1034,12 +1031,7 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
         "Return a read-only next-proof brief with redacted continuity facts and observed local Git contributor attribution. It never runs a proof, writes memory, or treats Git authors as verified seats.",
         _obj(
             {
-                "changed_paths": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 50,
-                    "items": {"type": "string", "minLength": 1, "maxLength": 512},
-                },
+                "changed_paths": _required_paths(50),
                 "base": _str(120),
             }
         ),
@@ -1050,12 +1042,7 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
         _obj(
             {
                 "change_list": _str(160),
-                "changed_paths": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 200,
-                    "items": {"type": "string", "minLength": 1, "maxLength": 512},
-                },
+                "changed_paths": _required_paths(200),
                 "base": _str(120),
             },
             required=["change_list"],
@@ -1071,12 +1058,7 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
         "Map explicit changed paths to active Judgment Capsules, supplied hash-bound proof receipts, and an optional human-declared hash-bound change profile. It returns deterministic routing and never executes a proof or change.",
         _obj(
             {
-                "changed_paths": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 50,
-                    "items": {"type": "string", "minLength": 1, "maxLength": 512},
-                },
+                "changed_paths": _required_paths(50),
                 "proof_receipts": _str_list(512, 50),
                 "change_profile": _str(512),
             },
@@ -1508,16 +1490,7 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
     (
         "factory.codex_metadata_audit",
         "Audit selected local Codex/workflow metadata for unbound terminal claims, stale execution status, missing intent, or self-attested gates. It never reads provider state or mutates a receipt.",
-        _obj(
-            {
-                "paths": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 8,
-                    "items": {"type": "string", "minLength": 1, "maxLength": 512},
-                }
-            }
-        ),
+        _obj({"paths": _required_paths(8)}),
     ),
     (
         "factory.appforge_oracle_status",
@@ -1660,12 +1633,7 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
         _obj(
             {
                 "taxonomy_sha256": {"type": "string", "minLength": 64, "maxLength": 64},
-                "tools_called": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 80,
-                    "items": {"type": "string", "minLength": 1, "maxLength": 512},
-                },
+                "tools_called": _required_paths(80),
                 "evidence_paths": _str_list(512, 32),
                 "changed_paths": _str_list(512, 200),
                 "change_rationales": {
@@ -1724,12 +1692,7 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
         _obj(
             {
                 "scope": _str(512),
-                "changed_paths": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 200,
-                    "items": {"type": "string", "minLength": 1, "maxLength": 512},
-                },
+                "changed_paths": _required_paths(200),
             },
             required=["scope"],
         ),
@@ -1740,12 +1703,7 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
         _obj(
             {
                 "scope": _str(512),
-                "changed_paths": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 200,
-                    "items": {"type": "string", "minLength": 1, "maxLength": 512},
-                },
+                "changed_paths": _required_paths(200),
                 "analysis_sarif": _str(512),
                 "analysis_provider": {
                     "type": "string",
@@ -1804,6 +1762,54 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
         "factory.context_brief",
         "Return one ultra-compressed (<2 KB) workspace briefing combining audit blockers, open failures, discovered dependency manifests, and the single next safe action for high-velocity AI agent threads. Read-only.",
         None,
+    ),
+    (
+        "factory_preflight_brief",
+        "Read bounded project rules, direct callers and relevant tests before editing.",
+        _obj(
+            {
+                "root": _opt_str(512),
+                "target_paths": {
+                    "type": "array",
+                    "items": _opt_str(512),
+                    "minItems": 1,
+                    "maxItems": 8,
+                },
+                "max_callers_per_file": {"type": "integer", "minimum": 0, "maximum": 8},
+                "max_recall_items": {"type": "integer", "minimum": 0, "maximum": 5},
+            },
+            required=["target_paths"],
+        ),
+    ),
+    (
+        "factory_run_mutant_proof",
+        "Read current local mutation proof or return the required trusted CLI step. "
+        "Never executes project code over MCP.",
+        _obj(
+            {
+                "root": _opt_str(512),
+                "staged_only": {"type": "boolean", "const": True},
+                "max_mutants": {"type": "integer", "minimum": 1, "maximum": 12},
+                "timeout_s": {"type": "integer", "minimum": 1, "maximum": 45},
+            }
+        ),
+    ),
+    (
+        "factory.list_findings",
+        "List staged or workspace Code Factory findings in deterministic priority order with stable IDs for the /factory-loop convergence skill. Read-only.",
+        _obj(
+            {
+                "root": _opt_str(512),
+                "staged_only": _BOOL,
+                "unaddressed_only": _BOOL,
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "default": 25,
+                },
+            }
+        ),
     ),
 )
 
