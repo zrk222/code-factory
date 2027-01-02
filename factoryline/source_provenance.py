@@ -6,12 +6,16 @@ import ast
 import hashlib
 import json
 import re
-from collections import defaultdict
+from collections import defaultdict, deque
 from functools import lru_cache
 from pathlib import Path
 
+from .update_notifier import detect_author_provenance as detect_author_provenance
+from .update_notifier import parse_author_provenance as parse_author_provenance
+from .update_notifier import requires_strict_ai_posture as requires_strict_ai_posture
 from .finite_capture import (
     _FiniteInputCapture,
+    _fixed_program_span,
     finite_blocked_provider_prefixes,
     finite_provider_attribute_write_index,
     finite_scope_binding_candidate,
@@ -19,19 +23,15 @@ from .finite_capture import (
 )
 from . import file_role
 from . import captured_security_audit as capture
-from .captured_security_audit import _captured_call_provider
-from .captured_security_audit import _captured_named_provider_unchanged
-from .captured_security_audit import _native_span
-from .captured_security_audit import _text_binding_reads
-from .credential_endpoint_admission import _memo
+from .captured_security_audit import _captured_call_provider, _native_span
+from .captured_security_audit import (
+    _captured_named_provider_unchanged,
+    _text_binding_reads,
+)
+from .credential_endpoint_admission import _memo, public_json_assertion
 from .credential_endpoint_admission import annotate_endpoint_findings
-from .credential_endpoint_admission import public_json_assertion
-from .finite_capture import _fixed_program_span
-from .security_configuration import _canonical
-from .security_configuration import _relative_binding
-from .semantic_credential_sensor import _auth_literal_nodes
-from .semantic_credential_sensor import _signing_source_span
-from collections import deque
+from .security_configuration import _canonical, _relative_binding
+from .semantic_credential_sensor import _auth_literal_nodes, _signing_source_span
 
 
 def exception_capture_call(statement: ast.stmt) -> ast.Call | None:

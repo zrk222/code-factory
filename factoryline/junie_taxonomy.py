@@ -115,6 +115,7 @@ _STAGES: tuple[dict[str, object], ...] = (
             "factory.judgment_status",
             "factory.judgment_safety_case",
             "factory.workspace_advisor",
+            "factory.list_findings",
         ),
         "outcome": "An explainable source-to-evidence route and a bounded next action.",
     },
@@ -721,6 +722,14 @@ def _manifest(
                 "findings",
                 "next_fact_derived_action",
                 "unknowns",
+            ],
+            "skills": [
+                {
+                    "name": "factory-loop",
+                    "path": "skills/factory-loop/SKILL.md",
+                    "tool": "factory.list_findings",
+                    "max_iterations": 5,
+                }
             ],
         },
         "authority": dict(_AUTHORITY),
