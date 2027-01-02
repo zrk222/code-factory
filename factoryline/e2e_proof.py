@@ -2356,6 +2356,7 @@ def _verify_node_mutant(files, test, deadline, site, baseline, survivors):
 
 
 def node_mutant_proof(root, changed, max_mutants, deadline, candidate_tests):
+    """Run bounded local Node mutant-proof checks for one staged JS/TS change."""
     root = Path(root).resolve()
     tested = 0
     survivors = []
