@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {compare} from './pilot.mjs';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 
 function series() {
   const scope={project:'1'.repeat(64),revision:'2'.repeat(40),toolchain:'3'.repeat(64),temperature:'cold'};
@@ -46,4 +48,23 @@ test('reject short, duplicate and fixed-order measurements',()=>{
   data.pairs=[];
   assert.equal(compare(data).meetsTimingThreshold,false);
   assert.throws(()=>compare({...data,pairs:Array(1001)}),TypeError);
+});
+
+test('CLI distinguishes comparable, failed and invalid inputs without echoing records',()=>{
+  const path=fileURLToPath(new URL('./pilot.mjs',import.meta.url));
+  const run=input=>spawnSync(process.execPath,[path],{input,encoding:'utf8',windowsHide:true});
+  const good=run(JSON.stringify(series()));
+  assert.equal(good.status,0);
+  assert.equal(JSON.parse(good.stdout).liveVerified,false);
+  const data=series();
+  data.pairs[0].remote.outcome='EXPIRED';
+  const failed=run(JSON.stringify(data));
+  assert.equal(failed.status,1);
+  assert.equal(JSON.parse(failed.stdout).failed,1);
+  for (const bad of ['private','private'.repeat(600000)]) {
+    const result=run(bad);
+    assert.equal(result.status,2);
+    assert.equal(result.stdout,'');
+    assert.doesNotMatch(result.stderr,/private/);
+  }
 });

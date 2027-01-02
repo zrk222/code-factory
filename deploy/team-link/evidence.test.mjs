@@ -28,7 +28,9 @@ test('local verifier checks pinned device proof and rejects changes',t=>{
     ...project,peer,role,expiresAt:Date.now()+120000}));
   const p={...project,grants,enabled:true,revision:'a'.repeat(40),toolchain:'7'.repeat(64),
     generation:1,platform:'android',requiredMiB:1,approval:pins.approval};
-  const c=coordinator(()=>p);
+  const ledger=mkdtempSync(join(tmpdir(),'cf-ledger-'));
+  t.after(()=>rmSync(ledger,{recursive:true,force:true}));
+  const c=coordinator(()=>p,ledger);
   const lease=c.claim(submitter,p,[{...p,path:'direct',peer:worker,draining:false,
     heartbeat:Date.now(),slots:1,availableMiB:500,samples:[{path:'direct',toolchain:p.toolchain,
       execution:1,setup:0,queue:0,transfer:0,return:0,validation:0}]}]);

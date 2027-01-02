@@ -49,8 +49,13 @@ before checking its address. Call `server.close()` to stop it.
 
 ## Coordinate a build and import device evidence
 
-A trusted in-process operator creates one `coordinator(policy)` per project
-and build lane. Bind the policy to `platform`, `toolchain` digest and
+A trusted in-process operator creates one `coordinator(policy, directory)` per
+project and platform. Supply an absolute path to a persistent, private local
+directory outside the workspace. All coordinators for this project must use
+the same directory and a filesystem with exclusive creation. Each generation
+reserves one small claim file. A missing directory or existing claim refuses
+new ownership. Keep claims for as long as their generation can be replayed.
+Bind the policy to `platform`, `toolchain` digest and
 `requiredMiB`. Use only locally authenticated identities and trusted capacity
 measurements. Provide up to 128 hosts with heartbeat milliseconds, free slots,
 available MiB, draining state and up to 64 complete timings for their route

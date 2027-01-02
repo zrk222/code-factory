@@ -1,6 +1,8 @@
 // In-process, one project and build lane per coordinator. The policy and
 // measurements are local inputs. Peer identity comes from the approved transport.
 import {randomUUID} from 'node:crypto';
+import {lstatSync,writeFileSync} from 'node:fs';
+import {isAbsolute,join} from 'node:path';
 import {allowed,count,digest,revision,sameProject} from './status.mjs';
 
 const platforms = ['macos','windows','linux','android','ios'];
@@ -45,13 +47,26 @@ export function selectHost(p,hosts,previous,now) {
   return prior && best.ms>=prior.ms*.90 ? prior : best ?? null;
 }
 
-export function coordinator(policy,clock=Date.now) {
+// Claim once across process restarts. Only the original coordinator can
+// replace its expired worker lease. A restarted supervisor advances generation.
+function reserve(directory,p) {
+  try {
+    if (!isAbsolute(directory) || !lstatSync(directory).isDirectory()) return false;
+    const name=`${p.tenant}-${p.project}-${p.platform}-${p.generation}.claim`;
+    writeFileSync(join(directory,name),p.revision+'\n',{flag:'wx',mode:0o600,flush:true});
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function coordinator(policy,directory,clock=Date.now) {
   let binding,active,completed,previous,highest=-1,lastTime=-1;
   const read=()=>{
     const p=policy(), now=clock();
     if (!count(now) || now<lastTime || !matches(p,p) || p.generation<highest) return {};
-    if (binding && !sameProject(binding,p)) return {};
-    binding ??= {tenant:p.tenant,project:p.project};
+    if (binding && (!sameProject(binding,p) || binding.platform!==p.platform)) return {};
+    binding ??= {tenant:p.tenant,project:p.project,platform:p.platform};
     lastTime=now;
     return {p,now};
   };
@@ -63,6 +78,7 @@ export function coordinator(policy,clock=Date.now) {
       if (active && now<active.expiresAt) return null;
       const host=selectHost(p,hosts,previous,now);
       if (!host) return null;
+      if (highest===p.generation ? !matches(p,active) : !reserve(directory,p)) return null;
       highest=p.generation;
       previous=host.peer;
       active=Object.freeze({tenant:p.tenant,project:p.project,revision:p.revision,
