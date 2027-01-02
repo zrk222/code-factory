@@ -5033,6 +5033,7 @@ _NATIVE_INPUT_EPOCH_BINDINGS = tuple(
         _security_scope_nonlocal_names _security_scope_declared_names
         _security_module_scope _security_apply_import_bindings
         security_precondition_providers_confirmed _security_source_sink_findings_bound
+        audit_log_source_findings _log_dependencies
         _security_scope_request_aliases
         _security_unsafe_flask_file_save _security_upload_path_expression
         tls_verification_disabled
@@ -5125,7 +5126,7 @@ def _native_input_inventory_epoch(_cache_owner):
             )
         ),
         audit_log_flow._LOGGING_LEVELS,
-        audit_log_flow.log_evidence,
+        credential_role_paths,
         ast.dump(semantic_credential_sensor._FLASK_BODY_SIGNATURE),
         review_audits._FUNCTION_NODES,
         intent_quality._SECURITY_REQUEST_ALIAS_MEMO,
@@ -5955,8 +5956,8 @@ def argument_role_proof_helpers():
         _CapturedRecordText.scalar,
         audit_log_flow._LogReader._flow,
         audit_log_flow._LogReader._unsafe,
-        audit_log_flow.bound_sink_argument,
-        audit_log_flow.captured_log_field_text_closed,
+        bound_sink_argument,
+        captured_log_field_text_closed,
         captured_public_registry_label,
         credential_role_witness,
         _stage_public_registry_exclusion,

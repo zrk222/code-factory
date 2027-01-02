@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import ast
 from . import file_role as file_role
-from .context_protocol_audit import _relative_binding_impl
+from .ast_leaf_audit import (
+    _bound_names_pure as _bound_names,
+    _name,
+    _security_finding,
+)
+from .oracle_leaf_audit import _keyword as _keyword
+from .proof_reuse import _relative_binding_impl
+from .test_callback_closure import _security_module_scope
 
 
 _SCOPE_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
@@ -21,7 +28,6 @@ def _canonical(node, aliases, expression=None):
         _security_flow_bindings,
         _security_scope_request_aliases,
     )
-    from .review_audits import _name
 
     if expression is None:
         resolved, _ = _security_flow_bindings(node, aliases)
@@ -44,8 +50,7 @@ def _canonical(node, aliases, expression=None):
 
 
 def _relative_binding(node, head):
-    from .review_integrity import _security_module_scope, _security_scope_body
-    from .review_audits import _bound_names
+    from .review_integrity import _security_scope_body
 
     return _relative_binding_impl(
         node, head, _security_module_scope, _security_scope_body, _bound_names
@@ -58,13 +63,6 @@ def _expanded(node):
     )
 
 
-def _keyword(call, name, position=None):
-    value = next((item.value for item in call.keywords if item.arg == name), None)
-    if value is None and position is not None and len(call.args) > position:
-        return call.args[position]
-    return value
-
-
 def _literal_bool(node):
     value = getattr(node, "value", None)
     return value if type(value) is bool else None
@@ -72,7 +70,10 @@ def _literal_bool(node):
 
 def yaml_safe_loader(call, aliases):
     """Credit only an unmutated canonical safe loader in an exact argument slot."""
-    from .semantic_credential_sensor import yaml_load_call_signature
+    from .semantic_credential_sensor import (
+        yaml_load_call_signature,
+        yaml_loader_provider_uncertain,
+    )
 
     if not yaml_load_call_signature(call):
         return False
@@ -91,9 +92,6 @@ def yaml_safe_loader(call, aliases):
         "yaml.cyaml.CBaseLoader",
     }:
         return False
-    from .review_integrity import _security_module_scope
-    from .semantic_credential_sensor import yaml_loader_provider_uncertain
-
     module = _security_module_scope(getattr(call, "_security_lexical_scope", None))
     if module is None:
         return False
@@ -128,8 +126,6 @@ def _record(code, node, message, **facts):
 
 
 def _jinja_assignment(node, environments, aliases):
-    from .review_audits import _bound_names
-
     if not isinstance(node, (ast.Assign, ast.AnnAssign)):
         return
     targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -257,8 +253,6 @@ def _xml_records(tree, passed_aliases):
 
 def configuration_findings(tree, aliases, relative="<source>"):
     """Return conditional Jinja and lxml configuration findings for one AST."""
-    from .review_audits import _security_finding
-
     from .review_integrity import bind_security_call_scopes
 
     if not any(v.startswith(("jinja2", "lxml")) for v in aliases.values()):

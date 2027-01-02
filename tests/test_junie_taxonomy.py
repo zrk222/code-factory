@@ -2584,3 +2584,84 @@ def test_junie_install_manifest_binds_merged_mcp_bytes(tmp_path):
     repeated = install_junie_factoryline_pack(tmp_path, PACK_CONFIRMATION)
     assert repeated["state"] == "already_current"
     assert repeated["manifest"] == receipt["manifest"]
+
+
+def test_redteam_first_class_operator_in_taxonomy_manifest_and_review(
+    tmp_path: Path,
+) -> None:
+    from factoryline.audit_taxonomy import (
+        agent_taxonomy_context,
+        audit_domain_ids,
+        domain_definition,
+    )
+
+    assert "red_team_adversarial_audit" in audit_domain_ids()
+    domain = domain_definition("red_team_adversarial_audit")
+    assert domain is not None
+    assert domain["category"] == "security"
+    assert domain["specialist_role"] == "specialty_ai_security_reviewer"
+    assert "isolated audit-files" in domain["next_action"]
+
+    sec_ctx = agent_taxonomy_context("specialty_ai_security_reviewer")
+    assert sec_ctx["assignments"]["red_team_adversarial_audit"] == "PRIMARY"
+
+    taxonomy = junie_taxonomy(tmp_path)
+    red_team_limit = taxonomy["ide_workflow"]["audit_limits"]["red_team"]
+    assert "first-class defensive security operator" in red_team_limit
+    assert ".factory/mcp.json" in red_team_limit
+    assert ".factory/red-team-recipe.md" in red_team_limit
+
+    manifest = junie_manifest(tmp_path)
+    operator = manifest["redteam_operator"]
+    assert operator["schema"] == "factory.redteam-operator.v1"
+    assert operator["role"] == "first-class-operator"
+    assert operator["purpose"] == "defensive security verification"
+    assert "brick-7 toggle" in operator["activation"]
+    assert "strictly isolated" in operator["isolation_boundary"]
+    assert all(flag is False for flag in operator["authority"].values())
+    assert taxonomy["project_pack"]["redteam_operator"] == operator
+
+    install_junie_factoryline_pack(tmp_path, PACK_CONFIRMATION)
+    for rel in (".junie/AGENTS.md", ".junie/agents/factoryline-proof.md"):
+        rendered = (tmp_path / rel).read_text(encoding="utf-8")
+        assert "First-class RED-TEAM defensive security operator" in rendered
+        assert "defensive security verification" in rendered
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True
+    )
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
+    src = tmp_path / "app.py"
+    src.write_text("def handle(x):\n    return x\n", encoding="utf-8")
+    subprocess.run(["git", "add", "app.py"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True)
+
+    review = build_junie_review(
+        tmp_path,
+        {"source": "jetbrains_active_changelist", "changed_paths": ["app.py"]},
+    )
+    row = review["measurements"]["audit_lane_coverage"]["red_team_adversarial_audit"]
+    assert row["state"] == "NOT_RUN"
+    assert row["measurement_state"] == "NOT_MEASURED"
+    assert row["applicability_state"] == "APPLICABLE"
+    assert row["eligible_changed_paths"] == 1
+    assert review["measurements"]["completeness"]["structural_errors"] == []
+
+    actions = [
+        item
+        for item in review["agent_actions"]
+        if item["measurement_id"] == "red_team_adversarial_audit"
+    ]
+    assert len(actions) == 1
+    assert actions[0]["priority"] == "P1"
+    assert actions[0]["specialist_role"] == "specialty_ai_security_reviewer"
+    assert (
+        resolve_agent_action_reference(
+            review,
+            actions[0],
+            "action",
+            taxonomy=audit_taxonomy(),
+        )
+        == domain["next_action"]
+    )

@@ -14,7 +14,7 @@ from collections import Counter
 from typing import Any
 from pathlib import Path
 
-from .runtime_audit_common import RuntimeAuditError
+from .runtime_audit_common import RuntimeAuditError as RuntimeAuditError
 from .runtime_audit_policy import (
     LANES as LANES,
     index_executions as index_executions,

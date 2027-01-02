@@ -332,9 +332,10 @@ def _findings_report(ws: Path, adapter_path: Path, data: dict) -> dict[str, Any]
         "truncated": bool(data.get("truncated")),
         "limits": data.get("limits") or {},
         "authority": (
-            "First-class RED-TEAM security operator verdict over audited "
-            "workspace files; findings require remediation or explicit "
-            "operator clearance."
+            "First-class RED-TEAM security operator file-audit evidence over "
+            "audited workspace files; findings require remediation or explicit "
+            "operator clearance. Local static file-audit only; not a "
+            "full-depth verdict."
         ),
     }
 

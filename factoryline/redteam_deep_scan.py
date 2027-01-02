@@ -377,6 +377,7 @@ def _write_artifacts(workspace: Path, result: dict) -> None:
         out_dir = fac_dir / "redteam"
         if fac_dir.is_symlink() or out_dir.is_symlink():
             raise OSError("refusing to write deep-scan artifacts through a symlink")
+        rb.ensure_private_ignore(ws)
         out_dir.mkdir(parents=True, exist_ok=True)
         if out_dir.resolve().parent != fac_dir.resolve():
             raise OSError("deep-scan artifact directory escapes .factory")

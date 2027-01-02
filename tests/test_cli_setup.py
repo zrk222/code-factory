@@ -39,9 +39,9 @@ def snapshot(root):
     }
 
 
-@pytest.mark.parametrize("legacy", ["v0", "v0568", "current"])
+@pytest.mark.parametrize("legacy", ["v0", "v0568", "v0569_recipe", "current"])
 def test_setup_redteam_key_never_staged_or_reported(repo, capsys, legacy):
-    from factoryline import LEGACY_PRIVATE_MCP_RULES
+    from factoryline import LEGACY_PRIVATE_MCP_RULES, PRIVATE_MCP_RULES
     from factoryline.redteam_bridge import wire
 
     setup(repo, capsys)
@@ -50,6 +50,8 @@ def test_setup_redteam_key_never_staged_or_reported(repo, capsys, legacy):
         raw = b"/setup-state.json\n/.gitignore\n"
         if legacy == "v0568":
             raw += LEGACY_PRIVATE_MCP_RULES
+        elif legacy == "v0569_recipe":
+            raw += PRIVATE_MCP_RULES.removesuffix(b"/redteam/\n")
         policy.write_bytes(raw)
         state = json.loads((repo / STATE).read_bytes())
         state["files"][".factory/.gitignore"] = hashlib.sha256(
@@ -62,11 +64,14 @@ def test_setup_redteam_key_never_staged_or_reported(repo, capsys, legacy):
         )
     path = ".factory/mcp.json"
     recipe = ".factory/red-team-recipe.md"
+    report = ".factory/redteam/deep-scan-20270102-000000.json"
     wire(repo, key="fixture-bearer-only")
+    (repo / report).parent.mkdir(parents=True, exist_ok=True)
+    (repo / report).write_text('{"state":"passed"}\n', encoding="utf-8")
     assert setup(repo, capsys)["written"] == 0
     git = ["git", "-C", str(repo)]
     subprocess.run([*git, "add", "-A"], check=True)
-    assert not subprocess.check_output([*git, "ls-files", "--", path, recipe])
+    assert not subprocess.check_output([*git, "ls-files", "--", path, recipe, report])
     subprocess.run([*git, "read-tree", "--empty"], check=True)
     subprocess.run([*git, "add", "-f", "--", path], check=True)
     (repo / path).write_bytes(b"{}")
@@ -77,7 +82,7 @@ def test_setup_redteam_key_never_staged_or_reported(repo, capsys, legacy):
     assert "PRIVATE_MCP_CONFIG" in output
     subprocess.run([*git, "read-tree", "--empty"], check=True)
     setup(repo, capsys, "--remove")
-    for target in (path, recipe):
+    for target in (path, recipe, report):
         subprocess.run([*git, "check-ignore", "-q", target], check=True)
 
 

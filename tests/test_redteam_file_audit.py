@@ -64,6 +64,8 @@ def test_audit_files_normalizes_findings_and_masks(tmp_path):
     assert out["role"] == "first-class-operator"
     assert "advisory" not in out["intent"].lower()
     assert "advisory" not in out["authority"].lower()
+    assert "not a full-depth verdict" in out["authority"].lower()
+    assert "security operator verdict" not in out["authority"].lower()
     row = out["findings"][0]
     assert row["class"] == "stripe-secret-key" and row["line"] == 3
     assert "raw_secret" not in row

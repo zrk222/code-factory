@@ -38,6 +38,9 @@ jobs:
   architecture-health:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      # Compare the entire push. HEAD^ alone misses earlier commits in a batch.
+      REVIEW_BASE: ${{ github.event.pull_request.base.sha || (!github.event.created && github.event.before) || 'HEAD^' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -45,8 +48,6 @@ jobs:
           fetch-depth: 0
       - name: Keep bulk detector receipts in artifacts
         shell: bash
-        env:
-          REVIEW_BASE: ${{ github.event.pull_request.base.sha || 'HEAD^' }}
         run: |
           git diff --name-only --no-renames --diff-filter=AM -z "$REVIEW_BASE" HEAD -- docs/evidence |
             while IFS= read -r -d '' path; do
@@ -120,8 +121,6 @@ jobs:
         run: npm install --no-save --no-package-lock typescript@5.9.3
       - name: Enforce architecture budgets
         shell: bash
-        env:
-          REVIEW_BASE: ${{ github.event.pull_request.base.sha || 'HEAD^' }}
         run: |
           set -euo pipefail
           if ! git diff --quiet "$REVIEW_BASE" HEAD -- ':(top,glob)factoryline/**/*.py'; then
@@ -132,8 +131,6 @@ jobs:
           python -m factoryline.cli architecture health --root . --json
       - name: Detect historical evidence rewrites and release-review conflicts
         id: governance
-        env:
-          REVIEW_BASE: ${{ github.event.pull_request.base.sha || 'HEAD^' }}
         run: python -m factoryline.cli audit governance --root . --base "$REVIEW_BASE" --json
       - name: Diagnose reassessment mismatch without changing the receipt
         if: ${{ failure() && steps.governance.outcome == 'failure' }}
