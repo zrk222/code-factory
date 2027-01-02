@@ -2789,7 +2789,12 @@ def list_findings(
     workspace = _workspace_root(root)
     mcp_mrt = import_module(".mcp_mrt", __package__)
     return mcp_mrt._loop_findings(
-        workspace, agui, _MAX_RECEIPT_BYTES, staged_only, unaddressed_only, limit
+        workspace,
+        agui,
+        _replay().staged_brief_receipt,
+        staged_only,
+        unaddressed_only,
+        limit,
     )
 
 

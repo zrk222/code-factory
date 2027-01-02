@@ -644,3 +644,55 @@ def test_trusted_host_loopback_management_and_headless_fail_closed(
             "https://selfhosted.corp.internal:8443/mcp", repo_root=repo, env=env
         )
     assert exc_removed.value.code == "E_UNTRUSTED_ENDPOINT"
+
+
+def test_loop_requires_bound_staged_receipt(tmp_path, monkeypatch):
+    from factoryline import agui, mcp_mrt, mcp_replay
+
+    paths = ["a.py"]
+    monkeypatch.setattr(mcp_mrt, "_staged_paths_for_findings", lambda _: paths)
+    monkeypatch.setattr(
+        agui,
+        "antigravity_audit",
+        lambda _, path: {"path": path, "state": "audited", "findings": []},
+    )
+    directory = tmp_path / ".factory" / "live" / "checks"
+    directory.mkdir(parents=True)
+    (directory / "old.json").write_text(
+        json.dumps(
+            {
+                "receipt_sha256": "c" * 64,
+                "verdict": "PASS",
+                "lanes": [{"complete": True}],
+            }
+        )
+    )
+    result = mcp.list_findings(tmp_path)
+    assert result["semantic_coverage"] == "limited"
+    assert result["verdict"] == "INCOMPLETE"
+    assert result["receipt_sha"] is None
+    receipt = {"receipt_sha256": "a" * 64, "files": 1}
+    monkeypatch.setattr(mcp_replay, "staged_brief_receipt", lambda *_: receipt)
+    assert mcp.list_findings(tmp_path)["verdict"] == "PASS"
+    receipt["worker_review_required"] = True
+    assert mcp.list_findings(tmp_path)["verdict"] == "INCOMPLETE"
+    receipt.pop("worker_review_required")
+    paths.extend(f"work{i}.py" for i in range(25))
+    assert mcp.list_findings(tmp_path)["verdict"] == "INCOMPLETE"
+    paths.clear()
+    assert mcp.list_findings(tmp_path)["verdict"] == "INCOMPLETE"
+
+
+def test_loop_preserves_native_agui_rule(tmp_path, monkeypatch):
+    from factoryline import agui, mcp_mrt
+
+    monkeypatch.setattr(mcp_mrt, "_staged_paths_for_findings", lambda _: ["a.py"])
+    row = {"rule": "SAMPLE_RULE", "severity": "error", "line": 3, "message": "Sample"}
+    monkeypatch.setattr(
+        agui,
+        "antigravity_audit",
+        lambda *_: {"path": "a.py", "state": "audited", "findings": [row]},
+    )
+    result = mcp.list_findings(tmp_path)
+    assert result["verdict"] == "BLOCKED"
+    assert result["findings"][0]["rule_id"] == "SAMPLE_RULE"

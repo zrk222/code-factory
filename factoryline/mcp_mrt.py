@@ -9,7 +9,6 @@ from __future__ import annotations
 
 
 from hashlib import sha256
-import json
 from pathlib import Path
 import subprocess
 from typing import Any
@@ -400,7 +399,9 @@ def _stable_finding_id(rule_id: str, file_path: str, line: int, message: str) ->
 def _normalize_loop_finding(
     file_path: str, row: dict[str, Any]
 ) -> tuple[bool, dict[str, Any]]:
-    rule_id = str(row.get("rule_id") or row.get("code") or "UNKNOWN_RULE")
+    rule_id = str(
+        row.get("rule_id") or row.get("rule") or row.get("code") or "UNKNOWN_RULE"
+    )
     severity = _finding_severity(row.get("severity"))
     raw_line = row.get("line")
     line = raw_line if type(raw_line) is int and raw_line >= 0 else 0
@@ -440,75 +441,25 @@ def _staged_paths_for_findings(root: Path) -> list[str] | None:
         return None
     if done.returncode != 0:
         return None
-    return [
-        p
-        for p in done.stdout.decode("utf-8", errors="replace").split("\0")
-        if p and (root / p).is_file()
+    return [p for p in done.stdout.decode("utf-8", errors="replace").split("\0") if p]
+
+
+def _collect_finding_records(root, staged_only, agui):
+    """Only a current staged receipt can establish complete coverage."""
+    paths = _staged_paths_for_findings(root) if staged_only else None
+    if paths is None:
+        panel = agui.antigravity_panel(root)
+        entries = panel.get("files") or []
+    else:
+        entries = [agui.antigravity_audit(root, rel) for rel in paths[:25]]
+        panel = {"files": entries, "totals": {"files": len(paths)}}
+    records = [
+        (str(entry.get("path") or ""), row)
+        for entry in entries
+        for row in entry.get("findings") or []
+        if isinstance(row, dict)
     ]
-
-
-def _newest_receipt_file(root: Path) -> Path | None:
-    newest: tuple[int, Path] | None = None
-    for rel in (".factory/live/checks", ".factory/first-lap", ".factory/proofs"):
-        folder = root / rel
-        if not folder.is_dir():
-            continue
-        for item in folder.glob("*.json"):
-            try:
-                mtime = item.stat().st_mtime_ns
-            except OSError:
-                continue
-            if newest is None or mtime > newest[0]:
-                newest = (mtime, item)
-    return newest[1] if newest is not None else None
-
-
-def _latest_staged_receipt_info(
-    root: Path, receipt_limit: int
-) -> tuple[str | None, str | None, str]:
-    """Read newest cached staged check receipt if present; return (sha, verdict, coverage)."""
-    path = _newest_receipt_file(root)
-    if path is None:
-        return None, None, "limited"
-    try:
-        raw = path.read_bytes()
-        doc = json.loads(raw.decode("utf-8")) if len(raw) <= receipt_limit else None
-    except (OSError, UnicodeDecodeError, ValueError):
-        return None, None, "limited"
-    if not isinstance(doc, dict):
-        return None, None, "limited"
-    sha = doc.get("receipt_sha256")
-    receipt_sha = sha if isinstance(sha, str) and len(sha) == 64 else None
-    verdict = str(doc.get("verdict") or "").upper() or None
-    lanes = doc.get("lanes") if isinstance(doc.get("lanes"), list) else []
-    if lanes and all(
-        isinstance(lane, dict) and lane.get("complete") is True for lane in lanes
-    ):
-        return receipt_sha, verdict, "complete"
-    return receipt_sha, verdict, ("partial" if lanes else "limited")
-
-
-def _collect_finding_records(
-    root: Path, staged_only: bool, agui_mod: Any
-) -> tuple[list[tuple[str, dict[str, Any]]], bool]:
-    """Collect (file_path, raw_finding) pairs from staged files or panel state."""
-    records: list[tuple[str, dict[str, Any]]] = []
-    if staged_only:
-        staged = _staged_paths_for_findings(root)
-        if staged is not None:
-            for rel in staged[:25]:
-                rep = agui_mod.antigravity_audit(root, rel)
-                for row in rep.get("findings") or []:
-                    if isinstance(row, dict):
-                        records.append((rel, row))
-            return records, True
-    panel = agui_mod.antigravity_panel(root)
-    for entry in panel.get("files") or []:
-        rel = str(entry.get("path") or "")
-        for row in entry.get("findings") or []:
-            if isinstance(row, dict):
-                records.append((rel, row))
-    return records, False
+    return records, panel if paths and len(entries) == len(paths) else None
 
 
 def _ordered_loop_findings(records, unaddressed_only):
@@ -535,21 +486,20 @@ def _ordered_loop_findings(records, unaddressed_only):
 
 
 def _loop_findings(
-    workspace, agui, receipt_limit, staged_only, unaddressed_only, limit
+    workspace, agui, staged_receipt, staged_only, unaddressed_only, limit
 ):
-    records, scanned_staged = _collect_finding_records(workspace, staged_only, agui)
+    records, panel = _collect_finding_records(workspace, staged_only, agui)
     items = _ordered_loop_findings(records, unaddressed_only)
     bounded = items[: max(1, min(int(limit), 100))]
-    receipt_sha, receipt_verdict, coverage = _latest_staged_receipt_info(
-        workspace, receipt_limit
-    )
-    if scanned_staged and coverage == "limited" and not bounded:
-        coverage = "complete"
-    if any(f["severity"] in {"HIGH", "MEDIUM"} for f in bounded):
+    receipt = staged_receipt(workspace, panel, agui) if panel else None
+    coverage = "limited"
+    receipt_sha = None
+    if receipt:
+        receipt_sha = receipt["receipt_sha256"]
+        coverage = "partial" if receipt.get("worker_review_required") else "complete"
+    if any(f["severity"] in {"HIGH", "MEDIUM"} for f in items):
         verdict = "BLOCKED"
-    elif receipt_verdict == "BLOCK":
-        verdict = "BLOCKED"
-    elif receipt_verdict == "INCOMPLETE" or coverage != "complete":
+    elif coverage != "complete" or len(items) > len(bounded):
         verdict = "INCOMPLETE"
     else:
         verdict = "PASS"
