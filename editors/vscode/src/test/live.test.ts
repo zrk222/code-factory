@@ -9,6 +9,162 @@ import { setTimeout as delay } from "node:timers/promises";
 
 type LocalUri = { scheme: string; fsPath: string };
 
+test("Scan Current File isolates one saved version and preserves diagnostics on runner failures", async () => {
+  const loader = require("node:module");
+  const originalLoad = loader._load;
+  const project = await fs.mkdtemp(path.join(os.tmpdir(), "cf project "));
+  const fileName = path.join(project, "my file.py");
+  const uri = { scheme: "file", fsPath: fileName, toString: () => fileName };
+  const messages: string[] = [];
+  const statuses: string[] = [];
+  let duringCleanup: (() => void) | undefined;
+  const scanFs = {
+    ...fs,
+    async rm(...args: Parameters<typeof fs.rm>) {
+      const fire = duringCleanup;
+      duringCleanup = undefined;
+      fire?.();
+      return fs.rm(...args);
+    },
+  };
+  let trusted = true, auto = false, saved = true, calls = 0, updates = 0;
+  let scan!: () => Promise<void>;
+  let saveEvent!: (doc: unknown) => void;
+  const doc = {
+    fileName, uri, languageId: "python", isDirty: true, isClosed: false, version: 1,
+    getText: () => "total = 42\n",
+    save: async () => {
+      if (!saved) return false;
+      doc.isDirty = false;
+      saveEvent(doc);
+      return true;
+    },
+  };
+  const fake = {
+    env: { appName: "Visual Studio Code" },
+    workspace: {
+      get isTrusted() { return trusted; },
+      getWorkspaceFolder: () => ({ uri: { scheme: "file", fsPath: project } }),
+      getConfiguration: () => ({ get: (key: string) => key === "command" ? path.join(project, "custom factory") : auto }),
+      onDidSaveTextDocument: (fn: typeof saveEvent) => { saveEvent = fn; },
+      onDidCloseTextDocument() {},
+    },
+    window: {
+      activeTextEditor: { document: doc },
+      showErrorMessage: (m: string) => messages.push(m),
+      showWarningMessage: (m: string) => messages.push(m),
+      setStatusBarMessage: (message: string) => statuses.push(message),
+    },
+    commands: { registerCommand: (_name: string, fn: typeof scan) => { scan = fn; } },
+    languages: { createDiagnosticCollection: () => ({ set: () => updates++, delete() {} }) },
+    DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 },
+    Diagnostic: class {}, Range: class {},
+  };
+  let stdout = JSON.stringify({ static_security: { findings: [], audit_coverage: { complete: true, files_audited: 1 } } });
+  let failure: object | null = null;
+  let beforeResult = () => {};
+  let launch: { command: string; args: string[]; cwd: string; mode: string; content: string } | undefined;
+  const child = {
+    execFile(command: string, args: string[], options: any, callback: (error: object | null, text: string) => void) {
+      calls++;
+      const cwd = options.cwd;
+      const dir = args[args.indexOf("scan") + 2];
+      launch = { command, args, cwd, mode: options.env?.FACTORY_LIVE_AUTO, content: require("node:fs").readFileSync(path.join(dir, "my file.py"), "utf8") };
+      beforeResult();
+      callback(failure, stdout);
+    },
+  };
+  const modulePath = require.resolve("../scan_on_save");
+  const livePath = require.resolve("../live");
+  const previousModules = [modulePath, livePath].map(key => [key, require.cache[key]] as const);
+  const oldMode = process.env.FACTORY_LIVE_AUTO;
+  try {
+    process.env.FACTORY_LIVE_AUTO = "auto";
+    loader._load = function (request: string, ...rest: unknown[]) {
+      if (request === "vscode") return fake;
+      if (request === "node:child_process") return child;
+      if (request === "node:fs/promises") return scanFs;
+      return originalLoad.call(this, request, ...rest);
+    };
+    for (const [key] of previousModules) delete require.cache[key];
+    require("../scan_on_save").registerScanOnSave({ subscriptions: [] });
+    await scan();
+    assert.ok(launch);
+    assert.deepEqual(launch.args, ["scan", "--root", launch.cwd, "--static-only", "--json"]);
+    assert.notEqual(launch.cwd, project);
+    assert.equal(launch.mode, "off");
+    assert.equal(launch.command, path.join(project, "custom factory"));
+    assert.equal(launch.content, doc.getText());
+    await assert.rejects(fs.stat(launch.cwd), { code: "ENOENT" });
+    assert.equal(calls, 1);
+    assert.equal(updates, 1);
+    assert.match(statuses[0], /This file only .* Workspace unverified/);
+
+    auto = true;
+    doc.isDirty = true;
+    await scan();
+    assert.equal(calls, 2, "manual save must wait for exactly one scan");
+    assert.equal(updates, 2);
+    saved = false;
+    doc.isDirty = true;
+    await scan();
+    assert.equal(calls, 2, "cancelled save must not launch");
+    trusted = false;
+    saved = true;
+    await scan();
+    assert.equal(doc.isDirty, true, "untrusted workspace must not save");
+    trusted = true;
+    doc.isDirty = false;
+    failure = { code: 2 };
+    await scan();
+    assert.equal(updates, 2, "an error exit with no findings cannot erase diagnostics");
+    stdout = JSON.stringify({ static_security: { findings: [{ path: "my file.py", line: 1, message: "sample" }] } });
+    await scan();
+    assert.equal(updates, 3);
+    failure = { code: 2, killed: true };
+    await scan();
+    failure = null;
+    stdout = JSON.stringify({ state: "INCOMPLETE", static_security: { findings: [] } });
+    await scan();
+    stdout = "not json";
+    await scan();
+    assert.equal(updates, 3);
+    assert.equal(messages.length, 6);
+    assert.ok(messages.some(message => message.includes("timed out. File unchecked.")));
+    stdout = JSON.stringify({ static_security: { findings: [], audit_coverage: { complete: true, files_audited: 1 } } });
+    beforeResult = () => { doc.version++; };
+    await scan();
+    assert.equal(updates, 3, "stale responses must not overwrite diagnostics");
+    beforeResult = () => { trusted = false; };
+    await scan();
+    assert.equal(updates, 3, "trust lost during a scan must invalidate results");
+    trusted = true;
+    let queued: Promise<void> | undefined;
+    beforeResult = () => {
+      beforeResult = () => {};
+      doc.version++;
+      queued = scan();
+    };
+    const priorCalls = calls;
+    let third: Promise<void> | undefined;
+    duringCleanup = () => { doc.version++; third = scan(); };
+    await scan();
+    assert.ok(queued && third);
+    await Promise.all([queued, third]);
+    assert.equal(calls, priorCalls + 2, "a save during cleanup must join the queued scan");
+    assert.equal(updates, 4, "the queued command waits for the newest version");
+  } finally {
+    loader._load = originalLoad;
+    for (const [key, previous] of previousModules) {
+      if (previous) require.cache[key] = previous;
+      else delete require.cache[key];
+    }
+    if (oldMode === undefined) delete process.env.FACTORY_LIVE_AUTO;
+    else process.env.FACTORY_LIVE_AUTO = oldMode;
+    await fs.rm(project, { recursive: true, force: true });
+  }
+});
+
 test("trusted local Live markers open, reuse and explicitly reopen the editor panel", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "factoryline-editor-live-"));
   const directory = path.join(root, ".factory", "live-" + "a".repeat(24));

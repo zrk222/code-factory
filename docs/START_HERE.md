@@ -140,6 +140,16 @@ The standalone wheels are local builds. They do not install a scan engine.
 
 Choose a scope for each run. Both profiles keep repository policy in force.
 
+In the Live header, choose **Solo** or **Team**, then **Copy check**.
+Paste the command into a terminal at the repository root to run it.
+Switching profiles only changes the command you copy.
+
+If the buttons are missing, run `factory --version` in your editor's terminal.
+The header requires 0.56.8 or newer. If the editor finds an older installation,
+point it to the updated CLI and reopen the terminal. From the repository root,
+run `factory-live --root . --attach` and open the URL it prints. An older tab
+can still show the previous build.
+
 | When | Command | What it checks |
 | --- | --- | --- |
 | Before a commit | `factory check --solo` | Checks only the files you staged, offline. Add `--explain` for detail. |
