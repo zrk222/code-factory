@@ -369,6 +369,21 @@ def _write_private_atomic(path: Path, body: str) -> None:
         raise
 
 
+def _ensure_redteam_dir_ignore(ws: Path, out_dir: Path) -> None:
+    """Keep .factory/redteam/ reports ignored even when .factory/.gitignore is tracked."""
+    ignore = out_dir / ".gitignore"
+    if ignore.is_symlink():
+        raise OSError("refusing to write .factory/redteam/.gitignore through a symlink")
+    if not ignore.exists():
+        _write_private_atomic(ignore, "*\n")
+    if rb._in_git(ws):
+        probe = ".factory/redteam/deep-scan-probe.json"
+        if rb._wire_git(ws, "check-ignore", "-q", "--", probe).returncode != 0:
+            raise OSError(
+                "Git does not ignore .factory/redteam/; add /redteam/ to .factory/.gitignore"
+            )
+
+
 def _write_artifacts(workspace: Path, result: dict) -> None:
     """Write the JSON + SARIF artifacts for a saved deep scan safely."""
     try:
@@ -381,6 +396,7 @@ def _write_artifacts(workspace: Path, result: dict) -> None:
         out_dir.mkdir(parents=True, exist_ok=True)
         if out_dir.resolve().parent != fac_dir.resolve():
             raise OSError("deep-scan artifact directory escapes .factory")
+        _ensure_redteam_dir_ignore(ws, out_dir)
         stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
         json_path = out_dir / f"deep-scan-{stamp}.json"
         sarif_path = out_dir / f"deep-scan-{stamp}.sarif"
@@ -390,7 +406,7 @@ def _write_artifacts(workspace: Path, result: dict) -> None:
             "json": json_path.relative_to(ws).as_posix(),
             "sarif": sarif_path.relative_to(ws).as_posix(),
         }
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         result["artifacts"] = {"error": str(exc)[:160]}
 
 

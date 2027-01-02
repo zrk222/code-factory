@@ -422,3 +422,35 @@ def test_offline_jwt_profile_env_file_scrubbing_and_bridge_scope(
     assert all(name != "engage_create" for name, _ in calls)
     saved_text = (tmp_path / out["artifacts"]["json"]).read_text(encoding="utf-8")
     assert jwt not in saved_text
+
+
+def test_deep_scan_save_stays_ignored_when_factory_gitignore_is_committed(tmp_path):
+    import subprocess
+
+    from factoryline.repo_coordination import _check_dirty
+
+    git = ["git", "-C", str(tmp_path)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "config", "user.email", "t@example.com"], check=True)
+    subprocess.run([*git, "config", "user.name", "Test"], check=True)
+    (tmp_path / ".factory").mkdir()
+    committed_ignore = tmp_path / ".factory" / ".gitignore"
+    committed_ignore.write_text("/setup-state.json\n", encoding="utf-8")
+    subprocess.run([*git, "add", ".factory/.gitignore"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "commit repo ignore"], check=True)
+
+    result = {"state": "passed", "sarif": {"version": "2.1.0", "runs": []}}
+    ds._write_artifacts(tmp_path, result)
+    assert "json" in result["artifacts"] and "sarif" in result["artifacts"]
+    assert committed_ignore.read_text(encoding="utf-8") == "/setup-state.json\n"
+    json_rel = result["artifacts"]["json"]
+    sarif_rel = result["artifacts"]["sarif"]
+    for rel in (json_rel, sarif_rel, ".factory/redteam/.gitignore"):
+        subprocess.run([*git, "check-ignore", "-q", "--", rel], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    assert not subprocess.check_output([*git, "ls-files", "--", ".factory/redteam"])
+    assert not subprocess.check_output([*git, "status", "--porcelain"]).strip()
+    assert (
+        _check_dirty(lambda *args: subprocess.check_output([*git, *args]), False)
+        is False
+    )
