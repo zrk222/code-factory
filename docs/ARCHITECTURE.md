@@ -41,7 +41,7 @@ capability-specific document.
 | Constructor binding and identity effects | [constructor bindings](../factoryline/credential_role_constructor_provider.py), [identity effects](../factoryline/credential_role_identity_effects.py) |
 
 The architecture gate caps the core at 133 modules, function-local imports
-at 3,033 and the largest strongly connected component at 25 modules. Native source-audit
+at 3,032 and the largest strongly connected component at 25 modules. Native source-audit
 consumers use the source-evidence implementation directly. Generic graph lineage
 verification uses [graph_lineage.py](../factoryline/graph_lineage.py). The
 verified mission ledger exporter remains in

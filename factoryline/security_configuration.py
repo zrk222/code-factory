@@ -70,7 +70,10 @@ def _literal_bool(node):
 
 def yaml_safe_loader(call, aliases):
     """Credit only an unmutated canonical safe loader in an exact argument slot."""
-    from .security_effect_audit import yaml_load_call_signature
+    from .semantic_credential_sensor import (
+        yaml_load_call_signature,
+        yaml_loader_provider_uncertain,
+    )
 
     if not yaml_load_call_signature(call):
         return False
@@ -89,8 +92,6 @@ def yaml_safe_loader(call, aliases):
         "yaml.cyaml.CBaseLoader",
     }:
         return False
-    from .semantic_credential_sensor import yaml_loader_provider_uncertain
-
     module = _security_module_scope(getattr(call, "_security_lexical_scope", None))
     if module is None:
         return False

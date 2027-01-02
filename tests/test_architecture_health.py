@@ -1525,7 +1525,7 @@ def test_import_coupling_oversized_guard_changelog_and_precommit_hooks(tmp_path)
     # A regression from D to F must not look like an improvement.
     assert report["counts"]["D"] + report["counts"]["F"] <= 60
     assert coupling["module_count"] > 100
-    assert 0 < coupling["function_local_imports"] <= 3033
+    assert 0 < coupling["function_local_imports"] <= 3032
     assert 1 <= coupling["largest_import_cycle"] <= 25
 
     big = tmp_path / "scratch.json"
@@ -1881,7 +1881,7 @@ def test_function_local_imports_cannot_grow(tmp_path):
     policy = Path(__file__).resolve().parents[1] / "architecture-policy.json"
     budgets = json.loads(policy.read_bytes())["budgets"]
     limit = budgets["max_function_local_imports"]
-    assert limit == 3033
+    assert limit == 3032
     for value, codes in (
         (limit, []),
         (limit + 1, ["E_ARCH_FUNCTION_LOCAL_IMPORTS_GROWTH"]),

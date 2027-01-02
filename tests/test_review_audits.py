@@ -13571,7 +13571,7 @@ def test_protocol_observation_scanner_reuses_only_invocation_local_facts(
 ):
     import ast
 
-    from factoryline import context_protocol_audit as protocol
+    from factoryline import context_efficiency as protocol
     from factoryline import review_audits as audit
 
     model = _protocol_integration_workspace(tmp_path)
@@ -18290,10 +18290,12 @@ def test_callback_context_reads_only_imported_workspace_trees(tmp_path, monkeypa
     index = ByPath({source: (object(), "stamp"), outside: (object(), "other")})
     seen = []
 
-    def observe(imports, trees, summaries):
+    def observe(imports, trees, summaries, *, audit):
+        assert audit is backend
         seen.append((imports, trees))
         return {}
 
+    backend = object()
     monkeypatch.setattr(oracle, "source_callback_invokers", observe)
     empty = {"callback_invokers": {}, "_callback_source_trees": {}}
     assert oracle.source_callback_snapshot_context({}, tmp_path, index) == empty
@@ -18303,7 +18305,10 @@ def test_callback_context_reads_only_imported_workspace_trees(tmp_path, monkeypa
         "escape": ("../outside.py", "Other"),
         "absent": ("missing.py", "Unknown"),
     }
-    assert oracle.source_callback_snapshot_context(imports, tmp_path, index) == empty
+    result = oracle.source_callback_snapshot_context(
+        imports, tmp_path, index, audit=backend
+    )
+    assert result == empty
     assert seen[-1] == (
         {"app": (source, "App"), "alias": (source, "App")},
         {source: index[source][0]},
