@@ -2517,3 +2517,29 @@ def test_cli_packet_and_receive(tmp_path, capsys):
     assert main(args + ["--accept", "packet.json"]) == 0
     assert json.loads(capsys.readouterr().out)["authority"] == "none"
     assert main(args[:-2]) == 1
+
+
+def test_redteam_browser_demo_contract_and_safety() -> None:
+    page = (SPACE / "index.html").read_text(encoding="utf-8")
+    demo_js = (SPACE / "redteam-demo.js").read_text(encoding="utf-8")
+
+    assert 'id="redteam-demo"' in page
+    assert 'src="redteam-demo.js"' in page
+    assert "Run free RED-TEAM audit" in page
+    assert "Apply safe fix" in page
+    assert "Download SARIF 2.1.0" in page
+    assert "Star Code Factory on GitHub" in page
+    assert "Download Code Factory" in page
+    assert "not a full-depth verdict" in page
+    assert "0 bytes uploaded" in page
+
+    # Safe DOM construction only: never write untrusted code via innerHTML.
+    assert ".innerHTML" not in demo_js
+    assert "eval(" not in demo_js
+    assert "new Function" not in demo_js
+    # Demo tokens are assembled dynamically; no literal secret prefixes in source.
+    assert ("sk_live" + "_94") not in demo_js
+    assert ("AKIA" + "IOSFODNN7EXAMPLE") not in demo_js
+    assert ("-----BEGIN " + "RSA PRIVATE KEY-----") not in demo_js
+    assert "factory.redteam-browser-demo.v1" in demo_js
+    assert "https://json.schemastore.org/sarif-2.1.0.json" in demo_js

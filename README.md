@@ -8,7 +8,7 @@
 **Your tests pass. Would they catch a broken feature?**
 Two checkouts pass the same test. One charges shipping on a $60 order
 that qualifies for free delivery.
-[Find the broken checkout in your browser](https://zrk222.github.io/code-factory/playground/#first-proof) — no install or sign-in.
+[Find the broken checkout in your browser](https://zrk222.github.io/code-factory/playground/#first-proof) — or [run a free 1-click RED-TEAM security audit in your browser](https://zrk222.github.io/code-factory/deploy/huggingface/#redteam-demo) (no install, sign-in, or upload).
 
 [Start in Android Studio, VS Code or your coding assistant](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md#start-in-your-editor)
 or stage an edit in a trusted Git project and check it locally.
