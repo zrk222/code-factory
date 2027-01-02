@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import hashlib
 from copy import deepcopy
-import sys
 import builtins
 import dis
 import functools
@@ -21,8 +20,21 @@ from collections import OrderedDict
 from pathlib import Path, PurePath
 from typing import Any
 
-from . import canonical_ascii_json_compat_bytes, fast_ast_nodes
+from . import canonical_ascii_json_compat_bytes
+from .ast_leaf_audit import (
+    _ast_parent_map,
+    _async_runner_docstring,
+    _bound_names_pure,
+    _bounded_ast_nodes,
+    _is_sha256,
+    _leftmost_name,
+    _module_import_aliases_are_closed,
+    _module_import_binding_origin,
+    _require,
+    _scope_has_reflective_capability_access,
+)
 from .repo_coordination import _static_scan_cache_dir
+from .type_intent_provider_provenance import _module_has_dynamic_capability_access
 from .worker_budget import _scan_auth_key
 from .proof_reuse import (
     _merge_structural_maps as _merge_structural_maps,
@@ -38,114 +50,8 @@ _PROTOCOL_EXTERNAL_BINDINGS = frozenset(
 )
 
 
-def protocol_call_context(
-    root,
-    files,
-    snapshots,
-    *,
-    source_hashes=None,
-    max_nodes=None,
-    python_profile=None,
-    import_resolver=None,
-    eligible=None,
-):
-    """Describe captured repr dispatch; never grant an assertion or suppress a finding."""
-    from .context_efficiency import MAX_AST_NODES
-    from . import review_audits as audit
-
-    limit = MAX_AST_NODES if max_nodes is None else max_nodes
-    if (
-        not isinstance(limit, int)
-        or not 1 <= limit <= MAX_AST_NODES
-        or len(snapshots) > 460
-    ):
-        return {}
-    profile = (
-        python_profile
-        if python_profile is not None
-        else {
-            "implementation": sys.implementation.name,
-            "version": ".".join(map(str, sys.version_info[:3])),
-        }
-    )
-    state = {
-        "root": root,
-        "snapshots": snapshots,
-        "eligible": {p.resolve(): p for p in files} if eligible is None else eligible,
-        "import_resolver": audit._oracle_imports
-        if import_resolver is None
-        else import_resolver,
-        "records": {},
-        "scope_bindings": {},
-        "limit": limit,
-        "hashes": source_hashes,
-        "profile": profile,
-        "audit": audit,
-    }
-    result = {}
-    for path in snapshots:
-        relative = path.relative_to(root).as_posix()
-        summary = _protocol_context_for_snapshot(path, state)
-        if summary is not None:
-            result[relative] = summary
-    return result
-
-
-def _protocol_test_summaries(path, test, direct_calls, has_repr, state):
-    if not has_repr and not direct_calls:
-        return []
-    test_nodes = fast_ast_nodes(test)
-    state["active_test_nodes"] = (
-        test,
-        test_nodes,
-        any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in test_nodes),
-    )
-    direct_set = set(direct_calls)
-    out = []
-    for call in test_nodes if has_repr else direct_calls:
-        if not isinstance(call, ast.Call):
-            continue
-        if isinstance(call.func, ast.Name) and call.func.id == "repr":
-            summary = _protocol_call_summary(path, test, call, state)
-        elif call in direct_set:
-            summary = _protocol_demand_summary(path, test, call, state)
-        else:
-            continue
-        if summary is not None:
-            out.append(summary)
-    return out
-
-
-def _protocol_context_for_snapshot(path, state):
-    try:
-        record = _protocol_source_record(path, state)
-    except ValueError as exc:
-        return dict(schema="factory.protocol-context.v1", summaries=[], gaps=[str(exc)])
-    if not (tests := record["tests"]):
-        return None
-    has_repr = any(
-        isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "repr"
-        for n in record["nodes"]
-    )
-    summaries = []
-    for test in tests:
-        direct_calls = [
-            s.value
-            for s in test.body
-            if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
-        ]
-        summaries.extend(
-            _protocol_test_summaries(path, test, direct_calls, has_repr, state)
-        )
-    if not summaries:
-        return None
-    return dict(schema="factory.protocol-context.v1", summaries=summaries, gaps=[])
-
-
 def _protocol_source_record(path, state):
     """Reuse producer trees and the established import resolver without another parser."""
-    from .context_efficiency import _bounded_ast_nodes, _is_sha256, _require
-
     if path in state["records"]:
         return state["records"][path]
     tree = state["snapshots"].get(path)
@@ -188,8 +94,6 @@ def _protocol_source_record(path, state):
 
 
 def _protocol_parents(record):
-    from .context_efficiency import _ast_parent_map
-
     if "parents" not in record:
         record["parents"] = _ast_parent_map(record["nodes"])
     return record["parents"]
@@ -339,8 +243,6 @@ def _protocol_preceding_statement(statement):
 
 def _protocol_class_reference(expression, path, scope, state, depth=0):
     """Resolve only direct captured imports, class declarations and dotted members."""
-    from .context_efficiency import _require
-
     _require(not depth >= 16, "REFERENCE_DEPTH_LIMIT")
     if isinstance(expression, ast.Attribute):
         parent = _protocol_class_reference(
@@ -362,8 +264,6 @@ def _protocol_class_reference(expression, path, scope, state, depth=0):
 
 
 def _protocol_class_name(name, path, scope, state, visited=()):
-    from .context_efficiency import _require
-
     if (path, name) in visited or len(visited) >= 16:
         raise ValueError("IMPORT_REFERENCE_CYCLE_OR_DEPTH_LIMIT")
     visited = (*visited, (path, name))
@@ -398,8 +298,6 @@ def _protocol_class_name(name, path, scope, state, visited=()):
 
 
 def _protocol_class_chain(target, state):
-    from .context_efficiency import _require
-
     chain, assumptions, visited = [], [], set()
     while (
         isinstance(target, tuple)
@@ -436,8 +334,6 @@ def _protocol_class_chain(target, state):
 
 
 def _protocol_class_shape(cls):
-    from .context_efficiency import _require, _scope_has_reflective_capability_access
-
     constructors = [n for n in cls.body if "__init__" in _protocol_class_bound_names(n)]
     if any(not isinstance(n, ast.FunctionDef) for n in constructors):
         raise ValueError("CONSTRUCTOR_BINDING_UNRESOLVED")
@@ -478,8 +374,6 @@ def _protocol_repr_method(chain, name="__repr__"):
 
 
 def _protocol_validate_repr_method(path, method, state):
-    from .context_efficiency import _async_runner_docstring
-
     decorators = [
         _protocol_identity_decorator(item, path, state)
         for item in method.decorator_list
@@ -507,9 +401,7 @@ def _protocol_validate_repr_method(path, method, state):
 
 
 def _protocol_class_bound_names(node):
-    from . import review_audits as audit
-
-    return audit._bound_names(node)
+    return _bound_names_pure(node)
 
 
 def _protocol_executed_nodes(tree, test, state):
@@ -536,8 +428,6 @@ def _protocol_effect_nodes(body):
 
 
 def _protocol_dependencies_closed(path, test, chain, state):
-    from .context_efficiency import _module_has_dynamic_capability_access
-
     targets = {(p, id(cls)) for p, cls in chain}
     paths = {p for p, _ in chain} | {path}
     for source in sorted(paths):
@@ -635,8 +525,6 @@ def _protocol_reference_use_closed(node, parent):
 
 
 def _protocol_constructor_receiver_safe(method):
-    from .context_efficiency import _ast_parent_map, _require
-
     _require(method.args.args, "CONSTRUCTOR_RECEIVER_UNKNOWN")
     receiver = method.args.args[0].arg
     nodes = list(ast.walk(method))
@@ -674,8 +562,6 @@ def _protocol_builtin_repr_closed(path, nodes, state):
 
 
 def _protocol_builtin_unshadowed(path, test, state, name="repr"):
-    from .context_efficiency import _scope_has_reflective_capability_access
-
     audit = state["audit"]
     if audit._scope_binds_name(test, name) or name in audit._scope_parameters(test):
         raise ValueError("BUILTIN_SHADOWED")
@@ -689,8 +575,6 @@ def _protocol_builtin_unshadowed(path, test, state, name="repr"):
 
 
 def _protocol_local_class(name, scope, state):
-    from .context_efficiency import _require
-
     if scope is None:
         return None
     audit = state["audit"]
@@ -707,8 +591,6 @@ def _protocol_local_class(name, scope, state):
 def _protocol_constructor_bindings_closed(
     path, cls, targets, paths, state, functions=()
 ):
-    from .context_efficiency import _scope_has_reflective_capability_access
-
     pending = [
         (path, n)
         for n in cls.body
@@ -737,8 +619,6 @@ def _protocol_constructor_bindings_closed(
 
 
 def _protocol_constructor_callee(call, path, scope, state):
-    from .context_efficiency import _leftmost_name
-
     audit = state["audit"]
     module = _protocol_source_record(path, state)["tree"]
     if isinstance(call.func, ast.Name) and call.func.id == "super":
@@ -790,42 +670,7 @@ def _protocol_constructor_callee(call, path, scope, state):
     raise ValueError("CONSTRUCTOR_CALLEE_EFFECT_UNKNOWN")
 
 
-def protocol_call_helpers():
-    """Bind the producer, deterministic local helper inventory, and inventory code."""
-    from .context_efficiency import _capability_reflection_names, _require
-    from .review_integrity import source_binding_helpers
-    from .context_efficiency import protocol_call_context
-    from . import test_oracle_misuse as oracle
-
-    helpers = tuple(
-        fn
-        for name, fn in sorted(globals().items())
-        if name.startswith("_protocol_") and callable(fn)
-    )
-    return (
-        protocol_call_context,
-        protocol_call_helpers,
-        _capability_reflection_names,
-        _require,
-        *helpers,
-        *(
-            getattr(oracle, name)
-            for name in (
-                "_protocol_chain_bindings",
-                "_protocol_demand_summary",
-                "_protocol_demand_target",
-                "_protocol_demand_visit",
-                "_protocol_fresh_list_append",
-                "_protocol_receiver_transfer",
-            )
-        ),
-        *source_binding_helpers(),
-    )
-
-
 def _protocol_active_binding(name, path, state):
-    from .context_efficiency import _require
-
     record = _protocol_source_record(path, state)
     tree = record["tree"]
     bound = set(_protocol_scope_bindings(tree, state).get(name, ()))
@@ -872,8 +717,6 @@ def _protocol_profile_truth(test, record, state):
 
 
 def _protocol_identity_decorator(expression, path, state, transfer=False, call=None):
-    from .context_efficiency import _async_runner_docstring, _require
-
     target = _protocol_class_reference(expression, path, None, state)
     if (
         not isinstance(target, tuple)
@@ -995,31 +838,8 @@ def _protocol_annotate_finding(finding, node, context):
     return finding
 
 
-def _protocol_demand_summary(path, test, call, state):
-    """Delegate iteration-demand analysis to the canonical oracle owner."""
-    from .test_oracle_misuse import _protocol_demand_summary as analyze
-
-    return analyze(path, test, call, state)
-
-
-def _protocol_demand_visit(call, path, scope, summary, state):
-    """Delegate iteration-demand analysis to the canonical oracle owner."""
-    from .test_oracle_misuse import _protocol_demand_visit as analyze
-
-    return analyze(call, path, scope, summary, state)
-
-
-def _protocol_demand_target(expression, path, scope, state):
-    """Delegate iteration-demand analysis to the canonical oracle owner."""
-    from .test_oracle_misuse import _protocol_demand_target as analyze
-
-    return analyze(expression, path, scope, state)
-
-
 def _protocol_reachable_call(path, test, call, state, parameters=False):
     """Require a direct synchronous call; return its preceding statements."""
-    from .context_efficiency import _require
-
     active = state.get("active_test_nodes")
     has_yield = (
         active[2]
@@ -1046,8 +866,6 @@ def _protocol_reachable_call(path, test, call, state, parameters=False):
 
 def _protocol_parameter_decorator(decorator, path, test, state):
     """Support only literal ordinary parametrization, with an intact pytest API."""
-    from .context_efficiency import _leftmost_name, _module_import_binding_origin
-
     match decorator:
         case ast.Call(
             func=func,
@@ -1073,15 +891,13 @@ def _protocol_parameter_decorator(decorator, path, test, state):
 
 def _protocol_pytest_closed(record, test, state, api):
     """Share the import proof only inside this source record. Effects vary by test."""
-    from .context_efficiency import (
-        _module_has_dynamic_capability_access,
-        _module_import_aliases_are_closed,
-    )
-
     tree = record["tree"]
     module_checks = record.setdefault("pytest_closed", {})
     if api not in module_checks:
-        module_checks[api] = _module_import_aliases_are_closed(
+        closed_check = state.get(
+            "import_aliases_closed", _module_import_aliases_are_closed
+        )
+        module_checks[api] = closed_check(
             tree,
             "pytest",
             state["audit"],
@@ -1102,24 +918,116 @@ def _protocol_pytest_closed(record, test, state, api):
 
 
 def _protocol_fresh_list_append(call, scope, chain=()):
-    """Delegate iteration-demand analysis to the canonical oracle owner."""
-    from .test_oracle_misuse import _protocol_fresh_list_append as analyze
-
-    return analyze(call, scope, chain)
+    """A literal list's append stores one object without invoking its hooks."""
+    match call:
+        case ast.Call(
+            func=ast.Attribute(
+                value=ast.Attribute(value=ast.Name(id=receiver), attr=field),
+                attr="append",
+            ),
+            args=[_],
+            keywords=[],
+        ):
+            if not scope.args.args or (
+                not chain and receiver != scope.args.args[0].arg
+            ):
+                return False
+            if chain:
+                scope = _protocol_repr_method(chain, "__init__")[1]
+                receiver = scope.args.args[0].arg
+            fields = [
+                n
+                for n in ast.walk(scope)
+                if isinstance(n, ast.Attribute)
+                and isinstance(n.value, ast.Name)
+                and (n.value.id == receiver)
+                and (n.attr == field)
+                and isinstance(n.ctx, (ast.Store, ast.Del))
+            ]
+            if len(fields) == 1:
+                target = fields[0]
+                parent = _ast_parent_map(ast.walk(scope)).get(id(target))
+                return (
+                    isinstance(parent, ast.Assign)
+                    and parent in scope.body
+                    and (parent.targets == [target])
+                    and isinstance(parent.value, ast.List)
+                    and (not parent.value.elts)
+                    and (field not in _protocol_chain_bindings(chain))
+                    and (bool(chain) or parent.lineno < call.lineno)
+                )
+    return False
 
 
 def _protocol_receiver_transfer(function, chain, state, local=None):
-    """Delegate iteration-demand analysis to the canonical oracle owner."""
-    from .test_oracle_misuse import _protocol_receiver_transfer as analyze
-
-    return analyze(function, chain, state, local)
+    receiver = local[0] if local else state["transfer_receiver"]
+    dependencies = state["constructor_effect_dependencies"]
+    nodes = [
+        n for statement in function.body for n in state["audit"]._body_nodes(statement)
+    ]
+    safe = set(local[1]) if local else {function.body[-1].value}
+    for call in (n for n in nodes if isinstance(n, ast.Call)):
+        if local and (call.func is local[2] or call is local[3]):
+            safe.add(local[2].value)
+            state.setdefault("receiver_safe_calls", set()).add(call)
+            continue
+        if (
+            _protocol_fresh_list_append(call, function, chain)
+            and _leftmost_name(call.func).id == receiver
+        ):
+            safe.add(call.func.value.value)
+        elif (
+            isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and (call.func.value.id == receiver)
+        ):
+            path, method = _protocol_repr_method(chain, call.func.attr)
+            _require(
+                not method.decorator_list and (not call.args) and (not call.keywords),
+                "RECEIVER_METHOD_EFFECT_UNKNOWN",
+            )
+            _protocol_constructor_receiver_safe(method)
+            _require(
+                all(
+                    (
+                        isinstance(s, ast.Assign) and _protocol_preceding_statement(s)
+                        for s in method.body
+                    )
+                ),
+                "RECEIVER_METHOD_EFFECT_UNKNOWN",
+            )
+            fields = {n.attr for n in ast.walk(method) if isinstance(n, ast.Attribute)}
+            bound = _protocol_chain_bindings(chain)
+            _require(
+                not fields.intersection(bound)
+                and (not any((f.startswith("__") for f in fields))),
+                "RECEIVER_METHOD_DISPATCH_MUTATION",
+            )
+            dependencies.append(
+                _protocol_dependency(path, method, "receiver_effect", state)
+            )
+            safe.add(call.func.value)
+        else:
+            continue
+        state.setdefault("receiver_safe_calls", set()).add(call)
+    _protocol_constructor_bindings_closed(
+        chain[0][0],
+        chain[0][1],
+        {(p, id(c)) for p, c in chain},
+        {p for p, _ in chain},
+        state,
+        functions=[(state["transfer_source"], function)],
+    )
+    _require(
+        all((n in safe for n in nodes if isinstance(n, ast.Name) and n.id == receiver)),
+        "IDENTITY_RETURN_RECEIVER_ESCAPE_OR_MUTATION",
+    )
 
 
 def _protocol_chain_bindings(chain):
-    """Delegate iteration-demand analysis to the canonical oracle owner."""
-    from .test_oracle_misuse import _protocol_chain_bindings as analyze
-
-    return analyze(chain)
+    return set().union(
+        *(_protocol_class_bound_names(n) for _, cls in chain for n in cls.body)
+    )
 
 
 # --- Cross-process tamper-evident project context cache ---

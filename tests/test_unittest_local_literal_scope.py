@@ -448,6 +448,24 @@ def captured_scope(tmp_path, source, filename="test_scope.py"):
     return index, path, assignment
 
 
+def test_protocol_call_helpers_bundle_preserves_producer_and_inventory():
+    from factoryline.context_efficiency import (
+        protocol_call_context,
+        protocol_call_helpers,
+    )
+    from factoryline.protocol_demand_audit import (
+        _protocol_demand_visit,
+        _protocol_test_summaries,
+        protocol_call_helpers_bundle,
+    )
+
+    bundle = protocol_call_helpers_bundle(protocol_call_context)
+    assert bundle[:2] == (protocol_call_context, protocol_call_helpers_bundle)
+    assert _protocol_demand_visit in bundle
+    assert _protocol_test_summaries in bundle
+    assert protocol_call_helpers() == (protocol_call_helpers, *bundle)
+
+
 def test_proof_inventory_binds_exact_scanner_consumers():
     from factoryline import (
         audit_log_flow,
@@ -469,7 +487,9 @@ def test_proof_inventory_binds_exact_scanner_consumers():
 
     argument_helpers = argument_role_proof_helpers()
     program_helpers = xonsh_program_role_helpers()
-    assert audit_log_flow.captured_log_field_text_closed in argument_helpers
+    assert captured_operand_audit.captured_log_field_text_closed in argument_helpers
+    assert audit_log_flow._LogReader._flow in argument_helpers
+    assert audit_log_flow._LogReader._unsafe in argument_helpers
     assert captured_operand_audit.cookie_name_trace in argument_helpers
     assert captured_operand_audit.captured_command_operand_proof in argument_helpers
     assert (

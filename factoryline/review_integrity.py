@@ -5,8 +5,9 @@ from concurrent.futures import CancelledError, wait
 from multiprocessing import Pipe
 from threading import Event
 from time import monotonic
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
+from types import SimpleNamespace
 from . import runtime_audit_stateful as worker_state
 from .runtime_audit_stateful import (
     _database_utf8,
@@ -21,12 +22,12 @@ from .runtime_audit_stateful import (
     _cacheable_replica,
 )
 
+import ast
 import hashlib
-import sys
 import io
 import re
-import ast
-from contextlib import nullcontext
+import sys
+import tokenize
 from . import import_context
 from .import_context import (
     record_sql_parameter_call,
@@ -51,9 +52,9 @@ from .import_context import (
     encode_structural_context as encode_structural_context,
     decode_structural_context as decode_structural_context,
 )
-import tokenize
 from collections.abc import Mapping
 from .runtime_audit_integrity import (
+    RuntimeAuditError,
     assigned_sync_function_call as assigned_sync_function_call,
     test_execution_findings as test_execution_findings,
     native_test_probe as native_test_probe,
@@ -70,15 +71,16 @@ from .runtime_audit_integrity import (
 )
 from pathlib import Path
 from typing import Any
-from .runtime_audit_common import RuntimeAuditError
 from .release_route_integrity import (
     verify_intent_diff as verify_intent_diff,
     verify_policy_pack as verify_policy_pack,
     verify_receipt_freshness as verify_receipt_freshness,
 )
 from .source_provenance import NativeOraclePayload as NativeOraclePayload
-from . import _source_binding_helpers as _package_source_binding_helpers
-from . import _fresh_tree_index
+from . import (
+    _fresh_tree_index,
+    _source_binding_helpers as _package_source_binding_helpers,
+)
 from .security_effect_audit import (
     TLS_VERIFY_PROVIDERS as _TLS_VERIFY_PROVIDERS,
     flow_taints,
@@ -103,6 +105,7 @@ from .finite_capture import (
     _security_merge_structural_states as _security_merge_structural_states,
     _security_structural_expression as _security_structural_expression,
     _security_store_structural_targets as _security_store_structural_targets,
+    security_literal_branch_blocks,
 )
 
 from .captured_security_audit import (
@@ -116,20 +119,47 @@ from .captured_security_audit import (
 )
 from . import audit_action_refs
 from .audit_action_refs import _with_captured_operand_proof
-from .finite_capture import security_literal_branch_blocks
 from .primitive_observation_binding import (
     bind_fixed_program_workspace as bind_workspace,
-)
-from .primitive_observation_binding import closed_declaration_binding
-from .primitive_observation_binding import finite_eval_binding
-from .primitive_observation_binding import fixed_primitive_binding
-from .primitive_observation_binding import fixed_program_builtin_identity
-from .primitive_observation_binding import fixed_program_witness as witness
-from .primitive_observation_binding import (
+    closed_declaration_binding,
+    finite_eval_binding,
+    fixed_primitive_binding,
+    fixed_program_builtin_identity,
+    fixed_program_witness as witness,
     fixed_program_workspace_helpers as workspace_helpers,
 )
-from .source_provenance import credential_consumer_helpers as helpers
-from .source_provenance import public_symbolic_findings
+from .oracle_leaf_audit import (
+    _CALLBACK_REGISTRY_HELPERS as _CALLBACK_REGISTRY_HELPERS,
+    _awaited_virtual_bindings as _awaited_virtual_bindings,
+    _callback_registration_body as _callback_registration_body,
+    _callback_registry_context as _callback_registry_context,
+    _callback_registry_selection as _callback_registry_selection,
+    _closed_registered_callback_functions as _closed_registered_callback_functions,
+    _empty_callback_registries as _empty_callback_registries,
+    _is_docstring as _is_docstring,
+    _lexical_nodes as _lexical_nodes,
+    _reachable_scope_nodes as _reachable_scope_nodes,
+    _registered_callback_args as _registered_callback_args,
+    _registered_callback_functions as _registered_callback_functions,
+    _registry_callback_decorators_inert as _registry_callback_decorators_inert,
+    _registry_identity_lambda as _registry_identity_lambda,
+    _registry_noop_decorator as _registry_noop_decorator,
+    _registry_noop_lambda as _registry_noop_lambda,
+    _registry_swallowed_assertion as _registry_swallowed_assertion,
+    _resolve_unparsed as _resolve,
+    _test_nodes as _test_nodes,
+    _unparse_name as _name,
+    _virtual_binding_mutations as _virtual_binding_mutations,
+    _virtual_default as _virtual_default,
+    _virtual_init_bindings as _virtual_init_bindings,
+    _virtual_init_supported as _virtual_init_supported,
+    _virtual_scope_guards as _virtual_scope_guards,
+    virtual_dispatch_defaults as virtual_dispatch_defaults,
+)
+from .source_provenance import (
+    credential_consumer_helpers as helpers,
+    public_symbolic_findings,
+)
 from functools import partial
 
 _valid_source_span = valid_source_span
@@ -142,16 +172,6 @@ def source_binding_helpers():
     return tuple(dict.fromkeys(helpers))
 
 
-def _name(node: ast.AST | None) -> str:
-    return ast.unparse(node) if node is not None else ""
-
-
-def _resolve(node: ast.AST | None, aliases: dict[str, str]) -> str:
-    name = _name(node)
-    head, dot, tail = name.partition(".")
-    return aliases.get(head, head) + dot + tail
-
-
 def _oracle_checks():
     from . import test_oracle_misuse
 
@@ -160,26 +180,6 @@ def _oracle_checks():
 
 def _click_provider_escapes(module, aliases):
     return _oracle_checks()._click_provider_escapes(module, aliases)
-
-
-def _lexical_nodes(node: ast.AST):
-    from .review_audits import _body_nodes
-
-    yield node
-    for child in import_context._direct_ast_children(node):
-        yield from _body_nodes(child)
-
-
-def _reachable_scope_nodes(statements):
-    for statement in statements:
-        if isinstance(statement, ast.For):
-            yield from _reachable_scope_nodes(statement.body)
-        elif isinstance(
-            statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-        ):
-            yield statement
-        else:
-            yield from _lexical_nodes(statement)
 
 
 def _direct_vacuous_assertions(node, aliases, vacuous_check, remember):
@@ -232,7 +232,12 @@ def benchmark_configuration(root, files, read_bytes, limit):
 def oracle_configuration(root, files, typecheck_inputs, read_bytes, limit):
     """Combine bounded type-checker and benchmark configuration identities."""
     return _oracle_checks().oracle_configuration(
-        root, files, typecheck_inputs, read_bytes, limit
+        root,
+        files,
+        typecheck_inputs,
+        read_bytes,
+        limit,
+        application_profile_config=import_context.application_profile_configuration,
     )
 
 
@@ -297,251 +302,6 @@ def _callback_catches_assertion(function: ast.AST) -> bool:
             if caught & {"AssertionError", "Exception", "BaseException"}:
                 return True
     return False
-
-
-def _registered_callback_functions(functions, aliases):
-    local_names = {fn.name for fn in functions}
-    used = {
-        dec.id
-        for fn in functions
-        for dec in fn.decorator_list
-        if isinstance(dec, ast.Name)
-        and _resolve(dec, aliases) == dec.id
-        and dec.id in local_names
-    }
-    if len(used) != 1:
-        return None
-    name = next(iter(used))
-    register = [fn for fn in functions if fn.name == name]
-    callbacks = [
-        fn
-        for fn in functions
-        if len(fn.decorator_list) == 1
-        and isinstance(fn.decorator_list[0], ast.Name)
-        and fn.decorator_list[0].id == name
-    ]
-    if len(register) != 1 or not callbacks:
-        return None
-    return register[0], callbacks
-
-
-def _closed_registered_callback_functions(functions, aliases, registry):
-    """Select one local registrar by its exact append body, allowing stacked names."""
-    names = {
-        decorator.id
-        for function in functions
-        for decorator in function.decorator_list
-        if isinstance(decorator, ast.Name)
-        and _resolve(decorator, aliases) == decorator.id
-    }
-    candidates = []
-    for name in names:
-        definitions = [function for function in functions if function.name == name]
-        if len(definitions) != 1:
-            continue
-        register = definitions[0]
-        if not (
-            isinstance(register, ast.AsyncFunctionDef)
-            or isinstance(register, ast.FunctionDef)
-            and _callback_registration_body(register, registry) is not None
-        ):
-            continue
-        callbacks = [
-            function
-            for function in functions
-            if any(
-                isinstance(decorator, ast.Name) and decorator.id == name
-                for decorator in function.decorator_list
-            )
-        ]
-        if len(callbacks) == 1 and callbacks[0] is not register:
-            candidates.append((register, callbacks))
-    return candidates[0] if len(candidates) == 1 else None
-
-
-def _callback_registration_body(register, registry):
-    if isinstance(register, ast.AsyncFunctionDef) or register.decorator_list:
-        return None
-    params = [arg.arg for arg in [*register.args.posonlyargs, *register.args.args]]
-    statements = [s for s in register.body if not _is_docstring(s)]
-    if len(params) != 1 or len(statements) != 2:
-        return None
-    append, returned = statements
-    valid_append = (
-        isinstance(append, ast.Expr)
-        and isinstance(append.value, ast.Call)
-        and isinstance(append.value.func, ast.Attribute)
-        and append.value.func.attr == "append"
-        and isinstance(append.value.func.value, ast.Name)
-        and append.value.func.value.id == registry
-        and len(append.value.args) == 1
-        and isinstance(append.value.args[0], ast.Name)
-        and append.value.args[0].id == params[0]
-        and not append.value.keywords
-    )
-    valid_return = (
-        isinstance(returned, ast.Return)
-        and isinstance(returned.value, ast.Name)
-        and returned.value.id == params[0]
-    )
-    return append if valid_append and valid_return else None
-
-
-def _registry_noop_lambda(node):
-    args = node.args if isinstance(node, ast.Lambda) else None
-    return bool(
-        args
-        and len(args.args) == 1
-        and not any(
-            (
-                args.posonlyargs,
-                args.kwonlyargs,
-                args.defaults,
-                args.kw_defaults,
-                args.vararg,
-                args.kwarg,
-            )
-        )
-        and isinstance(node.body, ast.Constant)
-        and node.body.value is None
-    )
-
-
-def _registry_identity_lambda(node, parameter):
-    args = node.args if isinstance(node, ast.Lambda) else None
-    return bool(
-        args
-        and len(args.args) == 1
-        and args.args[0].arg == parameter
-        and not any(
-            (
-                args.posonlyargs,
-                args.kwonlyargs,
-                args.defaults,
-                args.kw_defaults,
-                args.vararg,
-                args.kwarg,
-            )
-        )
-        and isinstance(node.body, ast.Name)
-        and node.body.id == parameter
-    )
-
-
-def _registry_noop_decorator(function):
-    if (
-        not isinstance(function, ast.FunctionDef)
-        or function.decorator_list
-        or getattr(function, "type_params", ())
-        or not _registered_callback_args(function)
-    ):
-        return False
-    body = [statement for statement in function.body if not _is_docstring(statement)]
-    return (
-        len(body) == 1
-        and isinstance(body[0], ast.Return)
-        and _registry_noop_lambda(body[0].value)
-    )
-
-
-def _registry_callback_decorators_inert(register, callback, functions):
-    decorators = callback.decorator_list
-    if (
-        not decorators
-        or not isinstance(decorators[0], ast.Name)
-        or decorators[0].id != register.name
-    ):
-        return False
-    wrappers = [
-        function for function in functions if function not in (register, callback)
-    ]
-    extra = decorators[1:]
-    if len(wrappers) != len(extra):
-        return False
-    if not extra:
-        return True
-    if any(not isinstance(decorator, ast.Name) for decorator in extra):
-        return False
-    wrapper_names = {decorator.id for decorator in extra}
-    return (
-        len(wrapper_names) == len(extra)
-        and wrapper_names == {function.name for function in wrappers}
-        and all(_registry_noop_decorator(function) for function in wrappers)
-    )
-
-
-def _registered_callback_args(function):
-    args = function.args
-    return (
-        len(args.args) == 1
-        and not any(
-            (
-                args.posonlyargs,
-                args.kwonlyargs,
-                args.vararg,
-                args.kwarg,
-                args.defaults,
-                args.kw_defaults,
-            )
-        )
-        and args.args[0].annotation is None
-        and function.returns is None
-    )
-
-
-def _registry_swallowed_assertion(test, callback, call):
-    module = getattr(test, "_oracle_module", None)
-    provider_mutation = module is not None and any(
-        isinstance(node, ast.Call)
-        and ast.unparse(node.func).rsplit(".", 1)[-1] in {"setattr", "delattr"}
-        for node in ast.walk(module)
-    )
-    if (
-        module is None
-        or {"AssertionError", "__builtins__", "*"}
-        & (_security_scope_local_names(test) | _security_scope_local_names(module))
-        or any(
-            arg and arg.arg == "AssertionError"
-            for arg in [
-                *test.args.posonlyargs,
-                *test.args.args,
-                *test.args.kwonlyargs,
-                test.args.vararg,
-                test.args.kwarg,
-            ]
-        )
-        or provider_mutation
-        or any(
-            isinstance(node, ast.Attribute)
-            and node.attr == "AssertionError"
-            and isinstance(node.ctx, (ast.Store, ast.Del))
-            for node in ast.walk(module)
-        )
-    ):
-        return False
-    body = [stmt for stmt in callback.body if not _is_docstring(stmt)]
-    if not (len(body) == 1 and isinstance(body[0], ast.Assert) and body[0].msg is None):
-        return False
-    compare = body[0].test
-    if not (
-        isinstance(compare, ast.Compare)
-        and len(compare.ops) == 1
-        and isinstance(compare.ops[0], (ast.Eq, ast.NotEq))
-        and len(compare.comparators) == 1
-    ):
-        return False
-    if len(callback.args.args) != 1 or len(call.args) != 1 or call.keywords:
-        return False
-    left, right, actual = compare.left, compare.comparators[0], call.args[0]
-    name, literal = (left, right) if isinstance(left, ast.Name) else (right, left)
-    return (
-        isinstance(name, ast.Name)
-        and name.id == callback.args.args[0].arg
-        and isinstance(literal, ast.Constant)
-        and isinstance(actual, ast.Constant)
-        and type(literal.value) is type(actual.value)
-        and type(actual.value) in (type(None), bool, int, float, str, bytes)
-    )
 
 
 def _callback_has_live_assertion(
@@ -642,87 +402,6 @@ def _callback_registry_dispatch(test, registry, registration, register, callback
     return False
 
 
-def _empty_callback_registries(test):
-    return [
-        node
-        for node in test.body
-        if isinstance(node, ast.Assign)
-        and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Name)
-        and isinstance(node.value, ast.List)
-        and not node.value.elts
-    ]
-
-
-def _callback_registry_selection(test, functions, aliases, closed):
-    initializers = _empty_callback_registries(test)
-    if closed and not initializers:
-        return None
-    if closed:
-        sync_functions = [
-            node for node in functions if isinstance(node, ast.FunctionDef)
-        ]
-        pair = _registered_callback_functions(sync_functions, aliases)
-        if pair is None or len(pair[1]) != 1:
-            pair = _closed_registered_callback_functions(
-                functions, aliases, initializers[0].targets[0].id
-            )
-    else:
-        pair = _registered_callback_functions(
-            [node for node in functions if isinstance(node, ast.FunctionDef)], aliases
-        )
-    if pair is None:
-        return None
-    register, callbacks = pair
-    if closed:
-        initializers = [node for node in initializers if node.lineno < register.lineno]
-    valid_counts = (len(functions), len(callbacks)) in {(2, 1), (3, 1)}
-    if len(initializers) != 1 or closed and not valid_counts:
-        return None
-    initial = initializers[0]
-    if initial.lineno >= register.lineno or any(
-        register.lineno >= fn.lineno for fn in callbacks
-    ):
-        return None
-    return initial, register, callbacks
-
-
-def _callback_registry_context(test, aliases, *, closed=False, inert_kind=None):
-    if (
-        not isinstance(test, ast.FunctionDef)
-        or closed
-        and sum(1 for _ in ast.walk(test)) > 512
-    ):
-        return None
-    functions = [
-        node
-        for node in test.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    ]
-    selection = _callback_registry_selection(test, functions, aliases, closed)
-    if selection is None:
-        return None
-    initial, register, callbacks = selection
-    if closed:
-        callback = callbacks[0]
-        if (
-            register is callback
-            or register.decorator_list
-            or not callback.body
-            or not _registry_callback_decorators_inert(register, callback, functions)
-            or not _registered_callback_args(register)
-            or not _registered_callback_args(callback)
-            or inert_kind is None
-        ):
-            return None
-        state = inert_kind(test, register, initial.targets[0].id, callback, functions)
-        if state is None:
-            return None
-    else:
-        state = None
-    return initial, initial.targets[0].id, register, callbacks, functions, state
-
-
 def registered_callback_oracle(test, aliases, strong_assertion, effective_assertion):
     """Prove direct local append-registry dispatch; unsupported syntax is unproven."""
     context = _callback_registry_context(test, aliases)
@@ -744,31 +423,6 @@ def registered_callback_oracle(test, aliases, strong_assertion, effective_assert
     return _callback_registry_dispatch(
         test, registry, registration, register, callbacks
     )
-
-
-def _is_docstring(node: ast.stmt) -> bool:
-    return (
-        isinstance(node, ast.Expr)
-        and isinstance(node.value, ast.Constant)
-        and isinstance(node.value.value, str)
-    )
-
-
-_CALLBACK_REGISTRY_HELPERS = (
-    _callback_registry_context,
-    _registered_callback_args,
-    _registry_noop_lambda,
-    _registry_swallowed_assertion,
-    _callback_registration_body,
-    _registered_callback_functions,
-    _closed_registered_callback_functions,
-    _registry_identity_lambda,
-    _registry_noop_decorator,
-    _registry_callback_decorators_inert,
-    _empty_callback_registries,
-    _callback_registry_selection,
-    _is_docstring,
-)
 
 
 def _targets(stmt: ast.AST) -> list[str]:
@@ -1002,17 +656,6 @@ def flask_fixture_apps(tree: ast.AST, aliases: dict[str, str]) -> dict[str, bool
         for fn in getattr(tree, "body", ())
         if (name := _fixture_name(fn, aliases))
     }
-
-
-def _test_nodes(test: ast.AST):
-    stack = list(getattr(test, "body", ()))
-    while stack:
-        node = stack.pop()
-        yield node
-        if not isinstance(
-            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-        ):
-            stack.extend(ast.iter_child_nodes(node))
 
 
 def _source_name_aliases(
@@ -1256,151 +899,6 @@ def flask_invoked_callbacks(
         ):
             invoked.add(callbacks[0].name)
     return invoked
-
-
-def _virtual_default(value, defaults):
-    if not isinstance(value, ast.IfExp) or not isinstance(value.test, ast.Compare):
-        return None
-    test = value.test
-    if len(test.ops) != 1 or not isinstance(test.ops[0], ast.Is):
-        return None
-    if len(test.comparators) != 1 or not isinstance(test.comparators[0], ast.Constant):
-        return None
-    if test.comparators[0].value is not None or _name(test.left) not in defaults:
-        return None
-    if _name(value.orelse) != _name(test.left):
-        return None
-    name = _name(value.body)
-    return name.removeprefix("self.") if name.startswith("self.") else None
-
-
-def _virtual_init_supported(init, invoke):
-    if init is None or invoke is None:
-        return False
-    if init.decorator_list or invoke.decorator_list:
-        return False
-    if init.args.vararg or init.args.kwarg or init.args.kwonlyargs:
-        return False
-    return not any(
-        not isinstance(item, (ast.Assign, ast.AnnAssign, ast.Pass))
-        for item in init.body
-    )
-
-
-def _virtual_init_bindings(init, defaults):
-    bindings, invalid = {}, set()
-    for node in ast.walk(init):
-        if not isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Delete)):
-            continue
-        targets = (
-            node.targets
-            if isinstance(node, (ast.Assign, ast.Delete))
-            else [node.target]
-        )
-        for target in targets:
-            name = _name(target)
-            if not name.startswith("self."):
-                continue
-            if (
-                name in bindings
-                or not isinstance(node, ast.Assign)
-                or node not in init.body
-            ):
-                invalid.add(name)
-            bindings[name] = _virtual_default(getattr(node, "value", None), defaults)
-    return bindings, invalid
-
-
-def virtual_dispatch_defaults(methods, aliases, effective):
-    """Summarize an omitted-argument virtual method binding, never execute it."""
-    init, invoke = methods.get("__init__"), methods.get("__call__")
-    if not _virtual_init_supported(init, invoke):
-        return {}
-    arguments = [*init.args.posonlyargs, *init.args.args][1:]
-    defaults = {
-        item.arg
-        for item, value in zip(
-            arguments[-len(init.args.defaults) :], init.args.defaults
-        )
-        if isinstance(value, ast.Constant) and value.value is None
-    }
-    required = len(arguments) - len(init.args.defaults)
-    bindings, invalid = _virtual_init_bindings(init, defaults)
-    invalid.update(_virtual_binding_mutations(methods, bindings))
-    resolved = _awaited_virtual_bindings(
-        invoke, bindings, invalid, methods, aliases, effective
-    )
-    guards = _virtual_scope_guards(invoke)
-    return (
-        {"methods": sorted(resolved), "required_arguments": required, "guards": guards}
-        if resolved and guards is not None
-        else {}
-    )
-
-
-def _virtual_scope_guards(invoke):
-    guards = []
-    for item in invoke.body:
-        if not isinstance(item, ast.If) or not any(
-            isinstance(n, ast.Return) for n in item.body
-        ):
-            continue
-        test = item.test
-        if (
-            not isinstance(test, ast.Compare)
-            or len(test.ops) != 1
-            or not isinstance(test.ops[0], ast.NotEq)
-        ):
-            return None
-        left = test.left
-        if not isinstance(left, ast.Subscript) or not isinstance(left.value, ast.Name):
-            return None
-        if (
-            not isinstance(left.slice, ast.Constant)
-            or len(test.comparators) != 1
-            or not isinstance(test.comparators[0], ast.Constant)
-            or not isinstance(left.slice.value, str)
-            or type(test.comparators[0].value) not in (str, int, bool, type(None))
-        ):
-            return None
-        parameters = [
-            arg.arg for arg in [*invoke.args.posonlyargs, *invoke.args.args][1:]
-        ]
-        if left.value.id not in parameters:
-            return None
-        guards.append(
-            {
-                "index": parameters.index(left.value.id),
-                "parameter": left.value.id,
-                "key": left.slice.value,
-                "value": test.comparators[0].value,
-            }
-        )
-    return guards
-
-
-def _virtual_binding_mutations(methods, bindings):
-    return {
-        _name(node)
-        for name, method in methods.items()
-        if name != "__init__"
-        for node in ast.walk(method)
-        if isinstance(node, ast.Attribute)
-        and isinstance(node.ctx, (ast.Store, ast.Del))
-        and _name(node) in bindings
-    }
-
-
-def _awaited_virtual_bindings(invoke, bindings, invalid, methods, aliases, effective):
-    resolved = set()
-    for node in _test_nodes(invoke):
-        if not isinstance(node, ast.Await) or not isinstance(node.value, ast.Call):
-            continue
-        name = _name(node.value.func)
-        method = bindings.get(name)
-        if name not in invalid and method in methods and effective(node.value, aliases):
-            resolved.add(method)
-    return resolved
 
 
 _IMPLEMENTATION_PLACEHOLDERS = {
@@ -3080,7 +2578,33 @@ def _security_source_sink_findings_bound(relative, tree, nodes, aliases):
             relative, aliases, helpers, _security_scope_source_sink_findings
         )
     )
-    findings.extend(audit_log_source_findings(relative, tree, nodes, aliases))
+    s = _mod("semantic_credential_sensor")
+    findings.extend(
+        audit_log_source_findings(
+            relative,
+            tree,
+            nodes,
+            aliases,
+            SimpleNamespace(
+                audit=_mod("review_audits"),
+                django_source=_security_django_request_parameter,
+                flask_source=_security_flask_request_collection,
+                flow_bindings=_security_flow_bindings,
+                resolve=security_call_name,
+                module_scope=_security_module_scope,
+                module_names=_security_scope_local_names,
+                span_contains=_security_ast_span_contains,
+                log_evidence=_mod("credential_role_paths"),
+                bound_sink_argument=_mod("intent_quality").bound_sink_argument,
+                log_percent_slots=s.log_percent_slots,
+                log_scalar_metadata=s.log_scalar_metadata,
+                log_security_provider_stable=s.log_security_provider_stable,
+                captured_log_field_text_closed=_mod(
+                    "captured_security_audit"
+                ).captured_log_field_text_closed,
+            ),
+        )
+    )
     if any(isinstance(n, ast.Attribute) and n.attr in SQL_EXEC_METHODS for n in nodes):
         eligible = (s for s in scopes if observable is None or id(s) in observable)
         make_finding = _mod("review_audits")._security_finding

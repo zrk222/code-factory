@@ -10,6 +10,7 @@ What changes for the user? Name the regression or contract this PR addresses.
 - Counterfactual challenge or failing regression
 - Factory Passport or trace for the tested commit
 - Limits, skipped checks and unresolved findings
+- For each module extraction, show reduced coupling against the base or link matched before/after cold-start timings.
 
 <!-- For performance, link before/after receipts for the same machine, inputs and scope.
      Separate cold, warm and one-edit timings. Include the audited file count and budget.

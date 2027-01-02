@@ -1525,8 +1525,8 @@ def test_import_coupling_oversized_guard_changelog_and_precommit_hooks(tmp_path)
     # A regression from D to F must not look like an improvement.
     assert report["counts"]["D"] + report["counts"]["F"] <= 60
     assert coupling["module_count"] > 100
-    assert coupling["function_local_imports"] > 0
-    assert 1 <= coupling["largest_import_cycle"] <= 40
+    assert 0 < coupling["function_local_imports"] <= 3033
+    assert 1 <= coupling["largest_import_cycle"] <= 25
 
     big = tmp_path / "scratch.json"
     big.write_bytes(b"x" * 6_000_000)
@@ -1848,6 +1848,24 @@ def test_module_comparison_blocks_grade_trades_and_new_debt(tmp_path):
         architecture_guard.module_regressions(tmp_path / "absent", current)
 
 
+def test_module_regressions_ratchets_cycle_size_even_within_one_grade(tmp_path):
+    base, new = tmp_path / "base", tmp_path / "new"
+    for root, size in ((base, 2), (new, 3)):
+        root.mkdir()
+        for i in range(size):
+            (root / f"m{i}.py").write_text(
+                f"from . import m{(i + 1) % size}\n", encoding="utf-8"
+            )
+    current = {}
+    architecture_guard.measure_import_coupling(new, report=current)
+    assert architecture_guard.module_regressions(base, current) == [
+        "m0.cycle_size B -> B (2 -> 3)",
+        "m1.cycle_size B -> B (2 -> 3)",
+    ]
+    architecture_guard.measure_import_coupling(base, report=current)
+    assert architecture_guard.module_regressions(new, current) == []
+
+
 def test_function_local_imports_cannot_grow(tmp_path):
     base, new = tmp_path / "old", tmp_path / "new"
     for root, count in ((base, 1), (new, 2)):
@@ -1863,6 +1881,7 @@ def test_function_local_imports_cannot_grow(tmp_path):
     policy = Path(__file__).resolve().parents[1] / "architecture-policy.json"
     budgets = json.loads(policy.read_bytes())["budgets"]
     limit = budgets["max_function_local_imports"]
+    assert limit == 3033
     for value, codes in (
         (limit, []),
         (limit + 1, ["E_ARCH_FUNCTION_LOCAL_IMPORTS_GROWTH"]),
@@ -1963,7 +1982,7 @@ def test_modularity_grades_cycle_boundaries_and_incomplete_package(tmp_path):
     policy = json.loads(
         (Path(__file__).resolve().parents[1] / "architecture-policy.json").read_bytes()
     )
-    assert policy["budgets"]["max_import_cycle"] == 40
+    assert policy["budgets"]["max_import_cycle"] == 25
     for name, bounds in report["limits"].items():
         for grade, bound in bounds.items():
             sample = dict(lines=1, cycle_size=1, fan_out=0)
@@ -1982,10 +2001,12 @@ def test_modularity_grades_cycle_boundaries_and_incomplete_package(tmp_path):
             {"largest_import_cycle": size, "markdown_python_ratio": 0},
             policy["budgets"],
         )
-        assert bool(reasons) == (size > 40)
+        assert bool(reasons) == (size > 25)
 
 
-@pytest.mark.parametrize("size, blocked", [(40, False), (41, True)])
+@pytest.mark.parametrize(
+    "size, blocked", [(25, False), (26, True), (40, True), (41, True)]
+)
 def test_local_import_ring_respects_cycle_limit(tmp_path, size, blocked):
     for i in range(size):
         (tmp_path / f"m{i}.py").write_text(
