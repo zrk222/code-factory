@@ -6,6 +6,7 @@ import json
 import plistlib
 import struct
 import zipfile
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,20 @@ from appforge.preflight import (
     run_appforge_preflight_argv,
     run_store_preflight,
 )
-from appforge.preflight_binary import inspect_elf64_16kb
+from appforge.preflight_android import api_findings, build_findings
+from appforge.preflight_binary import (
+    evaluate_vitals,
+    inspect_android_artifact,
+    inspect_elf64_16kb,
+)
+from appforge.preflight_checks import (
+    check_ai_content_reporting,
+    check_apple_ai_consent,
+    check_google_play_feb_2027,
+    check_ios_privacy_manifest,
+    collect_project_files,
+    date_gated_severity,
+)
 from factoryline.appforge_quality_audit import run_store_preflight as audit_preflight
 from factoryline.architecture_health import _module_classification
 
@@ -565,3 +579,126 @@ def test_partial_vitals_does_not_erase_known_breach(tmp_path):
     assert _ids(report) == {SCORE, MEMORY}
     assert report["exit_code"] == 2
     _assert_receipt(report)
+
+
+def _handler_context(files, platform="android"):
+    return {
+        "files": files,
+        "platform": platform,
+        "rules": load_rules(),
+        "as_of": date.fromisoformat(AS_OF),
+        "unevaluated_lanes": [],
+        "artifact_path": None,
+        "vitals_json": None,
+        "category": "app",
+    }
+
+
+def test_collect_project_files_excludes_generated_and_marks_invalid_text(tmp_path):
+    _write(tmp_path / "App.swift", 'Text("Ready") // ignored')
+    _write(tmp_path / "build/App.swift", "generated")
+    _write(tmp_path / "other.log", "unrelated")
+    (tmp_path / "Broken.swift").write_bytes(b"\xff")
+    missing = []
+    files = collect_project_files(tmp_path, missing)
+    assert set(files) == {"App.swift", "Broken.swift"}
+    assert files["App.swift"].strip() == 'Text("Ready")'
+    assert missing == ["source_read"]
+
+
+def test_api_findings_unresolved_target_is_partial():
+    ctx = _handler_context({"build.gradle": "targetSdk = ext.missing"})
+    assert list(api_findings(ctx)) == []
+    assert "android_target_sdk" in ctx["unevaluated_lanes"]
+
+
+def test_build_findings_rejects_disabled_release_shrinking():
+    ctx = _handler_context(
+        {
+            "build.gradle": "release { minifyEnabled true; shrinkResources false }",
+            "rules.pro": "# -dontoptimize",
+        }
+    )
+    config = ctx["rules"]["google_play_feb_2027"]
+    findings = list(build_findings(ctx, config, dict.fromkeys(config, "BLOCKED")))
+    assert [f["rule_id"] for f in findings] == ["PLAY_DEX_R8_DISABLED_OR_WEAKENED"]
+    assert findings[0]["severity"] == "BLOCKED"
+
+
+def test_inspect_android_artifact_rejects_truncated_directory(tmp_path):
+    path = _archive(tmp_path / "app.apk", [("classes.dex", b"data")])
+    path.write_bytes(path.read_bytes()[:-10])
+    missing = []
+    findings = inspect_android_artifact(
+        path,
+        load_rules(),
+        "app",
+        page_severity="BLOCKED",
+        dex_severity="BLOCKED",
+        missing=missing,
+    )
+    assert findings == []
+    assert set(missing) == BINARY
+
+
+def test_evaluate_vitals_duplicate_fields_are_ambiguous(tmp_path):
+    path = _write(
+        tmp_path / "vitals.json", '{"dex_shrinking_score":25,"dex_shrinking_score":0}'
+    )
+    missing = []
+    findings = evaluate_vitals(
+        path,
+        load_rules(),
+        "game",
+        dex_severity="BLOCKED",
+        mem_severity="BLOCKED",
+        missing=missing,
+    )
+    assert findings == []
+    assert set(missing) == VITALS
+
+
+def test_check_apple_ai_consent_requires_each_provider():
+    ctx = _handler_context(
+        {"Chat.swift": "import OpenAI\nimport Anthropic\n" + GATE + NOTICE + REVOKE},
+        "ios",
+    )
+    findings = list(check_apple_ai_consent(ctx))
+    assert [f["rule_id"] for f in findings] == [DISCLOSURE]
+    assert "Anthropic" in findings[0]["message"]
+
+
+def test_check_ios_privacy_manifest_reports_ambiguous_targets():
+    manifest = plistlib.dumps({"NSPrivacyTracking": False})
+    ctx = _handler_context(
+        {
+            "App/PrivacyInfo.xcprivacy": manifest,
+            "Widget/PrivacyInfo.xcprivacy": manifest,
+        },
+        "ios",
+    )
+    assert list(check_ios_privacy_manifest(ctx)) == []
+    assert ctx["unevaluated_lanes"] == ["ios_manifest_target_mapping"]
+
+
+def test_date_gated_severity_includes_first_warning_day():
+    deadline = "2027-02-15"
+    assert date_gated_severity(date(2026, 12, 16), deadline, 60) == "INFO"
+    assert date_gated_severity(date(2026, 12, 17), deadline, 60) == "WARNING_UPCOMING"
+    assert date_gated_severity(date(2027, 2, 15), deadline, 60) == "BLOCKED"
+
+
+def test_check_ai_content_reporting_requires_actions_in_the_output_view():
+    ctx = _handler_context(
+        {"Chat.swift": "let reply = AIResponse()", "Settings.swift": REPORT}, "ios"
+    )
+    findings = list(check_ai_content_reporting(ctx))
+    assert [f["rule_id"] for f in findings] == ["STORE_AI_IN_APP_REPORTING_MISSING"]
+    assert findings[0]["file"] == "Chat.swift"
+
+
+def test_check_google_play_feb_2027_preserves_static_breach_with_missing_evidence():
+    ctx = _handler_context({"rules.pro": "-dontshrink"})
+    findings = list(check_google_play_feb_2027(ctx))
+    assert [f["rule_id"] for f in findings] == ["PLAY_DEX_R8_DISABLED_OR_WEAKENED"]
+    assert set(ctx["unevaluated_lanes"]) == BINARY | VITALS

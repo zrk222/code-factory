@@ -180,7 +180,7 @@
     {
       id: "RT-INJ-SHELL",
       severity: "CRIT",
-      title: "Subprocess invoked with shell=True",
+      title: "Subprocess runs through a shell",
       pattern: /\bsubprocess\.(?:run|Popen|call|check_output)\([^)]*shell\s*=\s*True/,
       maskMatch: false,
       effect: "Shell metacharacters in user input escalate directly into arbitrary command execution (RCE).",
