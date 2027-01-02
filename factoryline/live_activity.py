@@ -61,7 +61,7 @@ import tempfile
 from threading import Condition, Event, Lock, Thread
 import time
 from time import monotonic as _real_monotonic
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from . import __version__, check_exit_code, compat_sha, utc_iso as _now
 from decimal import Decimal
 
@@ -405,12 +405,13 @@ def recent_project_proofs(root: Path) -> dict[str, Any]:
         paths = nlargest(24, path.glob("first-proof-*"))
     except (OSError, ValueError):
         paths = []
-    outcomes = {}
+    outcomes: dict[str, tuple[datetime, str, bool, list[int]]] = {}
     for directory in paths:
         if (pair := _proof_outcome(directory)) is not None:
             outcomes.setdefault(pair[1], pair)
     timeline = sorted(outcomes.values())
-    days, timings = {}, []
+    days: dict[str, dict[str, Any]] = {}
+    timings: list[int] = []
     for when, _, caught, durations in timeline:
         day = when.date().isoformat()
         counts = days.setdefault(day, {"day": day, "caught": 0, "attempted": 0})
@@ -513,54 +514,17 @@ OPERATION_LIMIT = 128
 STALE_RETENTION_SECONDS = 86400
 BRIDGE_ACTIONS = frozenset(
     f"redteam-{name}"
-    for name in "wire status doctor submit jobs report call drop-zone".split()
+    for name in "wire status doctor submit jobs report call drop-zone audit-files deep-scan engage".split()
 )
-OPERATIONS = {
-    *BRIDGE_ACTIONS,
-    "adopt",
-    "verify-workers",
-    "assemble",
-    "check",
-    "controls",
-    "render-audit",
-    "build",
-    "architecture",
-    "efficiency",
-    "guard",
-    "help",
-    "version",
-    "continue",
-    "scan",
-    "deep-audit",
-    "first-proof",
-    "doctor",
-    "init",
-    "new",
-    "next",
-    "strict",
-    "validate",
-    "gate",
-    "challenge",
-    "handoff",
-    "qa",
-    "review",
-    "advance",
-    "fill",
-    "architect",
-    "compile",
-    "replay",
-    "smoke",
-    "verify",
-    "audit",
-    "critique",
-    "verify-tokens",
-    "evidence",
-    "status",
-    "demo",
-    "dossier",
-    "submission-assurance",
-    "verify-test-mutations",
-}
+OPERATIONS = set(BRIDGE_ACTIONS).union(
+    """
+adopt verify-workers assemble check controls render-audit build architecture
+efficiency guard help version continue scan deep-audit first-proof doctor
+init new next strict validate gate challenge handoff qa review advance fill
+architect compile replay smoke verify audit critique verify-tokens evidence
+status demo dossier submission-assurance verify-test-mutations
+""".split()
+)
 
 
 def _local_directory(path: Path, *, create: bool = False) -> Path:
@@ -778,7 +742,7 @@ def _file_channel(operation: str, pid: int, directory=None) -> dict | None:
         record = (directory or live_directory(Path.cwd())) / operation
         if live_record(record).get("status") != "running":
             return None
-        active = {}
+        active: dict[object, str] = {}
         Thread(target=_sample_files, args=(record, active), daemon=True).start()
         return active
     except (OSError, ValueError, RuntimeError):
@@ -1082,7 +1046,7 @@ class LiveOperation:
         order = f"{time.time_ns():020d}-{time.perf_counter_ns():016x}"
         self.path = directory / f"operation-{order}-{uuid.uuid4().hex}.json"
         self.started = time.monotonic()
-        self.state = {
+        self.state: dict[str, Any] = {
             "schema": OPERATION_SCHEMA,
             "brick": brick,
             "action": action,
@@ -3476,7 +3440,8 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
     latest_by_brick: dict[str, dict] = {}
     active_by_brick: dict[str, dict] = {}
     successes: dict[tuple, tuple[datetime, dict]] = {}
-    scoped_success, formats = {}, {}
+    scoped_success: dict[str | tuple, datetime] = {}
+    formats: dict[tuple, tuple[datetime, dict]] = {}
     for row in operations:  # Newest starts first, including concurrent retries.
         brick = row["brick"]
         if row["status"] == "running":
@@ -3833,6 +3798,38 @@ def _package_view(root, persisted_intent_view):
     }
 
 
+if TYPE_CHECKING:
+    from email.message import Message
+    from io import BufferedIOBase
+    from typing import Protocol
+
+    class _LiveAssistant(Protocol):
+        def recheck(self) -> bool: ...
+
+    class _LiveEndpoint(Protocol):
+        studio_root: Path
+        headers: Message
+        rfile: BufferedIOBase
+        close_connection: bool
+        frame_ancestors: str
+        _forbidden_actions: set[str]
+
+        def _janitor_payload(self, root: Path) -> dict[str, Any]: ...
+        def _ops_metrics(self) -> dict[str, Any]: ...
+        def _allow_live_read(self) -> bool: ...
+        def _has_valid_token(self) -> bool: ...
+        def _has_local_host(self) -> bool: ...
+        def _content_length(self) -> int | None: ...
+        def _drain_rejected_body(self, content_length: int) -> None: ...
+        def _reject_post(self, status: int, code: str, message: str) -> None: ...
+        def _json(self, status: int, value: dict[str, Any]) -> None: ...
+        def _error(self, status: int, code: str, message: str) -> None: ...
+        def send_response(self, code: int, /) -> None: ...
+        def send_header(self, keyword: str, value: str, /) -> None: ...
+        def end_headers(self) -> None: ...
+        def _stream_frames(self) -> None: ...
+
+
 class _LiveTransport:
     """Live reads and opt-in policy changes on a token-checked Studio handler."""
 
@@ -3854,7 +3851,7 @@ class _LiveTransport:
             reporting_snapshot(self.studio_root, read=self.path.endswith("/summary")),
         )
 
-    def _serve_ops_health(self) -> None:
+    def _serve_ops_health(self: _LiveEndpoint) -> None:
         if not self._allow_live_read():
             return
         t0 = _real_monotonic()
@@ -3913,7 +3910,7 @@ class _LiveTransport:
                 break
             last_gen = wait_for_live_change(last_gen, timeout=min(1.5, remaining))
 
-    def _serve_live_stream(self) -> None:
+    def _serve_live_stream(self: _LiveEndpoint) -> None:
         """Loopback token-authenticated Server-Sent Events push for instant Brick updates."""
         global _LIVE_SSE_CLIENTS
 
@@ -3947,8 +3944,8 @@ class _LiveTransport:
             with _LIVE_SSE_LOCK:
                 _LIVE_SSE_CLIENTS = max(0, _LIVE_SSE_CLIENTS - 1)
 
-    def _post_ops(self) -> None:
-        set_policy = getattr(self.assistant, "set_policy", None)
+    def _post_ops(self: _LiveEndpoint) -> None:
+        set_policy = getattr(getattr(self, "assistant", None), "set_policy", None)
         if not callable(set_policy):
             return self._reject_post(405, "READ_ONLY", "Ops controls are unavailable.")
         if not (

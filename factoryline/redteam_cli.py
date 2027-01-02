@@ -94,12 +94,12 @@ def add_parser(sub: Any) -> None:
     """Register `factory redteam wire | status | doctor | call | submit | jobs | report | drop-zone`."""
     top = sub.add_parser(
         "redteam",
-        help="defensive security verification lane (read-only, scope-safe)",
+        help="first-class defensive security verification operator (read-only, scope-safe)",
         description=(
-            "Authorized DEFENSIVE security verification for code and sites this "
-            "workspace owns: what an outsider could reach right now, plus a "
-            "ticket-ready fix per finding. Read-only and consent-scoped -- safe "
-            "against production. Evidence, not attack output."
+            "Authorized DEFENSIVE security verification operator for code and "
+            "sites this workspace owns: what an outsider could reach right now, "
+            "plus a ticket-ready fix per finding. Read-only and consent-scoped "
+            "-- safe against production. Evidence, not attack output."
         ),
     )
     cmds = top.add_subparsers(required=True, dest="redteam_cmd")

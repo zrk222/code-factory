@@ -404,7 +404,7 @@ def _python_text_shape(text: str) -> tuple[str, int] | None:
         compile(module, "<policy text>", "exec", dont_inherit=True)
     except SyntaxError as exc:
         error = ValueError("invalid Python source")
-        error.lineno = exc.lineno
+        vars(error)["lineno"] = exc.lineno
         raise error from None
     kinds = {type(node) for node in module.body}
     imports = kinds & {ast.Import, ast.ImportFrom}

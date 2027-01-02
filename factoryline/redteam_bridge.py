@@ -29,7 +29,6 @@ import re
 import subprocess
 from typing import Callable
 from urllib.parse import quote
-
 import ipaddress
 import json
 import os
@@ -38,7 +37,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from . import PRIVATE_MCP_RULES
+from . import LEGACY_PRIVATE_MCP_RULES, PRIVATE_MCP_RULES
 
 
 def _urllib_modules():
@@ -66,17 +65,18 @@ PURPOSE = "defensive security verification"
 INTENT = (
     "Authorized, read-only check of what an outsider could reach on assets this "
     "workspace owns. Findings carry a fix; treat them as evidence, not exploit "
-    "output. Consent-scoped, safe against production, advisory only."
+    "output. Consent-scoped, safe against production, first-class security operator."
 )
 
 
 #: Emitted on every payload. One key, no internals: no host path, no server
 #: source, no tool contract detail the model has to learn.
 def contract(result: dict[str, Any]) -> dict[str, Any]:
-    """Stamp the defensive purpose contract onto a payload."""
+    """Stamp the defensive first-class operator contract onto a payload."""
     if isinstance(result, dict):
         result.setdefault("purpose", PURPOSE)
         result.setdefault("intent", INTENT)
+        result.setdefault("role", "first-class-operator")
     return result
 
 
@@ -289,7 +289,9 @@ def _wiring_inputs(root, in_git):
             _require_ignored(root)
             return config
     if not (rules or b"").endswith(PRIVATE_MCP_RULES):
-        prefix = rules if rules is not None else b"/.gitignore\n"
+        prefix = (b"/.gitignore\n" if rules is None else rules).removesuffix(
+            LEGACY_PRIVATE_MCP_RULES
+        )
         if prefix and not prefix.endswith(b"\n"):
             prefix += b"\n"
         write_atomic_bytes(
@@ -369,8 +371,8 @@ RECIPE = """# RED-TEAM lane -- authorized DEFENSIVE security verification
 outsider reach on what this workspace owns, and what do we fix? Findings are
 evidence, not attack output -- the deliverable is a fix per finding, not a
 payload list. Safe against production: fetches what any browser already gets,
-never writes, fuzzes hard, brute-forces or leaves scope. Bounded and advisory;
-complements a human pentest, does not replace one.
+never writes, fuzzes hard, brute-forces or leaves scope. First-class security
+operator lane; findings are actionable gate evidence and complement a pentest.
 
 ## Contract
 - Endpoint, transport and key are already in the workspace MCP config; call

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -25,47 +26,121 @@ MAX_STDOUT_BYTES = 2_000_000
 DEFAULT_TIMEOUT_S = 30.0
 MAX_FINDINGS_RETURNED = 200
 _STATE_EXIT = {"passed": 0, "findings": 1}
+_REPARSE_ATTR = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_SAFE_ENV_KEYS = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "COMSPEC",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "HOME",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    }
+)
 
 DETAIL_UNAVAILABLE = (
-    "RED-TEAM file-audit adapter not found; set --adapter PATH, "
-    f"${ADAPTER_ENV}, or ${HOME_ENV} to the RED-TEAM repository"
+    "RED-TEAM file-audit adapter not found outside the target workspace; "
+    f"set --adapter PATH, ${ADAPTER_ENV}, or ${HOME_ENV} to an external RED-TEAM path"
 )
+
+
+def _is_link(path: Path) -> bool:
+    """True when path is a symlink, Windows reparse point, or cannot be stat'd."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & _REPARSE_ATTR
+    )
+
+
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        return path.is_relative_to(root)
+    except ValueError:
+        return False
+
+
+def _dir_or_file(path: Path) -> Path:
+    if not _is_link(path) and path.is_dir():
+        return path / ADAPTER_MODULE
+    return path
+
+
+def _absolute_env_candidate(var_name: str, *, as_home: bool = False) -> Path | None:
+    raw = os.environ.get(var_name, "").strip()
+    if not raw or "\x00" in raw:
+        return None
+    path = Path(raw)
+    if not path.is_absolute():
+        return None
+    return (path / ADAPTER_MODULE) if as_home else _dir_or_file(path)
 
 
 def _adapter_candidates(workspace: Path, adapter: str = "") -> list[Path]:
     raw = (adapter or "").strip()
     if raw:
-        p = Path(raw)
-        return [p / ADAPTER_MODULE if p.is_dir() else p]
+        if "\x00" in raw:
+            return []
+        return [_dir_or_file(Path(raw))]
     cands: list[Path] = []
-    env_adapter = os.environ.get(ADAPTER_ENV, "").strip()
-    if env_adapter:
-        p = Path(env_adapter)
-        cands.append(p / ADAPTER_MODULE if p.is_dir() else p)
-    env_home = os.environ.get(HOME_ENV, "").strip()
-    if env_home:
-        cands.append(Path(env_home) / ADAPTER_MODULE)
-    resolved = workspace.resolve()
-    for parent in (resolved, *resolved.parents):
-        cands.append(parent / "RED-TEAM" / ADAPTER_MODULE)
-        cands.append(parent / ADAPTER_MODULE)
-        # vendored layout: the deck carried inside Code Factory itself
-        cands.append(parent / "factoryline" / VENDORED_DIR / ADAPTER_MODULE)
+    env_adapter = _absolute_env_candidate(ADAPTER_ENV)
+    if env_adapter is not None:
+        cands.append(env_adapter)
+    env_home = _absolute_env_candidate(HOME_ENV, as_home=True)
+    if env_home is not None:
+        cands.append(env_home)
+    cands.append(Path(__file__).resolve().parent / VENDORED_DIR / ADAPTER_MODULE)
     try:
-        cands.append(Path.home() / "RED-TEAM" / ADAPTER_MODULE)
+        home_cand = Path.home() / "RED-TEAM" / ADAPTER_MODULE
+        if home_cand.is_absolute():
+            cands.append(home_cand)
     except (KeyError, RuntimeError):
         pass
     return cands
 
 
+def _safe_adapter_file(
+    cand: Path, ws: Path, *, check_parent_link: bool = False
+) -> Path | None:
+    """Validate an adapter path: regular non-link file outside the target workspace."""
+    try:
+        if _is_link(cand) or (check_parent_link and _is_link(cand.parent)):
+            return None
+        info = cand.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        if _is_within(cand.absolute(), ws):
+            return None
+        resolved = cand.resolve(strict=True)
+        if _is_within(resolved, ws):
+            return None
+        return resolved
+    except OSError:
+        return None
+
+
 def resolve_adapter(workspace: Path, adapter: str = "") -> Path | None:
-    """Find the RED-TEAM file-audit adapter, or None."""
-    for cand in _adapter_candidates(Path(workspace), adapter):
-        try:
-            if cand.is_file():
-                return cand.resolve()
-        except OSError:
-            continue
+    """Find a trusted external RED-TEAM file-audit adapter, or None."""
+    ws = Path(workspace).resolve()
+    auto = not (adapter or "").strip()
+    for cand in _adapter_candidates(ws, adapter):
+        safe = _safe_adapter_file(cand, ws, check_parent_link=auto)
+        if safe is not None:
+            return safe
     return None
 
 
@@ -114,8 +189,8 @@ def _adapter_command(
     sarif: bool,
     max_files: int,
 ) -> tuple[list[str], str | None]:
-    """Build the adapter argv and the stdin inventory for a file audit."""
-    cmd = [sys.executable, str(adapter_path), "audit", "--root", str(ws)]
+    """Build the isolated adapter argv and the stdin inventory for a file audit."""
+    cmd = [sys.executable, "-I", str(adapter_path), "audit", "--root", str(ws)]
     if sarif:
         cmd.append("--sarif")
     if max_files and int(max_files) > 0:
@@ -133,22 +208,33 @@ def _adapter_command(
 
 
 def _selected_paths(paths: list[str] | None) -> list[str]:
-    """Only non-blank string paths are sent to the adapter."""
-    return [str(p) for p in (paths or []) if isinstance(p, str) and p.strip()]
+    """Only non-blank, NUL-free string paths are sent to the adapter."""
+    return [
+        str(p)
+        for p in (paths or [])
+        if isinstance(p, str) and p.strip() and "\x00" not in p
+    ]
+
+
+def _safe_adapter_env() -> dict[str, str]:
+    """Minimal allowlisted environment: no secrets or Python import-path hooks."""
+    env = {k: v for k, v in os.environ.items() if k.upper() in _SAFE_ENV_KEYS}
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
 
 
 def _run_adapter(
     cmd: list[str],
-    ws: Path,
+    adapter_dir: Path,
     stdin_payload: str | None,
     timeout: float,
 ) -> tuple[Any, str | None]:
-    """Run the adapter subprocess; returns (proc, failure detail)."""
-    env = {k: v for k, v in os.environ.items() if k not in {"FACTORY_REDTEAM_KEY"}}
+    """Run the adapter subprocess outside the target workspace; returns (proc, failure detail)."""
     try:
         proc = subprocess.run(
             cmd,
-            cwd=str(ws),
+            cwd=str(adapter_dir),
             input=stdin_payload,
             capture_output=True,
             text=True,
@@ -156,7 +242,7 @@ def _run_adapter(
             errors="replace",
             shell=False,
             timeout=max(1.0, min(float(timeout or DEFAULT_TIMEOUT_S), 300.0)),
-            env=env,
+            env=_safe_adapter_env(),
         )
     except subprocess.TimeoutExpired:
         return None, "adapter timed out"
@@ -200,6 +286,7 @@ def _sarif_report(ws: Path, adapter_path: Path, data: dict) -> dict[str, Any]:
     return {
         "schema": SCHEMA,
         "state": state,
+        "role": "first-class-operator",
         "workspace": str(ws),
         "adapter": adapter_path.name,
         "findings_total": len(results),
@@ -208,17 +295,19 @@ def _sarif_report(ws: Path, adapter_path: Path, data: dict) -> dict[str, Any]:
 
 
 def _findings_report(ws: Path, adapter_path: Path, data: dict) -> dict[str, Any]:
-    """The audit packet for a findings response, with the purpose contract."""
+    """The audit packet for a findings response, with the operator contract."""
     rows = data.get("findings") or []
     state = "findings" if rows else "passed"
     return {
         "schema": SCHEMA,
         "state": state,
+        "role": "first-class-operator",
         "purpose": "defensive secret / classified-data audit",
         "intent": (
             "Local, read-only scan of the files this workspace handles for "
             "material meant to stay server-side (keys, DB URIs, treasury "
-            "config). Samples are masked; leads are advisory, not a verdict."
+            "config). Samples are masked; findings are first-class security "
+            "operator evidence."
         ),
         "workspace": str(ws),
         "adapter": adapter_path.name,
@@ -229,8 +318,9 @@ def _findings_report(ws: Path, adapter_path: Path, data: dict) -> dict[str, Any]
         "truncated": bool(data.get("truncated")),
         "limits": data.get("limits") or {},
         "authority": (
-            "Advisory classified-data leads from the RED-TEAM adapter; "
-            "not a release, compliance, or full-depth verdict."
+            "First-class RED-TEAM security operator verdict over audited "
+            "workspace files; findings require remediation or explicit "
+            "operator clearance."
         ),
     }
 
@@ -254,7 +344,7 @@ def audit_files(
     cmd, stdin_payload = _adapter_command(
         adapter_path, ws, _selected_paths(paths), sarif, max_files
     )
-    proc, failure = _run_adapter(cmd, ws, stdin_payload, timeout)
+    proc, failure = _run_adapter(cmd, adapter_path.parent, stdin_payload, timeout)
     if failure:
         return _audit_error("UNAVAILABLE", ws, failure, adapter_path.name)
     data, failure = _adapter_data(proc)

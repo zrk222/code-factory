@@ -3379,7 +3379,7 @@
             </svg>
             <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM87 20h2v32h-2z"/><path class="m-b" d="M10 16l6-4h11l-6 4zM65 16l6-4h11l-6 4z"/><path class="m-c" d="M21 16l6-4v39l-6 4zM76 16l6-4v39l-6 4z"/><path class="m-a" d="M10 16h11v39h-11zM65 16h11v39h-11z"/><path class="m-e" d="M10 22h11v5H10zM65 22h11v5H65z"/><path class="m-b" d="M43 6l19 7v14q0 16-19 25-19-9-19-25V13z"/><path class="m-d" d="M43 11l14 5v11q0 12-14 19-14-7-14-19V16z"/><path class="m-i motion" d="M31 20h24"/><circle class="m-l" cx="88" cy="18" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">RED-TEAM</span><span class="kbd">7</span></span>
-            <span class="brick-description">Security reports</span><span class="brick-state">Idle</span>
+            <span class="brick-description">Security operator</span><span class="brick-state">Idle</span>
           </button>
           <button class="report-toggle" id="report-switch" role="switch" aria-label="RED-TEAM reporting" aria-checked="false" aria-controls="report-controls" aria-describedby="report-purpose" title="Follow existing RED-TEAM reports">
             <span class="report-track" aria-hidden="true"></span><span id="brick-mode">Off</span>
@@ -3494,7 +3494,7 @@
 
     <section class="panel panel-full brief" id="bridge" aria-labelledby="bridge-title">
       <div class="panel-head">
-        <h2 id="bridge-title">RED-TEAM · 25-tool MCP security suite <span id="bridge-status" class="pill" role="status">Reporting off</span></h2>
+        <h2 id="bridge-title">RED-TEAM · First-class security operator <span id="bridge-status" class="pill" role="status">Reporting off</span></h2>
         <div class="actions">
           <button type="button" class="report-toggle" id="bridge-switch" role="switch" aria-label="Live reports" aria-checked="false" aria-controls="report-controls" aria-describedby="report-purpose">
             <span class="report-track" aria-hidden="true"></span>Live reports <strong id="report-mode">Off</strong>
@@ -3519,7 +3519,7 @@
       <p class="details" id="bridge-offer">Free basic audit and two free deep reports per agent key. Pro adds repair guidance and retests beyond the trial.</p>
       <details class="access-note"><summary>Access and privacy</summary>
         <p id="report-purpose" class="details">Configured local keys show existing jobs automatically. Monitoring starts no scan and uses no free report.</p>
-        <p class="details">The suite stays private to limit misuse. Authorized reviews only. Basic reports have limited output.</p>
+        <p class="details">The 25-tool MCP security suite stays private to limit misuse. Authorized reviews only. Basic reports have limited output.</p>
       <p class="details" id="bridge-privacy">Opens an email to rick@sudhi.app. No project data is attached.</p>
       </details>
     </section>
@@ -4238,7 +4238,8 @@
     const bridgeNames = {
         "redteam-doctor": "Service check", "redteam-wire": "Setup", "redteam-status": "Configuration",
         "redteam-submit": "Job submission", "redteam-report": "Report retrieval",
-        "redteam-jobs": "Job list", "redteam-call": "Service request", "redteam-drop-zone": "Report location"
+        "redteam-jobs": "Job list", "redteam-call": "Service request", "redteam-drop-zone": "Report location",
+        "redteam-audit-files": "File audit", "redteam-deep-scan": "Deep scan", "redteam-engage": "Engagement"
       };
     const actionName = row => row.brick === "redteam" ? bridgeNames[row.action] || "Reporting" : row.action;
     const sentence = text => text[0].toUpperCase()+text.slice(1);
@@ -4592,7 +4593,7 @@
         hsf:"Compare decision table hashes and cases tested at compile time.",
         prestige:"Review design checks, planted failures and accessibility evidence.",
         appforge:"Check build identity, device results and missing delivery steps.",
-        redteam:"Read authorized reports only. Monitoring never launches a scan."
+        redteam:"First-class security operator. Controlled by the brick 7 switch; live monitoring never starts an unauthorized scan."
       };
       if (purpose[selected]) entries.push(line("Review",purpose[selected]));
       document.getElementById("brick-detail-title").textContent = names[selected] + " activity";

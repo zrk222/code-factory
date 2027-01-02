@@ -5984,7 +5984,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 page.evaluate("clearTimeout(timer); poll()")
                 expect(reporting).to_have_attribute("data-state", expected)
                 expect(reporting).to_have_css("transform", "none")
-                expect(reporting).to_contain_text("Security reports")
+                expect(reporting).to_contain_text("Security operator")
             page.keyboard.press("2")
             expect(cards[1]).to_have_attribute("aria-pressed", "true")
             cards[0].focus()

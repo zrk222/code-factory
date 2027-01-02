@@ -718,7 +718,7 @@ def write_security_scan_receipt(root: Path, report: dict[str, Any]) -> dict[str,
     if error is not None:
         raise ValueError(f"security scan report is not sealed: {error}")
     source_bindings = _security_scan_source_bindings(report)
-    envelope = {
+    envelope: dict[str, Any] = {
         "schema": SECURITY_SCAN_RECEIPT_SCHEMA,
         "report": report,
         "source_bindings": source_bindings,
@@ -1000,7 +1000,7 @@ def _security_probe_projection(value: Any) -> dict[str, Any] | None:
 def _security_finding_projection(finding: Any) -> dict[str, Any]:
     if not isinstance(finding, dict):
         raise ValueError("security scan finding is malformed")
-    row = {}
+    row: dict[str, Any] = {}
     facts = finding.get("facts", {})
     if not isinstance(facts, dict):
         facts = {}
@@ -1172,8 +1172,8 @@ def _security_scan_receipt_report(
         return None, None, "receipt digest or schema mismatch"
     report = envelope.get("report")
     error = _security_scan_report_error(report)
-    if error is not None:
-        return None, None, error
+    if error is not None or not isinstance(report, dict):
+        return None, None, error or "report_schema_invalid"
     source_bindings = _security_scan_source_bindings(report)
     if envelope.get("source_bindings") != source_bindings:
         return None, None, "source manifest mismatch"
@@ -1202,13 +1202,12 @@ def security_scan_status(root: Path) -> dict[str, Any]:
             )
         if envelope is None:
             return _security_scan_unknown("NOT_RUN", "no receipt found")
-        claimed = envelope.get("receipt_sha256")
         report, source_bindings, error = _security_scan_receipt_report(envelope)
         if error is not None:
             return _security_scan_unknown("INVALID", error)
         assert report is not None and source_bindings is not None
         freshness = _security_scan_current_sources(workspace, report, source_bindings)
-        return _security_scan_projection(report, claimed, freshness)
+        return _security_scan_projection(report, envelope["receipt_sha256"], freshness)
     except Exception as exc:
         return _security_scan_read_error(exc)
 

@@ -6887,3 +6887,14 @@ def test_mcp_configuration_preserves_live_host_for_editor_gates(tmp_path):
     ]
     assert vscode["env"]["FACTORY_LIVE_HOST"] == "vscode"
     assert vscode["type"] == "stdio"
+
+
+def test_staged_brief_receipt_returns_the_index_hint_directly(tmp_path, monkeypatch):
+    from factoryline import agui, mcp_replay
+
+    root, check, operations = _staged_brief_fixture(tmp_path, monkeypatch)
+    panel = agui.antigravity_panel(root)
+    receipt = mcp_replay.staged_brief_receipt(root, panel, agui)
+    assert receipt == {"receipt_sha256": check["receipt_sha256"], "files": 1}
+    operations.append({"status": "running"})
+    assert mcp_replay.staged_brief_receipt(root, panel, agui) is None
