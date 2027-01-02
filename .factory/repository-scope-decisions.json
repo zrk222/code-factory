@@ -16,6 +16,14 @@
         "factoryline/appforge_quality_audit.py",
         "https://github.com/zrk222/code-factory/pull/1013"
       ]
+    },
+    {
+      "top_level_directory": "goldens",
+      "rationale": "Store reviewed Code Factory decision cases at the root path required by native Assembly and HSF. External products remain excluded.",
+      "evidence": [
+        "factoryline/contract.py#_decision_inputs",
+        "https://github.com/zrk222/code-factory/pull/1015"
+      ]
     }
   ]
 }
