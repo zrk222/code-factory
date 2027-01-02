@@ -9176,6 +9176,19 @@ def test_render_error_consistent_for_lazy_and_daily_parsers():
     assert "unknown command 'chek'" in actual and "factory check" in actual
 
 
+def test_render_error_subclass_can_delegate_to_safe_fallback():
+    from factoryline.cli_foundations import CommandParser
+
+    class FallbackParser(CommandParser):
+        def render_error(self, message):
+            return super().render_error(message)
+
+    parser = FallbackParser(prog="factory junie")
+    assert parser.render_error("private input") == (
+        "factory junie: invalid arguments. Run with --help.\n"
+    )
+
+
 def test_explicit_root_preserves_last_choice_before_terminator(tmp_path):
     from factoryline.cli_foundations import explicit_root
 

@@ -237,6 +237,14 @@ def test_project_pack_requires_confirmation_is_idempotent_and_preserves_owned_fi
     )
     assert installed["marker"] == "JUNIE_FACTORYLINE_PACK_INSTALLED"
     assert installed["state"] == "installed"
+    manifest = junie_manifest(tmp_path)
+    assert len(guidance.encode()) <= 4096
+    assert "factory junie playbook" in guidance
+    for text in (guidance, subagent):
+        assert manifest["pack_sha256"] in text
+        assert manifest["core_version"] in text
+        assert "## Unified native CF/FL audit route" not in text
+    assert "never edit files, execute shell commands" in subagent
     assert repeated["state"] == "already_current"
     assert config["mcpServers"]["code-factory"]["command"] == "factory"
     assert "factory.junie_taxonomy" in guidance
@@ -2548,6 +2556,192 @@ def test_junie_install_receipt_uses_captured_pack_during_mutation(
             == entry["sha256"]
         )
     assert junie_manifest(tmp_path)["manifest_sha256"] != receipt["manifest"]["sha256"]
+
+
+def test_junie_rejects_unbounded_review_batches(tmp_path):
+    from factoryline.junie_review import review_batches
+    from factoryline.junie_taxonomy import review_pages
+
+    for route in (review_batches, review_pages):
+        with pytest.raises(JunieReviewError, match="1 to 200"):
+            list(route(tmp_path, ["x"] * 201))
+
+
+def test_junie_signed_policy_and_waiver(tmp_path, capsys):
+    from factoryline import enterprise_receipts as e
+    from factoryline.junie_taxonomy import verify_policy
+    from datetime import datetime, timedelta, timezone
+
+    project = tmp_path / "project"
+    project.mkdir()
+    other = project / ".junie/mcp/mcp.json"
+    other.parent.mkdir(parents=True)
+    other.write_text('{"mcpServers":{"other":{"command":"demo"}}}')
+    installed = install_junie_factoryline_pack(project, PACK_CONFIRMATION)
+    identity = dict(keyid="demo", identity="owner", issuer="local")
+    keys = e.generate_key_material(out_dir=tmp_path / "keys", **identity)
+    trust = Path(keys["trust_root"])
+    registry = json.loads(trust.read_bytes())
+    target = tmp_path / "policy.json"
+    args = [
+        "junie",
+        "status",
+        "--drift",
+        "--root",
+        str(project),
+        "--json",
+        "--scope",
+        ".",
+        "--policy",
+        str(target),
+        "--trust-root",
+        str(trust),
+    ]
+    now = datetime.now(timezone.utc)
+    past = (now - timedelta(hours=1)).isoformat()
+    future = (now + timedelta(hours=1)).isoformat()
+    payload = dict(
+        schema="factory.enterprise-junie-policy.v1",
+        manifest_sha256=installed["manifest"]["sha256"],
+        author="writer",
+        reviewer="peer",
+        approver="owner",
+        risk="L3",
+        scope=".",
+        issued_at=past,
+        expires_at=future,
+        waiver=dict(
+            ticket_id="demo", compensating_control="manual follow-up", expires_at=future
+        ),
+    )
+
+    def write(**updates):
+        envelope = e.sign_payload(
+            dict(payload, **updates),
+            payload_type="application/vnd.factory.enterprise-junie-policy.v1+json",
+            private_key_path=Path(keys["private_key"]),
+            **identity,
+        )
+        target.write_text(json.dumps(envelope))
+
+    write()
+    assert main(args) == 2
+    registry["keys"][0]["roles"] = ["junie_policy_approver"]
+    trust.write_text(json.dumps(registry))
+    assert (
+        verify_policy(json.loads(target.read_bytes()), registry)["payload"] == payload
+    )
+    assert main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["manifest_sha256"] != result["canonical_manifest_sha256"]
+    assert result["policy"]["state"] == "VERIFIED"
+    assert not any(result["authority"].values())
+    for invalid in (
+        dict(scope="elsewhere"),
+        dict(author="OWNER"),
+        dict(expires_at=past),
+        dict(issued_at=future),
+        dict(manifest_sha256="0" * 64),
+        dict(waiver=dict(payload["waiver"], expires_at=past)),
+    ):
+        write(**invalid)
+        assert main(args) == 2
+    assert main(args[:-2]) == 2
+    target.write_bytes(b" " * 65537)
+    assert main(args) == 2
+
+
+def test_junie_review_shards_bind_every_file(tmp_path, capsys, monkeypatch):
+    from factoryline import junie_review as review
+
+    _git_project(tmp_path)
+    paths = [f"a{i}.md" for i in range(20)] + ["package.json"]
+    for path in paths:
+        (tmp_path / path).write_text("{}")
+    args = ["junie", "review", "--root", str(tmp_path), "--json", "--changed-paths"]
+    with pytest.raises(JunieReviewError):
+        build_junie_review(
+            tmp_path, {"source": "jetbrains_active_changelist", "changed_paths": paths}
+        )
+    assert main(args + paths) == 4
+    result = json.loads(capsys.readouterr().out)
+    assert [p["count"] for p in result["pages"]] == [20, 1]
+    assert len(result["rollup_sha256"]) == 64
+    assert result["audit_state"] == "INCOMPLETE"
+    assert "license_and_ip_compliance" in result["pages"][0]["topics"]
+    assert main(args + paths + paths[:1]) == 2
+    original = review.build_junie_review
+
+    def moving(root, arguments):
+        report = original(root, arguments)
+        (root / "package.json").write_text("changed")
+        return report
+
+    monkeypatch.setattr(review, "build_junie_review", moving)
+    assert main(args + paths) == 2
+    assert "rollup_sha256" not in capsys.readouterr().out
+
+
+def test_junie_ontology_is_bound_and_validated(tmp_path, monkeypatch):
+    from factoryline import junie_taxonomy as j
+
+    first = j.junie_taxonomy(tmp_path)
+    graph = first["domain_graph"]
+    assert len(graph["topics"]) >= 5
+    domains = first["audit_taxonomy"]["domains"]
+    assert domains == j.audit_taxonomy()["domains"]
+    assert len({row["measurement_id"] for row in domains}) == 29
+    assert "CWE-798" in graph["references"]["secrets"]
+    pack = j._pack()
+    monkeypatch.setattr(j, "_pack", lambda: pack)
+    pack["domain_graph"]["references"]["secrets"].clear()
+    assert j.junie_taxonomy(tmp_path)["taxonomy_sha256"] != first["taxonomy_sha256"]
+    pack["domain_graph"]["relations"]["depends_on"]["invalid"] = []
+    with pytest.raises(JunieTaxonomyError, match="unresolved"):
+        j.junie_taxonomy(tmp_path)
+
+
+def test_junie_status_drift_is_read_only(tmp_path, capsys):
+    from factoryline import junie_taxonomy as j
+
+    def check(state):
+        args = ["junie", "status", "--drift", "--root", str(tmp_path), "--json"]
+        assert main(args) == int(state != "CURRENT")
+        result = json.loads(capsys.readouterr().out)
+        assert result["state"] == state and not any(result["authority"].values())
+        owners = {r["owner"] for r in result["domains"]}
+        delegates = {role for r in result["domains"] for role in r["delegates"]}
+        assert len(owners) == 13 and len(owners | delegates) == 15
+        assert delegates == {
+            "independent_specialty_ai_reviewer",
+            "specialty_ai_remediation_agent",
+        }
+        assert {r["state"] for r in result["domains"]} == {"NOT_MEASURED"}
+        assert "private-value" not in str(result)
+
+    check("MISSING")
+    assert not (tmp_path / ".junie").exists()
+    install_junie_factoryline_pack(tmp_path, PACK_CONFIRMATION)
+    check("CURRENT")
+    config = tmp_path / ".junie/mcp/mcp.json"
+    value = json.loads(config.read_bytes())
+    value["mcpServers"]["other"] = {"command": "private-value"}
+    config.write_text(json.dumps(value))
+    check("CURRENT")
+    config.write_text('{"mcpServers":{},' + json.dumps(value)[1:])
+    check("MODIFIED")
+    with pytest.raises(JunieTaxonomyError):
+        install_junie_factoryline_pack(tmp_path, PACK_CONFIRMATION)
+    config.write_text(json.dumps(value))
+    guidance = tmp_path / ".junie/AGENTS.md"
+    guidance.write_bytes(j._guidance())
+    check("STALE")
+    guidance.write_text("private-value")
+    config.unlink()
+    check("MODIFIED")
+    assert guidance.read_text() == "private-value" and not config.exists()
+    assert main(["junie", "playbook", "--root", str(tmp_path)]) == 0
+    assert "## Unified native CF/FL audit route" in capsys.readouterr().out
 
 
 def test_junie_install_manifest_binds_merged_mcp_bytes(tmp_path):

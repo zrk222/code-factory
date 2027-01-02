@@ -27,8 +27,8 @@ class CommandParser(ArgumentParser, ABC):
 
     @abstractmethod
     def render_error(self, message: str) -> str:
-        """Return a user-facing message for an invalid command line."""
-        raise NotImplementedError
+        """Provide a safe fallback for subclasses that cannot classify an error."""
+        return f"{self.prog}: invalid arguments. Run with --help.\n"
 
     def error(self, message: str):
         """Print a short error with the closest command or flag, then exit with 2."""
@@ -309,33 +309,34 @@ def add_integrations_parser(sub: Any) -> None:
         help="exact browser Origin to permit. Use PORT or {port} for the bound port on a loopback origin",
     )
 
-    junie = sub.add_parser(
-        "junie", help="inspect or explicitly install the local Junie FactoryLine pack"
-    )
-    junie_sub = junie.add_subparsers(required=True, dest="junie_cmd")
+    _add_junie_parser(sub)
+
+
+def _add_junie_parser(sub):
+    junie = sub.add_parser("junie", help="inspect or install the local Junie pack")
+    commands = junie.add_subparsers(required=True, dest="junie_cmd")
     for name, text in (
-        ("taxonomy", "show the complete progressive Junie FactoryLine taxonomy"),
-        ("manifest", "show the copy-only Junie FactoryLine project-pack manifest"),
+        ("taxonomy", "show the progressive Junie taxonomy"),
+        ("manifest", "preview the project pack"),
+        ("playbook", "read the full local reference"),
+        ("status", "check pack drift and optional organization policy"),
+        ("review", "summarize up to 200 files in local review pages"),
+        ("install", "install the project pack after exact confirmation"),
+        ("contribution", "validate a local JSON contribution"),
     ):
-        reader = junie_sub.add_parser(name, help=text)
-        reader.add_argument("--root", default=".")
-        reader.add_argument("--json", action="store_true")
-    junie_install = junie_sub.add_parser(
-        "install",
-        help="install secret-free project Junie guidance and MCP config after exact confirmation",
-    )
-    junie_install.add_argument("--root", default=".")
-    junie_install.add_argument("--confirmation", required=True)
-    junie_install.add_argument("--json", action="store_true")
-    junie_contribution = junie_sub.add_parser(
-        "contribution",
-        help="validate a Junie-declared FactoryLine contribution from a local JSON object",
-    )
-    junie_contribution.add_argument("--root", default=".")
-    junie_contribution.add_argument(
-        "--declaration", required=True, help="workspace-relative JSON declaration file"
-    )
-    junie_contribution.add_argument("--json", action="store_true")
+        cmd = commands.add_parser(name, help=text)
+        cmd.add_argument("--root", default=".")
+        cmd.add_argument("--json", action="store_true")
+        if name == "review":
+            cmd.add_argument("--changed-paths", nargs="+", required=True)
+        if name in {"install", "contribution"}:
+            flag = "--confirmation" if name == "install" else "--declaration"
+            cmd.add_argument(flag, required=True)
+        if name == "status":
+            cmd.add_argument("--policy", help="offline DSSE policy")
+            cmd.add_argument("--trust-root", help="key registry outside the project")
+            cmd.add_argument("--scope", help="project-relative policy scope")
+            cmd.add_argument("--drift", action="store_true", help="exit 1 on drift")
 
 
 def _add_issues_parser(sub):

@@ -9,10 +9,13 @@ from __future__ import annotations
 from copy import deepcopy
 from hashlib import sha256
 from importlib.resources import files
+from importlib import import_module
 import json
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from .audit_taxonomy import audit_taxonomy
+from . import __version__
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import canonical_sha as _sha
 
@@ -213,11 +216,7 @@ def _all_tools() -> tuple[str, ...]:
 
 
 def _contribution_protocol(taxonomy_sha256: str) -> dict[str, object]:
-    """Return the required self-declared acknowledgement contract for Junie.
-
-    This is intentionally a declaration contract, not a claim that FactoryLine
-    can observe Junie's private model state or tool-call history.
-    """
+    """Describe the self-declared acknowledgement contract."""
     return {
         "schema": CONTRIBUTION_SCHEMA,
         "marker": "JUNIE_FACTORYLINE_CONTRIBUTION_PROTOCOL_READY",
@@ -471,12 +470,7 @@ def _contribution_result(
 def validate_junie_contribution(
     root: Path | str, declaration: object
 ) -> dict[str, object]:
-    """Validate a Junie-declared FactoryLine contribution without persisting it.
-
-    The result gives visible, falsifiable credit for the named FactoryLine
-    tools and cited local artifacts.  It deliberately cannot attest to
-    Junie's internal reasoning or independently observe its MCP calls.
-    """
+    """Validate declarations against local artifacts without persisting them."""
     workspace = _workspace(root)
     declaration = _contribution_declaration(declaration)
     taxonomy_sha256 = _contribution_taxonomy_digest(workspace, declaration)
@@ -508,6 +502,21 @@ def junie_taxonomy(root: Path | str) -> dict[str, object]:
     return _taxonomy(workspace, pack, deepcopy(manifest), snapshot)
 
 
+def _domain_graph(pack, snapshot):
+    graph = pack["domain_graph"]
+    ids = {d["measurement_id"] for d in snapshot["domains"]}
+    links = graph["relations"]
+    refs = set(graph["references"])
+    for edges in links.values():
+        refs.update(edges)
+        for targets in edges.values():
+            refs.update(targets)
+    refs.update(v[0] for v in graph["topics"].values())
+    if refs - ids or ids.intersection(graph["topics"]):
+        raise JunieTaxonomyError("unresolved or duplicate domain")
+    return graph
+
+
 def _taxonomy(
     workspace: Path, pack: dict, manifest: dict, canonical_audit_taxonomy: dict
 ) -> dict[str, object]:
@@ -519,6 +528,7 @@ def _taxonomy(
         "governance": "supervised",
         "stages": stages,
         "audit_taxonomy": canonical_audit_taxonomy,
+        "domain_graph": _domain_graph(pack, canonical_audit_taxonomy),
         "tool_count": len(_all_tools()),
         "working_rules": [
             "Read the relevant status before proposing a change; do not invent absent evidence.",
@@ -595,29 +605,62 @@ def _pack() -> dict:
     return json.loads(resource.read_text(encoding="utf-8"))
 
 
-def _junie_mcp_bytes(workspace: Path) -> bytes:
-    payload = {
-        "mcpServers": {
-            "code-factory": {
-                "command": "factory",
-                "args": ["mcp", "serve", "--root", str(workspace)],
-            }
-        }
-    }
+def _installed_guidance(pack, version=__version__):
+    stamp = f"\n<!-- Code Factory {version} pack {_sha(pack)} -->\n"
+    operator = pack["redteam_operator"]
+    summary = (
+        "\n## First-class RED-TEAM defensive security operator\n\n"
+        f"Purpose: {operator['purpose']}. {operator['summary']}\n"
+    )
+    return tuple(
+        (pack[key] + summary + pack["daily_action_guidance"] + stamp).encode()
+        for key in ("project_brief", "proof_agent")
+    )
+
+
+def _server(workspace):
+    return {"command": "factory", "args": ["mcp", "serve", "--root", str(workspace)]}
+
+
+def _junie_mcp_bytes(workspace, others=None):
+    servers = dict(others or {}, **{"code-factory": _server(workspace)})
     return (
-        json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False).encode(
-            "utf-8"
+        json.dumps(
+            {"mcpServers": servers}, indent=2, sort_keys=True, ensure_ascii=False
         )
-        + b"\n"
+        + "\n"
+    ).encode()
+
+
+def review_pages(root, paths):
+    """Yield bounded Junie review pages annotated with matched taxonomy topics."""
+    topics = _pack()["domain_graph"]["topics"]
+    for scope, batch, page in import_module(
+        ".junie_review", __package__
+    ).review_batches(root, paths):
+        page["topics"] = [
+            k
+            for k, (_, hints) in topics.items()
+            if any(h in p.lower() for p in batch for h in hints)
+        ]
+        yield scope, page
+
+
+def verify_policy(document, trust):
+    """Verify a signed enterprise Junie policy document against the trust root."""
+    return import_module(
+        ".enterprise_receipts", __package__
+    ).verify_signed_document_value(
+        document,
+        trust_root=trust,
+        payload_type="application/vnd.factory.enterprise-junie-policy.v1+json",
+        schema="factory.enterprise-junie-policy.v1",
+        required_key_role="junie_policy_approver",
     )
 
 
 def junie_manifest(root: Path | str) -> dict[str, object]:
-    """Return the hash-bound, copy-only manifest for the Junie project pack.
-
-    The manifest describes files the explicit installer may create. It is not a
-    Junie settings file and carries no execution or release authority.
-    """
+    """Describe the copy-only project pack."""
     workspace = _workspace(root)
     pack = _pack()
     return _manifest(workspace, pack, audit_taxonomy())
@@ -629,13 +672,15 @@ def _manifest(
     canonical_audit_taxonomy: dict,
     rendered: tuple[bytes, bytes, bytes] | None = None,
 ) -> dict[str, object]:
-    guidance, mcp, subagent = rendered or (
-        _guidance(pack),
-        _junie_mcp_bytes(workspace),
-        _junie_proof_agent_bytes(pack),
-    )
+    if rendered is None:
+        guidance, subagent = _installed_guidance(pack)
+        mcp = _junie_mcp_bytes(workspace)
+    else:
+        guidance, mcp, subagent = rendered
     core: dict[str, object] = {
         "schema": MANIFEST_SCHEMA,
+        "core_version": __version__,
+        "pack_sha256": _sha(pack),
         "marker": "JUNIE_FACTORYLINE_MANIFEST_READY",
         "client": "junie",
         "workspace_root": str(workspace),
@@ -729,16 +774,30 @@ def _manifest(
     return {**core, "manifest_sha256": _sha(core)}
 
 
+def _unique_fields(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("duplicate field")
+    return dict(pairs)
+
+
+def _safe_pack_file(path):
+    if path.is_symlink() or path.resolve() != path:
+        return False
+    if not path.exists():
+        return True
+    info = path.stat()
+    return path.is_file() and info.st_nlink == 1 and info.st_size <= 65536
+
+
 def _planned_mcp_bytes(target: Path, workspace: Path) -> bytes:
-    expected = {
-        "command": "factory",
-        "args": ["mcp", "serve", "--root", str(workspace)],
-    }
+    expected = _server(workspace)
     if not target.exists():
         return _junie_mcp_bytes(workspace)
     try:
-        loaded = json.loads(target.read_text(encoding="utf-8-sig"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        loaded = json.loads(
+            target.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields
+        )
+    except (ValueError, RecursionError) as exc:
         raise JunieTaxonomyError(
             "existing Junie MCP config is not valid UTF-8 JSON", "JUNIE_PACK_CONFLICT"
         ) from exc
@@ -757,26 +816,21 @@ def _planned_mcp_bytes(target: Path, workspace: Path) -> bytes:
             "existing code-factory MCP entry differs; no overwrite was performed",
             "JUNIE_PACK_CONFLICT",
         )
-    servers["code-factory"] = expected
-    return (
-        json.dumps(
-            {"mcpServers": servers}, indent=2, sort_keys=True, ensure_ascii=False
-        ).encode("utf-8")
-        + b"\n"
-    )
+    return _junie_mcp_bytes(workspace, servers)
 
 
 def _write_if_needed(target: Path, encoded: bytes) -> bool:
     if target.exists() and target.read_bytes() == encoded:
         return False
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".{target.name}.factoryline.tmp")
-    try:
-        temporary.write_bytes(encoded)
-        temporary.replace(target)
-    finally:
-        if temporary.exists():
-            temporary.unlink()
+    with NamedTemporaryFile(dir=target.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(encoded)
+            stream.close()
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
     return True
 
 
@@ -794,45 +848,41 @@ def install_junie_factoryline_pack(
     mcp_target = workspace / ".junie" / "mcp" / "mcp.json"
     subagent_target = workspace / SUBAGENT_PATH
     pack = _pack()
-    agents = _guidance(pack)
-    subagent = _junie_proof_agent_bytes(pack)
-    # Check every conflict before making either write.
-    if agents_target.exists() and agents_target.read_bytes() != agents:
-        raise JunieTaxonomyError(
-            "existing .junie/AGENTS.md differs; no overwrite was performed",
-            "JUNIE_PACK_CONFLICT",
-        )
+    agents, subagent = _installed_guidance(pack)
+    if not all(map(_safe_pack_file, (agents_target, mcp_target, subagent_target))):
+        raise JunieTaxonomyError("unsafe pack file", "JUNIE_PACK_CONFLICT")
+    for path, data in ((agents_target, agents), (subagent_target, subagent)):
+        if path.exists() and path.read_bytes() != data:
+            raise JunieTaxonomyError(
+                f"existing {path.relative_to(workspace)} differs, no overwrite",
+                "JUNIE_PACK_CONFLICT",
+            )
     mcp = _planned_mcp_bytes(mcp_target, workspace)
-    if subagent_target.exists() and subagent_target.read_bytes() != subagent:
-        raise JunieTaxonomyError(
-            f"existing {SUBAGENT_PATH} differs; no overwrite was performed",
-            "JUNIE_PACK_CONFLICT",
-        )
+    if max(map(len, (agents, mcp, subagent))) > 65536:
+        raise JunieTaxonomyError("oversize pack", "JUNIE_PACK_CONFLICT")
     snapshot = audit_taxonomy()
     manifest = _manifest(workspace, pack, snapshot, (agents, mcp, subagent))
     taxonomy = _taxonomy(workspace, pack, manifest, snapshot)
-    changed_agents = _write_if_needed(agents_target, agents)
-    changed_mcp = _write_if_needed(mcp_target, mcp)
-    changed_subagent = _write_if_needed(subagent_target, subagent)
-    state = (
-        "installed"
-        if changed_agents or changed_mcp or changed_subagent
-        else "already_current"
-    )
+    writes = [
+        _write_if_needed(target, data)
+        for target, data in (
+            (agents_target, agents),
+            (mcp_target, mcp),
+            (subagent_target, subagent),
+        )
+    ]
     return {
         "schema": INSTALL_SCHEMA,
         "marker": "JUNIE_FACTORYLINE_PACK_INSTALLED",
-        "state": state,
+        "state": "installed" if any(writes) else "already_current",
         "targets": {
-            "guidance": {
-                "path": ".junie/AGENTS.md",
-                "sha256": sha256(agents).hexdigest(),
-            },
-            "mcp": {"path": ".junie/mcp/mcp.json", "sha256": sha256(mcp).hexdigest()},
-            "subagent": {"path": SUBAGENT_PATH, "sha256": sha256(subagent).hexdigest()},
+            name: {"path": entry["path"], "sha256": entry["sha256"]}
+            for name, entry in zip(
+                ("guidance", "mcp", "subagent"), manifest["files"], strict=True
+            )
         },
         "manifest": {"schema": MANIFEST_SCHEMA, "sha256": manifest["manifest_sha256"]},
         "taxonomy_sha256": taxonomy["taxonomy_sha256"],
         "authority": dict(_AUTHORITY),
-        "next_action": "In JetBrains, enable the project code-factory MCP server and, if supported by this Junie build, the read-only factoryline-proof subagent. Ask Junie to call factory.junie_taxonomy before a scoped mission. FactoryLine did not enable or contact Junie.",
+        "next_action": "In JetBrains, enable the project code-factory MCP server and, where supported, the read-only factoryline-proof subagent. Ask Junie to call factory.junie_taxonomy first. FactoryLine did not enable or contact Junie.",
     }

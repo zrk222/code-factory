@@ -1,0 +1,13 @@
+# Plan: junie-operations
+Spec: specs/junie-operations.md
+Architect verdict: PASS
+
+Keep the 28 ledger rows unchanged. Attach versioned metadata to the existing Junie snapshot. Decouple managed content from the final manifest digest to avoid circular hashing. Use the existing local verifier and explicit opt-in policy inputs. Preserve the current MCP request bound by paging in the caller. Test the CLI through a disposable workspace. Render a bounded local result in the JetBrains panel.
+
+## Tasks (atomic — each independently shippable)
+- [x] T1 | slice=factoryline | files=factoryline/data/junie_pack.json,factoryline/junie_taxonomy.py,tests/test_junie_taxonomy.py | verify=`python -m pytest -q tests/test_junie_taxonomy.py -k "guidance or pack or manifest"` | Compact project instructions and expose detailed guidance on demand while preserving read-only proof boundaries.
+- [x] T2 | slice=factoryline | files=factoryline/junie_taxonomy.py,factoryline/cli_foundations.py,factoryline/cli_integrations.py,tests/test_junie_taxonomy.py | verify=`python -m pytest -q tests/test_junie_taxonomy.py -k "drift or install"` | Check installed files and merged MCP settings without overwriting edits.
+- [x] T3 | slice=factoryline | files=factoryline/data/junie_pack.json,factoryline/junie_taxonomy.py,factoryline/cli_integrations.py,tests/test_junie_taxonomy.py | verify=`python -m pytest -q tests/test_junie_taxonomy.py -k "ontology or taxonomy"` | Attach typed graph, standards references, applicability, handoff and supplementary evidence topics.
+- [x] T4 | slice=factoryline | files=factoryline/cli_integrations.py,factoryline/cli_foundations.py,factoryline/junie_review.py,tests/test_junie_taxonomy.py | verify=`python -m pytest -q tests/test_junie_taxonomy.py -k "shard or changelist"` | Page large reviews locally with bounded responses, ordered digests and stale input rejection.
+- [x] T5 | slice=factoryline | files=factoryline/cli_integrations.py,factoryline/cli_foundations.py,factoryline/enterprise_receipts.py,tests/test_junie_taxonomy.py | verify=`python -m pytest -q tests/test_junie_taxonomy.py -k "policy or waiver"` | Verify optional signed policy, scope, identities and expiration without elevating authority.
+- [x] T6 | slice=editors | files=editors/intellij/src/main/kotlin/app/factoryline/intellij/FactoryLineJunie.kt,editors/intellij/src/main/kotlin/app/factoryline/intellij/FactoryLineActions.kt,editors/intellij/src/main/kotlin/app/factoryline/intellij/FactoryLineCore.kt,editors/intellij/src/test/kotlin/app/factoryline/intellij/FactoryLineCoreTest.kt | verify=`python -m pytest -q tests/test_junie_taxonomy.py` | Bind drift, handoff and coverage view to explicit local actions. Check Kotlin tests separately.

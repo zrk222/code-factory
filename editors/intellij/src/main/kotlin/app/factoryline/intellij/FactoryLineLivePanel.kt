@@ -1,6 +1,7 @@
 package app.factoryline.intellij
 
 import com.google.gson.JsonParser
+import com.intellij.ide.BrowserUtil
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
@@ -31,6 +32,10 @@ import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.awt.BorderLayout
+import javax.swing.JButton
+import javax.swing.JLabel
+import javax.swing.JPanel
 
 internal data class LivePanelSignal(val port: Int, val workspace: String, val started: Long, val viewer: String?) {
     val origin get() = "http://127.0.0.1:$port"
@@ -108,20 +113,20 @@ internal data class LivePanelSignal(val port: Int, val workspace: String, val st
 internal fun startLivePanelIfAvailable(probe: () -> Unit, start: () -> Unit) {
     try {
         probe()
+        start()
     } catch (_: ClassNotFoundException) {
         return
     } catch (_: LinkageError) {
         return
     }
-    start()
 }
+
+internal fun shouldRevealLive(manual: Boolean, previous: String?, activity: String) =
+    manual || previous != activity
 
 class FactoryLineLegacyLiveStartup : ProjectActivity {
     override suspend fun execute(project: Project) {
-        startLivePanelIfAvailable(
-            { Class.forName("com.intellij.ui.jcef.JBCefApp", false, javaClass.classLoader) },
-            { project.service<FactoryLineLivePanel>().start() },
-        )
+        project.service<FactoryLineLivePanel>().start()
     }
 }
 
@@ -155,7 +160,7 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
     private val watcher = LivePanelWatcher()
     @Volatile private var userDismissed = false
     @Volatile private var pending = false
-    private var browser: JBCefBrowser? = null
+    private var loadPage: ((String) -> Unit)? = null
     @Volatile private var loadedUrl: String? = null
     @Volatile private var lastLoadedUrl: String? = null
     @Volatile private var allowedPort = 0
@@ -193,11 +198,9 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
      * Web Browser (JCEF) plugin instead of the core classloader, so a missing class means
      * "no embedded Live panel" rather than a failure that reaches the IDE log.
      */
-    private fun jcefAvailable(): Boolean = runCatching { JBCefApp.isSupported() }.getOrDefault(false)
-
     private fun canOpenAutomatically(): Boolean =
         !project.isDisposed && TrustedProjects.isProjectTrusted(project) &&
-            FactoryLineSettings.instance().autoOpenLive() && jcefAvailable()
+            FactoryLineSettings.instance().autoOpenLive()
 
     private fun currentSignal(reopen: String? = null, continuing: String? = null): LivePanelSignal? {
         val root = project.basePath?.let(Path::of)?.toRealPath() ?: return null
@@ -229,7 +232,6 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
     /** Check the existing listener off the UI thread before skipping the normal confirmed attach. */
     fun reopenLoaded(attach: () -> Unit) {
         val url = loadedUrl ?: return attach()
-        if (browser == null) return attach()
         AppExecutorUtil.getAppExecutorService().execute {
             val reusable = runCatching { currentSignal(url) != null }.getOrDefault(false)
             ApplicationManager.getApplication().invokeLater {
@@ -245,40 +247,29 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
     /** Select the interactive Live content without activating the window or editor focus. */
     fun show(url: String, manual: Boolean = true): Boolean {
         val validUrl = StudioUrl.activity(url.substringBefore('?')) ?: return false
-        if (project.isDisposed || !TrustedProjects.isProjectTrusted(project) || !jcefAvailable()) return false
+        if (project.isDisposed || !TrustedProjects.isProjectTrusted(project)) return false
         if (manual) userDismissed = false
         val toolWindow = ToolWindowManager.getInstance(project).getToolWindow(FactoryLineIds.TOOL_WINDOW) ?: return false
         allowedPort = URI(validUrl).port
         val activity = "$validUrl?view=guided&panel=1"
         val manager = toolWindow.contentManager
         val content = manager.findContent("Code Factory Live") ?: run {
-            val view = JBCefBrowser()
-            view.setProperty(JBCefBrowser.Properties.FOCUS_ON_SHOW, false)
-            view.setProperty(JBCefBrowser.Properties.FOCUS_ON_NAVIGATION, false)
-            view.jbCefClient.addLifeSpanHandler(object : CefLifeSpanHandlerAdapter() {
-                override fun onBeforePopup(
-                    browser: CefBrowser, frame: CefFrame, targetUrl: String, targetFrameName: String,
-                ): Boolean = true
-            }, view.cefBrowser)
-            view.jbCefClient.addRequestHandler(object : CefRequestHandlerAdapter() {
-                override fun onBeforeBrowse(
-                    browser: CefBrowser, frame: CefFrame, request: CefRequest,
-                    userGesture: Boolean, isRedirect: Boolean,
-                ): Boolean = !LivePanelSignal.allowsNavigation(request.url, allowedPort)
-            }, view.cefBrowser)
-            view.jbCefClient.addLoadHandler(object : CefLoadHandlerAdapter() {
-                override fun onLoadError(
-                    browser: CefBrowser, frame: CefFrame, errorCode: CefLoadHandler.ErrorCode,
-                    errorText: String, failedUrl: String,
-                ) {
-                    if (!frame.isMain || errorCode == CefLoadHandler.ErrorCode.ERR_ABORTED) return
-                    loadedUrl = null
-                    view.loadHTML(RECONNECTING_HTML, "about:blank")
-                }
-            }, view.cefBrowser)
-            browser = view
-            ContentFactory.getInstance().createContent(view.component, "Code Factory Live", false).also {
-                it.setDisposer(view)
+            val panel = JPanel(BorderLayout())
+            val content = ContentFactory.getInstance().createContent(panel, "Code Factory Live", false)
+            startLivePanelIfAvailable({ Class.forName("com.intellij.ui.jcef.JBCefApp", false, javaClass.classLoader) }) {
+                if (!EmbeddedLive.available()) return@startLivePanelIfAvailable
+                val view = EmbeddedLive({ allowedPort }) { loadedUrl = null }
+                panel.add(view.component, BorderLayout.CENTER)
+                content.setDisposer(view)
+                loadPage = view::load
+            }
+            if (loadPage == null) {
+                panel.add(JLabel("Code Factory Live is available in your browser."), BorderLayout.NORTH)
+                panel.add(JButton("Open in browser").apply {
+                    addActionListener { openInBrowser() }
+                }, BorderLayout.SOUTH)
+            }
+            content.also {
                 manager.addContent(it)
                 val listener = object : ContentManagerListener {
                     override fun contentRemoved(event: ContentManagerEvent) {
@@ -288,7 +279,7 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
                                 userDismissed = true
                                 loadedUrl = null
                                 lastLoadedUrl = null
-                                browser = null
+                                loadPage = null
                             }
                         }
                     }
@@ -296,21 +287,73 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
                 manager.addContentManagerListener(listener)
             }
         }
+        val reveal = shouldRevealLive(manual, lastLoadedUrl, activity)
         if (activity != loadedUrl) {
-            browser?.loadURL(activity)
+            loadPage?.invoke(activity)
             loadedUrl = activity
             lastLoadedUrl = activity
         }
-        manager.setSelectedContent(content, false)
-        toolWindow.show()
+        if (reveal) {
+            manager.setSelectedContent(content, false)
+            toolWindow.show()
+        }
         return true
+    }
+
+    private fun openInBrowser() {
+        if (project.isDisposed || !TrustedProjects.isProjectTrusted(project)) return
+        val url = loadedUrl ?: return
+        AppExecutorUtil.getAppExecutorService().execute {
+            if (runCatching { currentSignal(url) != null }.getOrDefault(false)) {
+                ApplicationManager.getApplication().invokeLater {
+                    if (!project.isDisposed && TrustedProjects.isProjectTrusted(project) && loadedUrl == url) {
+                        BrowserUtil.browse(url)
+                    }
+                }
+            }
+        }
     }
 
     override fun dispose() {
         watcher.cancel()
     }
+}
+
+// Keep optional JCEF classes out of the project service's fields and startup path.
+private class EmbeddedLive(port: () -> Int, disconnected: () -> Unit) : Disposable {
+    private val view = JBCefBrowser()
+    val component get() = view.component
+    fun load(url: String) = view.loadURL(url)
+    override fun dispose() = view.dispose()
+
+    init {
+        view.setProperty(JBCefBrowser.Properties.FOCUS_ON_SHOW, false)
+        view.setProperty(JBCefBrowser.Properties.FOCUS_ON_NAVIGATION, false)
+        view.jbCefClient.addLifeSpanHandler(object : CefLifeSpanHandlerAdapter() {
+            override fun onBeforePopup(
+                browser: CefBrowser, frame: CefFrame, targetUrl: String, targetFrameName: String,
+            ): Boolean = true
+        }, view.cefBrowser)
+        view.jbCefClient.addRequestHandler(object : CefRequestHandlerAdapter() {
+            override fun onBeforeBrowse(
+                browser: CefBrowser, frame: CefFrame, request: CefRequest,
+                userGesture: Boolean, isRedirect: Boolean,
+            ): Boolean = !LivePanelSignal.allowsNavigation(request.url, port())
+        }, view.cefBrowser)
+        view.jbCefClient.addLoadHandler(object : CefLoadHandlerAdapter() {
+            override fun onLoadError(
+                browser: CefBrowser, frame: CefFrame, errorCode: CefLoadHandler.ErrorCode,
+                errorText: String, failedUrl: String,
+            ) {
+                if (!frame.isMain || errorCode == CefLoadHandler.ErrorCode.ERR_ABORTED) return
+                disconnected()
+                view.loadHTML(RECONNECTING_HTML, "about:blank")
+            }
+        }, view.cefBrowser)
+    }
 
     companion object {
+        fun available() = JBCefApp.isSupported()
         private const val RECONNECTING_HTML =
             "<!doctype html><html><head><meta charset='utf-8'>" +
                 "<style>html,body{margin:0;height:100%;display:grid;place-items:center;" +

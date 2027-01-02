@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from importlib import import_module
+from datetime import datetime, timezone
 import json
 import sys
 from collections import Counter
@@ -14,6 +15,7 @@ from typing import Any
 from .cli_foundations import (
     add_integrations_parser as add_parser,  # noqa: F401 - compatibility
 )
+from . import read_bounded
 from .integrations import (
     LINEAR_OAUTH_CLIENT_ID as LINEAR_OAUTH_CLIENT_ID,
     _linear_callback_handler as _linear_callback_handler,
@@ -657,13 +659,211 @@ def _run_junie(args: Any) -> int:
     print(
         json.dumps(payload, indent=2, sort_keys=True)
         if getattr(args, "json", False)
-        else payload.get("marker", "JUNIE_FACTORYLINE_OK")
+        else payload.get("text", payload.get("marker", "JUNIE_FACTORYLINE_OK"))
     )
-    return 0
+    if args.junie_cmd == "review":
+        return 4
+    return int(getattr(args, "drift", False) and payload.get("state") != "CURRENT")
+
+
+def _junie_drift_file(root, entry, legacy, taxonomy):
+    target = root / entry["path"]
+    if not taxonomy._safe_pack_file(target):
+        return "MODIFIED"
+    if not target.exists():
+        return "MISSING"
+    with target.open("rb") as stream:
+        data = read_bounded(stream, 65536)
+    if len(data) > 65536:
+        return "MODIFIED"
+    if entry["role"] == "project_mcp":
+        entry["sha256"] = taxonomy.sha256(data).hexdigest()
+        return _junie_mcp_state(data, root, taxonomy)
+    if taxonomy.sha256(data).hexdigest() == entry["sha256"]:
+        return "CURRENT"
+    return "STALE" if data == legacy[entry["path"]] else "MODIFIED"
+
+
+def _junie_mcp_state(data, root, taxonomy):
+    try:
+        config = json.loads(
+            data.decode("utf-8-sig"), object_pairs_hook=taxonomy._unique_fields
+        )
+        expected = json.loads(taxonomy._junie_mcp_bytes(root))["mcpServers"]
+        if set(config) == {"mcpServers"} and isinstance(config["mcpServers"], dict):
+            servers = config["mcpServers"]
+            if "code-factory" not in servers:
+                return "MISSING"
+            if servers["code-factory"] == expected["code-factory"]:
+                return "CURRENT"
+    except (TypeError, ValueError, RecursionError):
+        pass
+    return "MODIFIED"
+
+
+def _policy_input(path, taxonomy):
+    path = Path(path)
+    if not path.is_file() or path.is_symlink():
+        raise ValueError
+    with path.open("rb") as stream:
+        data = read_bounded(stream, 65536)
+    if len(data) > 65536:
+        raise ValueError
+    return json.loads(data.decode("utf-8"), object_pairs_hook=taxonomy._unique_fields)
+
+
+def _policy_fields(policy, signer, manifest, scope):
+    identities = [policy[k] for k in ("author", "reviewer", "approver")]
+    if any(
+        not isinstance(i, str) or not i.strip() or i != i.strip() for i in identities
+    ):
+        raise ValueError
+    if len({i.casefold() for i in identities}) != 3 or identities[-1] != signer:
+        raise ValueError
+    if policy["manifest_sha256"] != manifest or policy["scope"] != scope:
+        raise ValueError
+    if policy["risk"] not in ("L0", "L1", "L2", "L3"):
+        raise ValueError
+    now = datetime.now(timezone.utc)
+    issued = datetime.fromisoformat(policy["issued_at"])
+    expires = datetime.fromisoformat(policy["expires_at"])
+    if not issued <= now < expires:
+        raise ValueError
+    result = {
+        "state": "VERIFIED",
+        "risk": policy["risk"],
+        "expires_at": expires.isoformat(),
+    }
+    if "waiver" in policy:
+        waiver = policy["waiver"]
+        end = datetime.fromisoformat(waiver["expires_at"])
+        if not now < end <= expires or not all(
+            isinstance(waiver[k], str) and waiver[k].strip()
+            for k in ("ticket_id", "compensating_control")
+        ):
+            raise ValueError
+        result["waiver_expires_at"] = end.isoformat()
+    return result
+
+
+def _policy_status(args, root, manifest, taxonomy):
+    if not any(v is not None for v in (args.policy, args.trust_root, args.scope)):
+        return {"state": "NOT_CONFIGURED"}
+    try:
+        if not args.scope or not args.policy or not args.trust_root:
+            raise ValueError
+        if Path(args.trust_root).resolve().is_relative_to(root):
+            raise ValueError
+        scoped = (root / args.scope).resolve().relative_to(root)
+        if scoped.as_posix() != args.scope or not (root / scoped).exists():
+            raise ValueError
+        signed = taxonomy.verify_policy(
+            _policy_input(args.policy, taxonomy),
+            _policy_input(args.trust_root, taxonomy),
+        )
+        return _policy_fields(
+            signed["payload"], signed["signature"]["identity"], manifest, args.scope
+        )
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        RuntimeError,
+        OSError,
+        OverflowError,
+        AttributeError,
+    ):
+        raise taxonomy.JunieTaxonomyError(
+            "invalid Junie policy, binding or trust root", "JUNIE_POLICY_DENIED"
+        ) from None
+
+
+def _junie_status(root, taxonomy, args):
+    root = taxonomy._workspace(root)
+    pack = taxonomy._pack()
+    snapshot = taxonomy.audit_taxonomy()
+    manifest = taxonomy._manifest(root, pack, snapshot)
+    graph = taxonomy._domain_graph(pack, snapshot)
+    legacy = {
+        ".junie/AGENTS.md": taxonomy._guidance(pack),
+        taxonomy.SUBAGENT_PATH: taxonomy._junie_proof_agent_bytes(pack),
+    }
+    rows = [
+        {"path": e["path"], "state": _junie_drift_file(root, e, legacy, taxonomy)}
+        for e in manifest["files"]
+    ]
+    states = {row["state"] for row in rows}
+    state = next(s for s in ("MODIFIED", "MISSING", "STALE", "CURRENT") if s in states)
+    canonical = manifest.pop("manifest_sha256")
+    installed = taxonomy._sha(manifest) if state == "CURRENT" else None
+    if args.policy and not installed:
+        raise taxonomy.JunieTaxonomyError("pack is not current", "JUNIE_POLICY_DENIED")
+    return {
+        "schema": "factory.junie-status.v1",
+        "policy": _policy_status(args, root, installed, taxonomy),
+        "marker": f"JUNIE_PACK_{state}",
+        "state": state,
+        "files": rows,
+        "domains": [
+            {
+                "id": d["measurement_id"],
+                "state": "NOT_MEASURED",
+                "owner": d["specialist_role"],
+                "delegates": [
+                    role["specialist_role"]
+                    for role in snapshot["specialist_roles"]
+                    if d["measurement_id"] in role["measurement_ids"]
+                    and role["specialist_role"] != d["specialist_role"]
+                ],
+                "handoff": d["next_action"],
+                "references": graph["references"].get(d["measurement_id"], []),
+            }
+            for d in snapshot["domains"]
+        ],
+        "core_version": manifest["core_version"],
+        "manifest_sha256": installed,
+        "canonical_manifest_sha256": canonical,
+        "authority": manifest["authority"],
+    }
+
+
+def _review_pages(root, paths, taxonomy):
+    root = taxonomy._workspace(root)
+    try:
+        pages = []
+        for scope, page in taxonomy.review_pages(root, paths):
+            pages.append(page)
+    except (OSError, ValueError, RuntimeError):
+        raise taxonomy.JunieTaxonomyError(
+            "invalid or changed review input", "JUNIE_REVIEW_INCOMPLETE"
+        ) from None
+    result = {
+        "schema": "factory.junie-review-pages.v1",
+        "marker": "JUNIE_REVIEW_SUMMARY_ONLY",
+        "source": "caller_supplied_paths",
+        "audit_state": "INCOMPLETE",
+        "scope_sha256": scope,
+        "rollup_sha256": taxonomy._sha([scope, pages]),
+        "pages": pages,
+        "authority": dict(taxonomy._AUTHORITY),
+    }
+
+    if len(json.dumps(result, indent=2).encode()) >= 65536:
+        raise taxonomy.JunieTaxonomyError("review page summary exceeds limit")
+    return result
 
 
 def _junie_payload(args: Any, taxonomy: Any) -> dict:
     root = Path(args.root)
+    if args.junie_cmd == "review":
+        return _review_pages(root, args.changed_paths, taxonomy)
+    if args.junie_cmd == "status":
+        return _junie_status(root, taxonomy, args)
+    if args.junie_cmd == "playbook":
+        return {
+            "text": taxonomy._guidance().decode(),
+            "authority": dict(taxonomy._AUTHORITY),
+        }
     if args.junie_cmd == "taxonomy":
         return taxonomy.junie_taxonomy(root)
     if args.junie_cmd == "manifest":

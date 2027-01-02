@@ -684,6 +684,29 @@ class FactoryLineCoreTest {
     }
 
     @Test
+    fun junieStatusPreservesDriftAndRejectsPartialOutput() {
+        val root = Path.of("workspace")
+        val args = FactoryLineCommands.junieStatus(root)
+        assertEquals(listOf("junie", "status", "--drift", "--root", root.toString(), "--json"), args)
+        val body = """
+          {"schema":"factory.junie-status.v1","state":"MODIFIED",
+           "files":[{"path":".junie/AGENTS.md","state":"MODIFIED"},
+             {"path":".junie/mcp/mcp.json","state":"CURRENT"},
+             {"path":".junie/agents/factoryline-proof.md","state":"CURRENT"}],
+           "domains":[{"id":"inventory","state":"NOT_MEASURED","owner":"audit",
+                       "delegates":["peer"],"handoff":"Confirm scope"}]}
+        """.trimIndent()
+        val result = CommandResult("Junie status", args, 1, false, body)
+        val status = assertNotNull(JunieStatus.read(result))
+        assertEquals("MODIFIED", status.state)
+        assertEquals("audit → peer", status.rows.single()[2])
+        assertNull(JunieStatus.read(result.copy(exitCode = 0)))
+        assertNull(JunieStatus.read(result.copy(timedOut = true)))
+        assertNull(JunieStatus.read(result.copy(output = "{}")))
+        assertNull(JunieStatus.read(result.copy(output = body.dropLast(2))))
+    }
+
+    @Test
     fun junieTaxonomyAndPackCommandsAreExplicitWorkspaceBoundAndUseTheExactConfirmation() {
         val root = Files.createTempDirectory("factoryline-junie-taxonomy")
 
